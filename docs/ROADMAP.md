@@ -285,7 +285,7 @@ is destroyed, and what is taken can be put back exactly.
 | | |
 |---|---|
 | 1. In CI on Windows | Done, on 2026-11-26, with seven entries where the criterion asks for four: three Run values, two tasks, a service and a shortcut, made with `reg`, `schtasks`, `sc` and the shell. `warden autostart find` names all seven. `warden quarantine add` takes the file and all seven, and Windows' tools show none of them any more. `warden quarantine restore` brings all of it back, and Windows' tools print for each entry what they printed before. 550 tests pass there. The first run on a real Windows failed in two places, and both are mended ([REMEDIATION.md](REMEDIATION.md#what-a-real-windows-said-to-the-first-attempt)) |
-| 2. In the virtual machine | Done, on 2026-11-27, from a kit with the builds of commit 4e126ae, twice in a row. A scan reports the dummy; Warden quarantines it and removes the seven entries; after a restart Windows has started nothing and no entry is back; Warden restores it, and after another restart Windows has started it through each of the seven. All 22 checks of the script held in both passes. The first pass is not a clean one: its first restart never finished, and the machine was reset by hand eleven and a half hours later. The second pass was done for that reason and needed no reset. Why the restart hung is not known; Windows had shut down as quickly as ever, and the machine did not start again ([BENCHMARKS.md](BENCHMARKS.md#the-run-by-hand-in-the-virtual-machine), [the restarts](benchmarks/2026-11-27-windows11-fresh-vm-phase5-autostart-restarts.txt)) |
+| 2. In the virtual machine | Done, on 2026-11-27, from a kit with the builds of commit 4e126ae, twice in a row. A scan reports the dummy; Warden quarantines it and removes the seven entries; after a restart Windows has started nothing and no entry is back; Warden restores it, and after another restart Windows has started it through each of the seven. All 22 checks of the script held in both passes. The first pass is not a clean one: its first restart never finished, and the machine was reset by hand eleven and a half hours later. The second pass was done for that reason and needed no reset. A third pass, from a kit that also carried the automated tests of the Windows side, held all 24 of its checks. Windows had shut down as quickly as ever before the restart that hung, and the machine did not start again. Whether Warden has a part in that was studied in twenty more restarts, with and without Warden: one of each kind did not go as usual, two of the ten after Warden had run and two of the ten after it had not. Why this machine does that is not known ([BENCHMARKS.md](BENCHMARKS.md#the-run-by-hand-in-the-virtual-machine), [the restarts](benchmarks/2026-11-27-windows11-fresh-vm-phase5-autostart-restarts.txt), [the study](BENCHMARKS.md#restarts-with-and-without-warden)) |
 | 3. Cut off after every step | Done. Against a stand-in for Windows, with a real quarantine around it, a removal and a put-back are cut off after every single step. Each time every entry is in its place or in the record, and the operation can be finished or undone. These tests run on every system |
 
 A look at everything that the hosted runner starts, 900 entries, takes
@@ -299,7 +299,7 @@ Windows loads as a driver while it starts stays where it is, whoever made
 it, unless a flag of its own is given
 ([QUARANTINE.md](QUARANTINE.md#drivers-that-windows-loads-while-it-starts)).
 In CI on Windows it does so with a harmless file in the drivers folder,
-registered as a driver with the start "boot"; 559 tests pass there.
+registered as a driver with the start "boot"; 560 tests pass there.
 
 **What it cannot show.** That the persistence of real malware is found:
 the dummy uses the four places from the textbook, and nothing here is
@@ -396,6 +396,9 @@ tested against a sample.
 | 2026-11-27 | The way past that second guard is a flag of its own, `--even-if-loaded-at-boot`. The flag for files of Windows does not open it, and a file that both guards would leave needs both flags. A driver that is taken that way loses its entry with the file, as any file does, and a restore puts the entry back: an entry for a file that is gone would make Windows look for it at the next start. |
 | 2026-11-27 | The scripts that were added while building the second piece stay: the list of a machine's own events, which explained the slow scan of 2026-11-25, and the timing of the look at what a machine starts. |
 | 2026-11-27 | The README keeps naming the AI agent, Claude. |
+| 2026-11-27 | Before the second piece is accepted, it is found out whether Warden has a part in the restarts of the virtual machine that did not come back: more restarts, with and without Warden, in a mixed order. |
+| 2026-11-27 | The kit for the virtual machine carries the automated tests of the Windows side, and the script runs them there. |
+| 2026-12-16 | The study of restarts ends after twenty rounds, five of each kind, instead of forty, and a machine that hangs is reset after three minutes instead of ten. A restart had hung after a round in which Warden had not run, which is what the study was to find out. |
 
 ## Open decisions
 

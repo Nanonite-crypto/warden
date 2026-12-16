@@ -438,6 +438,16 @@ cargo build --release -p warden-cli -p warden-dummy
 python3 scripts/make-scan-kit.py --warden target/release/warden.exe --rules rules/vendor/rules.wrb --dummy target/release/warden-dummy.exe --out rules/vendor/warden-kit.iso
 ```
 
+The kit can carry the automated tests of the Windows side as well, built
+as a program: `cargo test -p warden-autostart --test on_windows --no-run`
+prints its name, and `--tests target/debug/deps/on_windows-<...>.exe`
+puts it on the image. The script's third run then runs them at its end
+and checks that they left nothing. One of them stays out: the test that
+registers a driver with the start "boot". A machine that is kept gets no
+driver registered that Windows loads while it starts, even one whose file
+is no driver; that test runs on CI's runner, which is deleted after the
+job. `autostart-remedy.ps1 -BootDriverTest` runs it all the same.
+
 In the machine, right-click `autostart-remedy.cmd` and choose "Run as
 administrator", three times:
 
@@ -461,15 +471,80 @@ PowerShell that every Windows has and in the newer one.
 
 The run was done on 2026-11-27, twice in a row, and every check held both
 times ([BENCHMARKS.md](BENCHMARKS.md#the-run-by-hand-in-the-virtual-machine)).
-One thing from it for whoever repeats it: **a restart may not come
-back.** The first restart of the first pass left a black screen for as
-long as it was given, eleven and a half hours. Windows had shut down, and
-the machine did not start again. VirtualBox's "Reset" started it, and the
-script went on with its second run, because it keeps its place on the
-disk. A result with a reset in it is not the same as one without, so the
-whole was done a second time; there the same restart took two minutes
-where the others took less than one. Why is not known
+A third pass the same evening, from a kit with the automated tests, held
+all 24 of its checks. One thing from it for whoever repeats it: **a
+restart may not come back.** The first restart of the first pass left a
+black screen for as long as it was given, eleven and a half hours.
+Windows had shut down, and the machine did not start again. VirtualBox's
+"Reset" started it, and the script went on with its second run, because
+it keeps its place on the disk. A result with a reset in it is not the
+same as one without, so the whole was done a second time; there the same
+restart took two minutes where the others took less than one
 ([what was seen](benchmarks/2026-11-27-windows11-fresh-vm-phase5-autostart-restarts.txt)).
+Whether Warden has a part in that was then tried on its own.
+
+### Restarts, with and without Warden
+
+Both restarts that did not go as usual had followed the script's first
+run, in which Warden removes the entries. Two of nine are too few to tell
+a cause from a coincidence. `restart-study.cmd`, on the same kit, makes
+more of them, of four kinds in an order that is drawn before the first:
+
+| Kind | What is done before the restart |
+|---|---|
+| `nothing` | Nothing |
+| `look` | Warden reads what the machine starts, six times, as the first run of the script does. Nothing is added to the machine |
+| `entries` | The seven entries are made with Windows' own tools and removed with Windows' own tools. Warden is not started |
+| `warden` | The first run of the script as it is: the look, the entries, a scan, and Warden quarantines the dummy and removes the entries |
+
+A round goes like this. Windows has started and the user is logged on.
+The script waits a minute, does what the round's kind says, waits three
+quarters of a minute, and restarts Windows. A task that it registers for
+itself starts it again at the next logon. It needs a user who is logged
+on automatically, and it is for a virtual machine made for the purpose
+only: it restarts the machine again and again without asking.
+
+What counts is how long a restart takes, and nothing inside Windows can
+time that. Three things go to the serial port: a line right before the
+script asks for the restart, what the machine's firmware writes when the
+machine starts, and a line when the script runs again. The hypervisor
+captures the port to a file on the host, and a script there notes when
+that file grew, by a clock that does not restart:
+
+```
+python3 scripts/watch-serial-capture.py target/vm/com1.txt --log target/vm/com1-watch.log --seconds 170
+```
+
+It watches for as long as it is told and ends, so that it can be run
+again and again. A restart that does not come back has to be noticed
+there, and the machine reset by hand; `--note "reset by hand"` writes
+that into the log. The study goes on as after any other restart.
+
+The study also passes on what Windows wrote down about each shutdown and
+each start. At its end it passes on its results and every line it wrote,
+which it keeps in a file on the machine as well: VirtualBox begins the
+capture anew when the machine is switched on, and a study can outlast
+that. To end a study before its last round, close its window and run
+`restart-study-stop.cmd`, which passes on the same and then removes the
+task and what a round left. After that
+
+```
+python3 scripts/read-restart-study.py target/vm/com1.txt --watch target/vm/com1-watch.log --out target/vm/restart-study
+```
+
+lays it all side by side: for each restart its kind, how long the machine
+took from the request to the firmware's first sign of life and from there
+until the script ran again, what Windows recorded, and whether somebody
+noted a reset. A time from outside counts only where the watcher was
+looking. CI rehearses the study on the hosted runner, one round of each
+kind without the waits and the restarts, and its early end.
+
+The study ran from 2026-11-27 to 2026-12-16, for twenty rounds, and **one
+restart of each kind did not go as usual**: two of the ten after Warden
+had run, and two of the ten after it had not
+([BENCHMARKS.md](BENCHMARKS.md#restarts-with-and-without-warden)). For
+whoever repeats the run in a virtual machine: a restart that hangs there
+says nothing about what ran before it.
 
 ## Signatures
 

@@ -1008,7 +1008,8 @@ twice, one pass after the other:
   [TESTING.md](TESTING.md#a-machine-the-list-was-not-written-from)). What
   was seen and measured of each restart is
   [on record](benchmarks/2026-11-27-windows11-fresh-vm-phase5-autostart-restarts.txt),
-  with what was not tried.
+  with what was not tried. What was not tried then was tried afterwards:
+  [restarts, with and without Warden](#restarts-with-and-without-warden).
 - **A look takes about a fifth of a second there.** The machine has 930
   entries: 5 Run values, 248 scheduled tasks, 677 services and drivers,
   and no shortcut, and Warden could read every one. The five looks took
@@ -1028,6 +1029,81 @@ the first pass's copy of the program's list of starts again. No check
 reads that copy. The checks read the list that the program itself keeps,
 and that one is gone with the test's folder when a pass has cleaned up.
 
+**A third pass, with the automated tests.** The same evening the script
+went through once more, from a kit that also carried the tests of the
+Windows side as a program, built from commit f9217ba; Warden itself was
+the build of the first two passes. The third run has two more checks
+there: the tests pass on this Windows 11, and they leave nothing behind.
+All 24 checks held, and both restarts were Windows' own. Four tests ran,
+in 43 seconds. The fifth, which registers a driver that Windows would
+load while it starts, was left out on this machine and has run on CI's
+runner only. The five looks took 2,704, 255, 237, 257 and 255 ms, with
+929 entries.
+
+#### Restarts, with and without Warden
+
+Nine restarts were made around the first two passes. Two of them did not
+go as usual, and both had followed the script's first run, in which
+Warden removes the entries. To see whether that is Warden, the machine
+was restarted again and again, with one of four things done before each
+restart
+([TESTING.md](TESTING.md#restarts-with-and-without-warden)). Twenty
+rounds, five of each kind, in an order that was drawn before the first:
+
+| Before the restart | Restarts | As usual | Not as usual |
+|---|---|---|---|
+| Nothing | 5 | 4 | 1: round 7 did not come back |
+| Seven entries made and removed with Windows' own tools | 5 | 4 | 1: round 12 did not come back |
+| Warden looks at what the machine starts | 5 | 4 | 1: round 5 did not come back |
+| Warden removes the seven entries | 5 | 4 | 1: round 1 came back after half an hour |
+
+- **It is not Warden, as far as twenty restarts can show.** Two of the
+  ten restarts after Warden had run did not go as usual, and two of the
+  ten after it had not. In rounds 7 and 12 nothing of Warden's had been
+  started since Windows had started.
+- **All of them stop at the same place**, and the two of the run by hand
+  stopped there too. VirtualBox's log has a line when Windows resets the
+  sound device as it shuts down, and a line when Windows asks the machine
+  to start again. In the 27 restarts of this machine that went as usual,
+  the second line came 64 to 102 thousandths of a second after the first.
+  In the six that did not, it came after 70 seconds, after half an hour,
+  and four times not at all for as long as the machine was left, which
+  was between three and a half minutes and eleven and a half hours.
+  Windows' own shutdown was as quick as ever before each of the six, 7.8
+  to 9.8 seconds by its own record, and after a reset by hand it never
+  wrote that it had not been shut down properly.
+- **While it hangs, the machine is busy.** About three quarters of its
+  four processors were in use, a quarter to a third of that in VirtualBox
+  itself, and its disk was idle. That was looked at twice.
+- **Counted over all 33 restarts** that VirtualBox's log covers, the two
+  passes and the third among them: four of the 17 after something of
+  Warden's had read or changed what the machine starts did not go as
+  usual, and two of the 16 others. A split at least that uneven comes
+  about by chance more than one time in three.
+- **A restart that went as usual took 10 to 16 seconds** from the
+  script's request to the firmware's first sign of life, by the host's
+  clock, and 24 to 30 more until the script ran again. Eight restarts
+  were timed that way from outside.
+- **Why a restart hangs is still not known**, and what was learnt points
+  at the machine more than at what runs in it. The machine runs under
+  VirtualBox on a host where Windows' own hypervisor is on. By
+  VirtualBox's log its clock was 13 to 37 seconds behind after a few
+  minutes of running on 2026-11-27, when five of 19 restarts did not go
+  as usual, and it kept up on 2026-12-16, when one of 14 did not. Those
+  numbers are too small to tie the one to the other. No other hypervisor,
+  no host without Windows' hypervisor and no machine with one processor
+  was tried, and where the machine is busy while it hangs was not looked
+  at.
+- **Not as planned.** Forty rounds were planned. The study was ended
+  after twenty, when a restart had hung after a round without Warden. It
+  stood still for eighteen days between rounds 7 and 8, with the machine
+  off. The host's capture of the first seven rounds was deleted before it
+  had been copied; those rounds are read from the lines that the study
+  keeps on the machine, and have no times from outside. A twenty-first
+  round ran before the study was ended; its restart went as usual, and it
+  is not counted. [The record](benchmarks/2026-12-16-windows11-fresh-vm-phase5-restart-study-record.txt) has every restart, what
+  was done by hand, and what is missing.
+
 Raw results:
 [the five looks](benchmarks/2026-11-27-github-windows-runner-phase5-autostart.json),
 [their machine](benchmarks/2026-11-27-github-windows-runner-phase5-autostart-machine.json),
@@ -1042,7 +1118,16 @@ Raw results:
 [the run in the virtual machine](benchmarks/2026-11-27-windows11-fresh-vm-phase5-autostart-kit.json),
 [its first pass](benchmarks/2026-11-27-windows11-fresh-vm-phase5-autostart-kit-first-pass.json),
 [what the machine sent](benchmarks/2026-11-27-windows11-fresh-vm-phase5-autostart-serial-capture.txt),
-[its restarts](benchmarks/2026-11-27-windows11-fresh-vm-phase5-autostart-restarts.txt).
+[its restarts](benchmarks/2026-11-27-windows11-fresh-vm-phase5-autostart-restarts.txt),
+[the third pass](benchmarks/2026-11-27-windows11-fresh-vm-phase5-autostart-kit-third-pass.json),
+[what the tests printed there](benchmarks/2026-11-27-windows11-fresh-vm-phase5-autostart-kit-third-pass-tests.txt);
+[the restarts of the study, timed](benchmarks/2026-12-16-windows11-fresh-vm-phase5-restart-study-timed.txt),
+[the same as data](benchmarks/2026-12-16-windows11-fresh-vm-phase5-restart-study-timed.json),
+[the study's own results](benchmarks/2026-12-16-windows11-fresh-vm-phase5-restart-study.json),
+[every line it wrote](benchmarks/2026-12-16-windows11-fresh-vm-phase5-restart-study-lines.txt),
+[what the machine sent on 2026-12-16](benchmarks/2026-12-16-windows11-fresh-vm-phase5-restart-study-serial-capture.txt),
+[when the host saw that arrive](benchmarks/2026-12-16-windows11-fresh-vm-phase5-restart-study-watch-log.txt),
+[the record of the study](benchmarks/2026-12-16-windows11-fresh-vm-phase5-restart-study-record.txt).
 
 ## False positives
 

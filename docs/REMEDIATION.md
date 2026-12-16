@@ -353,11 +353,12 @@ says in as many words that the machine may be changed:
 `WARDEN_AUTOSTART_TESTS=this-machine-may-be-changed`. CI sets it on the
 hosted runner, which is deleted after the job. A developer's `cargo test`
 skips them and says why. The kit for the virtual machine can carry them
-as a program (`--tests`), and the script then runs them at its end. The
-kit of 2026-11-27 did not, so these tests have run on the runner's
-Windows Server 2025 only. On the virtual machine's Windows 11 it was the
-script that took seven entries of the same kinds out and back, with
-`warden.exe`.
+as a program (`--tests`), and the script then runs them at its end. On
+2026-11-27 a kit did, and four of the five passed on the virtual
+machine's Windows 11. The fifth registers a driver that Windows loads
+while it starts. The script leaves it out on a machine that is kept,
+unless it is told otherwise, so that test has run on the runner's Windows
+Server 2025 only.
 
 **The run by hand** shows what no test can: that Windows itself stops
 starting the program, and starts it again after a restore. A harmless
@@ -369,10 +370,16 @@ second restart there has to be a line from each of the seven entries.
 [TESTING.md](TESTING.md#autostart-entries) has the steps. CI rehearses the
 script on the hosted runner first, all three runs without the restarts.
 On 2026-11-27 it was done in the virtual machine, twice, and all 22
-checks held both times. One restart of the first pass never finished and
-the machine was reset by hand, which is why there is a second pass; the
-reason is not known
+checks held both times; a third pass with the automated tests held all
+24. One restart of the first pass never finished and the machine was
+reset by hand, which is why there is a second pass
 ([BENCHMARKS.md](BENCHMARKS.md#the-run-by-hand-in-the-virtual-machine)).
+That machine turned out to do this with and without Warden: of twenty
+more restarts, five each after nothing, after entries made and removed
+with Windows' own tools, after a look by Warden and after a removal by
+Warden, one of each kind did not go as usual
+([BENCHMARKS.md](BENCHMARKS.md#restarts-with-and-without-warden)). Why it
+does is not known.
 
 **Not tested:** a user without administrator rights on a real Windows,
 where the stand-in has to do; entries of a second user who is logged on at

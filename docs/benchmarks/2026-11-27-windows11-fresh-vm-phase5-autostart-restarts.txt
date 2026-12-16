@@ -138,3 +138,12 @@ The machine: Windows 11 Enterprise Evaluation 26H2 (10.0.26300, build
 memory, EFI with Secure Boot, a TPM 2.0, and "Nested Paging, Hyper-V
 Paravirtualization" as its acceleration. The host is the desktop of the
 other results.
+
+Added on 2026-12-16
+-------------------
+
+What was not tried here was tried afterwards, in a study of twenty more
+restarts: 2026-12-16-windows11-fresh-vm-phase5-restart-study-record.txt.
+One restart of each kind did not go as usual, also of the kinds without
+Warden. That record has VirtualBox's log for the nine restarts above as
+well, and what it says about the guest's clock.

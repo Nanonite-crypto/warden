@@ -424,9 +424,12 @@ produced. In short, as of phase 5:
   and quarantined. After a restart Windows had started nothing and no
   entry was back. After a restore and another restart Windows had started
   it through each of the seven. All 22 checks of the script held, in two
-  passes. In the first pass one restart of the virtual machine never
-  finished, and the machine was reset by hand; why is not known, and the
-  second pass was done for that reason.
+  passes, and all 24 in a third that also ran the automated tests there.
+  In the first pass one restart of the virtual machine never finished,
+  and the machine was reset by hand. That machine does so with and
+  without Warden: of twenty more restarts, one of each kind did not go as
+  usual, two of the ten after Warden had run and two of the ten after it
+  had not. Why is not known.
 - **On a Windows 11 that was installed for the test**, with nothing else
   on it, no file is flagged: none of 153,317 with the built-in rule and
   the heuristic layer, and none of 153,370 with the 5,132 public rules as

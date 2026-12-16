@@ -1,0 +1,304 @@
+The restart study in the virtual machine, 2026-11-27 to 2026-12-16: what
+was done by hand, what was seen from outside, and what VirtualBox's log
+says of every restart.
+
+Two restarts of the test machine had not gone as usual on 2026-11-27,
+both after the first run of the autostart kit
+(2026-11-27-windows11-fresh-vm-phase5-autostart-restarts.txt). The study
+restarts the machine again and again, with one of four things done before
+each restart, in a mixed order: nothing; Warden reads what the machine
+starts ("look"); seven autostart entries are made and removed with
+Windows' own tools, without Warden ("entries"); the kit's first run as it
+is, in which Warden removes the entries ("warden"). docs/TESTING.md says
+how it works. This file has what no file of the study has.
+
+Where the numbers come from
+---------------------------
+
+- The study's own record: restart-study-lines.txt, every line the script
+  wrote, kept on the machine and passed on at the end. Rounds 1 to 7 are
+  read from it alone.
+- The capture of the serial port of 2026-12-16, and the log of the script
+  that watched it from the host, for the times from outside of rounds 8
+  to 16 and 21.
+- VirtualBox's log of the machine, read on the screen in VirtualBox
+  Manager with a filter for "RESETTING", "HDA: Reset", "Reset initiated"
+  and "TM: ". Its times count from the start of the machine's process.
+- Notes kept while the study ran, for what was done by hand and for the
+  night of 2026-11-27.
+
+What is missing, and why
+------------------------
+
+- The capture of the serial port of the night of 2026-11-27 and the log
+  of the watcher. They were in the build folder on the host, and that
+  folder was deleted before they had been copied. With them went the
+  times from outside of rounds 1 to 7 and the lines that the kit itself
+  wrote in its third pass. The kit's result files of that pass were still
+  on the machine, and came out with the study's.
+- Times from outside for rounds 17 to 20. Nobody watched between
+  18:35:03 and 18:45:20 UTC on 2026-12-16.
+- A look at where the machine is busy while it hangs. That needs
+  VirtualBox's debugger, which was not used.
+
+The course
+----------
+
+All times are UTC by the host's clock.
+
+2026-11-27
+  22:16:55  The machine is switched on, kit 7 in its drive.
+  22:19-22:31  The kit's three runs, with a restart by hand after the
+            first and the second. 24 checks, all held (the result is
+            2026-11-27-windows11-fresh-vm-phase5-autostart-kit-third-pass.json).
+  22:33     The study is started: ten rounds of each kind, forty in all.
+  22:36     The watching from outside stops. It was not meant to.
+  22:37     Round 1 (warden): Windows shuts down, and the machine does not
+            start again until 23:06:48, by itself.
+  23:18     Round 5 (look): Windows shuts down, and the machine does not
+            start again.
+2026-11-28
+  03:21     The black screen is noticed.
+  03:30     VirtualBox Manager shows the machine busy: "Guest Load" 54 %,
+            "VMM Load" 20 to 21 %, nothing read or written on its disk,
+            nothing on its network.
+  03:31:36  Reset by hand ("Machine", "Reset"). The reset itself takes 56
+            seconds; the two other resets by hand took under one.
+  03:38:19  Round 7 (nothing): Windows shuts down, and the machine does
+            not start again.
+  03:43     Again busy: "Guest Load" 50 %, "VMM Load" 25 %, with spikes,
+            disk idle.
+  03:45     It is proposed to end the study after round 20, and to reset
+            a machine that hangs after three minutes instead of ten. That
+            is agreed on 2026-12-16. The machine is not reset: the work
+            on the study stops here for eighteen days.
+  07:55:39  The machine's window is closed with "send the shutdown
+            signal". Nothing follows. Some time later the machine's
+            process ends without a shutdown: VirtualBox shows the machine
+            as "Aborted".
+2026-12-16
+  18:06     The machine is switched on again. It had not been started in
+            between. The study goes on by itself where it stood: its
+            first line says that it is back from the restart of round 7.
+  18:19:38  Round 12 (entries): Windows shuts down, and the machine does
+            not start again.
+  18:23:13  Reset by hand, 3 minutes 35 seconds later.
+  18:35-18:45  Nobody watches. Rounds 17 to 20 go by, and round 21 begins:
+            the study was to be ended after round 20, and was not in time.
+  18:47:20  Round 22 (warden) has done its part and waits for its
+            restart. The study's window is closed by hand.
+  18:49:05  Kit 8 is in the drive, and its restart-study-stop.cmd is run:
+            what the study has is passed on, its task is removed, and what
+            round 22 left. "rounds_back=21".
+  18:54     The machine is shut down with VirtualBox's "ACPI Shutdown"
+            and is "Powered Off" within seconds.
+
+Rounds 1 to 20 are counted. Round 21 is listed and not counted.
+
+Every restart, by VirtualBox's log
+----------------------------------
+
+At the end of a restart VirtualBox's log has a line "HDA: Reset", when
+Windows resets the sound device as it shuts down, and then "GIM: HyperV:
+Reset initiated through MSR", when Windows asks the machine to start
+again. The column says how long after the first the second came.
+
+  Session of the morning of 2026-11-27 (kit 6; read on 2026-11-27 and
+  again on 2026-12-16)
+    A  kit, run 1: Warden had removed the entries     never; reset by hand after 11 h 29 min
+    B  kit, run 2: Warden had put them back           66.3 ms
+    C  kit, run 3: the kit had cleaned up             69.8 ms
+    D  kit again, run 1                               69.527 s
+    E  kit again, run 2                               71.9 ms
+    F  kit again, run 3                               68 ms
+    G  nothing                                        69 ms
+    H  nothing                                        66 ms
+    I  nothing                                        82 ms
+
+  Session of 2026-11-27 22:16 to 2026-11-28 (kit 7)
+       kit, run 1                                     69.3 ms
+       kit, run 2                                     89.0 ms
+    0  the study begins: after the kit's run 3, with  86.0 ms
+       the automated tests, and its leftovers cleared
+    1  warden                                         1,783.671 s (29 min 44 s), then by itself
+    2  nothing                                        70.9 ms
+    3  entries                                        83.9 ms
+    4  look                                           69.5 ms
+    5  look                                           never; reset by hand after 4 h 13 min 36 s
+    6  entries                                        101.7 ms
+    7  nothing                                        never; the machine's process ended later
+
+  Session of 2026-12-16 (kit 7)
+    8  warden                                         69.9 ms
+    9  nothing                                        71.0 ms
+   10  look                                           66.8 ms
+   11  warden                                         70.7 ms
+   12  entries                                        never; reset by hand after 3 min 35 s
+   13  entries                                        68.8 ms
+   14  look                                           66.1 ms
+   15  warden                                         63.7 ms
+   16  nothing                                        68.3 ms
+   17  nothing                                        65.8 ms
+   18  entries                                        65.6 ms
+   19  look                                           69.4 ms
+   20  warden                                         68.4 ms
+   21  entries                                        71.2 ms (not counted)
+
+33 restarts. In 27 the request came 64 to 102 thousandths of a second
+after the sound device was reset. In six it did not: once after 70
+seconds, once after half an hour, and four times not at all for as long
+as the machine was left, which was between three and a half minutes and
+eleven and a half hours.
+
+What the six have in common
+---------------------------
+
+- Windows had shut down. Its own record gives the shutdown before each of
+  them a usual length: 7.8 s (A), 8.3 s (D), 9.5 s (round 1), 9.4 s
+  (round 5), 9.8 s (round 7), 9.0 s (round 12), where the 21 others that
+  were measured took 5.6 to 22.6 s. After neither of the study's resets
+  by hand, and not after the machine's process had ended, did Windows
+  write that it had not been shut down properly: the study passes on the
+  entries 41 and 6008 of the system log, and there is none.
+- The machine was busy and did nothing that shows: about three quarters
+  of its four processors in use, a quarter to a third of that in
+  VirtualBox itself, the disk idle. Seen twice, in rounds 5 and 7.
+- Nothing came after "HDA: Reset" in VirtualBox's log but lines about
+  the clock, or nothing at all.
+
+The clock
+---------
+
+VirtualBox's log says how far the machine's clock had fallen behind when
+it gives up making the time good ("TM: Aborting catch-up attempt on reset
+with a ... lag", at a reset, and "TM: Giving up catch-up attempt at a
+60 ... lag", when the lag reaches a minute).
+
+- In the two sessions of 2026-11-27 the clock was far behind at most of
+  the resets of restarts that went as usual: by 13 to 37 seconds in the
+  lines that were written down, each time after a few minutes of
+  running. On 2026-12-16 it was not: 0.2 s and 0.7 s at two resets, and
+  no such line at the others. Why it kept up on one day and not on the
+  other was not looked into; what else the host was doing was not
+  measured.
+- While the machine hung, VirtualBox gave up a minute of lag four times
+  in the eleven and a half hours of A, once in the four and a quarter
+  hours of round 5 and six times in the four and a quarter hours after
+  round 7 that its log covers. In the three and a half minutes of round
+  12 the log has no line.
+- In round 1, Windows asked for the reset 6.8 thousandths of a second
+  after VirtualBox had given up a minute of lag, half an hour after it
+  had shut down. In D, the other restart that came back by itself,
+  VirtualBox was not making up any lag when the reset came, which it was
+  at the resets before and after it. Whether that is more than a
+  coincidence is not known: in A and in rounds 5 and 7 VirtualBox gave up
+  a lag the same way and Windows did not ask for the reset, and round 12
+  hung with next to no lag.
+- This is also why the two sides of a restart are not on one clock in
+  Windows' own records, which the record of 2026-11-27 left open. The
+  guest's clock follows VirtualBox's, which runs behind and gives the lag
+  up at a reset. By the guest's clock the kernel's first entry after a
+  restart came between 7.7 seconds before and 39.9 seconds after its last
+  entry before it in the rounds of 2026-11-27 that went as usual. On
+  2026-12-16, when VirtualBox's clock kept up, it came 5 to 7 seconds
+  after.
+
+The counts
+----------
+
+Rounds 1 to 20, five of each kind:
+
+    kind      restarts  not as usual
+    warden           5             1   (round 1: half an hour)
+    look             5             1   (round 5: hung)
+    nothing          5             1   (round 7: hung)
+    entries          5             1   (round 12: hung)
+
+Two of the ten restarts after Warden had run did not go as usual, and
+two of the ten after it had not.
+
+All 33 restarts, by whether anything of Warden's had read or changed
+what the machine starts since Windows had started:
+
+    it had       17 restarts   4 not as usual   (A, D, rounds 1 and 5)
+    it had not   16 restarts   2 not as usual   (rounds 7 and 12)
+
+The first group is the kit's first and second runs (A, B, D, E and the
+two of the third pass), the rounds "warden" and "look", and the restart
+that began the study, before which the kit's third run had run the
+automated tests. The second is the kit's third run without those tests
+(C and F), the restarts with nothing done, and the rounds "entries". A
+split at least as uneven as that comes about by chance alone more than
+one time in three.
+
+Before the study, and up to its sixth round, the count had looked
+otherwise: four of the six restarts after a look by Warden had not gone
+as usual, and none of eleven others. That would come about by chance
+less than once in a hundred times. Rounds 7 and 12 are the two restarts
+that hung with nothing of Warden's started since the machine had started.
+
+What is not known
+-----------------
+
+- Why. Everything that was seen is on the far side of Windows' shutdown,
+  between the machine being told that Windows is done with its devices
+  and Windows asking it to start again. What Windows does there, and
+  where it is busy when it does not get through, was not looked at.
+- Whether it is this hypervisor. The machine runs under VirtualBox 7.1.10
+  on a host where Windows' own hypervisor is on, so VirtualBox runs on
+  top of that. No other hypervisor, no host without it, and no machine
+  with one processor was tried.
+- Whether a busy host makes it more likely. Five of the 19 restarts of
+  2026-11-27 did not go as usual, and one of the 14 of 2026-12-16, when
+  the machine's clock kept up. The numbers are too small to say.
+
+Deviations from the plan
+------------------------
+
+- Forty rounds were planned. The study was ended after round 20, by
+  decision, when a restart had hung after a round in which Warden had not
+  run, and it ran into round 21 before it was ended.
+- A machine that hung was to be reset after ten minutes, and from round 8
+  on after three. Round 5 was reset after four and a quarter hours,
+  because nobody watched. Round 7 was not reset at all: the machine was
+  off for eighteen days, and round 8 began when it was switched on again.
+- The study's own results say "finished: false" for that reason, and
+  "rounds_of_each_kind: 10" for what was planned.
+
+By hand
+-------
+
+- Every reset: "Machine", "Reset" in VirtualBox Manager, and the question
+  that follows.
+- The end: the study's window closed from the taskbar; kit 8 chosen in
+  "Devices", "Optical Drives"; restart-study-stop.cmd run as
+  administrator from File Explorer.
+- Nothing was typed into the machine.
+
+The machine and the kits
+------------------------
+
+Windows 11 Enterprise Evaluation 26H2 (10.0.26300, build 26300.9457) as a
+guest of Oracle VirtualBox 7.1.10 with 4 processors and 8 GB of memory,
+EFI with Secure Boot, a TPM 2.0, "Nested Paging, Hyper-V
+Paravirtualization" as its acceleration. Microsoft Defender's real-time
+protection on. The host is the desktop of the other results, with
+Windows' hypervisor on.
+
+Kit 7, for the rounds: warden.exe
+f4b0f1b43f49fb0532463103c66ea9b1c3f45f07db17315bea145df130150125 (the
+release build of commit 4e126ae), warden-dummy.exe
+be1a1761bec53c549b241b1aa087ee7a6a52ee6c988b90a1a3834d9c69f14af5, the
+tests of commit f9217ba as a program, the scripts of commit ec4c80b
+(restart-study.ps1
+2b37b89542a14e2ae9c6be9f5677a7402ae61f2607f751a34e7e9f24dadd6bfd).
+
+Kit 8, for the end: the same programs, and the scripts of commit 14cc724
+(restart-study.ps1
+c61b0b2bc0c12dc67a2dbed5bcd1ff1ed36f33514421dd447a1da9a903b21dc7), whose
+restart-study-stop passes on what a study has before it removes it.
+
+The capture of 2026-12-16 also holds, in the files that the end passed
+on, what earlier runs of the scan kit had left in the folder of the
+results: antivirus.json, fp.json, machine.json and scan-error.log. They
+are not of this study.

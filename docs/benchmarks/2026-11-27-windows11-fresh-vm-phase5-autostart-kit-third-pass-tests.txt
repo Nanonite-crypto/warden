@@ -1,0 +1,7 @@
+running 4 tests
+test a_file_goes_into_the_quarantine_with_what_starts_it_and_comes_back_with_it ... ok
+test each_entry_goes_and_comes_back_as_windows_showed_it ... ok
+test the_survey_reads_this_machine ... ok
+test what_windows_tools_made_is_found_and_read_right ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 43.19s
