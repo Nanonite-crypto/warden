@@ -74,12 +74,18 @@
     Go on after a restart. The task that the script registers gives this.
 
 .PARAMETER Stop
-    End a study that is under way: remove the task and whatever a round
-    left on the machine, and do nothing else.
+    End a study that is under way: pass on what it has so far, as at the
+    end of a study that ran through, and remove the task and whatever a
+    round left on the machine. Close the window of the study first.
 
 .PARAMETER Rehearse
     One round of each kind without the waiting and without a restart, to
     see that every step works on this Windows. For CI.
+
+.PARAMETER Unfinished
+    With -Rehearse: end after the last round as if the study had been
+    interrupted there, and leave what the script keeps, so that -Stop can
+    be rehearsed on it. For CI.
 #>
 [CmdletBinding()]
 param(
@@ -91,7 +97,8 @@ param(
     [string]$SerialPort = 'COM1',
     [switch]$Continue,
     [switch]$Stop,
-    [switch]$Rehearse
+    [switch]$Rehearse,
+    [switch]$Unfinished
 )
 
 $ErrorActionPreference = 'Stop'
@@ -115,6 +122,10 @@ $remedyWork = Join-Path "$env:SystemDrive\" 'warden-test'
 
 $taskFolder = 'WardenStudy'
 $taskName = '\WardenStudy\Continue'
+
+# A file larger than this is not passed on through the serial port, which
+# takes about eleven thousand bytes a second.
+$largestFile = 4MB
 
 # The events of Windows that are passed on, by the log they are in. Those
 # of the first log come with their fields: how long a start or a shutdown
@@ -189,15 +200,18 @@ function Send-Line([string]$Text) {
 }
 
 function Send-File([string]$Path) {
-    if ($null -eq $script:port) {
-        return
-    }
     if (-not (Test-Path -LiteralPath $Path)) {
         return
     }
     $name = Split-Path -Leaf $Path
     $bytes = [System.IO.File]::ReadAllBytes($Path)
     $hash = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+    # The line comes after the file is read: the file with the lines is
+    # passed on too, and is then as it was before this line.
+    Send-Line "WARDEN-STUDY FILE name=$name bytes=$($bytes.Length) sha256=$hash"
+    if ($null -eq $script:port) {
+        return
+    }
     $text = [Convert]::ToBase64String($bytes)
     try {
         $script:port.Write("-----BEGIN WARDEN FILE $name sha256=$hash bytes=$($bytes.Length)-----`r`n")
@@ -584,6 +598,27 @@ function Resume-Study {
     Restart-Windows
 }
 
+# Passes on every file in the folder of the results, and what each round
+# printed. The folder holds the results of the study, every line it wrote,
+# and whatever the kit left there before the study: a machine that is
+# thrown away afterwards takes nothing with it.
+function Send-Results {
+    $files = @()
+    if (Test-Path -LiteralPath $OutDir) {
+        $files += @(Get-ChildItem -LiteralPath $OutDir | Where-Object { -not $_.PSIsContainer } | Sort-Object Name)
+    }
+    if (Test-Path -LiteralPath $study) {
+        $files += @(Get-ChildItem -LiteralPath $study -Filter 'round-*.txt' | Where-Object { -not $_.PSIsContainer } | Sort-Object Name)
+    }
+    foreach ($file in $files) {
+        if ($file.Length -gt $largestFile) {
+            Send-Line "WARDEN-STUDY NOTE not passed on, $($file.Length) bytes are too many: $($file.Name)"
+            continue
+        }
+        Send-File $file.FullName
+    }
+}
+
 # The end: what Windows still writes down about the last start, the
 # results, and nothing of the study left but its results.
 function Complete-Study($State) {
@@ -593,7 +628,7 @@ function Complete-Study($State) {
     $State.seen = Send-NewEvents $State.seen
     Remove-Task
     $path = Save-Results $State $true
-    Send-File $path
+    Send-Results
     $wrong = @(@($State.rounds) | Where-Object { $_.exit -ne 0 }).Count
     Send-Line "WARDEN-STUDY DONE guest=$(Get-UtcNow) rounds=$(@($State.rounds).Count) went_wrong=$wrong"
     if (Test-Path -LiteralPath $study) {
@@ -669,6 +704,12 @@ function Invoke-Rehearsal {
         Clear-LastRound "round=$number"
         Save-State $state
     }
+    if ($Unfinished) {
+        # As after a study that was interrupted: what the script keeps
+        # stays, for -Stop to find.
+        Send-Line 'WARDEN-STUDY NOTE the rehearsal is left unfinished'
+        return
+    }
     $state.seen = Send-NewEvents $state.seen
     Complete-Study $state
     $wrong = @(@($state.rounds) | Where-Object { $_.exit -ne 0 }).Count
@@ -697,17 +738,45 @@ foreach ($needed in @($warden, $dummySource, $remedy)) {
 $null = Request-Awake
 
 if ($Stop) {
+    # The study says where its results go and which port it writes to.
+    $state = $null
+    if (Test-Path -LiteralPath $stateFile) {
+        try {
+            $state = Read-State
+            $OutDir = [string]$state.out
+            $SerialPort = [string]$state.serial
+        } catch {
+            $state = $null
+        }
+    }
     New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
     $script:lineLog = Join-Path $OutDir 'restart-study-lines.txt'
     Open-Serial
     Remove-Task
+    # What the study has so far, before its folder goes: what Windows wrote
+    # down since the script last looked, the rounds, and every file.
+    $back = 0
+    if ($null -ne $state) {
+        try {
+            $state.seen = Send-NewEvents $state.seen
+            $back = @(@($state.rounds) | Where-Object { [string]$_.back_guest -ne '' }).Count
+            $null = Save-Results $state $false
+        } catch {
+            Send-Line "WARDEN-STUDY NOTE the rounds could not be written down anew: $($_.Exception.Message)"
+        }
+    }
+    try {
+        Send-Results
+    } catch {
+        Send-Line "WARDEN-STUDY NOTE not every file could be passed on: $($_.Exception.Message)"
+    }
     $cleaned = Invoke-Remedy '-Reset'
     if (Test-Path -LiteralPath $study) {
         Remove-Item -LiteralPath $study -Recurse -Force
     }
-    Send-Line "WARDEN-STUDY STOPPED guest=$(Get-UtcNow) exit=$($cleaned.code)"
+    Send-Line "WARDEN-STUDY STOPPED guest=$(Get-UtcNow) exit=$($cleaned.code) rounds_back=$back"
     Close-Serial
-    Write-Host 'The study is ended: its task is removed, and what a round left.' -ForegroundColor Green
+    Write-Host "The study is ended: what it had is passed on ($back rounds came back), its task is removed, and what a round left." -ForegroundColor Green
     exit 0
 }
 

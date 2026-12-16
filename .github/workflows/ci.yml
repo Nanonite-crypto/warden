@@ -310,12 +310,47 @@ jobs:
           $wrong = @($result.rounds | Where-Object { $_.exit -ne 0 })
           if ($wrong.Count -gt 0) { Write-Host "::error::$($wrong.Count) rounds went wrong."; exit 1 }
           if (-not $result.finished) { Write-Host '::error::The study did not finish.'; exit 1 }
+          $passed = @(Select-String -LiteralPath (Join-Path $out 'restart-study-lines.txt') -Pattern '^WARDEN-STUDY FILE name=restart-study\.json ')
+          if ($passed.Count -ne 1) { Write-Host '::error::The study did not pass its results on at its end.'; exit 1 }
           powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $kit 'restart-study.ps1') -Stop -OutDir $out -SerialPort none
           if ($LASTEXITCODE -ne 0) { Write-Host '::error::Ending a study failed.'; exit 1 }
           $left = @('C:\warden-study', 'C:\warden-test') | Where-Object { Test-Path -LiteralPath $_ }
           if ($left) { Write-Host "::error::Left on the machine: $($left -join ', ')"; exit 1 }
           Copy-Item -LiteralPath (Join-Path $out 'restart-study.json') -Destination 'target\check\restart-study-rehearsal.json'
           Write-Host 'The rehearsal went as it should: four rounds, one of each kind, and nothing left.'
+          # A study that is ended early passes on what it has. The rehearsal
+          # is left as if it had been interrupted after its last round, and
+          # ended from there.
+          $early = Join-Path $env:RUNNER_TEMP 'restart-study-early'
+          powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $kit 'restart-study.ps1') -Rehearse -Unfinished -OutDir $early -SerialPort none
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error::The rehearsal that is left unfinished failed.'; exit 1 }
+          if (-not (Test-Path -LiteralPath 'C:\warden-study\state.json')) { Write-Host '::error::The unfinished rehearsal left nothing for the end to find.'; exit 1 }
+          if (Test-Path -LiteralPath (Join-Path $early 'restart-study.json')) { Write-Host '::error::The unfinished rehearsal wrote results down already.'; exit 1 }
+          powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $kit 'restart-study.ps1') -Stop
+          $code = $LASTEXITCODE
+          Write-Host '::group::The lines of the study that was ended early'
+          Get-Content -LiteralPath (Join-Path $early 'restart-study-lines.txt') -ErrorAction SilentlyContinue
+          Write-Host '::endgroup::'
+          if ($code -ne 0) { Write-Host '::error::Ending the unfinished study failed.'; exit 1 }
+          $lines = @(Get-Content -LiteralPath (Join-Path $early 'restart-study-lines.txt'))
+          $stopped = @($lines | Where-Object { $_ -match '^WARDEN-STUDY STOPPED .* rounds_back=4$' })
+          if ($stopped.Count -ne 1) { Write-Host '::error::The end did not say that four rounds had come back.'; exit 1 }
+          $notes = @($lines | Where-Object { $_ -match '^WARDEN-STUDY NOTE (the rounds could not|not every file|not passed on)' })
+          if ($notes.Count -gt 0) { Write-Host "::error::The end could not pass everything on: $($notes -join ' | ')"; exit 1 }
+          foreach ($name in 'restart-study.json', 'restart-study-lines.txt', 'round-\d\d-look.txt', 'round-\d\d-entries.txt', 'round-\d\d-warden.txt') {
+            $passed = @($lines | Where-Object { $_ -match "^WARDEN-STUDY FILE name=$name bytes=\d+ sha256=[0-9a-f]{64}$" })
+            if ($passed.Count -ne 1) { Write-Host "::error::The end passed $($passed.Count) files on that are named like $name."; exit 1 }
+          }
+          $passedEvents = @($lines | Where-Object { $_ -match '^WARDEN-STUDY EVENT ' })
+          if ($passedEvents.Count -lt 1) { Write-Host '::error::The end passed on no event of Windows.'; exit 1 }
+          $result = Get-Content -LiteralPath (Join-Path $early 'restart-study.json') -Raw | ConvertFrom-Json
+          if ($result.finished) { Write-Host '::error::A study that was ended early says that it finished.'; exit 1 }
+          $back = @($result.rounds | Where-Object { [string]$_.back_guest -ne '' })
+          if ($back.Count -ne 4) { Write-Host "::error::The results of the early end have $($back.Count) rounds that came back."; exit 1 }
+          $left = @('C:\warden-study', 'C:\warden-test') | Where-Object { Test-Path -LiteralPath $_ }
+          if ($left) { Write-Host "::error::Left on the machine after the early end: $($left -join ', ')"; exit 1 }
+          Copy-Item -LiteralPath (Join-Path $early 'restart-study.json') -Destination 'target\check\restart-study-rehearsal-early-end.json'
+          Write-Host 'Ending a study early went as it should: four rounds, their results and every file passed on, and nothing left.'
           exit 0
       # The list of a machine's own events once came back without any of
       # Defender's. Its query named 25 event numbers, Windows takes 22 in
