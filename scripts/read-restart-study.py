@@ -16,13 +16,23 @@ restart to the firmware's first sign of life, and from there until the
 script ran again. It adds what Windows wrote down about the shutdown and
 the start, which the study passes on, and whether somebody noted that the
 machine was reset by hand. It writes `restart-study-timed.json`, a table as
-text, and the result file that the study itself sent at its end.
+text, and the files that the study itself sent at its end.
 
 Without `--watch` there are no times from outside, and the rest is still
 read. Only the last study in the capture is read.
 
+A capture can begin in the middle of a study: VirtualBox begins the file
+anew when the machine is switched on. The study keeps every line it wrote
+in a file on the machine and passes that file on at its end, so the rounds
+before the capture are read from there (or from `--lines`), without times
+from outside.
+
 The times in the capture are the machine's own. Its clock is set anew at
-every start, so they are shown and never subtracted across a restart.
+every start. One of them is still subtracted across a restart, and marked
+as such: from the kernel's last entry in Windows' log before a restart to
+its first after it. It is the only time there is for a restart that nobody
+watched, and it is longer than the truth by as much as the clock was set
+forward.
 """
 
 import argparse
@@ -42,10 +52,18 @@ FIRMWARE = b"\x1b[2J\x1b[01;01H\x1b[=3h\x1b[2J\x1b[01;01H"
 LINE = re.compile(rb"WARDEN-STUDY ([A-Z]+)(?: (.*))?$")
 BEGIN = re.compile(rb"-----BEGIN WARDEN FILE (\S+) sha256=([0-9a-f]{64}) bytes=(\d+)-----")
 PAIR = re.compile(r"(\w+)=(\S+)")
+# Who writes the entries 12 and 13 of the system log that say that the
+# kernel started and that it stopped.
+KERNEL = "Microsoft-Windows-Kernel-General"
+# The file the study keeps its lines in, on the machine.
+KEPT = "restart-study-lines.txt"
 
 
 def parse_time(text: str) -> float:
-    """A time as the watcher and the study write it, in seconds since the epoch."""
+    """A time as the watcher, the study and Windows' events write it, in
+    seconds since the epoch. Windows writes more digits after the point
+    than can be kept; they are cut off."""
+    text = re.sub(r"(\.\d{6})\d+", r"\1", text.strip())
     for form in ("%Y-%m-%dT%H:%M:%S.%fZ", "%Y-%m-%dT%H:%M:%SZ"):
         try:
             moment = datetime.datetime.strptime(text, form)
@@ -174,6 +192,37 @@ def read_capture(data: bytes):
     return lines, starts, files
 
 
+def kept_lines(content: bytes):
+    """The lines of the last study in the file that the study keeps on the
+    machine: (word, text)."""
+    kept = []
+    for raw in content.split(b"\n"):
+        found = LINE.search(raw.rstrip(b"\r"))
+        if found:
+            kept.append((found.group(1).decode("ascii"), (found.group(2) or b"").decode("latin-1")))
+    first = 0
+    for index, (word, _) in enumerate(kept):
+        if word == "START":
+            first = index
+    return kept[first:]
+
+
+def merge(lines, kept):
+    """The study's own record of its lines, with the place in the capture
+    for each line that the capture holds too, and None for the others. What
+    only the capture holds comes after: the lines about the end."""
+    places = {}
+    for word, text, end in lines:
+        places.setdefault((word, text), []).append(end)
+    merged = []
+    for word, text in kept:
+        ends = places.get((word, text))
+        merged.append((word, text, ends.pop(0) if ends else None))
+    known = set(kept)
+    merged.extend(line for line in lines if (line[0], line[1]) not in known)
+    return merged
+
+
 def pairs(text: str) -> dict:
     return dict(PAIR.findall(text))
 
@@ -204,6 +253,7 @@ def study(lines, starts, watch):
     acted = {}
     info = {"start": None, "machine": None, "schedule": [], "done": None, "failed": [], "notes": []}
     shutdowns, boots = [], []  # events 200 and 100, in order
+    stops, kernel_starts = [], []  # the kernel's last and first entries, by the machine's clock
     for word, text, end in lines:
         values = pairs(text)
         if word == "START":
@@ -222,6 +272,7 @@ def study(lines, starts, watch):
                 "asked_guest": values.get("guest"),
                 "asked_up_ms": number(values.get("up")),
                 "asked_offset": end,
+                "in_capture": end is not None,
                 "back_offset": None,
                 "back_guest": None,
                 "back_up_ms": None,
@@ -236,7 +287,7 @@ def study(lines, starts, watch):
             by_round[entry["round"]] = entry
         elif word == "BACK":
             current = by_round.get(number(values.get("round")))
-            if current is not None and current["back_offset"] is None:
+            if current is not None and current["back_guest"] is None:
                 current["back_offset"] = end
                 current["back_guest"] = values.get("guest")
                 current["back_up_ms"] = number(values.get("up"))
@@ -246,6 +297,8 @@ def study(lines, starts, watch):
                 shutdowns.append(fields_of(text))
             elif log == "performance" and ident == 100:
                 boots.append(fields_of(text))
+            elif log == "system" and ident in (12, 13) and values.get("provider") == KERNEL:
+                (stops if ident == 13 else kernel_starts).append(values.get("at"))
             elif current is not None:
                 current["events_noted"].append(f"{log} {ident}")
         elif word == "DONE":
@@ -258,6 +311,8 @@ def study(lines, starts, watch):
     # The firmware's sign of life between the request and the return.
     for index, entry in enumerate(restarts):
         after = entry["asked_offset"]
+        if after is None:
+            continue
         before = entry["back_offset"]
         if before is None and index + 1 < len(restarts):
             before = restarts[index + 1]["asked_offset"]
@@ -266,20 +321,79 @@ def study(lines, starts, watch):
                 entry["firmware_offset"] = start
                 break
 
-    # What Windows wrote down, in order: the first shutdown it reports
-    # after the study began is the first restart, and so on.
-    for entry, shutdown in zip(restarts, shutdowns):
+    # What Windows wrote down about each shutdown and each start. An event
+    # belongs to the restart whose line was written at about the time the
+    # event names, by the same clock: the machine's, before the restart for
+    # a shutdown and after it for a start.
+    def guest(text):
+        try:
+            return parse_time(text)
+        except (TypeError, ValueError, AttributeError):
+            return None
+
+    def nearest(moment, key):
+        best, distance = None, 120.0
+        for entry in restarts:
+            at = key(entry)
+            if moment is not None and at is not None and abs(at - moment) < distance:
+                best, distance = entry, abs(at - moment)
+        return best
+
+    def started(entry):
+        # The line "back" says how long Windows had been running by then.
+        back = guest(entry["back_guest"])
+        if back is None or entry["back_up_ms"] is None:
+            return None
+        return back - entry["back_up_ms"] / 1000.0
+
+    unmatched = 0
+    for shutdown in shutdowns:
+        entry = nearest(guest(shutdown.get("ShutdownStartTime")), lambda e: guest(e["asked_guest"]))
+        if entry is None:
+            unmatched += 1
+            continue
         entry["windows_shutdown_ms"] = number(shutdown.get("ShutdownTime"))
         entry["windows_shutdown_degraded"] = shutdown.get("ShutdownIsDegradation")
-    for entry, boot in zip(restarts, boots):
+    for boot in boots:
+        entry = nearest(guest(boot.get("BootStartTime")), started)
+        if entry is None:
+            unmatched += 1
+            continue
         entry["windows_start_ms"] = number(boot.get("BootTime"))
         entry["windows_start_main_path_ms"] = number(boot.get("MainPathBootTime"))
     info["shutdowns_reported"] = len(shutdowns)
     info["starts_reported"] = len(boots)
+    info["reports_that_fit_no_restart"] = unmatched
+
+    # The kernel's last entry before each restart and its first after it.
+    # The last entry belongs to the request that came before it, by the
+    # clock that both were written with; the first to the start that the
+    # line "back" counts back to.
+    for stop in stops:
+        moment = guest(stop)
+        asked_before = [
+            entry
+            for entry in restarts
+            if moment is not None
+            and guest(entry["asked_guest"]) is not None
+            and -2.0 <= moment - guest(entry["asked_guest"]) < 600.0
+        ]
+        if asked_before:
+            asked_before[-1]["kernel_stopped_guest"] = stop
+    for begun in kernel_starts:
+        entry = nearest(guest(begun), started)
+        if entry is not None:
+            entry["kernel_started_guest"] = begun
+    for entry in restarts:
+        stopped = guest(entry.get("kernel_stopped_guest"))
+        begun = guest(entry.get("kernel_started_guest"))
+        entry["seconds_kernel_stop_to_start_by_its_own_clock"] = (
+            round(begun - stopped, 1) if stopped is not None and begun is not None else None
+        )
 
     # The times from outside.
     for entry in restarts:
-        asked = watch.when(entry["asked_offset"])
+        asked = watch.when(entry["asked_offset"]) if entry["asked_offset"] is not None else None
         firmware = watch.when(entry["firmware_offset"] + 1) if entry["firmware_offset"] is not None else None
         back = watch.when(entry["back_offset"]) if entry["back_offset"] is not None else None
         entry["asked_at"] = show_time(asked[1]) if asked else None
@@ -308,18 +422,40 @@ def study(lines, starts, watch):
     return info, restarts
 
 
+def mark_odd(restarts, slow, slow_by_its_own_clock):
+    """Says for each restart whether it went as usual, and if not, why.
+    A time from outside counts before the machine's own."""
+    for entry in restarts:
+        why = None
+        outside = entry["seconds_to_firmware"]
+        own = entry["seconds_kernel_stop_to_start_by_its_own_clock"]
+        if entry["reset_by_hand"]:
+            why = "reset by hand"
+        elif outside is not None:
+            if outside > slow:
+                why = f"{outside} s to the firmware"
+        elif own is not None:
+            if own > slow_by_its_own_clock:
+                why = f"{own} s from the kernel's stop to its start, by its own clock"
+        elif entry["back_guest"] is None:
+            why = "not back"
+        entry["odd"] = why
+
+
 def summary(restarts):
     kinds = {}
     for entry in restarts:
         if entry["rehearsal"]:
             continue
         kind = kinds.setdefault(
-            entry["kind"], {"restarts": 0, "reset_by_hand": 0, "not_back": 0, "seconds_to_firmware": []}
+            entry["kind"], {"restarts": 0, "odd": 0, "reset_by_hand": 0, "not_back": 0, "seconds_to_firmware": []}
         )
         kind["restarts"] += 1
+        if entry["odd"]:
+            kind["odd"] += 1
         if entry["reset_by_hand"]:
             kind["reset_by_hand"] += 1
-        if entry["back_offset"] is None:
+        if entry["back_guest"] is None:
             kind["not_back"] += 1
         if entry["seconds_to_firmware"] is not None and not entry["reset_by_hand"]:
             kind["seconds_to_firmware"].append(entry["seconds_to_firmware"])
@@ -340,21 +476,25 @@ def table(restarts, kinds) -> str:
     out = []
     out.append(
         "round  kind      asked at (UTC)            to firmware  firmware to back  of that before Windows"
-        "  Windows: shutdown ms  reset by hand"
+        "  Windows: shutdown ms  kernel stop to start, its clock  reset by hand  not as usual"
     )
     for entry in restarts:
         out.append(
             f"{cell(entry['round'], 5)}  {str(entry['kind']).ljust(8)}  {str(entry['asked_at'] or '-').ljust(24)}"
             f"  {cell(entry['seconds_to_firmware'], 9)} s  {cell(entry['seconds_firmware_to_back'], 14)} s"
             f"  {cell(entry.get('seconds_firmware_to_windows'), 20)} s  {cell(entry.get('windows_shutdown_ms'), 19)}"
-            f"  {'yes' if entry['reset_by_hand'] else ''}"
+            f"  {cell(entry.get('seconds_kernel_stop_to_start_by_its_own_clock'), 29)} s"
+            f"  {'yes' if entry['reset_by_hand'] else '   '}           {entry['odd'] or ''}"
         )
     out.append("")
-    out.append("kind      restarts  reset by hand  to firmware: shortest  median  longest (without those reset by hand)")
+    out.append(
+        "kind      restarts  not as usual  reset by hand  to firmware: shortest  median  longest"
+        " (without those reset by hand)"
+    )
     for name in sorted(kinds):
         kind = kinds[name]
         out.append(
-            f"{name.ljust(8)}  {cell(kind['restarts'], 8)}  {cell(kind['reset_by_hand'], 13)}"
+            f"{name.ljust(8)}  {cell(kind['restarts'], 8)}  {cell(kind['odd'], 12)}  {cell(kind['reset_by_hand'], 13)}"
             f"  {cell(kind.get('shortest'), 21)}  {cell(kind.get('median'), 6)}  {cell(kind.get('longest'), 7)}"
         )
     return "\n".join(out) + "\n"
@@ -364,6 +504,23 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("capture", type=Path, help="the file the serial port was captured to")
     parser.add_argument("--watch", type=Path, help="the log of watch-serial-capture.py")
+    parser.add_argument(
+        "--lines",
+        type=Path,
+        help=f"the file the study kept its lines in, if the capture does not hold it ({KEPT})",
+    )
+    parser.add_argument(
+        "--slow",
+        type=float,
+        default=60.0,
+        help="seconds from the request to the firmware's first sign above which a restart is not as usual",
+    )
+    parser.add_argument(
+        "--slow-by-its-own-clock",
+        type=float,
+        default=90.0,
+        help="the same for a restart without a time from outside: seconds from the kernel's stop to its start",
+    )
     parser.add_argument("--out", type=Path, help="a folder for the results")
     args = parser.parse_args()
 
@@ -371,8 +528,14 @@ def main() -> None:
     lines, starts, files = read_capture(data)
     if not lines:
         sys.exit("No restart study in this capture.")
+    kept = args.lines.read_bytes() if args.lines else files.get(KEPT)
+    lines_from = "the capture"
+    if kept is not None:
+        lines = merge(lines, kept_lines(kept))
+        lines_from = "the file the study kept, with the capture for the times from outside"
     watch = Watch(args.watch)
     info, restarts = study(lines, starts, watch)
+    mark_odd(restarts, args.slow, args.slow_by_its_own_clock)
     kinds = summary(restarts)
     for entry in restarts:
         for key in ("asked_offset", "back_offset", "firmware_offset"):
@@ -380,7 +543,14 @@ def main() -> None:
     result = {
         "capture_bytes": len(data),
         "capture_sha256": hashlib.sha256(data).hexdigest(),
-        "starts_of_the_machine_in_the_study": len(starts),
+        "starts_of_the_machine_in_the_capture": len(starts),
+        "lines_read_from": lines_from,
+        "restarts_in_the_capture": sum(1 for entry in restarts if entry["in_capture"]),
+        "not_as_usual_means": {
+            "reset_by_hand": "somebody noted a reset between the request and the return",
+            "seconds_to_the_firmware_above": args.slow,
+            "without_a_time_from_outside_seconds_from_the_kernels_stop_to_its_start_above": args.slow_by_its_own_clock,
+        },
         "study": info,
         "notes_from_outside": [{"at": show_time(at), "text": text} for at, text in watch.notes],
         "by_kind": kinds,
