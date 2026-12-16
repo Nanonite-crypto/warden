@@ -31,8 +31,17 @@ The times in the capture are the machine's own. Its clock is set anew at
 every start. One of them is still subtracted across a restart, and marked
 as such: from the kernel's last entry in Windows' log before a restart to
 its first after it. It is the only time there is for a restart that nobody
-watched, and it is longer than the truth by as much as the clock was set
-forward.
+watched. Under VirtualBox the kernel's first entry after a restart was
+seen stamped eight seconds before its last entry before it, and forty
+seconds after, in restarts that took the same few seconds. So this time
+tells a restart of minutes from one of seconds and nothing finer.
+
+A time from outside counts only if the watcher saw the capture grow
+within `--blur` seconds of it. Where nobody watched for a while, the
+restarts in between have no times from outside.
+
+`--upto` leaves the rounds after that one out of the counts for each
+kind, for a study that was ended a little later than planned.
 """
 
 import argparse
@@ -245,7 +254,7 @@ def number(text):
         return None
 
 
-def study(lines, starts, watch):
+def study(lines, starts, watch, blur):
     """Everything about each restart, in the order they were asked for."""
     restarts = []  # one for each RESTART line
     by_round = {}
@@ -391,19 +400,26 @@ def study(lines, starts, watch):
             round(begun - stopped, 1) if stopped is not None and begun is not None else None
         )
 
-    # The times from outside.
+    # The times from outside. One that the watcher did not see closely
+    # is no time.
+    def close(offset):
+        seen = watch.when(offset) if offset is not None else None
+        if seen is None or seen[1] - seen[0] > blur:
+            return None
+        return seen
+
     for entry in restarts:
-        asked = watch.when(entry["asked_offset"]) if entry["asked_offset"] is not None else None
-        firmware = watch.when(entry["firmware_offset"] + 1) if entry["firmware_offset"] is not None else None
-        back = watch.when(entry["back_offset"]) if entry["back_offset"] is not None else None
+        asked = close(entry["asked_offset"])
+        firmware = close(entry["firmware_offset"] + 1) if entry["firmware_offset"] is not None else None
+        back = close(entry["back_offset"])
         entry["asked_at"] = show_time(asked[1]) if asked else None
         entry["firmware_at"] = show_time(firmware[1]) if firmware else None
         entry["back_at"] = show_time(back[1]) if back else None
-        blur = 0.0
+        widest = 0.0
         for seen in (asked, firmware, back):
             if seen:
-                blur = max(blur, seen[1] - seen[0])
-        entry["times_uncertain_by_seconds"] = round(blur, 1)
+                widest = max(widest, seen[1] - seen[0])
+        entry["times_uncertain_by_seconds"] = round(widest, 1)
         entry["seconds_to_firmware"] = round(firmware[1] - asked[1], 1) if asked and firmware else None
         entry["seconds_firmware_to_back"] = round(back[1] - firmware[1], 1) if firmware and back else None
         entry["seconds_to_back"] = round(back[1] - asked[1], 1) if asked and back else None
@@ -442,10 +458,11 @@ def mark_odd(restarts, slow, slow_by_its_own_clock):
         entry["odd"] = why
 
 
-def summary(restarts):
+def summary(restarts, upto):
     kinds = {}
     for entry in restarts:
-        if entry["rehearsal"]:
+        entry["counted"] = not entry["rehearsal"] and (upto is None or entry["round"] <= upto)
+        if not entry["counted"]:
             continue
         kind = kinds.setdefault(
             entry["kind"], {"restarts": 0, "odd": 0, "reset_by_hand": 0, "not_back": 0, "seconds_to_firmware": []}
@@ -485,6 +502,7 @@ def table(restarts, kinds) -> str:
             f"  {cell(entry.get('seconds_firmware_to_windows'), 20)} s  {cell(entry.get('windows_shutdown_ms'), 19)}"
             f"  {cell(entry.get('seconds_kernel_stop_to_start_by_its_own_clock'), 29)} s"
             f"  {'yes' if entry['reset_by_hand'] else '   '}           {entry['odd'] or ''}"
+            f"{'' if entry['counted'] else '  (not counted below)'}"
         )
     out.append("")
     out.append(
@@ -521,6 +539,13 @@ def main() -> None:
         default=90.0,
         help="the same for a restart without a time from outside: seconds from the kernel's stop to its start",
     )
+    parser.add_argument(
+        "--blur",
+        type=float,
+        default=2.0,
+        help="a time from outside counts if the watcher saw the capture grow within this many seconds of it",
+    )
+    parser.add_argument("--upto", type=int, help="count the rounds up to this one for each kind, and list the rest")
     parser.add_argument("--out", type=Path, help="a folder for the results")
     args = parser.parse_args()
 
@@ -534,9 +559,9 @@ def main() -> None:
         lines = merge(lines, kept_lines(kept))
         lines_from = "the file the study kept, with the capture for the times from outside"
     watch = Watch(args.watch)
-    info, restarts = study(lines, starts, watch)
+    info, restarts = study(lines, starts, watch, args.blur)
     mark_odd(restarts, args.slow, args.slow_by_its_own_clock)
-    kinds = summary(restarts)
+    kinds = summary(restarts, args.upto)
     for entry in restarts:
         for key in ("asked_offset", "back_offset", "firmware_offset"):
             entry.pop(key)
@@ -546,6 +571,8 @@ def main() -> None:
         "starts_of_the_machine_in_the_capture": len(starts),
         "lines_read_from": lines_from,
         "restarts_in_the_capture": sum(1 for entry in restarts if entry["in_capture"]),
+        "rounds_counted_for_each_kind": "all" if args.upto is None else f"1 to {args.upto}",
+        "a_time_from_outside_counts_within_seconds": args.blur,
         "not_as_usual_means": {
             "reset_by_hand": "somebody noted a reset between the request and the return",
             "seconds_to_the_firmware_above": args.slow,
