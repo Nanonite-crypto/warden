@@ -974,17 +974,24 @@ fn the_report_serialises_to_the_documented_json_shape() {
 #[test]
 fn a_report_that_is_read_back_is_the_report_that_was_written() {
     // A real scan, with two detections from two signatures and a clean
-    // file between them.
+    // file between them. The files are harmless bytes that the test's own
+    // database names: nothing here is written that a resident antivirus
+    // would take away.
     let dir = tempfile::tempdir().unwrap();
     let threat = fixture(71, 16);
+    let unwanted = fixture(72, 32);
     write(&dir.path().join("threat.bin"), &threat);
     write(&dir.path().join("clean.txt"), b"nothing to see");
-    write(
-        &dir.path().join("eicar.com"),
-        &warden_engine::eicar::test_file(),
-    );
+    write(&dir.path().join("unwanted.bin"), &unwanted);
     let scanner = hash_scanner(
-        &[(&threat, "Test.RoundTrip", Category::Malware)],
+        &[
+            (&threat, "Test.RoundTrip", Category::Malware),
+            (
+                &unwanted,
+                "Test.RoundTrip.Unwanted",
+                Category::PotentiallyUnwanted,
+            ),
+        ],
         ScanOptions::default(),
     );
     let report = scan(&scanner, dir.path());
