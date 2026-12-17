@@ -114,20 +114,31 @@ impl<S: Read + Write> Client<S> {
     /// and the other errors as their names say.
     pub fn connect(stream: S, name: &str) -> Result<Self, ClientError> {
         let mut connection = Connection::new(stream);
-        connection.send(&ClientMessage::Hello {
+        let said = connection.send(&ClientMessage::Hello {
             protocol: PROTOCOL,
             client: name.to_owned(),
-        })?;
-        match connection.receive::<ServerMessage>()? {
+        });
+        // A service that has no room says so and hangs up without waiting
+        // for the caller's `hello`, which then may not go out at all. What
+        // the service said is still there to be read, and is the better
+        // answer of the two.
+        let first = match connection.receive::<ServerMessage>() {
+            Ok(first) => first,
+            Err(nothing_came) => return Err(said.err().unwrap_or(nothing_came).into()),
+        };
+        match first {
             ServerMessage::Hello {
                 protocol: PROTOCOL,
                 service,
                 engine,
-            } => Ok(Self {
-                connection,
-                service: ServiceInfo { service, engine },
-                next_id: 1,
-            }),
+            } => {
+                said?;
+                Ok(Self {
+                    connection,
+                    service: ServiceInfo { service, engine },
+                    next_id: 1,
+                })
+            }
             ServerMessage::Refused { message, protocols } => {
                 Err(ClientError::Refused { message, protocols })
             }
@@ -394,6 +405,32 @@ mod tests {
             "{error}"
         );
         service.join().unwrap();
+    }
+
+    #[test]
+    fn a_service_that_hangs_up_with_a_word_is_heard() {
+        // The service says that it is busy and is gone before the caller
+        // has said anything: the caller's `hello` goes nowhere.
+        let (near, far) = memory::pair();
+        let mut service = Connection::new(far);
+        service
+            .send(&ServerMessage::Error {
+                id: 0,
+                code: ErrorCode::Busy,
+                message: "no room".to_owned(),
+            })
+            .unwrap();
+        drop(service);
+        let error = Client::connect(near, "test").unwrap_err();
+        assert_eq!(error.code(), Some(ErrorCode::Busy), "{error}");
+    }
+
+    #[test]
+    fn a_service_that_hangs_up_without_a_word_is_a_connection_that_failed() {
+        let (near, far) = memory::pair();
+        drop(far);
+        let error = Client::connect(near, "test").unwrap_err();
+        assert!(matches!(error, ClientError::Connection(_)), "{error}");
     }
 
     #[test]
