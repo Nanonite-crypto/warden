@@ -10,7 +10,13 @@
 //!   of length, then that many bytes.
 //! - [`message`]: what the messages are. JSON, one object each.
 //! - [`Connection`]: both together, for either side.
+//! - [`Client`]: the caller's half of a conversation, on top of that.
 //! - [`memory`]: a connection that never leaves the process, for tests.
+//!
+//! And the one part that does depend on it:
+//!
+//! - [`transport`]: where the service listens, and how a caller gets
+//!   there.
 //!
 //! The crate knows nothing of the scan engine. Where a message carries
 //! something of the engine's, a detection or a report, it carries the
@@ -26,12 +32,19 @@
 //! The other direction gets the same care, because a caller cannot be
 //! sure that the program at the other end is the service.
 
+pub mod client;
 pub mod frame;
 pub mod memory;
 pub mod message;
+pub mod transport;
 
 mod connection;
 
+pub use client::{Client, ClientError, ScanEvent, ScanResult, ServiceInfo};
 pub use connection::{Connection, Error};
 pub use frame::{FrameError, MAX_FRAME};
-pub use message::{ClientMessage, ErrorCode, PROTOCOL, Progress, ServerMessage, Status};
+pub use message::{
+    ClientMessage, ErrorCode, MAX_ENTRY, PART_BYTES, PROTOCOL, Progress, ReportList, ServerMessage,
+    Status,
+};
+pub use transport::{Endpoint, EndpointError, Stream};

@@ -14,9 +14,9 @@ use std::io::{self, Read, Write};
 
 /// The largest frame, in bytes: one mebibyte.
 ///
-/// A report of a scan that found thousands of files is cut by the engine
-/// long before it gets this large. A length above it is a mistake or an
-/// attack, and neither is given the memory.
+/// No message needs more: what can grow without a bound, the lists of a
+/// report, is sent in parts (see [`crate::message`]). A length above the
+/// limit is a mistake or an attack, and neither is given the memory.
 pub const MAX_FRAME: usize = 1 << 20;
 
 /// Why a frame could not be read or written.

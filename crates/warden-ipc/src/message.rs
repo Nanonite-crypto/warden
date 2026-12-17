@@ -12,7 +12,9 @@
 //!                              <--    progress 7 ...
 //!                              <--    detection 7 ...
 //!                              <--    progress 7 ...
-//!                              <--    finished 7: the report
+//!                              <--    report_part 7: detections ...
+//!                              <--    report_part 7: skipped ...
+//!                              <--    finished 7: the rest of the report
 //! ```
 //!
 //! The caller numbers its requests, and every answer names the request it
@@ -22,9 +24,37 @@
 //! number of its job. So a connection is always one side talking and the
 //! other listening, and neither needs more than a blocking read and a
 //! blocking write.
+//!
+//! # A report comes in parts
+//!
+//! A report has four lists that grow with what a scan meets: the
+//! detections, the files with findings on record, what was skipped, and
+//! what was scanned in part. A scan of a whole disk by a user who may not
+//! read all of it fills them with thousands of entries, more than a frame
+//! holds. So the lists travel ahead of the report, cut into as many
+//! `report_part` messages as it takes, and `finished` carries the report
+//! with the four lists empty. Whoever wants the whole report puts the
+//! entries back in the order they came; [`crate::Client`] does.
+//!
+//! A `detection` message is the same entry a second time, sent the moment
+//! the scan has it, for a caller that shows detections while the scan
+//! runs. The list in the parts is the one that counts.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+/// The largest entry of one of a report's lists that is sent, in bytes of
+/// JSON: what a frame holds, less room for the message around the entry.
+///
+/// The engine bounds what an entry holds, far below this. The service
+/// still measures each one, and cuts down the findings of one that is
+/// larger, so that no file can be made to cost a scan its report.
+pub const MAX_ENTRY: usize = crate::frame::MAX_FRAME - 1024;
+
+/// About how many bytes of entries the service puts into one
+/// `report_part`. A part is closed before it grows beyond this, unless it
+/// holds a single entry that is larger.
+pub const PART_BYTES: usize = 256 * 1024;
 
 /// The version of the protocol that this crate speaks.
 ///
@@ -111,14 +141,32 @@ pub enum ServerMessage {
         /// The detection, as the engine writes it in a report.
         detection: Value,
     },
+    /// Entries of one of a report's lists, in the order of the list.
+    /// Sent after the scan has ended and before `finished`, as many times
+    /// as the lists need.
+    ReportPart {
+        /// The scan's request.
+        id: u64,
+        /// The list the entries belong to.
+        list: ReportList,
+        /// The entries, as the engine writes them in a report.
+        items: Vec<Value>,
+    },
     /// A scan has ended, to its end or because it was cancelled. The last
     /// message about the request.
     Finished {
         /// The scan's request.
         id: u64,
-        /// The engine's report. Its `cancelled` says whether the scan was
-        /// cut short.
+        /// The engine's report, with the lists that [`ReportList`] names
+        /// left empty: their entries came before, in `report_part`
+        /// messages. Its `cancelled` says whether the scan was cut short.
         report: Value,
+        /// Entries of those lists that could not be sent, because one
+        /// alone was larger than a frame. The engine bounds what an
+        /// entry holds, so this is zero; it is here so that an entry is
+        /// never left out without a word.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        omitted: u64,
     },
     /// The answer to `cancel`.
     Cancelled {
@@ -148,6 +196,47 @@ pub enum ServerMessage {
         /// What went wrong, for a person.
         message: String,
     },
+}
+
+/// The lists of a report that travel in parts, by the names they have in
+/// the report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportList {
+    /// Files whose verdict is not clean.
+    Detections,
+    /// Files that kept a clean verdict and have findings on record.
+    Recorded,
+    /// Files and folders that could not be scanned.
+    Skipped,
+    /// Files that were scanned only in part.
+    PartiallyScanned,
+}
+
+impl ReportList {
+    /// Every list, in the order the service sends them.
+    pub const ALL: [Self; 4] = [
+        Self::Detections,
+        Self::Recorded,
+        Self::Skipped,
+        Self::PartiallyScanned,
+    ];
+
+    /// The name of the list in a report and in a message.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Detections => "detections",
+            Self::Recorded => "recorded",
+            Self::Skipped => "skipped",
+            Self::PartiallyScanned => "partially_scanned",
+        }
+    }
+}
+
+// Serde hands the field over by reference.
+fn is_zero(count: &u64) -> bool {
+    *count == 0
 }
 
 /// Where a scan stands.
@@ -302,9 +391,20 @@ mod tests {
                 id: 1,
                 detection: json!({"path": "/x", "verdict": "malicious"}),
             },
+            ServerMessage::ReportPart {
+                id: 1,
+                list: ReportList::PartiallyScanned,
+                items: vec![json!({"path": "/x", "reason": "too_large"})],
+            },
             ServerMessage::Finished {
                 id: 1,
                 report: json!({"cancelled": false}),
+                omitted: 0,
+            },
+            ServerMessage::Finished {
+                id: 1,
+                report: json!({"cancelled": true}),
+                omitted: 2,
             },
             ServerMessage::Cancelled {
                 id: 2,
@@ -361,6 +461,37 @@ mod tests {
                 "{text:?} was taken for a message"
             );
         }
+    }
+
+    #[test]
+    fn a_list_is_named_as_the_report_names_it() {
+        for list in ReportList::ALL {
+            assert_eq!(serde_json::to_value(list).unwrap(), json!(list.as_str()));
+        }
+        let part = ServerMessage::ReportPart {
+            id: 7,
+            list: ReportList::Skipped,
+            items: vec![json!({"path": "/closed"})],
+        };
+        assert_eq!(
+            serde_json::to_value(&part).unwrap(),
+            json!({"type": "report_part", "id": 7, "list": "skipped", "items": [{"path": "/closed"}]})
+        );
+    }
+
+    #[test]
+    fn nothing_omitted_is_not_written_and_is_read_as_nothing() {
+        let finished = ServerMessage::Finished {
+            id: 7,
+            report: json!({}),
+            omitted: 0,
+        };
+        let value = serde_json::to_value(&finished).unwrap();
+        assert_eq!(value, json!({"type": "finished", "id": 7, "report": {}}));
+        assert_eq!(
+            serde_json::from_value::<ServerMessage>(value).unwrap(),
+            finished
+        );
     }
 
     #[test]

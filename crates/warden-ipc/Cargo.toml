@@ -1,6 +1,6 @@
 [package]
 name = "warden-ipc"
-description = "What Warden's service and its callers say to each other: the messages, how they are framed, and a connection that sends and receives them."
+description = "What Warden's service and its callers say to each other: the messages, how they are framed, the caller's half of a conversation, and where the service is reached."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -19,3 +19,4 @@ thiserror.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+tempfile.workspace = true

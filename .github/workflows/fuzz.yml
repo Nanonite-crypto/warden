@@ -16,6 +16,7 @@ on:
       - "crates/warden-engine/**"
       - "crates/warden-sigdb/**"
       - "crates/warden-trust/**"
+      - "crates/warden-ipc/**"
       - "fuzz/**"
       - ".github/workflows/fuzz.yml"
   workflow_dispatch:

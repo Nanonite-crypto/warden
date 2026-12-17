@@ -1,0 +1,666 @@
+//! The caller's half of a conversation.
+//!
+//! [`Client`] says `hello`, numbers the requests, and waits for the answer
+//! that belongs to each. It works over anything that reads and writes, so
+//! the same code talks to the service through a pipe and to a service in
+//! the same process in a test.
+//!
+//! A caller does not take the service's word for more than it has to. An
+//! answer that belongs to no request ends the conversation with an error.
+//! What a caller cannot check is how much the service sends: a report is
+//! kept in memory as it arrives, as large as it is, the way a scan in the
+//! caller's own process would keep it.
+
+use std::io::{Read, Write};
+
+use serde_json::Value;
+
+use crate::connection::{Connection, Error};
+use crate::message::{
+    ClientMessage, ErrorCode, PROTOCOL, Progress, ReportList, ServerMessage, Status,
+};
+
+/// Why a request did not get its answer.
+#[derive(Debug, thiserror::Error)]
+pub enum ClientError {
+    /// The connection failed or ended.
+    #[error(transparent)]
+    Connection(#[from] Error),
+    /// The service speaks no protocol that this caller speaks.
+    #[error(
+        "the service does not speak this program's protocol (version {PROTOCOL}); it speaks {protocols:?}: {message}"
+    )]
+    Refused {
+        /// What the service said, for a person.
+        message: String,
+        /// The versions the service speaks.
+        protocols: Vec<u32>,
+    },
+    /// The service answered the request with an error.
+    #[error("{message}")]
+    Service {
+        /// What kind of failure.
+        code: ErrorCode,
+        /// What went wrong, for a person.
+        message: String,
+    },
+    /// The service sent something that is no answer to what was asked.
+    #[error("the service answered out of turn: {0}")]
+    Unexpected(String),
+}
+
+impl ClientError {
+    /// The code of the error that the service answered with, if it did.
+    #[must_use]
+    pub fn code(&self) -> Option<ErrorCode> {
+        match self {
+            Self::Service { code, .. } => Some(*code),
+            _ => None,
+        }
+    }
+}
+
+/// What the service said about itself in its `hello`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceInfo {
+    /// The service's version.
+    pub service: String,
+    /// The version of the scan engine in the service.
+    pub engine: String,
+}
+
+/// What a caller is told while its scan runs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ScanEvent<'a> {
+    /// The scan has begun, and this is the number of its job. With it the
+    /// scan can be cancelled from another connection.
+    Accepted {
+        /// The service's number for the scan.
+        job: u64,
+    },
+    /// Where the scan stands. A few times a second.
+    Progress(Progress),
+    /// A file whose verdict is not clean, as the engine writes it in a
+    /// report. It is in the report again at the end.
+    Detection(&'a Value),
+}
+
+/// A scan's result.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScanResult {
+    /// The engine's report, whole: the lists that came in parts are in
+    /// their places.
+    pub report: Value,
+    /// Entries of the report's lists that the service could not send.
+    pub omitted: u64,
+}
+
+/// A caller's side of a connection to the service, after `hello`.
+#[derive(Debug)]
+pub struct Client<S> {
+    connection: Connection<S>,
+    service: ServiceInfo,
+    next_id: u64,
+}
+
+impl<S: Read + Write> Client<S> {
+    /// Says `hello` over `stream` and waits for the service's.
+    ///
+    /// `name` is this program's name and version, for the service's log.
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError::Refused`] if the service speaks another protocol,
+    /// and the other errors as their names say.
+    pub fn connect(stream: S, name: &str) -> Result<Self, ClientError> {
+        let mut connection = Connection::new(stream);
+        connection.send(&ClientMessage::Hello {
+            protocol: PROTOCOL,
+            client: name.to_owned(),
+        })?;
+        match connection.receive::<ServerMessage>()? {
+            ServerMessage::Hello {
+                protocol: PROTOCOL,
+                service,
+                engine,
+            } => Ok(Self {
+                connection,
+                service: ServiceInfo { service, engine },
+                next_id: 1,
+            }),
+            ServerMessage::Refused { message, protocols } => {
+                Err(ClientError::Refused { message, protocols })
+            }
+            ServerMessage::Error { code, message, .. } => {
+                Err(ClientError::Service { code, message })
+            }
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    /// What the service said about itself.
+    #[must_use]
+    pub fn service(&self) -> &ServiceInfo {
+        &self.service
+    }
+
+    fn next_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    /// Has the service scan `roots`, which are full paths, and waits for
+    /// the scan to end. `on_event` is called for what the service says in
+    /// the meantime.
+    ///
+    /// A scan that was cancelled ends like any other: with its report,
+    /// which says that it was cut short.
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError::Service`] if the service turns the request down or
+    /// the scan fails, and the other errors as their names say.
+    pub fn scan(
+        &mut self,
+        roots: Vec<String>,
+        on_event: &mut dyn FnMut(ScanEvent<'_>),
+    ) -> Result<ScanResult, ClientError> {
+        let id = self.next_id();
+        self.connection.send(&ClientMessage::Scan { id, roots })?;
+        let mut lists: [Vec<Value>; ReportList::ALL.len()] = Default::default();
+        loop {
+            let message = match self.connection.receive::<ServerMessage>() {
+                Ok(message) => message,
+                // A message that a later version of the service knows and
+                // this caller does not. What matters still comes.
+                Err(Error::Unknown(_)) => continue,
+                Err(error) => return Err(error.into()),
+            };
+            match message {
+                ServerMessage::Accepted { id: about, job } if about == id => {
+                    on_event(ScanEvent::Accepted { job });
+                }
+                ServerMessage::Progress {
+                    id: about,
+                    progress,
+                } if about == id => on_event(ScanEvent::Progress(progress)),
+                ServerMessage::Detection {
+                    id: about,
+                    detection,
+                } if about == id => on_event(ScanEvent::Detection(&detection)),
+                ServerMessage::ReportPart {
+                    id: about,
+                    list,
+                    items,
+                } if about == id => lists[position(list)].extend(items),
+                ServerMessage::Finished {
+                    id: about,
+                    report,
+                    omitted,
+                } if about == id => {
+                    let report = assemble(report, lists)?;
+                    return Ok(ScanResult { report, omitted });
+                }
+                // An error with the number zero is about a message that the
+                // service could not read far enough to know its number.
+                ServerMessage::Error {
+                    id: about,
+                    code,
+                    message,
+                } if about == id || about == 0 => {
+                    return Err(ClientError::Service { code, message });
+                }
+                other => return Err(unexpected(&other)),
+            }
+        }
+    }
+
+    /// Asks the service to cancel the scan with the job number `job`,
+    /// which runs over another connection. Returns whether such a scan was
+    /// running.
+    ///
+    /// # Errors
+    ///
+    /// As [`scan`](Self::scan).
+    pub fn cancel(&mut self, job: u64) -> Result<bool, ClientError> {
+        let id = self.next_id();
+        self.connection.send(&ClientMessage::Cancel { id, job })?;
+        match self.answer(id)? {
+            ServerMessage::Cancelled {
+                job: cancelled,
+                was_running,
+                ..
+            } if cancelled == job => Ok(was_running),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    /// Asks how the service is doing.
+    ///
+    /// # Errors
+    ///
+    /// As [`scan`](Self::scan).
+    pub fn status(&mut self) -> Result<Status, ClientError> {
+        let id = self.next_id();
+        self.connection.send(&ClientMessage::Status { id })?;
+        match self.answer(id)? {
+            ServerMessage::Status { status, .. } => Ok(status),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    /// The one answer to a request that has one. An `error` becomes an
+    /// error, and an answer to another request too.
+    fn answer(&mut self, id: u64) -> Result<ServerMessage, ClientError> {
+        let message = self.connection.receive::<ServerMessage>()?;
+        match &message {
+            ServerMessage::Error {
+                id: about,
+                code,
+                message,
+            } if *about == id || *about == 0 => Err(ClientError::Service {
+                code: *code,
+                message: message.clone(),
+            }),
+            ServerMessage::Cancelled { id: about, .. }
+            | ServerMessage::Status { id: about, .. }
+                if *about == id =>
+            {
+                Ok(message)
+            }
+            other => Err(unexpected(other)),
+        }
+    }
+}
+
+/// Where a list's entries are kept while they arrive.
+fn position(list: ReportList) -> usize {
+    match list {
+        ReportList::Detections => 0,
+        ReportList::Recorded => 1,
+        ReportList::Skipped => 2,
+        ReportList::PartiallyScanned => 3,
+    }
+}
+
+/// Puts the entries that came in parts back into the report.
+fn assemble(
+    mut report: Value,
+    lists: [Vec<Value>; ReportList::ALL.len()],
+) -> Result<Value, ClientError> {
+    let Some(object) = report.as_object_mut() else {
+        return Err(ClientError::Unexpected(
+            "a report that is not a JSON object".to_owned(),
+        ));
+    };
+    for (list, mut items) in ReportList::ALL.into_iter().zip(lists) {
+        match object.get_mut(list.as_str()) {
+            // The report's own list is empty, as it should be. If a
+            // service fills it all the same, its entries come first.
+            Some(Value::Array(own)) => own.append(&mut items),
+            _ => {
+                object.insert(list.as_str().to_owned(), Value::Array(items));
+            }
+        }
+    }
+    Ok(report)
+}
+
+/// The error for an answer that fits no request. It names the kind of
+/// message and nothing of what is in it.
+fn unexpected(message: &ServerMessage) -> ClientError {
+    let kind = match message {
+        ServerMessage::Hello { .. } => "hello",
+        ServerMessage::Refused { .. } => "refused",
+        ServerMessage::Accepted { .. } => "accepted",
+        ServerMessage::Progress { .. } => "progress",
+        ServerMessage::Detection { .. } => "detection",
+        ServerMessage::ReportPart { .. } => "report_part",
+        ServerMessage::Finished { .. } => "finished",
+        ServerMessage::Cancelled { .. } => "cancelled",
+        ServerMessage::Status { .. } => "status",
+        ServerMessage::Error { .. } => "error",
+    };
+    ClientError::Unexpected(format!("a message of the kind {kind:?}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::thread;
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::memory;
+
+    /// A stand-in for the service: answers `hello`, then hands the
+    /// connection to `script`.
+    fn against(
+        script: impl FnOnce(Connection<memory::Stream>) + Send + 'static,
+    ) -> (Client<memory::Stream>, thread::JoinHandle<()>) {
+        let (near, far) = memory::pair();
+        let service = thread::spawn(move || {
+            let mut connection = Connection::new(far);
+            let hello = connection.receive::<ClientMessage>().unwrap();
+            assert_eq!(
+                hello,
+                ClientMessage::Hello {
+                    protocol: PROTOCOL,
+                    client: "test".to_owned()
+                }
+            );
+            connection
+                .send(&ServerMessage::Hello {
+                    protocol: PROTOCOL,
+                    service: "9.9.9".to_owned(),
+                    engine: "8.8.8".to_owned(),
+                })
+                .unwrap();
+            script(connection);
+        });
+        (Client::connect(near, "test").unwrap(), service)
+    }
+
+    #[test]
+    fn hello_tells_who_the_service_is() {
+        let (client, service) = against(|_| {});
+        assert_eq!(
+            client.service(),
+            &ServiceInfo {
+                service: "9.9.9".to_owned(),
+                engine: "8.8.8".to_owned()
+            }
+        );
+        service.join().unwrap();
+    }
+
+    #[test]
+    fn a_service_of_another_protocol_is_an_error_that_says_which() {
+        let (near, far) = memory::pair();
+        let service = thread::spawn(move || {
+            let mut connection = Connection::new(far);
+            let _ = connection.receive::<ClientMessage>().unwrap();
+            connection
+                .send(&ServerMessage::Refused {
+                    message: "this service speaks protocol 2".to_owned(),
+                    protocols: vec![2],
+                })
+                .unwrap();
+        });
+        let error = Client::connect(near, "test").unwrap_err();
+        assert!(
+            matches!(&error, ClientError::Refused { protocols, .. } if protocols == &[2]),
+            "{error}"
+        );
+        service.join().unwrap();
+    }
+
+    #[test]
+    fn a_hello_that_names_another_protocol_is_not_taken() {
+        let (near, far) = memory::pair();
+        let service = thread::spawn(move || {
+            let mut connection = Connection::new(far);
+            let _ = connection.receive::<ClientMessage>().unwrap();
+            connection
+                .send(&ServerMessage::Hello {
+                    protocol: PROTOCOL + 1,
+                    service: "x".to_owned(),
+                    engine: "x".to_owned(),
+                })
+                .unwrap();
+        });
+        assert!(matches!(
+            Client::connect(near, "test"),
+            Err(ClientError::Unexpected(_))
+        ));
+        service.join().unwrap();
+    }
+
+    #[test]
+    fn a_scan_hands_on_what_happens_and_ends_with_the_whole_report() {
+        let (mut client, service) = against(|mut connection| {
+            let request = connection.receive::<ClientMessage>().unwrap();
+            let ClientMessage::Scan { id, roots } = request else {
+                panic!("not a scan: {request:?}");
+            };
+            assert_eq!(roots, ["/a"]);
+            let send = |connection: &mut Connection<memory::Stream>, message: ServerMessage| {
+                connection.send(&message).unwrap();
+            };
+            send(&mut connection, ServerMessage::Accepted { id, job: 12 });
+            send(
+                &mut connection,
+                ServerMessage::Progress {
+                    id,
+                    progress: Progress {
+                        files_scanned: 3,
+                        ..Progress::default()
+                    },
+                },
+            );
+            send(
+                &mut connection,
+                ServerMessage::Detection {
+                    id,
+                    detection: json!({"path": "/a/x"}),
+                },
+            );
+            // The lists come in parts, and a list can come in several.
+            for (list, items) in [
+                (ReportList::Detections, vec![json!({"path": "/a/x"})]),
+                (ReportList::Skipped, vec![json!({"path": "/a/1"})]),
+                (
+                    ReportList::Skipped,
+                    vec![json!({"path": "/a/2"}), json!({"path": "/a/3"})],
+                ),
+            ] {
+                send(
+                    &mut connection,
+                    ServerMessage::ReportPart { id, list, items },
+                );
+            }
+            send(
+                &mut connection,
+                ServerMessage::Finished {
+                    id,
+                    report: json!({
+                        "cancelled": false, "detections": [], "recorded": [], "skipped": [],
+                        "partially_scanned": []
+                    }),
+                    omitted: 0,
+                },
+            );
+        });
+
+        let mut events = Vec::new();
+        let result = client
+            .scan(vec!["/a".to_owned()], &mut |event| {
+                events.push(match event {
+                    ScanEvent::Accepted { job } => format!("accepted {job}"),
+                    ScanEvent::Progress(progress) => format!("progress {}", progress.files_scanned),
+                    ScanEvent::Detection(detection) => format!("detection {}", detection["path"]),
+                });
+            })
+            .unwrap();
+        assert_eq!(events, ["accepted 12", "progress 3", "detection \"/a/x\""]);
+        assert_eq!(result.omitted, 0);
+        assert_eq!(
+            result.report,
+            json!({
+                "cancelled": false,
+                "detections": [{"path": "/a/x"}],
+                "recorded": [],
+                "skipped": [{"path": "/a/1"}, {"path": "/a/2"}, {"path": "/a/3"}],
+                "partially_scanned": []
+            })
+        );
+        service.join().unwrap();
+    }
+
+    #[test]
+    fn an_error_ends_the_scan_with_its_code() {
+        let (mut client, service) = against(|mut connection| {
+            let ClientMessage::Scan { id, .. } = connection.receive::<ClientMessage>().unwrap()
+            else {
+                panic!("not a scan");
+            };
+            connection
+                .send(&ServerMessage::Error {
+                    id,
+                    code: ErrorCode::NotFound,
+                    message: "there is no /nowhere".to_owned(),
+                })
+                .unwrap();
+        });
+        let error = client
+            .scan(vec!["/nowhere".to_owned()], &mut |_| {})
+            .unwrap_err();
+        assert_eq!(error.code(), Some(ErrorCode::NotFound));
+        assert_eq!(error.to_string(), "there is no /nowhere");
+        service.join().unwrap();
+    }
+
+    #[test]
+    fn an_answer_to_another_request_is_not_taken_for_this_one() {
+        let (mut client, service) = against(|mut connection| {
+            let ClientMessage::Scan { id, .. } = connection.receive::<ClientMessage>().unwrap()
+            else {
+                panic!("not a scan");
+            };
+            connection
+                .send(&ServerMessage::Finished {
+                    id: id + 1,
+                    report: json!({}),
+                    omitted: 0,
+                })
+                .unwrap();
+        });
+        let error = client.scan(vec!["/a".to_owned()], &mut |_| {}).unwrap_err();
+        assert!(matches!(error, ClientError::Unexpected(_)), "{error}");
+        service.join().unwrap();
+    }
+
+    #[test]
+    fn a_service_that_goes_away_in_a_scan_is_an_error() {
+        let (mut client, service) = against(|mut connection| {
+            let ClientMessage::Scan { id, .. } = connection.receive::<ClientMessage>().unwrap()
+            else {
+                panic!("not a scan");
+            };
+            connection
+                .send(&ServerMessage::Accepted { id, job: 1 })
+                .unwrap();
+        });
+        let error = client.scan(vec!["/a".to_owned()], &mut |_| {}).unwrap_err();
+        assert!(
+            matches!(&error, ClientError::Connection(inner) if inner.is_closed()),
+            "{error}"
+        );
+        service.join().unwrap();
+    }
+
+    #[test]
+    fn a_message_of_a_later_version_is_passed_over_in_a_scan() {
+        let (mut client, service) = against(|mut connection| {
+            let ClientMessage::Scan { id, .. } = connection.receive::<ClientMessage>().unwrap()
+            else {
+                panic!("not a scan");
+            };
+            connection
+                .send(&json!({"type": "heartbeat", "id": id}))
+                .unwrap();
+            connection
+                .send(&ServerMessage::Finished {
+                    id,
+                    report: json!({"cancelled": true}),
+                    omitted: 0,
+                })
+                .unwrap();
+        });
+        let result = client.scan(vec!["/a".to_owned()], &mut |_| {}).unwrap();
+        assert_eq!(result.report["cancelled"], true);
+        // The lists are there even if the service sent none.
+        assert_eq!(result.report["detections"], json!([]));
+        service.join().unwrap();
+    }
+
+    #[test]
+    fn cancel_and_status_get_their_answers() {
+        let (mut client, service) = against(|mut connection| {
+            let ClientMessage::Cancel { id, job } = connection.receive::<ClientMessage>().unwrap()
+            else {
+                panic!("not a cancel");
+            };
+            connection
+                .send(&ServerMessage::Cancelled {
+                    id,
+                    job,
+                    was_running: true,
+                })
+                .unwrap();
+            let ClientMessage::Status { id } = connection.receive::<ClientMessage>().unwrap()
+            else {
+                panic!("not a status");
+            };
+            connection
+                .send(&ServerMessage::Status {
+                    id,
+                    status: Status {
+                        service: "9.9.9".to_owned(),
+                        engine: "8.8.8".to_owned(),
+                        uptime_seconds: 5,
+                        jobs: vec![4],
+                        scans_finished: 2,
+                    },
+                })
+                .unwrap();
+        });
+        assert!(client.cancel(4).unwrap());
+        let status = client.status().unwrap();
+        assert_eq!(status.jobs, [4]);
+        assert_eq!(status.scans_finished, 2);
+        service.join().unwrap();
+    }
+
+    #[test]
+    fn a_cancelled_that_names_another_job_is_not_taken() {
+        let (mut client, service) = against(|mut connection| {
+            let ClientMessage::Cancel { id, job } = connection.receive::<ClientMessage>().unwrap()
+            else {
+                panic!("not a cancel");
+            };
+            connection
+                .send(&ServerMessage::Cancelled {
+                    id,
+                    job: job + 1,
+                    was_running: true,
+                })
+                .unwrap();
+        });
+        assert!(matches!(client.cancel(4), Err(ClientError::Unexpected(_))));
+        service.join().unwrap();
+    }
+
+    #[test]
+    fn a_report_that_is_no_object_is_not_a_report() {
+        let (mut client, service) = against(|mut connection| {
+            let ClientMessage::Scan { id, .. } = connection.receive::<ClientMessage>().unwrap()
+            else {
+                panic!("not a scan");
+            };
+            connection
+                .send(&ServerMessage::Finished {
+                    id,
+                    report: json!("all clean, trust me"),
+                    omitted: 0,
+                })
+                .unwrap();
+        });
+        assert!(matches!(
+            client.scan(vec!["/a".to_owned()], &mut |_| {}),
+            Err(ClientError::Unexpected(_))
+        ));
+        service.join().unwrap();
+    }
+}
