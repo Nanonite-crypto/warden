@@ -584,12 +584,12 @@ gigabytes for the moment of the test.
 
 **Four tests assert a time**, and print what they measured:
 
-| What | Has to be under | Measured in the development container, five runs |
-|---|---|---|
-| A scan that is cancelled over a second connection, until it has ended | 1 s | 3 ms to 8 ms |
-| The scan of the four gigabytes by the program, from the request to cancel until it has ended | 1 s | 1 ms to 6 ms |
-| The scan of a caller that vanished, until it is over in the service | 2 s in memory, 3 s for the program | 151 ms to 155 ms in memory, 121 ms to 127 ms for the program |
-| Ctrl-C to `warden service scan`, until the program has printed the report of its cancelled scan and ended | 2 s | 152 ms to 155 ms |
+| What | Has to be under | In the development container, five runs | On CI's Windows, one run |
+|---|---|---|---|
+| A scan that is cancelled over a second connection, until it has ended | 1 s | 3 ms to 8 ms | 13 ms |
+| The scan of the four gigabytes by the program, from the request to cancel until it has ended | 1 s | 1 ms to 6 ms | 7 ms |
+| The scan of a caller that vanished, until it is over in the service | 2 s in memory, 3 s for the program | 151 ms to 155 ms in memory, 121 ms to 127 ms for the program | 153 ms in memory, 124 ms for the program |
+| Ctrl-C to `warden service scan`, until the program has printed the report of its cancelled scan and ended | 2 s | 152 ms to 155 ms | Not run there |
 
 The first of them can take up to the twentieth of a second that the
 sleeping detector spends on the file at hand; the test happens to cancel

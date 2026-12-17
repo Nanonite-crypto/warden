@@ -1183,6 +1183,25 @@ was built: `scripts\win\check.cmd` starts the service in its terminal,
 scans the benchmark folder three times each way in turns, and ends the
 service again. It writes the times to `target\check\service.json`.
 
+On a GitHub-hosted Windows runner (Windows Server 2025, 10.0.26100, 4
+logical processors, 16 GB RAM, no resident antivirus) on 2026-12-17, over
+`C:\Windows\System32\drivers`, 610 files, as an administrator:
+
+| Run | By `warden scan`: the scan, the program | Through the service: the scan, the program |
+|---|---|---|
+| 1 | 112 ms, 134 ms | 122 ms, 141 ms |
+| 2 | 109 ms, 132 ms | 109 ms, 127 ms |
+| 3 | 110 ms, 133 ms | 121 ms, 139 ms |
+
+It was the first time the two programs met on a real Windows, over a
+real named pipe. The folder is small, as everything is that CI is pointed
+at, so what the table shows is that the way through the service is not
+slower by anything a tenth of a second would hide: the runs in the middle
+are 133 ms and 139 ms. Raw result:
+[2026-12-17-github-windows-runner-phase6-service.json](benchmarks/2026-12-17-github-windows-runner-phase6-service.json).
+It has not been run on the desktop yet, where the benchmark folder is all
+of System32.
+
 ## False positives
 
 Five rounds of runs. The first used every rule of the rule package and

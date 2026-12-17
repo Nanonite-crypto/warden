@@ -458,8 +458,8 @@ The first criterion, clause by clause:
 |---|---|
 | With the service in one terminal, `warden service scan` in another finds the EICAR test file | By hand in the development container, with the two release programs: three detections in the three forms of the file. In the tests the scans find harmless bytes that a throwaway database names, so that no test writes the EICAR file where an antivirus would take it away |
 | It shows progress while a large folder is scanned | The service tells its caller every tenth of a second where the scan stands, and the command line draws the line that `warden scan` draws. The test of the program asserts that such messages arrive while it reads a file of four gigabytes |
-| A cancelled scan ends in the service within a second | Asserted in memory, and with the program on the file of four gigabytes: 1 ms to 8 ms in the development container. Where a test can send Ctrl-C to `warden service scan`, the caller has to have the report of its cancelled scan within two seconds, and had it after about 150 ms: it sees the Ctrl-C at the service's next word, a tenth of a second apart |
-| In CI | The tests run on Linux and on Windows, over a Unix socket and a named pipe |
+| A cancelled scan ends in the service within a second | Asserted in memory, and with the program on the file of four gigabytes: 1 ms to 8 ms in the development container, 13 ms and 7 ms on CI's Windows. Where a test can send Ctrl-C to `warden service scan`, the caller has to have the report of its cancelled scan within two seconds, and had it after about 150 ms: it sees the Ctrl-C at the service's next word, a tenth of a second apart |
+| In CI | The tests run on Linux and on Windows, over a Unix socket and a named pipe. On Windows the acceptance script also runs the two programs together, as two processes: the same 610 files by `warden scan` and through the service, three times each |
 
 Where the piece went beyond the plan or left it, each by a decision of
 the day that the log below has:
