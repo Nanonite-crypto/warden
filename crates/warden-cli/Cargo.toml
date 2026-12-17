@@ -19,6 +19,7 @@ path = "src/main.rs"
 [dependencies]
 warden-autostart.workspace = true
 warden-engine.workspace = true
+warden-layers = { workspace = true, features = ["clap"] }
 warden-pe.workspace = true
 warden-quarantine.workspace = true
 warden-sigdb.workspace = true

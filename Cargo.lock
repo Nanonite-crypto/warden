@@ -2797,6 +2797,7 @@ dependencies = [
  "walkdir",
  "warden-autostart",
  "warden-engine",
+ "warden-layers",
  "warden-pe",
  "warden-quarantine",
  "warden-sigdb",
@@ -2840,6 +2841,20 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "warden-layers"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "tempfile",
+ "thiserror 2.0.21",
+ "warden-engine",
+ "warden-pe",
+ "warden-sigdb",
+ "warden-trust",
+ "warden-yara",
 ]
 
 [[package]]
