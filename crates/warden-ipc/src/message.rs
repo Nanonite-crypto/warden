@@ -1,0 +1,378 @@
+//! The messages: what a caller can ask, and what the service answers.
+//!
+//! Every message is one JSON object in one frame, and its `type` says
+//! which message it is. A conversation goes like this:
+//!
+//! ```text
+//! caller                              service
+//!   hello, protocol 1          -->
+//!                              <--    hello, protocol 1
+//!   scan 7: these folders      -->
+//!                              <--    accepted 7: it is job 12
+//!                              <--    progress 7 ...
+//!                              <--    detection 7 ...
+//!                              <--    progress 7 ...
+//!                              <--    finished 7: the report
+//! ```
+//!
+//! The caller numbers its requests, and every answer names the request it
+//! belongs to. A scan is answered many times, and `finished` or `error` is
+//! the last answer to it. Until then the service reads nothing more from
+//! that connection: a scan is cancelled over a second connection, by the
+//! number of its job. So a connection is always one side talking and the
+//! other listening, and neither needs more than a blocking read and a
+//! blocking write.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// The version of the protocol that this crate speaks.
+///
+/// It counts up whenever a message changes in a way that a program built
+/// before the change would misread. The first message of each side names
+/// it, and the service refuses a caller whose version it does not know.
+pub const PROTOCOL: u32 = 1;
+
+/// What a caller sends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ClientMessage {
+    /// The first message of a connection.
+    Hello {
+        /// The protocol version the caller speaks.
+        protocol: u32,
+        /// The caller's name and version, for the service's log. Not
+        /// trusted for anything.
+        client: String,
+    },
+    /// Scan these files and folders.
+    Scan {
+        /// The caller's number for this request.
+        id: u64,
+        /// What to scan, as full paths.
+        roots: Vec<String>,
+    },
+    /// Cancel a scan that runs, over a connection other than the scan's.
+    Cancel {
+        /// The caller's number for this request.
+        id: u64,
+        /// The job, as `accepted` named it.
+        job: u64,
+    },
+    /// How the service is doing.
+    Status {
+        /// The caller's number for this request.
+        id: u64,
+    },
+}
+
+/// What the service sends.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServerMessage {
+    /// The answer to the caller's `hello`, if the service speaks its
+    /// protocol.
+    Hello {
+        /// The protocol version of the conversation.
+        protocol: u32,
+        /// The service's version.
+        service: String,
+        /// The version of the scan engine in the service.
+        engine: String,
+    },
+    /// The answer to the caller's `hello`, if the service does not speak
+    /// its protocol. The service closes the connection after it.
+    Refused {
+        /// Why, for a person.
+        message: String,
+        /// The protocol versions the service speaks.
+        protocols: Vec<u32>,
+    },
+    /// A scan has begun.
+    Accepted {
+        /// The request this answers.
+        id: u64,
+        /// The service's number for the scan, by which it can be
+        /// cancelled from another connection.
+        job: u64,
+    },
+    /// Where a scan stands. Sent a few times a second.
+    Progress {
+        /// The scan's request.
+        id: u64,
+        /// The numbers.
+        #[serde(flatten)]
+        progress: Progress,
+    },
+    /// A file whose verdict is not clean, as soon as the scan has it.
+    Detection {
+        /// The scan's request.
+        id: u64,
+        /// The detection, as the engine writes it in a report.
+        detection: Value,
+    },
+    /// A scan has ended, to its end or because it was cancelled. The last
+    /// message about the request.
+    Finished {
+        /// The scan's request.
+        id: u64,
+        /// The engine's report. Its `cancelled` says whether the scan was
+        /// cut short.
+        report: Value,
+    },
+    /// The answer to `cancel`.
+    Cancelled {
+        /// The request this answers.
+        id: u64,
+        /// The job that was to be cancelled.
+        job: u64,
+        /// Whether a scan with that number was running. A scan that has
+        /// just ended is not an error.
+        was_running: bool,
+    },
+    /// The answer to `status`.
+    Status {
+        /// The request this answers.
+        id: u64,
+        /// The answer.
+        #[serde(flatten)]
+        status: Status,
+    },
+    /// A request could not be carried out. The last message about it.
+    Error {
+        /// The request this answers. Zero if the message could not be
+        /// read far enough to know.
+        id: u64,
+        /// What kind of failure, for a program.
+        code: ErrorCode,
+        /// What went wrong, for a person.
+        message: String,
+    },
+}
+
+/// Where a scan stands.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Progress {
+    /// Files read and checked so far.
+    pub files_scanned: u64,
+    /// Bytes read so far.
+    pub bytes_scanned: u64,
+    /// Files that could not be read so far.
+    pub files_skipped: u64,
+    /// Files with a verdict other than clean so far.
+    pub detections: u64,
+    /// Thousandths of a second since the scan began.
+    pub elapsed_ms: u64,
+}
+
+/// How the service is doing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Status {
+    /// The service's version.
+    pub service: String,
+    /// The version of the scan engine in the service.
+    pub engine: String,
+    /// Seconds since the service started.
+    pub uptime_seconds: u64,
+    /// The scans that run at the moment, by the number of their job.
+    pub jobs: Vec<u64>,
+    /// Scans that have ended since the service started, cancelled ones
+    /// included.
+    pub scans_finished: u64,
+}
+
+/// The kinds of failure a request can end in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    /// The message was not one the service knows, or came at the wrong
+    /// time: a second `hello`, or a request before the first.
+    Protocol,
+    /// The request itself is wrong: no paths, too many, a path that is
+    /// not a full path.
+    BadRequest,
+    /// What the request names cannot be scanned: a path that is not
+    /// there, or that the caller may not read.
+    NotFound,
+    /// The service has too much to do. Asking again later can work.
+    Busy,
+    /// A mistake in the service.
+    Internal,
+}
+
+impl ErrorCode {
+    /// The name that the code has in a message.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Protocol => "protocol",
+            Self::BadRequest => "bad_request",
+            Self::NotFound => "not_found",
+            Self::Busy => "busy",
+            Self::Internal => "internal",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_request_is_one_flat_object() {
+        let scan = ClientMessage::Scan {
+            id: 7,
+            roots: vec!["C:\\Users\\a".to_owned()],
+        };
+        assert_eq!(
+            serde_json::to_value(&scan).unwrap(),
+            json!({"type": "scan", "id": 7, "roots": ["C:\\Users\\a"]})
+        );
+        assert_eq!(
+            serde_json::to_value(ClientMessage::Hello {
+                protocol: PROTOCOL,
+                client: "warden 0.1.0".to_owned()
+            })
+            .unwrap(),
+            json!({"type": "hello", "protocol": 1, "client": "warden 0.1.0"})
+        );
+    }
+
+    #[test]
+    fn progress_lies_flat_in_its_message() {
+        let message = ServerMessage::Progress {
+            id: 7,
+            progress: Progress {
+                files_scanned: 10,
+                bytes_scanned: 2048,
+                files_skipped: 1,
+                detections: 0,
+                elapsed_ms: 250,
+            },
+        };
+        let value = serde_json::to_value(&message).unwrap();
+        assert_eq!(
+            value,
+            json!({
+                "type": "progress", "id": 7, "files_scanned": 10, "bytes_scanned": 2048,
+                "files_skipped": 1, "detections": 0, "elapsed_ms": 250
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<ServerMessage>(value).unwrap(),
+            message
+        );
+    }
+
+    #[test]
+    fn every_message_survives_the_trip() {
+        let client = [
+            ClientMessage::Hello {
+                protocol: 1,
+                client: "x".to_owned(),
+            },
+            ClientMessage::Scan {
+                id: 1,
+                roots: vec![],
+            },
+            ClientMessage::Cancel { id: 2, job: 9 },
+            ClientMessage::Status { id: 3 },
+        ];
+        for message in client {
+            let text = serde_json::to_string(&message).unwrap();
+            assert_eq!(
+                serde_json::from_str::<ClientMessage>(&text).unwrap(),
+                message
+            );
+        }
+        let server = [
+            ServerMessage::Hello {
+                protocol: 1,
+                service: "0.1.0".to_owned(),
+                engine: "0.1.0".to_owned(),
+            },
+            ServerMessage::Refused {
+                message: "no".to_owned(),
+                protocols: vec![1],
+            },
+            ServerMessage::Accepted { id: 1, job: 4 },
+            ServerMessage::Detection {
+                id: 1,
+                detection: json!({"path": "/x", "verdict": "malicious"}),
+            },
+            ServerMessage::Finished {
+                id: 1,
+                report: json!({"cancelled": false}),
+            },
+            ServerMessage::Cancelled {
+                id: 2,
+                job: 4,
+                was_running: true,
+            },
+            ServerMessage::Status {
+                id: 3,
+                status: Status {
+                    service: "0.1.0".to_owned(),
+                    engine: "0.1.0".to_owned(),
+                    uptime_seconds: 5,
+                    jobs: vec![4],
+                    scans_finished: 2,
+                },
+            },
+            ServerMessage::Error {
+                id: 1,
+                code: ErrorCode::NotFound,
+                message: "no such folder".to_owned(),
+            },
+        ];
+        for message in server {
+            let text = serde_json::to_string(&message).unwrap();
+            assert_eq!(
+                serde_json::from_str::<ServerMessage>(&text).unwrap(),
+                message
+            );
+        }
+    }
+
+    #[test]
+    fn a_field_that_a_later_version_adds_is_passed_over() {
+        let message: ClientMessage =
+            serde_json::from_value(json!({"type": "status", "id": 3, "verbose": true})).unwrap();
+        assert_eq!(message, ClientMessage::Status { id: 3 });
+    }
+
+    #[test]
+    fn what_is_no_message_is_an_error() {
+        for text in [
+            "",
+            "null",
+            "[]",
+            "{}",
+            r#"{"type":"format_disk","id":1}"#,
+            r#"{"type":"scan","id":-1,"roots":[]}"#,
+            r#"{"type":"scan","id":1,"roots":"C:\\"}"#,
+            r#"{"type":"scan","id":1}"#,
+            r#"{"type":"cancel","id":1,"job":1.5}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<ClientMessage>(text).is_err(),
+                "{text:?} was taken for a message"
+            );
+        }
+    }
+
+    #[test]
+    fn the_codes_are_written_as_their_names() {
+        for code in [
+            ErrorCode::Protocol,
+            ErrorCode::BadRequest,
+            ErrorCode::NotFound,
+            ErrorCode::Busy,
+            ErrorCode::Internal,
+        ] {
+            assert_eq!(serde_json::to_value(code).unwrap(), json!(code.as_str()));
+        }
+    }
+}

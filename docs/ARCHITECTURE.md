@@ -129,6 +129,9 @@ crates/
   warden-autostart/ what makes Windows start a file: the four places, the
                     record of an entry, the rules for removing and putting
                     back, and the one module that asks Windows
+  warden-ipc/       what the service and its callers say to each other:
+                    the messages, how they are framed, and a connection
+                    that sends and receives them
   warden-cli/       the `warden` command-line tool
   warden-calibrate/ development tool: measures the indicators on a public
                     dataset and fits their weights; not part of the scanner
@@ -165,8 +168,14 @@ Scheduler and for shortcuts, which are COM interfaces. Every other crate
 uses the smaller `windows-sys`, which leaves COM out by design. The larger
 one is built for this crate alone, on Windows alone.
 
-Crates planned for later phases: `realtime`, `ipc`, `service`, `netwatch`
-and `isolate` for remote access isolation, and the Tauri app.
+The messages are a crate of their own so that a caller needs nothing of
+the service to talk to it, and so that the fuzzer can read them without
+either. The crate does not know the scan engine: a detection or a report
+travels as the JSON that the engine writes.
+
+Crates planned for later phases: `service`, which phase 6 is building,
+`realtime`, `netwatch` and `isolate` for remote access isolation, and the
+Tauri app.
 
 ## The scan pipeline
 

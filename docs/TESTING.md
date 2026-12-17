@@ -267,7 +267,7 @@ Anything Warden parses is treated as hostile, because for a scanner it is.
 
 The tests above try the damage somebody thought of. A fuzzer tries what
 nobody thought of: it runs a function millions of times on inputs it
-mutates, and keeps the mutations that reach new code. `fuzz/` holds six
+mutates, and keeps the mutations that reach new code. `fuzz/` holds seven
 targets for [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz):
 
 | Target | What it runs | What must hold |
@@ -278,6 +278,7 @@ targets for [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz):
 | `trust_signature_file` | The reader that digs the signed digests out of a package's signature file | No panic |
 | `trust_block_map` | The reader of a package's block map, and the comparison of a file with its entry | No panic, no hang |
 | `trust_signature_area` | The look through the table of an executable that holds its signature | No panic |
+| `ipc_messages` | The frames and the messages that the service and its callers exchange, read from a stream of arbitrary bytes | No panic, no hang, and no frame beyond the largest size |
 
 The YARA layer has no target here: YARA-X fuzzes its own parsers and
 compiler upstream.

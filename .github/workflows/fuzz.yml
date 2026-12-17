@@ -73,7 +73,7 @@ jobs:
         run: |
           set -euo pipefail
           cd fuzz
-          for target in pe_read scan_bytes sigdb \
+          for target in pe_read scan_bytes sigdb ipc_messages \
             trust_block_map trust_signature_area trust_signature_file; do
             echo "::group::$target for $SECONDS_PER_TARGET seconds"
             cargo +nightly fuzz run "$target" -- \

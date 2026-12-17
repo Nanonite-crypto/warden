@@ -1,0 +1,21 @@
+[package]
+name = "warden-ipc"
+description = "What Warden's service and its callers say to each other: the messages, how they are framed, and a connection that sends and receives them."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
