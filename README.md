@@ -11,8 +11,8 @@ project's author makes the design decisions, tests each phase on real
 hardware and reviews it before the next one starts:
 [How this project is built](#how-this-project-is-built).
 
-> **Status: phase 5 of 11. Both of its pieces are built and have been
-> run, in CI and in a virtual machine; the phase is in review.** The scan
+> **Status: phases 1 to 5 of 11 are done. Next is phase 6: a service, and
+> scans that run on a schedule.** The scan
 > engine has three detection layers: hash matching, YARA rules, and
 > heuristics that judge a Windows executable by its structure. It looks
 > inside zip archives. On Windows it checks who signed a file before it
@@ -449,15 +449,17 @@ produced. In short, as of phase 5:
 ## Roadmap
 
 [docs/ROADMAP.md](docs/ROADMAP.md) lists every phase with its exit
-criterion. Phase 5 so far: Warden checks who signed a file, so that a
-match of a published rule in a file from a trusted publisher is recorded
-instead of reported; the quarantine leaves a file that Windows itself
-signed where it is, and a driver that Windows loads while it starts; and
-it removes the autostart entries that start a quarantined file and puts
-them back on restore. The run in a virtual machine, where Windows is
-restarted to see that it no longer starts the program, and starts it
-again after a restore, was done on 2026-11-27 and held. The phase is in
-review.
+criterion. Phase 5, the last one that is done: Warden checks who signed a
+file, so that a match of a published rule in a file from a trusted
+publisher is recorded instead of reported; the quarantine leaves a file
+that Windows itself signed where it is, and a driver that Windows loads
+while it starts; and it removes the autostart entries that start a
+quarantined file and puts them back on restore. The run in a virtual
+machine, where Windows is restarted to see that it no longer starts the
+program, and starts it again after a restore, was done on 2026-11-27 and
+held. Next is phase 6: a service that a terminal without administrator
+rights can ask for a scan, a history and schedules that outlast a
+restart, and a quarantine that can take the file of a program that runs.
 
 ## How this project is built
 
