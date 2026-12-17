@@ -2887,6 +2887,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "warden-service"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "ctrlc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "warden-engine",
+ "warden-ipc",
+ "warden-layers",
+ "warden-sigdb",
+ "windows-sys",
+]
+
+[[package]]
 name = "warden-sigdb"
 version = "0.1.0"
 dependencies = [

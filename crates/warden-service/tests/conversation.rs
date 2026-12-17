@@ -1,0 +1,770 @@
+//! Conversations with the service, in memory.
+//!
+//! The service's side is the real one. The connection is two ends in the
+//! same process, so these tests run the same way on every system. The
+//! tests over a real pipe or socket are in `endpoint.rs`.
+
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use std::io::{self, Read, Write};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::json;
+use warden_engine::{CancelToken, ENGINE_VERSION, NoObserver, ScanReport, Verdict};
+use warden_ipc::frame::{read_frame, write_frame};
+use warden_ipc::{
+    ClientError, ClientMessage, Connection, ErrorCode, MAX_FRAME, PROTOCOL, ReportList, ScanEvent,
+    ServerMessage, memory,
+};
+use warden_service::{Config, SERVICE_VERSION};
+
+use common::{
+    caller, connection, folder, scanner, server, server_with_log, slow_scanner, text, tree,
+};
+
+/// Long enough for anything that should happen at once, on a machine that
+/// is busy with other tests.
+const SOON: Duration = Duration::from_secs(20);
+
+/// A scan that lasts, for the tests that stop one: so many files, and so
+/// long over each of them with one worker. Twenty seconds in all, and a
+/// file at hand is done a twentieth of a second after the scan was told
+/// to stop.
+const LASTING_FILES: u32 = 400;
+const NAP: Duration = Duration::from_millis(50);
+
+#[test]
+fn hello_is_answered_with_who_the_service_is() {
+    let server = server(scanner(), Config::default());
+    let (mut client, service) = caller(&server);
+    assert_eq!(client.service().service, SERVICE_VERSION);
+    assert_eq!(client.service().engine, ENGINE_VERSION);
+
+    let status = client.status().unwrap();
+    assert_eq!(status.service, SERVICE_VERSION);
+    assert_eq!(status.engine, ENGINE_VERSION);
+    assert!(status.jobs.is_empty());
+    assert_eq!(status.scans_finished, 0);
+
+    drop(client);
+    service.join().unwrap();
+}
+
+#[test]
+fn a_scan_through_the_service_is_the_scan_the_engine_makes() {
+    let (_keep, dir) = folder();
+    tree(&dir, 40, 3);
+    let server = server(scanner(), Config::default());
+    let (mut client, service) = caller(&server);
+
+    let mut jobs = Vec::new();
+    let mut progress = Vec::new();
+    let mut live = Vec::new();
+    let result = client
+        .scan(vec![text(&dir)], &mut |event| match event {
+            ScanEvent::Accepted { job } => jobs.push(job),
+            ScanEvent::Progress(numbers) => progress.push(numbers),
+            ScanEvent::Detection(detection) => live.push(detection.clone()),
+        })
+        .unwrap();
+
+    // What was said on the way: the job's number once, the numbers at
+    // least once (the last time when the scan ended), each detection.
+    assert_eq!(jobs, [1]);
+    let last = progress.last().unwrap();
+    assert_eq!(last.files_scanned, 43);
+    assert_eq!(last.detections, 3);
+    assert_eq!(live.len(), 3);
+
+    // The report, read with the engine's own types.
+    assert_eq!(result.omitted, 0);
+    let report: ScanReport = serde_json::from_value(result.report).unwrap();
+    assert!(!report.cancelled);
+    assert_eq!(report.stats.files_scanned, 43);
+    assert_eq!(report.detections.len(), 3);
+    assert!(
+        report
+            .detections
+            .iter()
+            .all(|d| d.verdict == Verdict::Malicious)
+    );
+    assert_eq!(report.roots, std::slice::from_ref(&dir));
+
+    // The same scan without the service between: the same files found, by
+    // the same findings, and the same counts.
+    let direct = scanner()
+        .scan(&[dir], &mut NoObserver, &CancelToken::new())
+        .unwrap();
+    assert_eq!(report.detections, direct.detections);
+    assert_eq!(report.detectors, direct.detectors);
+    assert_eq!(report.stats.bytes_scanned, direct.stats.bytes_scanned);
+    assert_eq!(report.stats.files_scanned, direct.stats.files_scanned);
+    // And the live detections are the report's, in the order they came.
+    let mut live: Vec<warden_engine::Detection> = live
+        .into_iter()
+        .map(|detection| serde_json::from_value(detection).unwrap())
+        .collect();
+    live.sort_by(|one, other| one.path.cmp(&other.path));
+    assert_eq!(live, direct.detections);
+
+    // The service keeps count.
+    let status = client.status().unwrap();
+    assert!(status.jobs.is_empty());
+    assert_eq!(status.scans_finished, 1);
+
+    drop(client);
+    service.join().unwrap();
+}
+
+#[test]
+fn a_long_report_comes_in_parts_that_each_fit_a_frame() {
+    // Four thousand detections are more than a megabyte of report.
+    let (_keep, dir) = folder();
+    tree(&dir, 5, 4_000);
+    let server = server(scanner(), Config::default());
+    let (mut near, service) = connection(&server);
+
+    // By hand, frame by frame, to see what is on the wire.
+    let send = |stream: &mut memory::Stream, message: &ClientMessage| {
+        write_frame(stream, &serde_json::to_vec(message).unwrap()).unwrap();
+    };
+    send(
+        &mut near,
+        &ClientMessage::Hello {
+            protocol: PROTOCOL,
+            client: "test".to_owned(),
+        },
+    );
+    send(
+        &mut near,
+        &ClientMessage::Scan {
+            id: 7,
+            roots: vec![text(&dir)],
+        },
+    );
+
+    let mut frame = Vec::new();
+    let mut largest = 0;
+    let mut parts = 0;
+    let mut detections = Vec::new();
+    let mut bytes_of_parts = 0;
+    let report = loop {
+        // `read_frame` turns down a frame above the limit, so every frame
+        // that gets through here is within it.
+        read_frame(&mut near, &mut frame).unwrap();
+        largest = largest.max(frame.len());
+        match serde_json::from_slice::<ServerMessage>(&frame).unwrap() {
+            ServerMessage::ReportPart { id, list, items } => {
+                assert_eq!(id, 7);
+                assert_eq!(list, ReportList::Detections);
+                parts += 1;
+                bytes_of_parts += frame.len();
+                detections.extend(items);
+            }
+            ServerMessage::Finished {
+                id,
+                report,
+                omitted,
+            } => {
+                assert_eq!((id, omitted), (7, 0));
+                break report;
+            }
+            _ => {}
+        }
+    };
+    assert!(largest <= MAX_FRAME);
+    assert!(
+        bytes_of_parts > MAX_FRAME,
+        "{bytes_of_parts} bytes of parts"
+    );
+    assert!(parts >= 4, "{parts} parts");
+    // No part is far beyond the size that parts are cut at.
+    assert!(largest < 2 * warden_ipc::PART_BYTES, "{largest} bytes");
+
+    // Nothing is lost and nothing is twice: the parts are the list.
+    assert_eq!(detections.len(), 4_000);
+    assert_eq!(report["detections"], json!([]));
+    assert_eq!(report["stats"]["detections"], 4_000);
+    let direct = scanner()
+        .scan(&[dir], &mut NoObserver, &CancelToken::new())
+        .unwrap();
+    let sent: Vec<warden_engine::Detection> = detections
+        .into_iter()
+        .map(|detection| serde_json::from_value(detection).unwrap())
+        .collect();
+    assert_eq!(sent, direct.detections);
+
+    drop(near);
+    service.join().unwrap();
+}
+
+#[test]
+fn a_caller_of_another_protocol_is_told_which_one_the_service_speaks() {
+    let server = server(scanner(), Config::default());
+    let (near, service) = connection(&server);
+    let mut connection = Connection::new(near);
+    connection
+        .send(&ClientMessage::Hello {
+            protocol: PROTOCOL + 1,
+            client: "from the future".to_owned(),
+        })
+        .unwrap();
+    match connection.receive::<ServerMessage>().unwrap() {
+        ServerMessage::Refused { protocols, message } => {
+            assert_eq!(protocols, [PROTOCOL]);
+            assert!(
+                message.contains(&format!("protocol {PROTOCOL}")),
+                "{message}"
+            );
+        }
+        other => panic!("not refused: {other:?}"),
+    }
+    // And that was the conversation.
+    assert!(
+        connection
+            .receive::<ServerMessage>()
+            .unwrap_err()
+            .is_closed()
+    );
+    service.join().unwrap();
+}
+
+#[test]
+fn a_request_before_hello_ends_the_conversation() {
+    let server = server(scanner(), Config::default());
+    for first in [
+        serde_json::to_vec(&ClientMessage::Status { id: 1 }).unwrap(),
+        b"{\"type\":\"nonsense\"}".to_vec(),
+        b"not json at all".to_vec(),
+    ] {
+        let (mut near, service) = connection(&server);
+        write_frame(&mut near, &first).unwrap();
+        let mut connection = Connection::new(near);
+        match connection.receive::<ServerMessage>().unwrap() {
+            ServerMessage::Error { id, code, .. } => {
+                assert_eq!((id, code), (0, ErrorCode::Protocol));
+            }
+            other => panic!("not an error: {other:?}"),
+        }
+        assert!(
+            connection
+                .receive::<ServerMessage>()
+                .unwrap_err()
+                .is_closed()
+        );
+        service.join().unwrap();
+    }
+}
+
+#[test]
+fn what_is_no_request_is_answered_and_the_conversation_goes_on() {
+    let server = server(scanner(), Config::default());
+    let (mut near, service) = greeted(&server);
+    let hello = serde_json::to_vec(&ClientMessage::Hello {
+        protocol: PROTOCOL,
+        client: "test".to_owned(),
+    })
+    .unwrap();
+    for nonsense in [
+        b"{\"type\":\"format_disk\",\"id\":3}".as_slice(),
+        b"[1,2,3]",
+        b"\xff\xfe\x00",
+        hello.as_slice(),
+    ] {
+        write_frame(&mut near, nonsense).unwrap();
+    }
+    write_frame(
+        &mut near,
+        &serde_json::to_vec(&ClientMessage::Status { id: 9 }).unwrap(),
+    )
+    .unwrap();
+
+    let mut connection = Connection::new(near);
+    for _ in 0..4 {
+        match connection.receive::<ServerMessage>().unwrap() {
+            ServerMessage::Error { id, code, .. } => {
+                assert_eq!((id, code), (0, ErrorCode::Protocol));
+            }
+            other => panic!("not an error: {other:?}"),
+        }
+    }
+    assert!(matches!(
+        connection.receive::<ServerMessage>().unwrap(),
+        ServerMessage::Status { id: 9, .. }
+    ));
+    drop(connection);
+    service.join().unwrap();
+}
+
+#[test]
+fn a_frame_that_lies_about_its_length_ends_the_conversation_with_a_word() {
+    let server = server(scanner(), Config::default());
+    for length in [0_u32, (MAX_FRAME + 1) as u32, u32::MAX] {
+        let (mut near, service) = greeted(&server);
+        // The next bytes are a length, and no message can have it.
+        near.write_all(&length.to_le_bytes()).unwrap();
+        let mut connection = Connection::new(near);
+        match connection.receive::<ServerMessage>().unwrap() {
+            ServerMessage::Error { id, code, message } => {
+                assert_eq!((id, code), (0, ErrorCode::Protocol));
+                assert!(message.contains("message"), "{message}");
+            }
+            other => panic!("not an error: {other:?}"),
+        }
+        assert!(
+            connection
+                .receive::<ServerMessage>()
+                .unwrap_err()
+                .is_closed()
+        );
+        service.join().unwrap();
+    }
+}
+
+/// A caller's end after `hello`, as bare bytes, for tests that then write
+/// bytes of their own.
+fn greeted(server: &Arc<warden_service::Server>) -> (memory::Stream, thread::JoinHandle<()>) {
+    let (mut near, service) = connection(server);
+    let hello = serde_json::to_vec(&ClientMessage::Hello {
+        protocol: PROTOCOL,
+        client: "test".to_owned(),
+    })
+    .unwrap();
+    write_frame(&mut near, &hello).unwrap();
+    let mut frame = Vec::new();
+    read_frame(&mut near, &mut frame).unwrap();
+    assert!(matches!(
+        serde_json::from_slice::<ServerMessage>(&frame).unwrap(),
+        ServerMessage::Hello { .. }
+    ));
+    (near, service)
+}
+
+#[test]
+fn a_scan_request_that_makes_no_sense_is_turned_down_and_says_why() {
+    let (_keep, dir) = folder();
+    tree(&dir, 1, 0);
+    let server = server(scanner(), Config::default());
+    let (mut client, service) = caller(&server);
+
+    let mut ask = |roots: Vec<String>| client.scan(roots, &mut |_| {}).unwrap_err();
+
+    let none = ask(Vec::new());
+    assert_eq!(none.code(), Some(ErrorCode::BadRequest));
+
+    let relative = ask(vec!["some/folder".to_owned()]);
+    assert_eq!(relative.code(), Some(ErrorCode::BadRequest));
+    assert!(relative.to_string().contains("full path"), "{relative}");
+
+    let up = ask(vec![text(&dir.join("..").join("elsewhere"))]);
+    assert_eq!(up.code(), Some(ErrorCode::BadRequest));
+
+    let many = ask(vec![text(&dir); 65]);
+    assert_eq!(many.code(), Some(ErrorCode::BadRequest));
+
+    let missing = ask(vec![text(&dir.join("not-there"))]);
+    assert_eq!(missing.code(), Some(ErrorCode::NotFound));
+    assert!(missing.to_string().contains("not-there"), "{missing}");
+
+    // None of them was a scan, and the next request is answered.
+    let status = client.status().unwrap();
+    assert!(status.jobs.is_empty());
+    // The one with a path that is not there got a number before the
+    // engine found that out.
+    assert_eq!(status.scans_finished, 1);
+
+    drop(client);
+    service.join().unwrap();
+}
+
+#[test]
+fn a_scan_is_cancelled_from_a_second_connection_within_a_second() {
+    // Twenty seconds, if nobody stops it.
+    let (_keep, dir) = folder();
+    tree(&dir, LASTING_FILES, 0);
+    let (server, log) = server_with_log(slow_scanner(NAP), Config::default());
+    let (mut scanning, first) = caller(&server);
+    let (mut other, second) = caller(&server);
+
+    let (job_known, job) = std::sync::mpsc::channel();
+    let root = text(&dir);
+    let scan = thread::spawn(move || {
+        let result = scanning.scan(vec![root], &mut |event| {
+            if let ScanEvent::Accepted { job } = event {
+                job_known.send(job).unwrap();
+            }
+        });
+        (result, Instant::now())
+    });
+    let job = job.recv_timeout(SOON).unwrap();
+    assert_eq!(other.status().unwrap().jobs, [job]);
+    // Let it get somewhere.
+    thread::sleep(Duration::from_millis(200));
+
+    let asked = Instant::now();
+    assert!(other.cancel(job).unwrap());
+    let (result, ended) = scan.join().unwrap();
+    let took = ended.duration_since(asked);
+    println!("a cancelled scan ended {took:?} after it was asked to");
+    assert!(took < Duration::from_secs(1), "{took:?}");
+
+    let report: ScanReport = serde_json::from_value(result.unwrap().report).unwrap();
+    assert!(report.cancelled);
+    assert!(report.stats.files_scanned > 0);
+    assert!(report.stats.files_scanned < u64::from(LASTING_FILES));
+
+    // It is over in the service too, and cancelling it again finds
+    // nothing to cancel, which is no fault.
+    let status = other.status().unwrap();
+    assert!(status.jobs.is_empty());
+    assert_eq!(status.scans_finished, 1);
+    assert!(!other.cancel(job).unwrap());
+    assert!(!other.cancel(job + 100).unwrap());
+
+    let lines = log.lock().unwrap().clone();
+    assert!(
+        lines.iter().any(|line| line == "scan 1: started, 1 path"),
+        "{lines:?}"
+    );
+    assert!(
+        lines.iter().any(|line| line == "scan 1: asked to stop"),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("scan 1: stopped, ")),
+        "{lines:?}"
+    );
+
+    drop(other);
+    first.join().unwrap();
+    second.join().unwrap();
+}
+
+#[test]
+fn no_more_scans_run_than_the_service_takes() {
+    let (_keep, dir) = folder();
+    tree(&dir, LASTING_FILES, 0);
+    let config = Config {
+        max_scans: 1,
+        ..Config::default()
+    };
+    let server = server(slow_scanner(NAP), config);
+    let (mut scanning, first) = caller(&server);
+    let (mut other, second) = caller(&server);
+
+    let (job_known, job) = std::sync::mpsc::channel();
+    let root = text(&dir);
+    let scan = {
+        let root = root.clone();
+        thread::spawn(move || {
+            scanning.scan(vec![root], &mut |event| {
+                if let ScanEvent::Accepted { job } = event {
+                    job_known.send(job).unwrap();
+                }
+            })
+        })
+    };
+    let job = job.recv_timeout(SOON).unwrap();
+
+    let busy = other.scan(vec![root.clone()], &mut |_| {}).unwrap_err();
+    assert_eq!(busy.code(), Some(ErrorCode::Busy));
+    assert!(busy.to_string().contains("1 scan already"), "{busy}");
+
+    // When the first has ended there is room again.
+    assert!(other.cancel(job).unwrap());
+    let report: ScanReport = serde_json::from_value(scan.join().unwrap().unwrap().report).unwrap();
+    assert!(report.cancelled);
+    let (job_known, second_job) = std::sync::mpsc::channel();
+    let cancel_from = thread::spawn({
+        let server = Arc::clone(&server);
+        move || {
+            let job = second_job.recv_timeout(SOON).unwrap();
+            assert!(server.jobs().cancel(job));
+        }
+    });
+    let again = other
+        .scan(vec![root], &mut |event| {
+            if let ScanEvent::Accepted { job } = event {
+                job_known.send(job).unwrap();
+            }
+        })
+        .unwrap();
+    assert_eq!(again.report["cancelled"], true);
+    cancel_from.join().unwrap();
+
+    drop(other);
+    first.join().unwrap();
+    second.join().unwrap();
+}
+
+#[test]
+fn a_scan_whose_caller_leaves_is_stopped() {
+    let (_keep, dir) = folder();
+    tree(&dir, LASTING_FILES, 0);
+    let (server, log) = server_with_log(slow_scanner(NAP), Config::default());
+    let (near, service) = connection(&server);
+    let mut connection = Connection::new(near);
+    connection
+        .send(&ClientMessage::Hello {
+            protocol: PROTOCOL,
+            client: "test".to_owned(),
+        })
+        .unwrap();
+    assert!(matches!(
+        connection.receive::<ServerMessage>().unwrap(),
+        ServerMessage::Hello { .. }
+    ));
+    connection
+        .send(&ClientMessage::Scan {
+            id: 1,
+            roots: vec![text(&dir)],
+        })
+        .unwrap();
+    assert!(matches!(
+        connection.receive::<ServerMessage>().unwrap(),
+        ServerMessage::Accepted { id: 1, job: 1 }
+    ));
+    assert_eq!(server.jobs().running(), [1]);
+
+    // The caller is gone, without a word.
+    let left = Instant::now();
+    drop(connection);
+    assert!(server.jobs().wait_until_idle(SOON));
+    let took = left.elapsed();
+    println!("the scan of a caller that left ended {took:?} later");
+    // The service notices at its next word to the caller, and it has one
+    // every tenth of a second.
+    assert!(took < Duration::from_secs(2), "{took:?}");
+    assert_eq!(server.jobs().finished(), 1);
+    service.join().unwrap();
+
+    let lines = log.lock().unwrap().clone();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("scan 1: stopped, ")
+                && line.ends_with(", and its caller is gone")),
+        "{lines:?}"
+    );
+}
+
+/// The service's end of a connection whose caller has stopped reading:
+/// it takes so many bytes, and then a write waits until the test lets go.
+struct Stalled {
+    inner: memory::Stream,
+    gate: Arc<Gate>,
+}
+
+struct Gate {
+    state: Mutex<(usize, bool)>,
+    changed: Condvar,
+}
+
+impl Gate {
+    fn new(room: usize) -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new((room, false)),
+            changed: Condvar::new(),
+        })
+    }
+
+    /// From here on every write fails, as it does when a caller is gone.
+    fn hang_up(&self) {
+        self.state.lock().unwrap().1 = true;
+        self.changed.notify_all();
+    }
+}
+
+impl Read for Stalled {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.inner.read(buffer)
+    }
+}
+
+impl Write for Stalled {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        let mut state = self.gate.state.lock().unwrap();
+        loop {
+            if state.1 {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            if state.0 >= buffer.len() {
+                state.0 -= buffer.len();
+                break;
+            }
+            // No room for it: the pipe is full, and the caller does not
+            // read.
+            state = self.gate.changed.wait(state).unwrap();
+        }
+        drop(state);
+        self.inner.write(buffer)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+#[test]
+fn a_caller_that_stops_reading_does_not_hold_up_its_scan() {
+    // Enough detections that what the scan has to say is far more than
+    // the caller's end takes.
+    let (_keep, dir) = folder();
+    tree(&dir, 200, 600);
+    let server = server(scanner(), Config::default());
+    let (near, far) = memory::pair();
+    let gate = Gate::new(2_048);
+    let service = {
+        let server = Arc::clone(&server);
+        let stalled = Stalled {
+            inner: far,
+            gate: Arc::clone(&gate),
+        };
+        thread::spawn(move || server.handle(stalled))
+    };
+
+    let mut connection = Connection::new(near);
+    connection
+        .send(&ClientMessage::Hello {
+            protocol: PROTOCOL,
+            client: "test".to_owned(),
+        })
+        .unwrap();
+    assert!(matches!(
+        connection.receive::<ServerMessage>().unwrap(),
+        ServerMessage::Hello { .. }
+    ));
+    connection
+        .send(&ClientMessage::Scan {
+            id: 1,
+            roots: vec![text(&dir)],
+        })
+        .unwrap();
+    assert!(matches!(
+        connection.receive::<ServerMessage>().unwrap(),
+        ServerMessage::Accepted { id: 1, job: 1 }
+    ));
+    // And from here on the caller reads nothing.
+
+    // The scan ends all the same, and gives its place back.
+    assert!(server.jobs().wait_until_idle(SOON));
+    assert_eq!(server.jobs().finished(), 1);
+    // Its report is not through, and cannot be: the caller's end is full.
+    assert!(!service.is_finished());
+    // Another caller is served meanwhile.
+    let (mut other, second) = caller(&server);
+    let result = other.scan(vec![text(&dir)], &mut |_| {}).unwrap();
+    assert_eq!(result.report["stats"]["detections"], 600);
+    drop(other);
+    second.join().unwrap();
+
+    // The caller hangs up, and the service lets go of it.
+    gate.hang_up();
+    service.join().unwrap();
+}
+
+#[test]
+fn a_service_that_is_stopped_ends_its_scans_and_starts_no_more() {
+    let (_keep, dir) = folder();
+    tree(&dir, LASTING_FILES, 0);
+    let server = server(slow_scanner(NAP), Config::default());
+    let (mut scanning, first) = caller(&server);
+    let (mut other, second) = caller(&server);
+
+    let (job_known, job) = std::sync::mpsc::channel();
+    let root = text(&dir);
+    let scan = {
+        let root = root.clone();
+        thread::spawn(move || {
+            scanning.scan(vec![root], &mut |event| {
+                if let ScanEvent::Accepted { job } = event {
+                    job_known.send(job).unwrap();
+                }
+            })
+        })
+    };
+    job.recv_timeout(SOON).unwrap();
+
+    server.stop();
+    assert!(server.is_stopping());
+    // The scan that ran still gets its report, and the report says that
+    // it was cut short.
+    let report: ScanReport = serde_json::from_value(scan.join().unwrap().unwrap().report).unwrap();
+    assert!(report.cancelled);
+    assert!(server.jobs().wait_until_idle(SOON));
+
+    let refused = other.scan(vec![root], &mut |_| {}).unwrap_err();
+    assert_eq!(refused.code(), Some(ErrorCode::Busy));
+    assert!(refused.to_string().contains("stopping"), "{refused}");
+    // Questions are still answered.
+    assert!(other.status().unwrap().jobs.is_empty());
+
+    drop(other);
+    first.join().unwrap();
+    second.join().unwrap();
+}
+
+#[test]
+fn a_caller_is_told_nothing_of_another_callers_scan() {
+    // Two scans at once, each over its own connection: each caller gets
+    // its own detections and report, and none of the other's.
+    let (_keep_one, one) = folder();
+    let (_keep_other, other) = folder();
+    tree(&one, 20, 5);
+    tree(&other, 30, 9);
+    let server = server(scanner(), Config::default());
+
+    let scans: Vec<_> = [(one, 5_u64, 25_u64), (other, 9, 39)]
+        .into_iter()
+        .map(|(dir, detections, files)| {
+            let server = Arc::clone(&server);
+            thread::spawn(move || {
+                let (mut client, service) = caller(&server);
+                let mut live = 0;
+                let result = client
+                    .scan(vec![text(&dir)], &mut |event| {
+                        if let ScanEvent::Detection(detection) = event {
+                            assert!(
+                                detection["path"].as_str().unwrap().starts_with(&text(&dir)),
+                                "{detection}"
+                            );
+                            live += 1;
+                        }
+                    })
+                    .unwrap();
+                assert_eq!(live, detections);
+                assert_eq!(result.report["stats"]["detections"], detections);
+                assert_eq!(result.report["stats"]["files_scanned"], files);
+                drop(client);
+                service.join().unwrap();
+            })
+        })
+        .collect();
+    for scan in scans {
+        scan.join().unwrap();
+    }
+    assert_eq!(server.jobs().finished(), 2);
+}
+
+#[test]
+fn an_error_of_the_caller_is_not_taken_for_the_services() {
+    // What `Client` makes of a turned-down request, seen from outside.
+    let server = server(scanner(), Config::default());
+    let (mut client, service) = caller(&server);
+    let error = client.scan(vec![String::new()], &mut |_| {}).unwrap_err();
+    assert!(matches!(
+        error,
+        ClientError::Service {
+            code: ErrorCode::BadRequest,
+            ..
+        }
+    ));
+    drop(client);
+    service.join().unwrap();
+}

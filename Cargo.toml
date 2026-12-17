@@ -10,6 +10,7 @@ members = [
     "crates/warden-autostart",
     "crates/warden-layers",
     "crates/warden-ipc",
+    "crates/warden-service",
     "crates/warden-cli",
     "crates/warden-calibrate",
     "crates/warden-dummy",
@@ -34,6 +35,7 @@ warden-trust = { path = "crates/warden-trust" }
 warden-autostart = { path = "crates/warden-autostart" }
 warden-ipc = { path = "crates/warden-ipc" }
 warden-layers = { path = "crates/warden-layers" }
+warden-service = { path = "crates/warden-service" }
 
 anyhow = "1.0.104"
 # Decodes the hashes in the block map of an app package, which are written

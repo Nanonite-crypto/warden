@@ -1,0 +1,47 @@
+[package]
+name = "warden-service"
+description = "Warden's service: it keeps the scan engine for the whole machine, and other programs ask it over a local connection."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "warden-service"
+path = "src/main.rs"
+
+[dependencies]
+warden-engine.workspace = true
+warden-ipc.workspace = true
+warden-layers = { workspace = true, features = ["clap"] }
+
+anyhow.workspace = true
+clap = { workspace = true, features = ["env"] }
+ctrlc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+# The listening end of a named pipe: creating it, waiting for a caller,
+# and the access rights it is created with. The Rust standard library can
+# open a pipe that is there and cannot make one. Microsoft's own bindings,
+# and already part of the build.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+] }
+
+[dev-dependencies]
+warden-sigdb.workspace = true
+
+tempfile.workspace = true

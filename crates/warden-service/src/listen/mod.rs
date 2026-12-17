@@ -1,0 +1,142 @@
+//! Where the service waits for callers.
+//!
+//! A [`Listener`] is bound to an [`Endpoint`] and hands out one
+//! connection for each caller that arrives: on Windows the server's end of
+//! a named pipe, elsewhere of a Unix socket. [`serve`] is the loop around
+//! it: every caller gets a thread of its own until there are as many as
+//! the service takes, and the loop ends when the service is stopped.
+
+use std::io;
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+
+use warden_ipc::{Endpoint, Stream};
+
+use crate::server::Server;
+
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
+
+#[cfg(unix)]
+use unix as system;
+#[cfg(windows)]
+use windows as system;
+
+/// How long a service that was stopped waits for its scans to end.
+const STOP_PATIENCE: Duration = Duration::from_secs(10);
+
+/// After how many failures in a row to take a caller the service gives up
+/// listening.
+const ACCEPT_FAILURES: u32 = 50;
+
+/// The service's end of an endpoint.
+#[derive(Debug)]
+pub struct Listener {
+    endpoint: Endpoint,
+    inner: system::Listener,
+}
+
+impl Listener {
+    /// Starts listening at `endpoint`.
+    ///
+    /// # Errors
+    ///
+    /// If somebody listens there already, or the system refuses.
+    pub fn bind(endpoint: &Endpoint) -> io::Result<Self> {
+        Ok(Self {
+            endpoint: endpoint.clone(),
+            inner: system::Listener::bind(endpoint)?,
+        })
+    }
+
+    /// Where this listens.
+    #[must_use]
+    pub fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
+    }
+
+    /// Waits for the next caller and returns the connection to it.
+    /// [`serve`] calls this in a loop; a program that wants to answer
+    /// callers itself, a stand-in for the service in a test, can too.
+    ///
+    /// # Errors
+    ///
+    /// If the system fails to hand a caller over.
+    pub fn accept(&self) -> io::Result<Stream> {
+        self.inner.accept()
+    }
+}
+
+/// What stops a service that [`serve`] runs.
+#[derive(Debug, Clone)]
+pub struct Stopper {
+    server: Arc<Server>,
+    endpoint: Endpoint,
+}
+
+impl Stopper {
+    /// What stops `server` while it listens at `endpoint`.
+    #[must_use]
+    pub fn new(server: &Arc<Server>, endpoint: &Endpoint) -> Self {
+        Self {
+            server: Arc::clone(server),
+            endpoint: endpoint.clone(),
+        }
+    }
+
+    /// Stops the service: its scans are asked to end, and [`serve`]
+    /// returns when they have.
+    pub fn stop(&self) {
+        self.server.stop();
+        // The loop waits for a caller and looks at nothing else in the
+        // meantime. A caller that says nothing and leaves wakes it.
+        drop(self.endpoint.connect());
+    }
+}
+
+/// Takes callers at `listener` and gives each a thread, until the service
+/// is stopped. Then waits a while for the scans that still run to end.
+///
+/// # Errors
+///
+/// If taking callers fails again and again.
+pub fn serve(server: &Arc<Server>, listener: &Listener) -> io::Result<()> {
+    let mut failures = 0;
+    loop {
+        let stream = match listener.accept() {
+            Ok(stream) => stream,
+            Err(_) if server.is_stopping() => break,
+            Err(error) => {
+                failures += 1;
+                if failures >= ACCEPT_FAILURES {
+                    return Err(error);
+                }
+                // Out of handles, most likely. A moment later there may be
+                // some again.
+                thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+        };
+        failures = 0;
+        if server.is_stopping() {
+            break;
+        }
+        let Some(admitted) = server.admit() else {
+            server.turn_away(stream);
+            continue;
+        };
+        let conversation = thread::Builder::new()
+            .name("warden-caller".to_owned())
+            .spawn(move || admitted.server().handle(stream));
+        // If there was no thread to be had, the caller went with the
+        // closure: it is counted out, and sees its connection close.
+        drop(conversation);
+    }
+    // The scans were asked to end when the service was. Their reports are
+    // still on their way.
+    let _ = server.jobs().wait_until_idle(STOP_PATIENCE);
+    Ok(())
+}
