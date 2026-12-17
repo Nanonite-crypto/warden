@@ -84,7 +84,8 @@ See [TESTING.md](TESTING.md).
   `Get-WinEvent` as "no matching events found", which reads like an
   answer. The script asks about each number by itself since, and CI
   counts the runner's starts and shutdowns a second way to see that the
-  list has them all.
+  list has them all. Run again on the desktop on 2026-12-17, the list has
+  141 events of Defender for its fourteen days.
 
 ## Results: phase 1
 
