@@ -1092,7 +1092,20 @@ fn a_file_that_is_being_read_when_the_scan_is_cancelled_is_left() {
     // writing to it reads as zeros, and takes seconds to hash. A tenth of
     // a second in, the scan is in the middle of it.
     let dir = tempfile::tempdir().unwrap();
-    let large = fs::File::create(dir.path().join("large.bin")).unwrap();
+    let path = dir.path().join("large.bin");
+    let large = fs::File::create(&path).unwrap();
+    // On Windows a file that is made longer has its room set aside unless
+    // it is marked as sparse first. If that does not work the file takes
+    // a gigabyte for the moment of the test, and is no less a test.
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("fsutil")
+            .args(["sparse", "setflag"])
+            .arg(&path)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
     large.set_len(1 << 30).unwrap();
     drop(large);
 
