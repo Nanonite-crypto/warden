@@ -86,6 +86,14 @@ pub use verdict::VerdictPolicy;
 /// A SHA-256 digest.
 pub type Sha256 = [u8; 32];
 
+/// A short fixed name in a report: a detector's, a reason's, a route's.
+///
+/// In a report that the engine writes it is a name from the program
+/// itself and costs nothing. In a report that was read back, from the
+/// service or from a file, it is text that the report owns. Either way it
+/// compares with a plain `&str`.
+pub type Name = std::borrow::Cow<'static, str>;
+
 /// Version of the engine crate, as recorded in every report.
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 

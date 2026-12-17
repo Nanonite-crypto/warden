@@ -126,12 +126,12 @@ impl TrustCheck for ByName {
         if name.starts_with("signed-") {
             TrustAnswer::Trusted {
                 publisher: "Example".to_owned(),
-                route: "embedded",
+                route: "embedded".into(),
                 detail: "signed for Example, found in the file itself".to_owned(),
             }
         } else {
             TrustAnswer::NotTrusted {
-                reason: "no_signature",
+                reason: "no_signature".into(),
                 detail: "no signature was found".to_owned(),
             }
         }
@@ -242,7 +242,7 @@ fn the_same_match_in_a_file_nobody_vouches_for_is_reported_and_says_so() {
     assert_eq!(
         detection.trust,
         Some(TrustAnswer::NotTrusted {
-            reason: "no_signature",
+            reason: "no_signature".into(),
             detail: "no signature was found".to_owned(),
         })
     );

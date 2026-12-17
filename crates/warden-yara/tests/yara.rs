@@ -189,7 +189,7 @@ fn a_variant_the_hash_layer_misses_is_caught_by_the_rule() {
     let detectors: Vec<&str> = exact
         .findings
         .iter()
-        .map(|finding| finding.detector)
+        .map(|finding| finding.detector.as_ref())
         .collect();
     assert_eq!(detectors, ["hash", "yara"]);
 

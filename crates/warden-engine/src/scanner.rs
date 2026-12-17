@@ -10,6 +10,7 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded};
 use time::OffsetDateTime;
 use walkdir::WalkDir;
 
+use crate::Name;
 use crate::cancel::CancelToken;
 use crate::detector::Detector;
 use crate::error::ScanError;
@@ -616,7 +617,7 @@ impl Tally {
 
         ScanReport {
             schema: REPORT_SCHEMA,
-            engine_version: ENGINE_VERSION,
+            engine_version: Name::Borrowed(ENGINE_VERSION),
             started_at: context.started_at,
             finished_at: context.started_at + context.duration,
             duration: context.duration,

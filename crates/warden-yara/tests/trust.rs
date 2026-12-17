@@ -104,7 +104,7 @@ fn a_rule_match_in_a_file_that_microsoft_signed_is_recorded_and_not_reported() {
         recorded.trust,
         Some(TrustAnswer::Trusted {
             publisher: "Microsoft Corporation".to_owned(),
-            route: "windows_catalog",
+            route: "windows_catalog".into(),
             detail: "signed for Microsoft Corporation, found in a catalogue of Windows".to_owned(),
         })
     );
@@ -156,11 +156,8 @@ fn any_valid_signature_is_not_enough() {
             "{last}"
         );
         assert!(matches!(
-            detection.trust,
-            Some(TrustAnswer::NotTrusted {
-                reason: "not_listed",
-                ..
-            })
+            &detection.trust,
+            Some(TrustAnswer::NotTrusted { reason, .. }) if reason == "not_listed"
         ));
     }
 }
@@ -179,11 +176,8 @@ fn a_signature_whose_revocation_could_not_be_checked_is_not_enough() {
     let report = scan(&scanner, dir.path());
     assert_eq!(report.stats.detections, 1);
     assert!(matches!(
-        report.detections[0].trust,
-        Some(TrustAnswer::NotTrusted {
-            reason: "revocation_unknown",
-            ..
-        })
+        &report.detections[0].trust,
+        Some(TrustAnswer::NotTrusted { reason, .. }) if reason == "revocation_unknown"
     ));
 }
 
@@ -312,10 +306,7 @@ fn a_file_that_is_no_executable_is_vouched_for_by_no_catalogue() {
     assert_eq!(answers.catalog_asked.load(Ordering::Relaxed), 0);
     assert_eq!(answers.embedded_asked.load(Ordering::Relaxed), 0);
     assert!(matches!(
-        report.detections[0].trust,
-        Some(TrustAnswer::NotTrusted {
-            reason: "no_signature",
-            ..
-        })
+        &report.detections[0].trust,
+        Some(TrustAnswer::NotTrusted { reason, .. }) if reason == "no_signature"
     ));
 }

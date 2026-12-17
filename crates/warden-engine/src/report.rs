@@ -2,15 +2,16 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use time::OffsetDateTime;
 
+use crate::Name;
 use crate::detector::DetectorInfo;
 use crate::finding::{Finding, Verdict};
 use crate::trust::{TrustAnswer, TrustCheckInfo};
 
 /// Why a file was not scanned.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SkipReason {
     /// The operating system refused access.
@@ -52,7 +53,7 @@ impl SkipReason {
 ///
 /// A file in this state was read and checked as far as possible; what the
 /// reason names is the part that was not.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PartialReason {
     /// Larger than the content limit: checked by hash, but detectors that
@@ -90,7 +91,7 @@ impl PartialReason {
 }
 
 /// One reason a file was scanned only in part.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Partial {
     /// What kept the scan from being complete.
     pub reason: PartialReason,
@@ -99,10 +100,10 @@ pub struct Partial {
 }
 
 /// A file that was scanned only in part, as listed in a report.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartialScan {
     /// The file.
-    #[serde(serialize_with = "lossy_path")]
+    #[serde(serialize_with = "lossy_path", deserialize_with = "path_from_text")]
     pub path: PathBuf,
     /// What kept the scan from being complete.
     pub reason: PartialReason,
@@ -111,10 +112,10 @@ pub struct PartialScan {
 }
 
 /// A file or folder that could not be scanned.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Skipped {
     /// The path that was skipped.
-    #[serde(serialize_with = "lossy_path")]
+    #[serde(serialize_with = "lossy_path", deserialize_with = "path_from_text")]
     pub path: PathBuf,
     /// Whether this is a folder. A folder that could not be opened hides
     /// what is in it: none of that was scanned, and none of it is counted
@@ -127,10 +128,10 @@ pub struct Skipped {
 }
 
 /// A file whose verdict is not clean.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Detection {
     /// Where the file is.
-    #[serde(serialize_with = "lossy_path")]
+    #[serde(serialize_with = "lossy_path", deserialize_with = "path_from_text")]
     pub path: PathBuf,
     /// Number of bytes read.
     pub size: u64,
@@ -139,14 +140,14 @@ pub struct Detection {
     /// The decision about the file.
     pub verdict: Verdict,
     /// What the check of the file's signature said, if it was asked.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trust: Option<TrustAnswer>,
     /// What the detectors found, with reasons. A finding about a file
     /// inside an archive says which member it is about. At most 100 are
     /// listed; when there are more, the strongest stay.
     pub findings: Vec<Finding>,
     /// Findings left out because there were more than 100.
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub findings_omitted: u64,
 }
 
@@ -157,27 +158,27 @@ pub struct Detection {
 /// rule match that waits for a second sign and got none, for example, or
 /// one in a file that a trusted publisher signed. It is kept so that "why
 /// was this file not flagged?" has an answer.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Recorded {
     /// Where the file is.
-    #[serde(serialize_with = "lossy_path")]
+    #[serde(serialize_with = "lossy_path", deserialize_with = "path_from_text")]
     pub path: PathBuf,
     /// Number of bytes read.
     pub size: u64,
     /// SHA-256 of the file, in lowercase hexadecimal.
     pub sha256: String,
     /// What the check of the file's signature said, if it was asked.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trust: Option<TrustAnswer>,
     /// What the detectors noticed, with reasons. At most 100 are listed.
     pub findings: Vec<Finding>,
     /// Findings left out because there were more than 100.
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub findings_omitted: u64,
 }
 
 /// Counters for a whole scan.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ScanStats {
     /// Files read and checked.
     pub files_scanned: u64,
@@ -228,12 +229,12 @@ pub struct ScanStats {
 }
 
 /// The result of a scan.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScanReport {
     /// Version of this layout, see [`REPORT_SCHEMA`](crate::REPORT_SCHEMA).
     pub schema: u32,
     /// Version of the engine that produced the report.
-    pub engine_version: &'static str,
+    pub engine_version: Name,
     /// When the scan started.
     #[serde(with = "time::serde::rfc3339")]
     pub started_at: OffsetDateTime,
@@ -241,12 +242,16 @@ pub struct ScanReport {
     #[serde(with = "time::serde::rfc3339")]
     pub finished_at: OffsetDateTime,
     /// How long the scan took.
-    #[serde(rename = "duration_ms", serialize_with = "duration_as_millis")]
+    #[serde(
+        rename = "duration_ms",
+        serialize_with = "duration_as_millis",
+        deserialize_with = "duration_from_millis"
+    )]
     pub duration: Duration,
     /// Whether the scan was stopped before it covered everything.
     pub cancelled: bool,
     /// The paths that were scanned, made absolute.
-    #[serde(serialize_with = "lossy_paths")]
+    #[serde(serialize_with = "lossy_paths", deserialize_with = "paths_from_text")]
     pub roots: Vec<PathBuf>,
     /// Number of worker threads used.
     pub threads: usize,
@@ -296,6 +301,22 @@ fn lossy_path<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Err
 
 fn lossy_paths<S: Serializer>(paths: &[PathBuf], serializer: S) -> Result<S::Ok, S::Error> {
     serializer.collect_seq(paths.iter().map(|path| path.to_string_lossy()))
+}
+
+// A report that is read back has its paths as the text they were written
+// as. Where a name was not valid Unicode, the text is what it was shown as,
+// and no longer the name.
+fn path_from_text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<PathBuf, D::Error> {
+    String::deserialize(deserializer).map(PathBuf::from)
+}
+
+fn paths_from_text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<PathBuf>, D::Error> {
+    let texts = Vec::<String>::deserialize(deserializer)?;
+    Ok(texts.into_iter().map(PathBuf::from).collect())
+}
+
+fn duration_from_millis<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
+    u64::deserialize(deserializer).map(Duration::from_millis)
 }
 
 fn duration_as_millis<S: Serializer>(
