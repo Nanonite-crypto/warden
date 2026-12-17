@@ -1,0 +1,281 @@
+{
+    "started_at":  "2026-11-28T07:32:58Z",
+    "recorded_at":  "2026-12-17T03:49:04Z",
+    "finished":  false,
+    "settings":  {
+                     "rounds_of_each_kind":  10,
+                     "kinds":  [
+                                   "nothing",
+                                   "look",
+                                   "entries",
+                                   "warden"
+                               ],
+                     "seed":  20261127,
+                     "settle_seconds":  60,
+                     "pause_seconds":  45
+                 },
+    "machine":  {
+                    "os":  "Microsoft Windows 11 Enterprise Evaluation",
+                    "os_version":  "10.0.26300",
+                    "os_display_version":  "26H2",
+                    "os_build":  "26300.9457",
+                    "sha256_warden_exe":  "f4b0f1b43f49fb0532463103c66ea9b1c3f45f07db17315bea145df130150125",
+                    "sha256_warden_dummy_exe":  "be1a1761bec53c549b241b1aa087ee7a6a52ee6c988b90a1a3834d9c69f14af5",
+                    "sha256_autostart_remedy_ps1":  "ed95869fbd6d0a93adb1c473e0588e8f5f935a8b7188d9522e463fc9d962bf94",
+                    "sha256_restart_study_ps1":  "2b37b89542a14e2ae9c6be9f5677a7402ae61f2607f751a34e7e9f24dadd6bfd"
+                },
+    "schedule":  [
+                     "warden",
+                     "nothing",
+                     "entries",
+                     "look",
+                     "look",
+                     "entries",
+                     "nothing",
+                     "warden",
+                     "nothing",
+                     "look",
+                     "warden",
+                     "entries",
+                     "entries",
+                     "look",
+                     "warden",
+                     "nothing",
+                     "nothing",
+                     "entries",
+                     "look",
+                     "warden",
+                     "entries",
+                     "warden",
+                     "look",
+                     "nothing",
+                     "warden",
+                     "entries",
+                     "look",
+                     "nothing",
+                     "look",
+                     "nothing",
+                     "entries",
+                     "warden",
+                     "look",
+                     "entries",
+                     "nothing",
+                     "warden",
+                     "look",
+                     "entries",
+                     "warden",
+                     "nothing"
+                 ],
+    "rounds":  [
+                   {
+                       "round":  1,
+                       "kind":  "warden",
+                       "exit":  0,
+                       "seconds":  17.4,
+                       "asked_guest":  "2026-11-28T07:36:51Z",
+                       "asked_up":  172468,
+                       "back_guest":  "2026-11-28T08:06:27Z",
+                       "back_up":  35609
+                   },
+                   {
+                       "round":  2,
+                       "kind":  "nothing",
+                       "exit":  0,
+                       "seconds":  0,
+                       "asked_guest":  "2026-11-28T08:08:20Z",
+                       "asked_up":  148453,
+                       "back_guest":  "2026-11-28T08:08:51Z",
+                       "back_up":  28937
+                   },
+                   {
+                       "round":  3,
+                       "kind":  "entries",
+                       "exit":  0,
+                       "seconds":  9.7,
+                       "asked_guest":  "2026-11-28T08:10:47Z",
+                       "asked_up":  144609,
+                       "back_guest":  "2026-11-28T08:11:44Z",
+                       "back_up":  54343
+                   },
+                   {
+                       "round":  4,
+                       "kind":  "look",
+                       "exit":  0,
+                       "seconds":  11,
+                       "asked_guest":  "2026-11-28T08:13:41Z",
+                       "asked_up":  171281,
+                       "back_guest":  "2026-11-28T08:14:09Z",
+                       "back_up":  27015
+                   },
+                   {
+                       "round":  5,
+                       "kind":  "look",
+                       "exit":  0,
+                       "seconds":  11.3,
+                       "asked_guest":  "2026-11-28T08:16:06Z",
+                       "asked_up":  144296,
+                       "back_guest":  "2026-11-28T12:29:37Z",
+                       "back_up":  31500
+                   },
+                   {
+                       "round":  6,
+                       "kind":  "entries",
+                       "exit":  0,
+                       "seconds":  10.4,
+                       "asked_guest":  "2026-11-28T12:31:41Z",
+                       "asked_up":  155531,
+                       "back_guest":  "2026-11-28T12:33:11Z",
+                       "back_up":  28921
+                   },
+                   {
+                       "round":  7,
+                       "kind":  "nothing",
+                       "exit":  0,
+                       "seconds":  0,
+                       "asked_guest":  "2026-11-28T12:34:58Z",
+                       "asked_up":  135281,
+                       "back_guest":  "2026-12-17T03:06:43Z",
+                       "back_up":  28156
+                   },
+                   {
+                       "round":  8,
+                       "kind":  "warden",
+                       "exit":  0,
+                       "seconds":  12,
+                       "asked_guest":  "2026-12-17T03:08:41Z",
+                       "asked_up":  146078,
+                       "back_guest":  "2026-12-17T03:09:18Z",
+                       "back_up":  22312
+                   },
+                   {
+                       "round":  9,
+                       "kind":  "nothing",
+                       "exit":  0,
+                       "seconds":  0,
+                       "asked_guest":  "2026-12-17T03:11:10Z",
+                       "asked_up":  134812,
+                       "back_guest":  "2026-12-17T03:11:51Z",
+                       "back_up":  25562
+                   },
+                   {
+                       "round":  10,
+                       "kind":  "look",
+                       "exit":  0,
+                       "seconds":  10.8,
+                       "asked_guest":  "2026-12-17T03:13:48Z",
+                       "asked_up":  142359,
+                       "back_guest":  "2026-12-17T03:14:33Z",
+                       "back_up":  26593
+                   },
+                   {
+                       "round":  11,
+                       "kind":  "warden",
+                       "exit":  0,
+                       "seconds":  25.9,
+                       "asked_guest":  "2026-12-17T03:16:46Z",
+                       "asked_up":  159031,
+                       "back_guest":  "2026-12-17T03:17:26Z",
+                       "back_up":  25375
+                   },
+                   {
+                       "round":  12,
+                       "kind":  "entries",
+                       "exit":  0,
+                       "seconds":  7.3,
+                       "asked_guest":  "2026-12-17T03:19:26Z",
+                       "asked_up":  145250,
+                       "back_guest":  "2026-12-17T03:23:36Z",
+                       "back_up":  21312
+                   },
+                   {
+                       "round":  13,
+                       "kind":  "entries",
+                       "exit":  0,
+                       "seconds":  7.4,
+                       "asked_guest":  "2026-12-17T03:25:29Z",
+                       "asked_up":  134625,
+                       "back_guest":  "2026-12-17T03:26:05Z",
+                       "back_up":  21187
+                   },
+                   {
+                       "round":  14,
+                       "kind":  "look",
+                       "exit":  0,
+                       "seconds":  8.6,
+                       "asked_guest":  "2026-12-17T03:27:59Z",
+                       "asked_up":  135593,
+                       "back_guest":  "2026-12-17T03:28:34Z",
+                       "back_up":  20875
+                   },
+                   {
+                       "round":  15,
+                       "kind":  "warden",
+                       "exit":  0,
+                       "seconds":  11.5,
+                       "asked_guest":  "2026-12-17T03:30:31Z",
+                       "asked_up":  138281,
+                       "back_guest":  "2026-12-17T03:31:06Z",
+                       "back_up":  21031
+                   },
+                   {
+                       "round":  16,
+                       "kind":  "nothing",
+                       "exit":  0,
+                       "seconds":  0,
+                       "asked_guest":  "2026-12-17T03:32:58Z",
+                       "asked_up":  133265,
+                       "back_guest":  "2026-12-17T03:33:32Z",
+                       "back_up":  20453
+                   },
+                   {
+                       "round":  17,
+                       "kind":  "nothing",
+                       "exit":  0,
+                       "seconds":  0,
+                       "asked_guest":  "2026-12-17T03:35:18Z",
+                       "asked_up":  126343,
+                       "back_guest":  "2026-12-17T03:35:52Z",
+                       "back_up":  20828
+                   },
+                   {
+                       "round":  18,
+                       "kind":  "entries",
+                       "exit":  0,
+                       "seconds":  7.5,
+                       "asked_guest":  "2026-12-17T03:37:46Z",
+                       "asked_up":  134156,
+                       "back_guest":  "2026-12-17T03:38:20Z",
+                       "back_up":  20625
+                   },
+                   {
+                       "round":  19,
+                       "kind":  "look",
+                       "exit":  0,
+                       "seconds":  8.6,
+                       "asked_guest":  "2026-12-17T03:40:15Z",
+                       "asked_up":  135093,
+                       "back_guest":  "2026-12-17T03:40:48Z",
+                       "back_up":  20265
+                   },
+                   {
+                       "round":  20,
+                       "kind":  "warden",
+                       "exit":  0,
+                       "seconds":  11.5,
+                       "asked_guest":  "2026-12-17T03:42:45Z",
+                       "asked_up":  137546,
+                       "back_guest":  "2026-12-17T03:43:19Z",
+                       "back_up":  20578
+                   },
+                   {
+                       "round":  21,
+                       "kind":  "entries",
+                       "exit":  0,
+                       "seconds":  5.8,
+                       "asked_guest":  "2026-12-17T03:45:17Z",
+                       "asked_up":  138546,
+                       "back_guest":  "2026-12-17T03:45:56Z",
+                       "back_up":  24187
+                   }
+               ]
+}

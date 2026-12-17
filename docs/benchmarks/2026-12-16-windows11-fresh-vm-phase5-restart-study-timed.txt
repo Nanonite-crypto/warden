@@ -1,0 +1,30 @@
+round  kind      asked at (UTC)            to firmware  firmware to back  of that before Windows  Windows: shutdown ms  kernel stop to start, its clock  reset by hand  not as usual
+    0  setup     -                                 - s               - s                     - s                 5608                           10.1 s                
+    1  warden    -                                 - s               - s                     - s                 9520                         1731.7 s                1731.7 s from the kernel's stop to its start, by its own clock
+    2  nothing   -                                 - s               - s                     - s                 9016                           -5.7 s                
+    3  entries   -                                 - s               - s                     - s                 9395                           -6.3 s                
+    4  look      -                                 - s               - s                     - s                 9079                           -7.7 s                
+    5  look      -                                 - s               - s                     - s                 9351                        15171.1 s                15171.1 s from the kernel's stop to its start, by its own clock
+    6  entries   -                                 - s               - s                     - s                22602                           39.9 s                
+    7  nothing   -                                 - s               - s                     - s                 9773                      1607468.7 s                1607468.7 s from the kernel's stop to its start, by its own clock
+    8  warden    2026-12-16T18:08:42.871Z       11.4 s            25.7 s                   3.4 s                 8149                            6.6 s                
+    9  nothing   2026-12-16T18:11:12.336Z       11.2 s            29.0 s                   3.4 s                 8859                            6.9 s                
+   10  look      2026-12-16T18:13:49.459Z       15.8 s            30.2 s                   3.6 s                13246                            6.1 s                
+   11  warden    2026-12-16T18:16:47.773Z       11.2 s            28.7 s                   3.3 s                 8979                            6.5 s                
+   12  entries   2026-12-16T18:19:27.625Z          - s               - s                     - s                 8952                          220.3 s  yes           reset by hand
+   13  entries   2026-12-16T18:25:31.536Z       10.9 s            24.4 s                   3.2 s                 8125                            6.7 s                
+   14  look      2026-12-16T18:28:01.234Z       10.4 s            24.2 s                   3.3 s                 8359                            5.6 s                
+   15  warden    2026-12-16T18:30:33.085Z       10.2 s            24.4 s                   3.4 s                 8270                            6.0 s                
+   16  nothing   2026-12-16T18:32:59.918Z        9.9 s            23.9 s                   3.4 s                 8160                            6.1 s                
+   17  nothing   -                                 - s               - s                     - s                 8851                            5.2 s                
+   18  entries   -                                 - s               - s                     - s                 8083                            6.1 s                
+   19  look      -                                 - s               - s                     - s                 8197                            5.2 s                
+   20  warden    -                                 - s               - s                     - s                 8067                            5.9 s                
+   21  entries   -                                 - s               - s                     - s                 8790                            6.2 s                  (not counted below)
+
+kind      restarts  not as usual  reset by hand  to firmware: shortest  median  longest (without those reset by hand)
+entries          5             1              1                   10.9    10.9     10.9
+look             5             1              0                   10.4    13.1     15.8
+nothing          5             1              0                    9.9    10.6     11.2
+setup            1             0              0                      -       -        -
+warden           5             1              0                   10.2    11.2     11.4
