@@ -287,9 +287,19 @@ mod tests {
         assert!(!sent.contains(".."), "{sent}");
         assert!(Path::new(&sent).ends_with("b"), "{sent}");
 
-        // What is not there cannot be followed, and the error says which.
+        // What is not there. Windows takes a `..` out of the text of a
+        // path without looking at the disk, so the path comes out full
+        // and the service is the one to say that nothing is there.
+        // Elsewhere the `..` has to be followed, and what is not there
+        // cannot be: the error says which path it was.
         let missing = dir.path().join("a").join("..").join("not-there");
-        let error = for_the_service(&missing).unwrap_err();
-        assert!(format!("{error:#}").contains("not-there"), "{error:#}");
+        if cfg!(windows) {
+            let sent = for_the_service(&missing).unwrap();
+            assert!(!sent.contains(".."), "{sent}");
+            assert!(Path::new(&sent).ends_with("not-there"), "{sent}");
+        } else {
+            let error = for_the_service(&missing).unwrap_err();
+            assert!(format!("{error:#}").contains("not-there"), "{error:#}");
+        }
     }
 }
