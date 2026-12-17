@@ -2,55 +2,15 @@
 
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::Arc;
 
 use anyhow::Context;
 use clap::Args;
-use warden_engine::{ArchiveOptions, CancelToken, HashDetector, ScanOptions, Scanner};
-use warden_pe::PeDetector;
-use warden_sigdb::SigDb;
-use warden_trust::{TrustList, Verifier};
-use warden_yara::{RuleBundle, YaraDetector};
+use warden_engine::{CancelToken, Scanner};
+pub use warden_layers::LayerArgs;
+use warden_layers::Layers;
 
 use crate::EXIT_FOUND;
 use crate::render::{self, ProgressLine};
-
-/// Which detection layers run, and with what.
-#[derive(Debug, Clone, Default, Args)]
-pub struct LayerArgs {
-    /// Signature database to use on top of the built-in signatures
-    #[arg(long, value_name = "FILE", env = "WARDEN_SIGDB")]
-    pub sigdb: Option<PathBuf>,
-
-    /// Rule bundle to use instead of only the built-in YARA rules
-    #[arg(long, value_name = "FILE", env = "WARDEN_RULES")]
-    pub rules: Option<PathBuf>,
-
-    /// Do not run YARA rules, not even the built-in ones
-    #[arg(long)]
-    pub no_yara: bool,
-
-    /// Do not judge Windows executables by their structure
-    #[arg(long)]
-    pub no_heuristics: bool,
-
-    /// Do not look inside zip archives
-    #[arg(long)]
-    pub no_archives: bool,
-
-    /// Do not check who signed a file: report every match of a rule from
-    /// the bundle, also in a file that a trusted publisher signed
-    #[arg(long)]
-    pub no_trust: bool,
-
-    /// Do not use the network. A scan uses it for one thing: when it
-    /// checks who signed a file, Windows may ask whether a certificate was
-    /// revoked. Without the network a certificate that Windows has
-    /// nothing stored about counts as not checked, and its file is not
-    /// trusted
-    #[arg(long)]
-    pub offline: bool,
-}
 
 #[derive(Debug, Args)]
 pub struct ScanArgs {
@@ -88,47 +48,19 @@ pub struct ScanArgs {
 }
 
 /// Builds a scanner with the layers the options ask for: hash matching
-/// always, YARA rules and the heuristics unless switched off. The layers
-/// run in this order, the most certain first. Unless that is switched off
-/// too, the scanner checks who signed a file before it reports the match
-/// of a bundle's rule.
+/// always, YARA rules and the heuristics unless switched off, and the
+/// check of who signed a file unless that is switched off too. The
+/// service builds its scanner with the same function, see `warden_layers`.
 pub fn build_scanner(
     layers: &LayerArgs,
     threads: Option<usize>,
     exclude: Vec<PathBuf>,
 ) -> anyhow::Result<Scanner> {
-    let hash = match &layers.sigdb {
-        Some(path) => HashDetector::with_database(Arc::new(SigDb::open(path)?)),
-        None => HashDetector::new(),
-    };
-    let options = ScanOptions {
-        threads: threads.unwrap_or(0),
+    Ok(warden_layers::scanner(
+        &Layers::from(layers),
+        threads.unwrap_or(0),
         exclude,
-        archives: ArchiveOptions {
-            enabled: !layers.no_archives,
-            ..ArchiveOptions::default()
-        },
-        ..ScanOptions::default()
-    };
-    let mut builder = Scanner::builder().detector(hash).options(options);
-    if !layers.no_yara {
-        let yara = match &layers.rules {
-            Some(path) => YaraDetector::new(RuleBundle::open(path)?),
-            None => YaraDetector::builtin().context("the built-in YARA rules are broken")?,
-        };
-        builder = builder.detector(yara);
-    }
-    if !layers.no_heuristics {
-        builder = builder.detector(PeDetector::new());
-    }
-    if !layers.no_trust {
-        let list = TrustList::builtin().context("the built-in trust list is broken")?;
-        let options = warden_trust::Options {
-            network: !layers.offline,
-        };
-        builder = builder.trust(Verifier::new(list, options));
-    }
-    Ok(builder.build())
+    )?)
 }
 
 /// Installs a Ctrl-C handler: the first press cancels the scan and lets it

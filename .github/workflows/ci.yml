@@ -195,8 +195,9 @@ jobs:
       # through the same launcher and Windows PowerShell. It builds the
       # release binary, checks EICAR detection in all three forms, times a
       # look at what Windows starts on the machine, measures scan
-      # throughput, builds the rule bundle from the pinned YARA Forge
-      # package and counts false positives. The tests already ran in the job
+      # throughput, scans the same folder through the service and by
+      # `warden scan` in turns, builds the rule bundle from the pinned YARA
+      # Forge package and counts false positives. The tests already ran in the job
       # above. Everything is pointed at a small folder: a hosted runner's
       # disk is slow on first read, and numbers from shared CI hardware are
       # indicative only. The false-positive run over all of System32 has a
@@ -397,7 +398,7 @@ jobs:
         if: always()
         shell: bash
         run: |
-          for file in summary.json system.json bench.json fp.json trust-drivers.json trust-powershell.json trust-windowsapps.json autostart.json autostart-kit-rehearsal.json restart-study-rehearsal.json; do
+          for file in summary.json system.json bench.json service.json fp.json trust-drivers.json trust-powershell.json trust-windowsapps.json autostart.json autostart-kit-rehearsal.json restart-study-rehearsal.json; do
             echo "::group::$file"
             cat "target/check/$file" 2>/dev/null || echo "(not written)"
             echo
@@ -409,5 +410,6 @@ jobs:
           name: warden-windows-x64
           path: |
             target/release/warden.exe
+            target/release/warden-service.exe
             target/check/
           if-no-files-found: warn

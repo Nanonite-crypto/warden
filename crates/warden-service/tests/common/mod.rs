@@ -1,0 +1,257 @@
+//! What the tests of the service share.
+//!
+//! Nothing here is malware. A "threat" is a few harmless bytes whose hash
+//! a throwaway signature database names, so that a scan has something to
+//! find without a file on the disk that a resident antivirus would take
+//! away.
+
+#![allow(clippy::unwrap_used, dead_code)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use warden_engine::{
+    Detector, DetectorError, FileView, Finding, HashDetector, ScanOptions, Scanner, Session,
+};
+use warden_ipc::{Client, memory};
+use warden_service::{Config, Server};
+use warden_sigdb::{Category, SigDb, SigDbBuilder};
+
+/// Deterministic, harmless file content.
+pub fn fixture(seed: u32, len: usize) -> Vec<u8> {
+    let mut state = seed.wrapping_add(1);
+    (0..len)
+        .map(|_| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 24) as u8
+        })
+        .collect()
+}
+
+/// The harmless bytes that the test database calls a threat. Each number
+/// gives another file, and the database names them all.
+pub fn threat(number: u32) -> Vec<u8> {
+    fixture(1_000_000 + number, 48)
+}
+
+/// How many different threats the database names.
+pub const THREATS: u32 = 4_000;
+
+/// A signature database that names every [`threat`], as bytes.
+pub fn database_bytes() -> Vec<u8> {
+    let mut builder = SigDbBuilder::new();
+    for number in 0..THREATS {
+        builder
+            .add(
+                warden_engine::sha256(&threat(number)),
+                "Test.Service",
+                Category::Malware,
+            )
+            .unwrap();
+    }
+    builder.build().unwrap().0
+}
+
+fn hash_detector() -> HashDetector {
+    HashDetector::with_database(Arc::new(SigDb::from_bytes(database_bytes()).unwrap()))
+}
+
+/// A scanner that knows the threats and nothing else.
+pub fn scanner() -> Scanner {
+    Scanner::builder().detector(hash_detector()).build()
+}
+
+/// A detector that finds nothing and takes its time over every file, so
+/// that a scan lasts long enough to be cancelled.
+pub struct Slow(pub Duration);
+
+impl Detector for Slow {
+    fn id(&self) -> &'static str {
+        "slow"
+    }
+
+    fn session(&self) -> Box<dyn Session + '_> {
+        Box::new(self)
+    }
+}
+
+impl Session for &Slow {
+    fn inspect(&mut self, _file: &FileView<'_>) -> Result<Vec<Finding>, DetectorError> {
+        thread::sleep(self.0);
+        Ok(Vec::new())
+    }
+}
+
+/// A scanner with one worker that takes `per_file` over every file.
+pub fn slow_scanner(per_file: Duration) -> Scanner {
+    Scanner::builder()
+        .detector(hash_detector())
+        .detector(Slow(per_file))
+        .options(ScanOptions {
+            threads: 1,
+            ..ScanOptions::default()
+        })
+        .build()
+}
+
+/// Fills `dir` with `clean` harmless files and `threats` files that the
+/// database names.
+pub fn tree(dir: &Path, clean: u32, threats: u32) {
+    assert!(threats <= THREATS);
+    fs::create_dir_all(dir.join("clean")).unwrap();
+    fs::create_dir_all(dir.join("found")).unwrap();
+    for number in 0..clean {
+        fs::write(
+            dir.join("clean").join(format!("{number:05}.bin")),
+            fixture(number, 64),
+        )
+        .unwrap();
+    }
+    for number in 0..threats {
+        fs::write(
+            dir.join("found").join(format!("{number:05}.bin")),
+            threat(number),
+        )
+        .unwrap();
+    }
+}
+
+/// A path as a request names it.
+pub fn text(path: &Path) -> String {
+    path.to_str().unwrap().to_owned()
+}
+
+/// A folder for a test, and its path. The folder is there for as long as
+/// the first of the two is kept.
+pub fn folder() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    (dir, path)
+}
+
+/// A service with `scanner` that says nothing of what it does.
+pub fn server(scanner: Scanner, config: Config) -> Arc<Server> {
+    Arc::new(Server::new(scanner, config, Box::new(|_| {})))
+}
+
+/// A service with `scanner` that writes what it does into the list that
+/// is returned with it.
+pub fn server_with_log(
+    scanner: Scanner,
+    config: Config,
+) -> (Arc<Server>, Arc<std::sync::Mutex<Vec<String>>>) {
+    let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = Arc::clone(&lines);
+    let server = Arc::new(Server::new(
+        scanner,
+        config,
+        Box::new(move |line| sink.lock().unwrap().push(line.to_owned())),
+    ));
+    (server, lines)
+}
+
+/// One conversation with `server` in memory: the service's side runs on a
+/// thread of its own, and the caller's end is returned before `hello`.
+pub fn connection(server: &Arc<Server>) -> (memory::Stream, JoinHandle<()>) {
+    let (near, far) = memory::pair();
+    let server = Arc::clone(server);
+    (near, thread::spawn(move || server.handle(far)))
+}
+
+/// One conversation with `server` in memory, after `hello`.
+pub fn caller(server: &Arc<Server>) -> (Client<memory::Stream>, JoinHandle<()>) {
+    let (near, service) = connection(server);
+    (Client::connect(near, "test").unwrap(), service)
+}
+
+/// An endpoint that no other test and no other run of the tests uses, and
+/// the text that names it on a command line.
+pub struct TestEndpoint {
+    pub endpoint: warden_ipc::Endpoint,
+    pub name: String,
+    // On systems with sockets, the folder that the socket is in.
+    _folder: Option<tempfile::TempDir>,
+}
+
+pub fn endpoint() -> TestEndpoint {
+    #[cfg(windows)]
+    {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        // The process, a count within it, and the time: a pipe's name is
+        // known to the whole machine.
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .subsec_nanos();
+        let name = format!(
+            "warden-test-{}-{}-{nanos}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::SeqCst)
+        );
+        TestEndpoint {
+            endpoint: warden_ipc::Endpoint::new(&name).unwrap(),
+            name,
+            _folder: None,
+        }
+    }
+    #[cfg(unix)]
+    {
+        let folder = tempfile::tempdir().unwrap();
+        let name = text(&folder.path().join("s"));
+        TestEndpoint {
+            endpoint: warden_ipc::Endpoint::new(&name).unwrap(),
+            name,
+            _folder: Some(folder),
+        }
+    }
+}
+
+/// A folder for a file whose reading is timed. If the tests were given a
+/// folder that the resident antivirus leaves alone (`WARDEN_EICAR_DIR`,
+/// see docs/TESTING.md), it is in there: an antivirus that reads a large
+/// file before anybody else may is time that the test would count
+/// against Warden.
+pub fn quiet_folder() -> (tempfile::TempDir, PathBuf) {
+    let left_alone = std::env::var_os("WARDEN_EICAR_DIR")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .filter(|base| fs::create_dir_all(base).is_ok());
+    let dir = match left_alone {
+        Some(base) => tempfile::Builder::new()
+            .prefix("service-")
+            .tempdir_in(base)
+            .unwrap(),
+        None => tempfile::tempdir().unwrap(),
+    };
+    let path = dir.path().to_path_buf();
+    (dir, path)
+}
+
+/// Makes a file of `bytes` bytes that takes no time to make and, where
+/// the system can do that, no room on the disk: it was never written, and
+/// reads as zeros.
+pub fn large_empty_file(path: &Path, bytes: u64) {
+    let file = fs::File::create(path).unwrap();
+    // On Windows a file that is made longer has its room set aside unless
+    // it is marked as sparse first. If that does not work the file is
+    // large for the moment the test takes, and no less a test.
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("fsutil")
+            .args(["sparse", "setflag"])
+            .arg(path)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    file.set_len(bytes).unwrap();
+    drop(file);
+    // Whoever looks at a new file before others may read it does so now,
+    // and not when the test has its watch running.
+    let mut first = [0_u8; 4096];
+    let _ = fs::File::open(path).and_then(|mut file| std::io::Read::read(&mut file, &mut first));
+}

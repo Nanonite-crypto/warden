@@ -970,3 +970,167 @@ fn the_report_serialises_to_the_documented_json_shape() {
     assert!(detection["findings"][0].get("counts").is_none());
     assert!(detection.get("findings_omitted").is_none());
 }
+
+#[test]
+fn a_report_that_is_read_back_is_the_report_that_was_written() {
+    // A real scan, with two detections from two signatures and a clean
+    // file between them. The files are harmless bytes that the test's own
+    // database names: nothing here is written that a resident antivirus
+    // would take away.
+    let dir = tempfile::tempdir().unwrap();
+    let threat = fixture(71, 16);
+    let unwanted = fixture(72, 32);
+    write(&dir.path().join("threat.bin"), &threat);
+    write(&dir.path().join("clean.txt"), b"nothing to see");
+    write(&dir.path().join("unwanted.bin"), &unwanted);
+    let scanner = hash_scanner(
+        &[
+            (&threat, "Test.RoundTrip", Category::Malware),
+            (
+                &unwanted,
+                "Test.RoundTrip.Unwanted",
+                Category::PotentiallyUnwanted,
+            ),
+        ],
+        ScanOptions::default(),
+    );
+    let report = scan(&scanner, dir.path());
+    assert!(report.detections.len() >= 2, "{:?}", report.detections);
+
+    let written = serde_json::to_string(&report).unwrap();
+    let read: ScanReport = serde_json::from_str(&written).unwrap();
+
+    // Everything is there again, and writing it once more gives the same
+    // text, byte for byte.
+    assert_eq!(read.detections, report.detections);
+    assert_eq!(read.stats, report.stats);
+    assert_eq!(read.detectors, report.detectors);
+    assert_eq!(read.started_at, report.started_at);
+    assert_eq!(read.duration.as_millis(), report.duration.as_millis());
+    assert_eq!(serde_json::to_string(&read).unwrap(), written);
+}
+
+#[test]
+fn a_report_with_everything_in_it_survives_the_trip() {
+    // Written by hand, with every field that a report leaves out when it
+    // is empty: an answer about the signature, a file inside an archive, a
+    // finding that leans on another, omitted findings, a folder that could
+    // not be opened, a file that was scanned in part.
+    let text = r#"{
+        "schema": 5, "engine_version": "9.9.9",
+        "started_at": "2026-12-17T10:00:00Z", "finished_at": "2026-12-17T10:00:02.5Z",
+        "duration_ms": 2500, "cancelled": true, "roots": ["C:\\Users\\a"], "threads": 4,
+        "detectors": [{"id": "hash", "details": {"builtin_signatures": 1, "database_digest": "ab"}}],
+        "trust_check": {"available": true, "trust_list": "builtin", "publishers": 12},
+        "stats": {
+            "files_scanned": 10, "bytes_scanned": 2048, "detections": 1, "files_recorded": 1,
+            "trust_checks": 2, "files_trusted": 1, "files_skipped": 1, "folders_skipped": 1,
+            "skipped_by_reason": {"access_denied": 2}, "links_not_followed": 3, "excluded": 0,
+            "files_partially_scanned": 1, "partial_by_reason": {"too_large": 1},
+            "archives_unpacked": 1, "archive_members_scanned": 2, "archive_member_bytes": 136,
+            "files_per_second": 4.0, "megabytes_per_second": 0.5
+        },
+        "detections": [{
+            "path": "C:\\Users\\a\\x.zip", "size": 184, "sha256": "00", "verdict": "malicious",
+            "trust": {"answer": "not_trusted", "reason": "no_signature", "detail": "none found"},
+            "findings": [{
+                "detector": "rules", "name": "Some.Rule", "category": "malware",
+                "confidence": "medium", "counts": "with_second_sign", "yields_to_trust": true,
+                "reasons": ["a", "b"],
+                "member": {"path": ["inner.zip", "x.exe"], "size": 68, "sha256": "11"}
+            }],
+            "findings_omitted": 3
+        }],
+        "recorded": [{
+            "path": "C:\\Users\\a\\signed.exe", "size": 10, "sha256": "22",
+            "trust": {"answer": "trusted", "publisher": "Example", "route": "embedded", "detail": "d"},
+            "findings": []
+        }],
+        "recorded_truncated": true,
+        "skipped": [{"path": "C:\\Users\\a\\closed", "folder": true, "reason": "access_denied", "detail": "os error 5"}],
+        "skipped_truncated": false,
+        "partially_scanned": [{"path": "C:\\Users\\a\\huge.bin", "reason": "too_large", "detail": "5 GB"}],
+        "partially_scanned_truncated": false
+    }"#;
+    let report: ScanReport = serde_json::from_str(text).unwrap();
+
+    assert_eq!(report.engine_version, "9.9.9");
+    assert!(report.cancelled);
+    assert_eq!(report.duration, Duration::from_millis(2500));
+    let finding = &report.detections[0].findings[0];
+    assert_eq!(finding.detector, "rules");
+    assert_eq!(finding.counts, warden_engine::Counts::WithSecondSign);
+    assert!(finding.yields_to_trust);
+    assert_eq!(
+        finding.member.as_ref().unwrap().path,
+        ["inner.zip", "x.exe"]
+    );
+    assert_eq!(report.detections[0].findings_omitted, 3);
+    assert!(report.recorded[0].trust.as_ref().unwrap().is_trusted());
+    assert!(report.skipped[0].folder);
+
+    // And nothing was lost on the way in: what is written again is the
+    // same data.
+    let again: serde_json::Value = serde_json::to_value(&report).unwrap();
+    let original: serde_json::Value = serde_json::from_str(text).unwrap();
+    assert_eq!(again, original);
+}
+
+/// Cancels the scan the first time it is told how the scan is going, a
+/// tenth of a second in.
+struct CancelAtFirstProgress<'a>(&'a CancelToken);
+
+impl ScanObserver for CancelAtFirstProgress<'_> {
+    fn on_progress(&mut self, _progress: &Progress) {
+        self.0.cancel();
+    }
+}
+
+#[test]
+fn a_file_that_is_being_read_when_the_scan_is_cancelled_is_left() {
+    // A gigabyte that was never written: a file made longer without
+    // writing to it reads as zeros, and takes seconds to hash. A tenth of
+    // a second in, the scan is in the middle of it.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("large.bin");
+    let large = fs::File::create(&path).unwrap();
+    // On Windows a file that is made longer has its room set aside unless
+    // it is marked as sparse first. If that does not work the file takes
+    // a gigabyte for the moment of the test, and is no less a test.
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("fsutil")
+            .args(["sparse", "setflag"])
+            .arg(&path)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    large.set_len(1 << 30).unwrap();
+    drop(large);
+
+    let scanner = hash_scanner(
+        &[],
+        ScanOptions {
+            threads: 1,
+            ..ScanOptions::default()
+        },
+    );
+    let cancel = CancelToken::new();
+    let report = scanner
+        .scan(
+            &[dir.path().to_path_buf()],
+            &mut CancelAtFirstProgress(&cancel),
+            &cancel,
+        )
+        .unwrap();
+
+    // Read to its end, the file would count as scanned. It was left, and
+    // it is not listed as a file that could not be read either: the report
+    // of a cancelled scan says that the scan did not get to everything.
+    assert!(report.cancelled);
+    assert_eq!(report.stats.files_scanned, 0);
+    assert_eq!(report.stats.bytes_scanned, 0);
+    assert_eq!(report.stats.files_skipped, 0);
+    assert!(report.skipped.is_empty());
+}

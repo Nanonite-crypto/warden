@@ -1,3 +1,4 @@
+use crate::Name;
 use crate::finding::{Confidence, Counts, Finding, Verdict};
 use crate::trust::TrustAnswer;
 
@@ -107,20 +108,20 @@ impl VerdictPolicy {
             .any(|finding| !finding.counts.is_alone() && !set_aside(finding));
         if anything_to_combine {
             // Who has something to lean on, and who is waiting.
-            let backing: Vec<&'static str> = findings
+            let backing: Vec<Name> = findings
                 .iter()
                 .filter(|finding| !set_aside(finding))
                 .filter(|finding| match finding.counts {
                     Counts::WithSecondSign | Counts::AsSecondSign => true,
                     Counts::Alone => finding.confidence >= self.suspicious_at,
                 })
-                .map(|finding| finding.detector)
+                .map(|finding| finding.detector.clone())
                 .collect();
-            let waiting: Vec<&'static str> = findings
+            let waiting: Vec<Name> = findings
                 .iter()
                 .filter(|finding| !set_aside(finding))
                 .filter(|finding| finding.counts == Counts::WithSecondSign)
-                .map(|finding| finding.detector)
+                .map(|finding| finding.detector.clone())
                 .collect();
 
             findings.retain_mut(|finding| {
@@ -132,7 +133,7 @@ impl VerdictPolicy {
                     Counts::WithSecondSign => {
                         let mut others: Vec<&str> = backing
                             .iter()
-                            .copied()
+                            .map(AsRef::as_ref)
                             .filter(|detector| *detector != finding.detector)
                             .collect();
                         others.sort_unstable();
@@ -408,14 +409,14 @@ mod tests {
     fn trusted() -> TrustAnswer {
         TrustAnswer::Trusted {
             publisher: "Example".to_owned(),
-            route: "embedded",
+            route: "embedded".into(),
             detail: "signed for Example, found in the file itself".to_owned(),
         }
     }
 
     fn unsigned() -> TrustAnswer {
         TrustAnswer::NotTrusted {
-            reason: "no_signature",
+            reason: "no_signature".into(),
             detail: "no signature was found".to_owned(),
         }
     }

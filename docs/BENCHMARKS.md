@@ -84,7 +84,8 @@ See [TESTING.md](TESTING.md).
   `Get-WinEvent` as "no matching events found", which reads like an
   answer. The script asks about each number by itself since, and CI
   counts the runner's starts and shutdowns a second way to see that the
-  list has them all.
+  list has them all. Run again on the desktop on 2026-12-17, the list has
+  141 events of Defender for its fourteen days.
 
 ## Results: phase 1
 
@@ -1128,6 +1129,78 @@ Raw results:
 [what the machine sent on 2026-12-16](benchmarks/2026-12-16-windows11-fresh-vm-phase5-restart-study-serial-capture.txt),
 [when the host saw that arrive](benchmarks/2026-12-16-windows11-fresh-vm-phase5-restart-study-watch-log.txt),
 [the record of the study](benchmarks/2026-12-16-windows11-fresh-vm-phase5-restart-study-record.txt).
+
+## Results: phase 6
+
+Phase 6 puts a service between a scan and whoever asks for it. Its first
+piece is the service as a program in a terminal and the command line as
+its caller ([ARCHITECTURE.md](ARCHITECTURE.md#the-service-and-its-callers)).
+One question has a number so far: what does the way through the service
+cost?
+
+### A scan through the service
+
+The same folder was scanned both ways in turns: by `warden scan`, which
+has the engine in its own process, and by `warden service scan`, which
+asks a service that was started once. Each scan was timed as a program,
+from its start to its end.
+
+**In the development container** (Linux, 2 virtual CPUs, 7 GB RAM, a shared
+machine, so indicative), release build of 2026-12-17:
+
+| What was scanned | By `warden scan` | Through the service |
+|---|---|---|
+| `/usr`: 140,430 files, 7.16 GB, nothing found. The nine runs that found the files in memory: four by `warden scan`, five through the service | 15.4 s to 16.9 s | 15.1 s to 17.5 s |
+| 20,000 copies of the EICAR test file: every file a detection, and a report of 21 MB | 0.28 s to 0.32 s | 0.66 s to 0.93 s |
+
+- **For a scan that finds little, the way through the service costs
+  nothing that these runs can show.** The two ways lie inside each
+  other's spread, which is a second and a half one way and two and a
+  half the other on this machine. The very first run, by `warden scan`,
+  took 65.5 s because it read the files from the disk; it is left out
+  of the table.
+- **What a caller saves is the start.** `warden scan` puts its scanner
+  together each time it is started: between 17 ms and 41 ms passed from
+  the start of the program to the end that the scan's own duration does
+  not account for. Through the service it was 7 ms or 8 ms, for
+  connecting, asking and reading the report. The service has its
+  scanner already.
+- **What costs is a report with very many entries.** With 20,000
+  detections the service took two to four times as long over the scan
+  itself (0.29 s to 0.48 s against 0.11 s to 0.15 s). From the end of the
+  scan to the end of the program it was 0.36 s to 0.45 s, against 0.17 s
+  for `warden scan`, which writes the 21 MB as well. Every detection is
+  written as JSON when it is made, to be measured and to tell the caller
+  at once, and again for the report; the caller reads it and writes it
+  out again. In all that is 20 to 30 millionths of a second for each
+  detection. A scan of a real folder has a handful.
+
+Raw results:
+[2026-12-17-dev-container-phase6-service.txt](benchmarks/2026-12-17-dev-container-phase6-service.txt).
+
+**On Windows** the acceptance script has a step for this since the piece
+was built: `scripts\win\check.cmd` starts the service in its terminal,
+scans the benchmark folder three times each way in turns, and ends the
+service again. It writes the times to `target\check\service.json`.
+
+On a GitHub-hosted Windows runner (Windows Server 2025, 10.0.26100, 4
+logical processors, 16 GB RAM, no resident antivirus) on 2026-12-17, over
+`C:\Windows\System32\drivers`, 610 files, as an administrator:
+
+| Run | By `warden scan`: the scan, the program | Through the service: the scan, the program |
+|---|---|---|
+| 1 | 112 ms, 134 ms | 122 ms, 141 ms |
+| 2 | 109 ms, 132 ms | 109 ms, 127 ms |
+| 3 | 110 ms, 133 ms | 121 ms, 139 ms |
+
+It was the first time the two programs met on a real Windows, over a
+real named pipe. The folder is small, as everything is that CI is pointed
+at, so what the table shows is that the way through the service is not
+slower by anything a tenth of a second would hide: the runs in the middle
+are 133 ms and 139 ms. Raw result:
+[2026-12-17-github-windows-runner-phase6-service.json](benchmarks/2026-12-17-github-windows-runner-phase6-service.json).
+It has not been run on the desktop yet, where the benchmark folder is all
+of System32.
 
 ## False positives
 

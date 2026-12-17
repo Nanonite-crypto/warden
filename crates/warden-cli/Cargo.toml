@@ -19,6 +19,8 @@ path = "src/main.rs"
 [dependencies]
 warden-autostart.workspace = true
 warden-engine.workspace = true
+warden-ipc.workspace = true
+warden-layers = { workspace = true, features = ["clap"] }
 warden-pe.workspace = true
 warden-quarantine.workspace = true
 warden-sigdb.workspace = true
@@ -35,6 +37,8 @@ walkdir.workspace = true
 zip.workspace = true
 
 [dev-dependencies]
+warden-service.workspace = true
+
 assert_cmd.workspace = true
 predicates.workspace = true
 tempfile.workspace = true

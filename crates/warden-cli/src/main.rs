@@ -22,6 +22,7 @@ mod quarantine;
 mod render;
 mod rules;
 mod scan;
+mod service;
 mod sigdb;
 mod system;
 mod trust;
@@ -97,6 +98,15 @@ enum Command {
     #[command(subcommand)]
     Autostart(autostart::AutostartCommand),
 
+    /// Ask Warden's service: scan through it, or see how it is doing
+    ///
+    /// The service keeps the scan engine and scans for the programs that
+    /// ask it. For now it runs in a terminal: start it with
+    /// `warden-service run --console`, and use these commands in a second
+    /// terminal.
+    #[command(subcommand)]
+    Service(service::ServiceCommand),
+
     /// Check who signed a file, and whether Warden trusts the publisher
     ///
     /// A match of a rule that came with a rule bundle is recorded and not
@@ -129,6 +139,7 @@ fn main() -> ExitCode {
         Command::Inspect(args) => inspect::run(&args),
         Command::Quarantine(command) => quarantine::run(&command),
         Command::Autostart(command) => autostart::run(&command),
+        Command::Service(command) => service::run(&command),
         Command::Trust(command) => trust::run(&command),
         Command::Hash { files } => misc::hash(&files),
         Command::Eicar(command) => misc::eicar(&command),

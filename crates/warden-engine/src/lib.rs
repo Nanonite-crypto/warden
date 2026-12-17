@@ -86,6 +86,14 @@ pub use verdict::VerdictPolicy;
 /// A SHA-256 digest.
 pub type Sha256 = [u8; 32];
 
+/// A short fixed name in a report: a detector's, a reason's, a route's.
+///
+/// In a report that the engine writes it is a name from the program
+/// itself and costs nothing. In a report that was read back, from the
+/// service or from a file, it is text that the report owns. Either way it
+/// compares with a plain `&str`.
+pub type Name = std::borrow::Cow<'static, str>;
+
 /// Version of the engine crate, as recorded in every report.
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -132,6 +140,7 @@ pub fn sha256_reader(reader: &mut impl std::io::Read) -> std::io::Result<Sha256>
     use sha2::Digest;
     let mut hasher = sha2::Sha256::new();
     let mut chunk = vec![0u8; session::STREAM_CHUNK_BYTES];
-    session::hash_stream(reader, &mut hasher, &mut chunk)?;
+    // Nothing stops it, so it gets to the end.
+    session::hash_stream(reader, &mut hasher, &mut chunk, &|| false)?;
     Ok(hasher.finalize().into())
 }

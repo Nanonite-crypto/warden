@@ -2797,8 +2797,11 @@ dependencies = [
  "walkdir",
  "warden-autostart",
  "warden-engine",
+ "warden-ipc",
+ "warden-layers",
  "warden-pe",
  "warden-quarantine",
+ "warden-service",
  "warden-sigdb",
  "warden-trust",
  "warden-yara",
@@ -2833,6 +2836,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "warden-ipc"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "warden-layers"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "tempfile",
+ "thiserror 2.0.21",
+ "warden-engine",
+ "warden-pe",
+ "warden-sigdb",
+ "warden-trust",
+ "warden-yara",
+]
+
+[[package]]
 name = "warden-pe"
 version = "0.1.0"
 dependencies = [
@@ -2856,6 +2884,23 @@ dependencies = [
  "sha2 0.11.1",
  "tempfile",
  "thiserror 2.0.21",
+ "warden-sigdb",
+ "windows-sys",
+]
+
+[[package]]
+name = "warden-service"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "ctrlc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "warden-engine",
+ "warden-ipc",
+ "warden-layers",
  "warden-sigdb",
  "windows-sys",
 ]

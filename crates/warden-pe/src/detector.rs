@@ -84,10 +84,7 @@ impl Detector for PeDetector {
             "second_sign_from",
             InfoValue::Count(u64::from(self.thresholds.second_sign_from)),
         );
-        DetectorInfo {
-            id: self.id(),
-            details,
-        }
+        DetectorInfo::new(self.id(), details)
     }
 
     fn session(&self) -> Box<dyn Session + '_> {

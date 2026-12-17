@@ -1,0 +1,303 @@
+//! The service behind a real endpoint: a named pipe on Windows, a Unix
+//! socket elsewhere.
+//!
+//! The service runs in the test's own process and listens where the test
+//! tells it to. Callers connect the way the command line does. Nothing is
+//! installed, and the endpoint is gone when the test ends.
+
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use warden_engine::{ScanReport, Scanner};
+use warden_ipc::transport::nobody_listens;
+use warden_ipc::{Client, ClientError, Endpoint, ErrorCode, ScanEvent, Stream};
+use warden_service::{Config, Listener, Server, Stopper, serve};
+
+use common::{TestEndpoint, endpoint, folder, scanner, slow_scanner, text, tree};
+
+const SOON: Duration = Duration::from_secs(20);
+
+/// A service that listens at an endpoint of its own until it is stopped.
+struct Running {
+    server: Arc<Server>,
+    at: TestEndpoint,
+    stopper: Stopper,
+    serving: Option<JoinHandle<std::io::Result<()>>>,
+}
+
+fn run(scanner: Scanner, config: Config) -> Running {
+    let at = endpoint();
+    let server = common::server(scanner, config);
+    let listener = Listener::bind(&at.endpoint).unwrap();
+    let stopper = Stopper::new(&server, &at.endpoint);
+    let serving = {
+        let server = Arc::clone(&server);
+        thread::spawn(move || serve(&server, &listener))
+    };
+    Running {
+        server,
+        at,
+        stopper,
+        serving: Some(serving),
+    }
+}
+
+impl Running {
+    fn caller(&self) -> Client<Stream> {
+        Client::connect(self.at.endpoint.connect().unwrap(), "test").unwrap()
+    }
+
+    /// Stops the service and waits until it has stopped.
+    fn stop(&mut self) {
+        self.stopper.stop();
+        if let Some(serving) = self.serving.take() {
+            serving.join().unwrap().unwrap();
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        // A test that failed half-way still lets go of its endpoint.
+        if self.serving.is_some() {
+            self.stopper.stop();
+        }
+    }
+}
+
+/// A caller of the service at `endpoint`, as soon as the service has room
+/// for one. A caller that has left is counted out a moment later, when
+/// its thread in the service has ended, so right after many have left the
+/// service can still be full of them.
+fn caller_when_there_is_room(endpoint: &Endpoint) -> Client<Stream> {
+    let started = Instant::now();
+    loop {
+        let stream = connect_when_possible(endpoint).unwrap();
+        match Client::connect(stream, "test") {
+            Ok(client) => return client,
+            Err(ClientError::Service {
+                code: ErrorCode::Busy,
+                ..
+            }) if started.elapsed() < SOON => thread::sleep(Duration::from_millis(10)),
+            Err(error) => panic!("{error}"),
+        }
+    }
+}
+
+/// Tries to connect until somebody answers or nobody listens any more.
+fn connect_when_possible(endpoint: &Endpoint) -> std::io::Result<Stream> {
+    let started = Instant::now();
+    loop {
+        match endpoint.connect() {
+            Err(error) if !nobody_listens(&error) && started.elapsed() < SOON => {
+                thread::sleep(Duration::from_millis(10));
+            }
+            other => return other,
+        }
+    }
+}
+
+#[test]
+fn a_caller_reaches_the_service_and_gets_its_scan() {
+    let (_keep, dir) = folder();
+    tree(&dir, 50, 4);
+    let mut service = run(scanner(), Config::default());
+
+    let mut client = service.caller();
+    let mut progress = 0;
+    let result = client
+        .scan(vec![text(&dir)], &mut |event| {
+            if matches!(event, ScanEvent::Progress(_)) {
+                progress += 1;
+            }
+        })
+        .unwrap();
+    assert!(progress >= 1);
+    let report: ScanReport = serde_json::from_value(result.report).unwrap();
+    assert_eq!(report.stats.files_scanned, 54);
+    assert_eq!(report.detections.len(), 4);
+
+    // A second request over the same connection, and a second caller.
+    assert_eq!(client.status().unwrap().scans_finished, 1);
+    let mut other = service.caller();
+    assert_eq!(other.status().unwrap().scans_finished, 1);
+
+    drop(client);
+    drop(other);
+    service.stop();
+}
+
+#[test]
+fn nobody_listens_before_the_service_starts_and_after_it_has_stopped() {
+    let at = endpoint();
+    let error = at.endpoint.connect().unwrap_err();
+    assert!(nobody_listens(&error), "{error}");
+
+    let mut service = run(scanner(), Config::default());
+    drop(service.caller());
+    service.stop();
+    // The loop has ended. The connection of the caller above is closed on
+    // a thread of its own, and until then the pipe may still be there.
+    let error = connect_when_possible(&service.at.endpoint).unwrap_err();
+    assert!(nobody_listens(&error), "{error}");
+}
+
+#[test]
+fn a_second_service_does_not_start_where_one_listens() {
+    let mut service = run(scanner(), Config::default());
+    let error = Listener::bind(&service.at.endpoint).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse, "{error}");
+    assert!(error.to_string().contains("already"), "{error}");
+
+    // The one that was there first is none the worse for it.
+    assert!(service.caller().status().unwrap().jobs.is_empty());
+    service.stop();
+}
+
+#[test]
+fn callers_that_come_and_go_without_a_word_do_no_harm() {
+    let mut service = run(scanner(), Config::default());
+    for _ in 0..50 {
+        drop(connect_when_possible(&service.at.endpoint).unwrap());
+    }
+    let mut client = caller_when_there_is_room(&service.at.endpoint);
+    assert!(client.status().unwrap().jobs.is_empty());
+    drop(client);
+    service.stop();
+}
+
+#[test]
+fn many_callers_at_once_are_each_answered() {
+    let mut service = run(scanner(), Config::default());
+    let callers: Vec<_> = (0..8)
+        .map(|_| {
+            let endpoint = service.at.endpoint.clone();
+            thread::spawn(move || {
+                for _ in 0..20 {
+                    let mut client = caller_when_there_is_room(&endpoint);
+                    assert!(client.status().unwrap().jobs.is_empty());
+                }
+            })
+        })
+        .collect();
+    for caller in callers {
+        caller.join().unwrap();
+    }
+    service.stop();
+}
+
+#[test]
+fn more_callers_than_the_service_takes_are_told_that_it_is_busy() {
+    let config = Config {
+        max_connections: 2,
+        ..Config::default()
+    };
+    let mut service = run(scanner(), config);
+    let first = service.caller();
+    let mut second = service.caller();
+
+    let third = Client::connect(service.at.endpoint.connect().unwrap(), "test").unwrap_err();
+    assert!(
+        matches!(
+            &third,
+            ClientError::Service {
+                code: ErrorCode::Busy,
+                ..
+            }
+        ),
+        "{third}"
+    );
+    assert!(third.to_string().contains("2 callers"), "{third}");
+    // Those who are in are served as before.
+    assert!(second.status().unwrap().jobs.is_empty());
+
+    // When one leaves, there is room for another.
+    drop(first);
+    let mut admitted = caller_when_there_is_room(&service.at.endpoint);
+    assert!(admitted.status().unwrap().jobs.is_empty());
+
+    drop(second);
+    drop(admitted);
+    service.stop();
+}
+
+#[test]
+fn stopping_the_service_ends_the_scan_that_runs_and_the_caller_gets_its_report() {
+    let (_keep, dir) = folder();
+    // Twenty seconds, if nobody stops it.
+    tree(&dir, 400, 0);
+    let mut service = run(slow_scanner(Duration::from_millis(50)), Config::default());
+    let mut client = service.caller();
+
+    let (job_known, job) = std::sync::mpsc::channel();
+    let root = text(&dir);
+    let scan = thread::spawn(move || {
+        client.scan(vec![root], &mut |event| {
+            if let ScanEvent::Accepted { job } = event {
+                job_known.send(job).unwrap();
+            }
+        })
+    });
+    job.recv_timeout(SOON).unwrap();
+
+    let asked = Instant::now();
+    service.stop();
+    let took = asked.elapsed();
+    println!("a service with a scan under way stopped in {took:?}");
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    let report: ScanReport = serde_json::from_value(scan.join().unwrap().unwrap().report).unwrap();
+    assert!(report.cancelled);
+    assert_eq!(service.server.jobs().finished(), 1);
+}
+
+#[cfg(unix)]
+mod sockets {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+
+    use super::*;
+
+    #[test]
+    fn a_socket_that_a_service_left_behind_is_replaced() {
+        let at = endpoint();
+        // A listener of the standard library leaves its socket when it
+        // goes, the way a service does that was killed.
+        drop(UnixListener::bind(at.endpoint.socket()).unwrap());
+        assert!(at.endpoint.socket().exists());
+        assert!(at.endpoint.connect().is_err());
+
+        let listener = Listener::bind(&at.endpoint).unwrap();
+        assert_eq!(listener.endpoint(), &at.endpoint);
+        drop(listener);
+        // And a service that ends in good order takes its socket along.
+        assert!(!at.endpoint.socket().exists());
+    }
+
+    #[test]
+    fn a_file_that_is_no_socket_is_left_alone() {
+        let at = endpoint();
+        std::fs::write(at.endpoint.socket(), b"somebody's notes").unwrap();
+        let error = Listener::bind(&at.endpoint).unwrap_err();
+        assert!(error.to_string().contains("not a socket"), "{error}");
+        assert_eq!(
+            std::fs::read(at.endpoint.socket()).unwrap(),
+            b"somebody's notes"
+        );
+    }
+
+    #[test]
+    fn the_socket_is_for_the_user_who_runs_the_service() {
+        let at = endpoint();
+        let _listener = Listener::bind(&at.endpoint).unwrap();
+        let mode = std::fs::metadata(at.endpoint.socket())
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600, "{mode:o}");
+    }
+}

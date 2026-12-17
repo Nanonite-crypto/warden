@@ -8,6 +8,9 @@ members = [
     "crates/warden-quarantine",
     "crates/warden-trust",
     "crates/warden-autostart",
+    "crates/warden-layers",
+    "crates/warden-ipc",
+    "crates/warden-service",
     "crates/warden-cli",
     "crates/warden-calibrate",
     "crates/warden-dummy",
@@ -30,6 +33,9 @@ warden-sigdb = { path = "crates/warden-sigdb" }
 warden-quarantine = { path = "crates/warden-quarantine" }
 warden-trust = { path = "crates/warden-trust" }
 warden-autostart = { path = "crates/warden-autostart" }
+warden-ipc = { path = "crates/warden-ipc" }
+warden-layers = { path = "crates/warden-layers" }
+warden-service = { path = "crates/warden-service" }
 
 anyhow = "1.0.104"
 # Decodes the hashes in the block map of an app package, which are written
@@ -51,10 +57,14 @@ ctrlc = "3.5.2"
 getrandom = "0.4.3"
 memmap2 = "0.9.12"
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+# float_roundtrip: a number with a fraction is read back as the very number
+# that was written. Without it the reader is faster and may be off by the
+# last bit, which is enough for a report that crossed the pipe to differ
+# from the one that was sent. A report holds two such numbers.
+serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
 sha2 = "0.11.1"
 thiserror = "2.0.21"
-time = { version = "0.3.55", features = ["formatting", "serde"] }
+time = { version = "0.3.55", features = ["formatting", "parsing", "serde"] }
 # Reads the rule exclusion list. Parsing only: Warden never writes TOML.
 toml = { version = "1.2.1", default-features = false, features = ["std", "parse", "serde"] }
 walkdir = "2.5.0"

@@ -17,12 +17,12 @@
 
 use std::path::Path;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-use crate::Sha256;
+use crate::{Name, Sha256};
 
 /// What a [`TrustCheck`] says about one file.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "answer", rename_all = "snake_case")]
 pub enum TrustAnswer {
     /// The file has a valid signature of a publisher the check trusts.
@@ -30,14 +30,14 @@ pub enum TrustAnswer {
         /// The publisher, by the name the check knows it under.
         publisher: String,
         /// Where the signature was found, as a stable identifier.
-        route: &'static str,
+        route: Name,
         /// The same for a person to read, to follow a colon.
         detail: String,
     },
     /// No signature of a trusted publisher speaks for the file.
     NotTrusted {
         /// Why not, as a stable identifier.
-        reason: &'static str,
+        reason: Name,
         /// Why not, for a person to read, to follow a colon.
         detail: String,
     },
@@ -53,7 +53,7 @@ impl TrustAnswer {
 
 /// A trust check's description of itself, recorded in every report so that
 /// a result can be traced back to the list of publishers behind it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrustCheckInfo {
     /// Whether signatures can be checked on this system. Where they
     /// cannot, the check is never asked and nothing yields.

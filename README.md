@@ -11,17 +11,21 @@ project's author makes the design decisions, tests each phase on real
 hardware and reviews it before the next one starts:
 [How this project is built](#how-this-project-is-built).
 
-> **Status: phases 1 to 5 of 11 are done. Next is phase 6: a service, and
-> scans that run on a schedule.** The scan
+> **Status: phases 1 to 5 of 11 are done. Phase 6, a service and scans
+> that run on a schedule, has begun: the first of its four pieces is
+> built.** The scan
 > engine has three detection layers: hash matching, YARA rules, and
 > heuristics that judge a Windows executable by its structure. It looks
 > inside zip archives. On Windows it checks who signed a file before it
 > reports the match of a published rule. A file can be moved into a
 > quarantine and put back exactly as it was, and on Windows the entries
-> that start it go and come back with it.
-> Everything is driven from the command line: there is no GUI, no
-> background service and no real-time protection yet. Warden is not a
-> replacement for your antivirus; it runs next to Microsoft Defender.
+> that start it go and come back with it. The service runs as a program
+> in a terminal, and the command line can ask it for a scan, see the
+> scan's progress and cancel it.
+> Everything is driven from the command line: there is no GUI, nothing
+> that Windows starts by itself and no real-time protection yet. Warden
+> is not a replacement for your antivirus; it runs next to Microsoft
+> Defender.
 
 ## What works today
 
@@ -192,6 +196,8 @@ routes to a signature, the list, and the limits.
 | Command | What it does |
 |---|---|
 | `warden scan <path>...` | Scans files and folders in parallel, including the files inside zip archives. Exit code 0 means clean, 1 means something was detected, 2 means an error. `--rules <bundle>` adds a rule bundle, `--json` prints the full report, `--no-trust` reports every rule match whoever signed the file. |
+| `warden-service run --console` | Runs Warden's service in this terminal, as the user who starts it and for that user, until Ctrl-C. It keeps the scan engine and scans for the programs that ask it. Nothing is installed. `--endpoint <name>` says where it listens. |
+| `warden service scan <path>...` / `status` | Asks the service for a scan and prints the report that `warden scan` prints, with the scan's progress while it runs there. Ctrl-C cancels the scan in the service. `status` says how the service is doing. |
 | `warden trust check <file>...` / `list` / `survey <folder>` | Says who signed a file, by which of three routes, and whether that publisher is on the trust list; prints the list; or checks every file of a folder and counts. Windows only. |
 | `warden quarantine add` / `list` / `info` / `restore` / `delete` | Moves files into the quarantine, shows what is in it, puts a file back with its content, timestamps and permissions, or removes an entry for good. `add` leaves a file that Windows itself signed where it is, unless `--even-if-signed-by-windows` is given, and a driver that Windows loads while it starts, unless `--even-if-loaded-at-boot` is given. On Windows, `add` also removes what starts the file, and `restore` puts it back. |
 | `warden autostart find <file>` / `list` / `remove <entry>` | Shows which Run values, scheduled tasks, services and Startup shortcuts start a file; lists every such entry of the machine; or goes on removing what starts a quarantined file. `find` and `list` change nothing. Windows only. |
@@ -220,11 +226,32 @@ cargo build --release
 cargo run --release -- scan C:\some\folder
 ```
 
-The program itself is `warden.exe` in cargo's target folder, which is
-`target\release\` unless you have configured another one.
+The programs are `warden.exe` and `warden-service.exe` in cargo's target
+folder, which is `target\release\` unless you have configured another one.
 
 On Windows, `scripts\win\check.cmd` builds Warden, checks EICAR detection,
-runs the test suite and measures scan speed in one go.
+runs the test suite, measures scan speed and scans a folder through the
+service in one go.
+
+### Trying the service
+
+The service is a second program. For now it runs in a terminal, with the
+rights of whoever starts it, and nothing is installed:
+
+```
+warden-service run --console
+```
+
+Then, in a second terminal:
+
+```
+warden service status
+warden service scan C:\some\folder
+```
+
+The scan runs in the first program. The second shows how it goes and
+prints the report, and Ctrl-C there cancels the scan in the service.
+Ctrl-C in the first terminal ends the service.
 
 ### Trying the EICAR detection
 
@@ -457,9 +484,13 @@ while it starts; and it removes the autostart entries that start a
 quarantined file and puts them back on restore. The run in a virtual
 machine, where Windows is restarted to see that it no longer starts the
 program, and starts it again after a restore, was done on 2026-11-27 and
-held. Next is phase 6: a service that a terminal without administrator
-rights can ask for a scan, a history and schedules that outlast a
-restart, and a quarantine that can take the file of a program that runs.
+held. Phase 6 is under way: a service that a terminal without
+administrator rights can ask for a scan, a history and schedules that
+outlast a restart, and a quarantine that can take the file of a program
+that runs. Its first piece is built: the service as a program in a
+terminal, a scan through it with progress while it runs, and a cancel
+that reaches it. It is not installed yet and serves only the user who
+started it.
 
 ## How this project is built
 

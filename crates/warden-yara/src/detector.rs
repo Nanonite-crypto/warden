@@ -262,10 +262,7 @@ impl Detector for YaraDetector {
             "bundle_created_unix_secs",
             InfoValue::Count(bundle.created_unix_secs()),
         );
-        DetectorInfo {
-            id: Self::ID,
-            details,
-        }
+        DetectorInfo::new(Self::ID, details)
     }
 
     fn session(&self) -> Box<dyn Session + '_> {

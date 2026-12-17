@@ -12,6 +12,7 @@ use zip::unstable::read::ZipIterable;
 
 use crate::Sha256;
 use crate::archive::{self, Budget, Cap, ZipHint};
+use crate::cancel::CancelToken;
 use crate::detector::{DetectorError, FileView, Session};
 use crate::file;
 use crate::finding::{Finding, Member, Verdict};
@@ -71,6 +72,9 @@ struct Collected {
     unpacked: bool,
     members_scanned: u64,
     member_bytes: u64,
+    /// The scan was cancelled while the file's archive was being
+    /// unpacked, and the rest of it was left.
+    cut_short: bool,
 }
 
 #[derive(Default)]
@@ -138,6 +142,11 @@ pub struct ScanSession<'s> {
     chunk: Vec<u8>,
     /// Unpacked archive members, one buffer per nesting level.
     members: Vec<Vec<u8>>,
+    /// The flag of the scan that this session works for, if it works for
+    /// one. A file that is being read when the flag goes up is left.
+    cancel: Option<CancelToken>,
+    /// Whether the file at hand was left because of that.
+    abandoned: bool,
 }
 
 impl<'s> ScanSession<'s> {
@@ -152,7 +161,22 @@ impl<'s> ScanSession<'s> {
             content: Vec::new(),
             chunk: vec![0u8; STREAM_CHUNK_BYTES],
             members: Vec::new(),
+            cancel: None,
+            abandoned: false,
         }
+    }
+
+    /// A session for a worker of a scan that `cancel` stops.
+    pub(crate) fn for_scan(scanner: &'s Scanner, cancel: &CancelToken) -> Self {
+        Self {
+            cancel: Some(cancel.clone()),
+            ..Self::new(scanner)
+        }
+    }
+
+    /// Whether the scan that this session works for was cancelled.
+    fn stopped(&self) -> bool {
+        self.cancel.as_ref().is_some_and(CancelToken::is_cancelled)
     }
 
     /// Checks a buffer that is already in memory.
@@ -168,13 +192,49 @@ impl<'s> ScanSession<'s> {
     /// Returns why the file could not be read, in the form the report uses
     /// for skipped files.
     pub fn scan_file(&mut self, path: &Path) -> Result<FileResult, (SkipReason, String)> {
+        match self.scan_file_unless_cancelled(path)? {
+            Some(result) => Ok(result),
+            // Only a session that works for a scan has a flag that can go
+            // up, and a scan does not come this way.
+            None => Err((
+                SkipReason::ReadError,
+                "the scan was cancelled while the file was being read".to_owned(),
+            )),
+        }
+    }
+
+    /// [`scan_file`](Self::scan_file) for the worker of a scan. `None` if
+    /// the scan was cancelled before the file was done: a large file is
+    /// not read to its end and an archive is not unpacked to its last
+    /// member for a scan that nobody waits for. Such a file is neither
+    /// scanned nor skipped; the report of a cancelled scan says that it
+    /// did not get to everything.
+    ///
+    /// What is not cut short is one pass of the detectors over one file
+    /// or one member of an archive, which the limits on their sizes bound.
+    pub(crate) fn scan_file_unless_cancelled(
+        &mut self,
+        path: &Path,
+    ) -> Result<Option<FileResult>, (SkipReason, String)> {
+        self.abandoned = false;
+        let cancel = self.cancel.clone();
+        let stopped = || cancel.as_ref().is_some_and(CancelToken::is_cancelled);
         let failed = |error: io::Error| (file::classify_io_error(&error), error.to_string());
         let mut file = file::open_for_scan(path).map_err(failed)?;
         let mut hasher = sha2::Sha256::new();
 
         if !self.scanner.needs_content {
-            let size = hash_stream(&mut file, &mut hasher, &mut self.chunk).map_err(failed)?;
-            return Ok(self.inspect(path, size, hasher.finalize().into(), None));
+            let hashed =
+                hash_stream(&mut file, &mut hasher, &mut self.chunk, &stopped).map_err(failed)?;
+            let Some(size) = hashed else {
+                return Ok(None);
+            };
+            return Ok(Some(self.inspect(
+                path,
+                size,
+                hasher.finalize().into(),
+                None,
+            )));
         }
 
         let limit = self.scanner.options.max_content_bytes;
@@ -197,15 +257,24 @@ impl<'s> ScanSession<'s> {
             if content.capacity() <= RETAINED_BUFFER_BYTES {
                 self.content = content;
             }
-            return Ok(result);
+            return Ok((!self.abandoned).then_some(result));
         }
 
         // Too large to keep: let go of the buffer and finish the hash in a
         // streaming fashion.
         let already_read = content.len() as u64;
         drop(content);
-        let rest = hash_stream(&mut file, &mut hasher, &mut self.chunk).map_err(failed)?;
-        Ok(self.inspect(path, already_read + rest, hasher.finalize().into(), None))
+        let hashed =
+            hash_stream(&mut file, &mut hasher, &mut self.chunk, &stopped).map_err(failed)?;
+        let Some(rest) = hashed else {
+            return Ok(None);
+        };
+        Ok(Some(self.inspect(
+            path,
+            already_read + rest,
+            hasher.finalize().into(),
+            None,
+        )))
     }
 
     /// Runs the detectors over a file and, if it is an archive, over what
@@ -242,6 +311,7 @@ impl<'s> ScanSession<'s> {
             let mut chain = Vec::new();
             self.unpack(path, content, hint, &mut chain, &mut budget, &mut collected);
         }
+        self.abandoned = collected.cut_short;
 
         FileResult {
             size,
@@ -373,6 +443,12 @@ impl<'s> ScanSession<'s> {
 
         for entry in entries {
             if budget.spent {
+                break;
+            }
+            if self.stopped() {
+                // Nobody waits for the rest. The file is left as a whole:
+                // half an archive is no result.
+                collected.cut_short = true;
                 break;
             }
             let entry = match entry {
@@ -545,16 +621,22 @@ impl<'s> ScanSession<'s> {
     }
 }
 
-/// Feeds the rest of `reader` into `hasher`. Returns the number of bytes read.
+/// Feeds the rest of `reader` into `hasher`. Returns the number of bytes
+/// read, or `None` if `stopped` said so before the end was reached. It is
+/// asked before every piece that is read.
 pub(crate) fn hash_stream(
     reader: &mut impl Read,
     hasher: &mut sha2::Sha256,
     chunk: &mut [u8],
-) -> io::Result<u64> {
+    stopped: &dyn Fn() -> bool,
+) -> io::Result<Option<u64>> {
     let mut total = 0u64;
     loop {
+        if stopped() {
+            return Ok(None);
+        }
         match reader.read(chunk) {
-            Ok(0) => return Ok(total),
+            Ok(0) => return Ok(Some(total)),
             Ok(read) => {
                 hasher.update(&chunk[..read]);
                 total += read as u64;
@@ -578,6 +660,29 @@ mod tests {
             confidence,
             Vec::new(),
         )
+    }
+
+    #[test]
+    fn hashing_goes_to_the_end_unless_it_is_told_to_stop() {
+        let mut chunk = vec![0u8; 1024];
+
+        let mut hasher = sha2::Sha256::new();
+        let bytes = [7u8; 5000];
+        let read = hash_stream(&mut &bytes[..], &mut hasher, &mut chunk, &|| false).unwrap();
+        assert_eq!(read, Some(5000));
+        let digest: Sha256 = hasher.finalize().into();
+        assert_eq!(digest, crate::sha256(&bytes));
+
+        // A reader without an end, and a stop at the fourth time of asking.
+        let asked = std::cell::Cell::new(0);
+        let mut hasher = sha2::Sha256::new();
+        let read = hash_stream(&mut io::repeat(0), &mut hasher, &mut chunk, &|| {
+            asked.set(asked.get() + 1);
+            asked.get() > 3
+        })
+        .unwrap();
+        assert_eq!(read, None);
+        assert_eq!(asked.get(), 4);
     }
 
     #[test]

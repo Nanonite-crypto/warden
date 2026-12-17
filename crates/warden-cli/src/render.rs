@@ -77,6 +77,21 @@ pub fn human_duration(duration: Duration) -> String {
     }
 }
 
+/// Formats for how long something has been running, from whole seconds:
+/// `42 s`, `3 min 5 s`, `2 h 4 min`, `3 d 2 h`.
+pub fn human_uptime(seconds: u64) -> String {
+    let (minutes, hours, days) = (seconds / 60, seconds / 3600, seconds / 86_400);
+    if minutes == 0 {
+        format!("{seconds} s")
+    } else if hours == 0 {
+        format!("{minutes} min {} s", seconds % 60)
+    } else if days == 0 {
+        format!("{hours} h {} min", minutes % 60)
+    } else {
+        format!("{} d {} h", group_digits(days), hours % 24)
+    }
+}
+
 /// Formats seconds since the Unix epoch as an RFC 3339 UTC timestamp.
 pub fn human_timestamp(unix_secs: u64) -> String {
     i64::try_from(unix_secs)
@@ -234,7 +249,7 @@ fn member_line(member: &Member) -> String {
         "inside: {} ({} bytes, sha256 {})",
         shown(&member.path.join(" > ")),
         group_digits(member.size),
-        member.sha256
+        shown(&member.sha256)
     )
 }
 
@@ -257,7 +272,7 @@ fn findings_text(out: &mut String, findings: &[Finding], omitted: u64) {
             let _ = writeln!(
                 out,
                 "{indent}{} [{category}]: {}",
-                finding.detector,
+                shown(&finding.detector),
                 shown(reason)
             );
         }
@@ -273,10 +288,16 @@ fn findings_text(out: &mut String, findings: &[Finding], omitted: u64) {
 }
 
 /// Renders a scan report as plain text.
+///
+/// The report may be one that this program did not make: `warden service
+/// scan` prints what the service sent, and cannot be sure that the program
+/// at the other end is the service. So every piece of text in a report is
+/// made safe to print, the engine's own names included, and no count is
+/// trusted to fit another.
 pub fn report_text(report: &ScanReport, show_skipped: bool) -> String {
     let stats = &report.stats;
     let mut out = String::new();
-    let _ = writeln!(out, "Warden {}", report.engine_version);
+    let _ = writeln!(out, "Warden {}", shown(&report.engine_version));
     let _ = writeln!(out);
     let _ = writeln!(
         out,
@@ -402,7 +423,7 @@ pub fn report_text(report: &ScanReport, show_skipped: bool) -> String {
             let _ = writeln!(
                 out,
                 "    sha256 {} ({} bytes)",
-                detection.sha256,
+                shown(&detection.sha256),
                 group_digits(detection.size)
             );
             findings_text(&mut out, &detection.findings, detection.findings_omitted);
@@ -429,12 +450,14 @@ pub fn report_text(report: &ScanReport, show_skipped: bool) -> String {
             let _ = writeln!(
                 out,
                 "    sha256 {} ({} bytes)",
-                recorded.sha256,
+                shown(&recorded.sha256),
                 group_digits(recorded.size)
             );
             findings_text(&mut out, &recorded.findings, recorded.findings_omitted);
         }
-        let unlisted = stats.files_recorded - report.recorded.len().min(RECORDED_SHOWN) as u64;
+        let unlisted = stats
+            .files_recorded
+            .saturating_sub(report.recorded.len().min(RECORDED_SHOWN) as u64);
         if unlisted > 0 {
             let _ = writeln!(out);
             let _ = writeln!(
@@ -581,6 +604,18 @@ mod tests {
         assert_eq!(human_duration(Duration::from_millis(250)), "250 ms");
         assert_eq!(human_duration(Duration::from_millis(1500)), "1.50 s");
         assert_eq!(human_duration(Duration::from_secs(125)), "2 min 5 s");
+    }
+
+    #[test]
+    fn a_running_time_names_its_two_largest_units() {
+        assert_eq!(human_uptime(0), "0 s");
+        assert_eq!(human_uptime(59), "59 s");
+        assert_eq!(human_uptime(60), "1 min 0 s");
+        assert_eq!(human_uptime(3_599), "59 min 59 s");
+        assert_eq!(human_uptime(3_600), "1 h 0 min");
+        assert_eq!(human_uptime(86_399), "23 h 59 min");
+        assert_eq!(human_uptime(86_400), "1 d 0 h");
+        assert_eq!(human_uptime(u64::MAX), "213,503,982,334,601 d 7 h");
     }
 
     #[test]

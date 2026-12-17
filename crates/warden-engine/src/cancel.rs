@@ -5,8 +5,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 ///
 /// Clones share the same flag, so one clone can live in a Ctrl-C handler or a
 /// user-interface thread while the scan checks another. A cancelled scan
-/// finishes the files it is already reading and returns a report marked
+/// starts no further file and returns a report marked
 /// [`cancelled`](crate::ScanReport::cancelled).
+///
+/// The files that are being read at that moment are not read to their
+/// end for it: a large file that is being hashed and an archive that is
+/// being unpacked are left, and are in the report neither as scanned nor
+/// as skipped, like the files that the scan never got to. What does run
+/// to its end is the pass of the detectors over the one file or archive
+/// member they are looking at, which the limits on those sizes bound. So
+/// a scan ends soon after it is cancelled, whatever it was reading.
 #[derive(Debug, Clone, Default)]
 pub struct CancelToken(Arc<AtomicBool>);
 

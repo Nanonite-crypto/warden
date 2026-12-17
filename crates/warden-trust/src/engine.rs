@@ -24,10 +24,10 @@ impl TrustCheck for Verifier {
             Trust::Trusted { publisher, route } => TrustAnswer::Trusted {
                 detail: format!("signed for {publisher}, found in {}", route.in_words()),
                 publisher,
-                route: route.as_str(),
+                route: route.as_str().into(),
             },
             Trust::NotTrusted { reason, detail } => TrustAnswer::NotTrusted {
-                reason: reason.as_str(),
+                reason: reason.as_str().into(),
                 detail,
             },
         }
@@ -68,7 +68,7 @@ mod tests {
             signed.check(&path, &scanned),
             TrustAnswer::Trusted {
                 publisher: "Microsoft Corporation".to_owned(),
-                route: "windows_catalog",
+                route: "windows_catalog".into(),
                 detail: "signed for Microsoft Corporation, found in a catalogue of Windows"
                     .to_owned(),
             }
@@ -78,13 +78,7 @@ mod tests {
         let other = [0u8; 32];
         let answer = signed.check(&path, &other);
         assert!(
-            matches!(
-                answer,
-                TrustAnswer::NotTrusted {
-                    reason: "changed",
-                    ..
-                }
-            ),
+            matches!(&answer, TrustAnswer::NotTrusted { reason, .. } if reason == "changed"),
             "{answer:?}"
         );
 
@@ -94,8 +88,8 @@ mod tests {
         assert!(
             matches!(
                 &answer,
-                TrustAnswer::NotTrusted { reason: "not_listed", detail }
-                    if detail.contains("Microsoft Corporation")
+                TrustAnswer::NotTrusted { reason, detail }
+                    if reason == "not_listed" && detail.contains("Microsoft Corporation")
             ),
             "{answer:?}"
         );

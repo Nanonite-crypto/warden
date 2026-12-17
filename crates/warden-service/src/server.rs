@@ -1,0 +1,840 @@
+//! The service's side of a conversation.
+//!
+//! [`Server`] is what all connections share: the scanner, the scans that
+//! run, and the limits. [`Server::handle`] is one connection from its
+//! `hello` to its end, on the thread that calls it.
+//!
+//! # A caller cannot hold up a scan
+//!
+//! While a scan runs, what it has to say goes into a queue, and a second
+//! thread writes the queue to the caller. If the caller reads slowly, the
+//! queue fills and what does not fit is dropped: progress is out of date a
+//! moment later anyway, and every detection is in the report again. If the
+//! caller is gone, the scan is cancelled, because nobody is left to run it
+//! for. Either way the scan itself never waits for its caller, so it can
+//! always be cancelled, and it frees its place when it ends.
+//!
+//! The report at the end is another matter: it is written to the caller
+//! however long the caller takes to read it. By then the scan has ended
+//! and has given back its place.
+
+use std::io::{self, Read, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, SyncSender};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use serde_json::Value;
+use warden_engine::text::printable;
+use warden_engine::{
+    Detection, ENGINE_VERSION, Finding, PartialScan, Progress, Recorded, ScanError, ScanObserver,
+    ScanReport, Scanner, Skipped,
+};
+use warden_ipc::{
+    ClientMessage, Connection, Error, ErrorCode, MAX_ENTRY, PART_BYTES, PROTOCOL, ReportList,
+    ServerMessage, Status,
+};
+
+use crate::jobs::{Jobs, Refusal};
+use crate::request;
+
+/// The service's version, as it names it in `hello` and `status`.
+pub const SERVICE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// How many messages of a running scan wait for a caller that reads
+/// slowly before the next ones are dropped.
+const EVENT_QUEUE: usize = 1024;
+
+/// How many bytes of such messages wait at most. A detection can be large,
+/// and a thousand large ones are more than a caller that does not read is
+/// worth.
+const EVENT_QUEUE_BYTES: usize = 4 * 1024 * 1024;
+
+/// What a progress message counts as, in bytes, against that limit.
+const PROGRESS_BYTES: usize = 128;
+
+/// How much of a text that came from a caller is put into one line of the
+/// log.
+const LOGGED_CHARS: usize = 300;
+
+/// The limits of a service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Config {
+    /// How many scans run at a time. One more is turned away as "busy".
+    pub max_scans: usize,
+    /// How many callers are connected at a time. One more is told "busy"
+    /// and let go.
+    pub max_connections: usize,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            max_scans: 2,
+            max_connections: 32,
+        }
+    }
+}
+
+/// Where the service writes what it does, one line at a time.
+pub type Log = dyn Fn(&str) + Send + Sync;
+
+/// What all connections of a service share.
+pub struct Server {
+    scanner: Scanner,
+    jobs: Jobs,
+    config: Config,
+    connections: AtomicUsize,
+    stopping: AtomicBool,
+    started: Instant,
+    log: Box<Log>,
+}
+
+impl std::fmt::Debug for Server {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Server")
+            .field("jobs", &self.jobs)
+            .field("config", &self.config)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The caller is gone, or the connection is of no more use.
+struct Gone;
+
+impl From<Error> for Gone {
+    fn from(_: Error) -> Self {
+        Self
+    }
+}
+
+impl Server {
+    /// A service that scans with `scanner`, within the limits of `config`,
+    /// and says what it does to `log`.
+    #[must_use]
+    pub fn new(scanner: Scanner, config: Config, log: Box<Log>) -> Self {
+        Self {
+            scanner,
+            jobs: Jobs::new(config.max_scans),
+            config,
+            connections: AtomicUsize::new(0),
+            stopping: AtomicBool::new(false),
+            started: Instant::now(),
+            log,
+        }
+    }
+
+    /// The scans that run.
+    #[must_use]
+    pub fn jobs(&self) -> &Jobs {
+        &self.jobs
+    }
+
+    /// The limits this service was given.
+    #[must_use]
+    pub fn config(&self) -> Config {
+        self.config
+    }
+
+    /// Begins the end: no scan starts from here on, and every scan that
+    /// runs is asked to stop. Each still sends its report, which says that
+    /// it was cut short.
+    pub fn stop(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        self.jobs.close();
+    }
+
+    /// Whether [`stop`](Self::stop) was called.
+    #[must_use]
+    pub fn is_stopping(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst)
+    }
+
+    /// Counts a caller in, if there is room for one more. The caller is
+    /// counted out again when what this returns is dropped.
+    pub(crate) fn admit(self: &Arc<Self>) -> Option<Admitted> {
+        let limit = self.config.max_connections.max(1);
+        self.connections
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |now| {
+                (now < limit).then_some(now + 1)
+            })
+            .ok()
+            .map(|_| Admitted(Arc::clone(self)))
+    }
+
+    /// Tells a caller for whom there is no room that the service is busy.
+    /// The caller's `hello` is not waited for: a caller that says nothing
+    /// would keep everybody behind it waiting.
+    pub(crate) fn turn_away<S: Read + Write>(&self, stream: S) {
+        let mut connection = Connection::new(stream);
+        // Whether it arrives is the caller's business.
+        let _ = connection.send(&ServerMessage::Error {
+            id: 0,
+            code: ErrorCode::Busy,
+            message: format!(
+                "the service has {} callers connected, which is as many as it takes",
+                self.config.max_connections.max(1)
+            ),
+        });
+    }
+
+    /// Talks to one caller until the caller leaves or says something that
+    /// ends the conversation.
+    pub fn handle<S: Read + Write + Send>(&self, stream: S) {
+        let mut connection = Connection::new(stream);
+        if self.greet(&mut connection).is_err() {
+            return;
+        }
+        // Every way out of this loop is the end of the conversation.
+        while self.answer_one(&mut connection).is_ok() {}
+    }
+
+    /// The first exchange: the caller names its protocol, and the service
+    /// agrees or says which it speaks.
+    fn greet<S: Read + Write>(&self, connection: &mut Connection<S>) -> Result<(), Gone> {
+        match connection.receive::<ClientMessage>() {
+            Ok(ClientMessage::Hello {
+                protocol: PROTOCOL, ..
+            }) => {
+                connection.send(&ServerMessage::Hello {
+                    protocol: PROTOCOL,
+                    service: SERVICE_VERSION.to_owned(),
+                    engine: ENGINE_VERSION.to_owned(),
+                })?;
+                Ok(())
+            }
+            Ok(ClientMessage::Hello { protocol, .. }) => {
+                let _ = connection.send(&ServerMessage::Refused {
+                    message: format!(
+                        "this service speaks protocol {PROTOCOL}, and the caller speaks {protocol}"
+                    ),
+                    protocols: vec![PROTOCOL],
+                });
+                Err(Gone)
+            }
+            Ok(_) | Err(Error::Unknown(_)) => {
+                let _ = refuse(
+                    connection,
+                    0,
+                    ErrorCode::Protocol,
+                    "the first message is hello",
+                );
+                Err(Gone)
+            }
+            Err(error) => {
+                say_why_it_ends(connection, &error);
+                Err(Gone)
+            }
+        }
+    }
+
+    /// Reads one request and answers it.
+    fn answer_one<S: Read + Write + Send>(
+        &self,
+        connection: &mut Connection<S>,
+    ) -> Result<(), Gone> {
+        match connection.receive::<ClientMessage>() {
+            Ok(ClientMessage::Hello { .. }) => {
+                refuse(connection, 0, ErrorCode::Protocol, "hello was said already")
+            }
+            Ok(ClientMessage::Scan { id, roots }) => self.scan(connection, id, &roots),
+            Ok(ClientMessage::Cancel { id, job }) => {
+                let was_running = self.jobs.cancel(job);
+                if was_running {
+                    (self.log)(&format!("scan {job}: asked to stop"));
+                }
+                connection.send(&ServerMessage::Cancelled {
+                    id,
+                    job,
+                    was_running,
+                })?;
+                Ok(())
+            }
+            Ok(ClientMessage::Status { id }) => {
+                connection.send(&ServerMessage::Status {
+                    id,
+                    status: Status {
+                        service: SERVICE_VERSION.to_owned(),
+                        engine: ENGINE_VERSION.to_owned(),
+                        uptime_seconds: self.started.elapsed().as_secs(),
+                        jobs: self.jobs.running(),
+                        scans_finished: self.jobs.finished(),
+                    },
+                })?;
+                Ok(())
+            }
+            // A whole frame that is no request: one of a later version,
+            // perhaps. The caller is told, and may go on.
+            Err(Error::Unknown(_)) => refuse(
+                connection,
+                0,
+                ErrorCode::Protocol,
+                "not a request that this service knows",
+            ),
+            Err(error) => {
+                say_why_it_ends(connection, &error);
+                Err(Gone)
+            }
+        }
+    }
+
+    /// Runs one scan for a caller: the request is checked, the scan gets
+    /// its number, runs, and its report goes back in parts.
+    fn scan<S: Read + Write + Send>(
+        &self,
+        connection: &mut Connection<S>,
+        id: u64,
+        roots: &[String],
+    ) -> Result<(), Gone> {
+        let roots = match request::roots(roots) {
+            Ok(roots) => roots,
+            Err(why) => return refuse(connection, id, ErrorCode::BadRequest, &why),
+        };
+        let job = match self.jobs.start() {
+            Ok(job) => job,
+            Err(Refusal::Busy { limit }) => {
+                let why = format!(
+                    "the service runs {limit} {} already, which is as many as it runs at a time",
+                    if limit == 1 { "scan" } else { "scans" }
+                );
+                return refuse(connection, id, ErrorCode::Busy, &why);
+            }
+            Err(Refusal::Closing) => {
+                return refuse(connection, id, ErrorCode::Busy, "the service is stopping");
+            }
+        };
+        let number = job.number();
+        connection.send(&ServerMessage::Accepted { id, job: number })?;
+        (self.log)(&format!(
+            "scan {number}: started, {} {}",
+            roots.len(),
+            if roots.len() == 1 { "path" } else { "paths" }
+        ));
+
+        let (events, queue) = mpsc::sync_channel::<(ServerMessage, usize)>(EVENT_QUEUE);
+        let queued = AtomicUsize::new(0);
+        let cancel = job.cancel_token().clone();
+        let (outcome, caller_is_there) = thread::scope(|scope| {
+            // Writes what the scan says while it runs.
+            let writer = scope.spawn(|| {
+                for (message, size) in queue {
+                    let sent = connection.send(&message);
+                    queued.fetch_sub(size, Ordering::SeqCst);
+                    if sent.is_err() {
+                        // Nobody is left to scan for.
+                        cancel.cancel();
+                        return false;
+                    }
+                }
+                true
+            });
+            let mut forward = Forward {
+                id,
+                events: &events,
+                queued: &queued,
+            };
+            let outcome = self.scanner.scan(&roots, &mut forward, job.cancel_token());
+            // The scan has ended, whatever becomes of its report: its
+            // place is free for the next one.
+            drop(job);
+            // No more events: the writer sends what is queued and ends.
+            drop(events);
+            // A writer that panicked has not delivered.
+            let caller_is_there = writer.join().unwrap_or(false);
+            (outcome, caller_is_there)
+        });
+
+        match outcome {
+            Ok(report) => {
+                (self.log)(&format!(
+                    "scan {number}: {}, {} files, {} detected, {:.2} s{}",
+                    if report.cancelled {
+                        "stopped"
+                    } else {
+                        "finished"
+                    },
+                    report.stats.files_scanned,
+                    report.stats.detections,
+                    report.duration.as_secs_f64(),
+                    if caller_is_there {
+                        ""
+                    } else {
+                        ", and its caller is gone"
+                    }
+                ));
+                if !caller_is_there {
+                    return Err(Gone);
+                }
+                send_report(connection, id, report)
+            }
+            Err(error) => {
+                let why = chain(&error);
+                (self.log)(&format!(
+                    "scan {number}: not run: {}",
+                    printable(&why, LOGGED_CHARS)
+                ));
+                if !caller_is_there {
+                    return Err(Gone);
+                }
+                refuse(connection, id, code_of(&error), &why)
+            }
+        }
+    }
+}
+
+/// A caller that was counted in. Dropping it counts the caller out.
+pub(crate) struct Admitted(Arc<Server>);
+
+impl Admitted {
+    /// The service that the caller was counted in at.
+    pub(crate) fn server(&self) -> &Server {
+        &self.0
+    }
+}
+
+impl Drop for Admitted {
+    fn drop(&mut self) {
+        self.0.connections.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Hands what a scan says on to the queue for its caller. Never waits: if
+/// the queue is full or its reader is gone, the message is dropped.
+struct Forward<'a> {
+    id: u64,
+    events: &'a SyncSender<(ServerMessage, usize)>,
+    /// Bytes in the queue, about.
+    queued: &'a AtomicUsize,
+}
+
+impl Forward<'_> {
+    fn hand_on(&mut self, message: ServerMessage, size: usize) {
+        if self.queued.load(Ordering::SeqCst) + size > EVENT_QUEUE_BYTES {
+            return;
+        }
+        // Counted before it is queued: the writer counts it out again the
+        // moment it has it, and must not get there first.
+        self.queued.fetch_add(size, Ordering::SeqCst);
+        if self.events.try_send((message, size)).is_err() {
+            self.queued.fetch_sub(size, Ordering::SeqCst);
+        }
+    }
+}
+
+impl ScanObserver for Forward<'_> {
+    fn on_detection(&mut self, detection: &Detection) {
+        if let Some((detection, size)) = fit(detection) {
+            let id = self.id;
+            self.hand_on(ServerMessage::Detection { id, detection }, size);
+        }
+    }
+
+    fn on_progress(&mut self, progress: &Progress) {
+        let message = ServerMessage::Progress {
+            id: self.id,
+            progress: warden_ipc::Progress {
+                files_scanned: progress.files_scanned,
+                bytes_scanned: progress.bytes_scanned,
+                files_skipped: progress.files_skipped,
+                detections: progress.detections,
+                elapsed_ms: millis(progress.elapsed),
+            },
+        };
+        self.hand_on(message, PROGRESS_BYTES);
+    }
+}
+
+/// A duration in thousandths of a second, as far as 64 bits go.
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Answers a request with an error. The conversation goes on.
+fn refuse<S: Read + Write>(
+    connection: &mut Connection<S>,
+    id: u64,
+    code: ErrorCode,
+    message: &str,
+) -> Result<(), Gone> {
+    connection.send(&ServerMessage::Error {
+        id,
+        code,
+        message: message.to_owned(),
+    })?;
+    Ok(())
+}
+
+/// Before a connection is given up for what arrived on it, the caller is
+/// told why, if there still is a caller.
+fn say_why_it_ends<S: Read + Write>(connection: &mut Connection<S>, error: &Error) {
+    if error.is_closed() {
+        return;
+    }
+    // The texts of these errors are the service's own, with numbers in
+    // them and nothing of what the caller sent.
+    let _ = refuse(connection, 0, ErrorCode::Protocol, &error.to_string());
+}
+
+/// An error and what caused it, in one line.
+fn chain(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut cause = error.source();
+    while let Some(inner) = cause {
+        text.push_str(": ");
+        text.push_str(&inner.to_string());
+        cause = inner.source();
+    }
+    text
+}
+
+/// What kind of failure a scan that could not start is, for the caller.
+fn code_of(error: &ScanError) -> ErrorCode {
+    match error {
+        ScanError::NoRoots => ErrorCode::BadRequest,
+        ScanError::Root { source, .. } => match source.kind() {
+            io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied => ErrorCode::NotFound,
+            _ => ErrorCode::BadRequest,
+        },
+        _ => ErrorCode::Internal,
+    }
+}
+
+/// An entry of one of a report's lists.
+trait Entry: Serialize + Clone {
+    /// Makes the entry smaller, if there is anything about it that can
+    /// go. Returns whether there was.
+    fn shrink(&mut self) -> bool;
+}
+
+impl Entry for Detection {
+    fn shrink(&mut self) -> bool {
+        halve(&mut self.findings, &mut self.findings_omitted)
+    }
+}
+
+impl Entry for Recorded {
+    fn shrink(&mut self) -> bool {
+        halve(&mut self.findings, &mut self.findings_omitted)
+    }
+}
+
+impl Entry for Skipped {
+    fn shrink(&mut self) -> bool {
+        false
+    }
+}
+
+impl Entry for PartialScan {
+    fn shrink(&mut self) -> bool {
+        false
+    }
+}
+
+/// Drops the weaker half of a file's findings and counts them as left
+/// out, the way the engine counts the ones it does not list. The verdict
+/// rests on the strongest, so those stay.
+fn halve(findings: &mut Vec<Finding>, omitted: &mut u64) -> bool {
+    if findings.is_empty() {
+        return false;
+    }
+    // Stable: among findings of the same strength the earlier ones stay.
+    findings.sort_by_key(|finding| std::cmp::Reverse(finding.confidence));
+    let keep = findings.len() / 2;
+    let dropped = findings.len() - keep;
+    findings.truncate(keep);
+    *omitted = omitted.saturating_add(dropped as u64);
+    true
+}
+
+/// Counts the bytes that are written to it.
+struct Counter(usize);
+
+impl Write for Counter {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.0 += buffer.len();
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// How many bytes a value takes as JSON.
+fn encoded_len(value: &Value) -> Option<usize> {
+    let mut counter = Counter(0);
+    serde_json::to_writer(&mut counter, value).ok()?;
+    Some(counter.0)
+}
+
+/// An entry as JSON that fits a message, and its size. An entry that is
+/// too large is cut down first. `None` if nothing makes it fit.
+fn fit<T: Entry>(entry: &T) -> Option<(Value, usize)> {
+    let value = serde_json::to_value(entry).ok()?;
+    let size = encoded_len(&value)?;
+    if size <= MAX_ENTRY {
+        return Some((value, size));
+    }
+    let mut smaller = entry.clone();
+    while smaller.shrink() {
+        let value = serde_json::to_value(&smaller).ok()?;
+        let size = encoded_len(&value)?;
+        if size <= MAX_ENTRY {
+            return Some((value, size));
+        }
+    }
+    None
+}
+
+/// Sends one list of a report, in as many parts as it takes. Returns how
+/// many entries could not be sent.
+fn send_list<S: Read + Write, T: Entry>(
+    connection: &mut Connection<S>,
+    id: u64,
+    list: ReportList,
+    entries: Vec<T>,
+) -> Result<u64, Gone> {
+    let mut omitted = 0;
+    let mut items = Vec::new();
+    let mut bytes = 0;
+    for entry in entries {
+        let Some((value, size)) = fit(&entry) else {
+            omitted += 1;
+            continue;
+        };
+        // Free the entry before the next is turned into JSON: a list can
+        // be long.
+        drop(entry);
+        if !items.is_empty() && bytes + size > PART_BYTES {
+            let part = std::mem::take(&mut items);
+            connection.send(&ServerMessage::ReportPart {
+                id,
+                list,
+                items: part,
+            })?;
+            bytes = 0;
+        }
+        // One more for the comma between two entries.
+        bytes += size + 1;
+        items.push(value);
+    }
+    if !items.is_empty() {
+        connection.send(&ServerMessage::ReportPart { id, list, items })?;
+    }
+    Ok(omitted)
+}
+
+/// Sends a report: its four lists in parts, then the rest.
+fn send_report<S: Read + Write>(
+    connection: &mut Connection<S>,
+    id: u64,
+    mut report: ScanReport,
+) -> Result<(), Gone> {
+    let detections = std::mem::take(&mut report.detections);
+    let recorded = std::mem::take(&mut report.recorded);
+    let skipped = std::mem::take(&mut report.skipped);
+    let partially_scanned = std::mem::take(&mut report.partially_scanned);
+
+    let mut omitted = 0;
+    omitted += send_list(connection, id, ReportList::Detections, detections)?;
+    omitted += send_list(connection, id, ReportList::Recorded, recorded)?;
+    omitted += send_list(connection, id, ReportList::Skipped, skipped)?;
+    omitted += send_list(
+        connection,
+        id,
+        ReportList::PartiallyScanned,
+        partially_scanned,
+    )?;
+
+    match serde_json::to_value(&report) {
+        Ok(report) => {
+            connection.send(&ServerMessage::Finished {
+                id,
+                report,
+                omitted,
+            })?;
+            Ok(())
+        }
+        Err(_) => refuse(
+            connection,
+            id,
+            ErrorCode::Internal,
+            "the report could not be written",
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use warden_engine::{Confidence, SkipReason, ThreatCategory, Verdict};
+    use warden_ipc::memory;
+
+    use super::*;
+
+    fn finding(confidence: Confidence, reason_bytes: usize) -> Finding {
+        Finding::new(
+            "test",
+            "Test.Large",
+            ThreatCategory::Malware,
+            confidence,
+            vec!["r".repeat(reason_bytes)],
+        )
+    }
+
+    fn detection(findings: Vec<Finding>) -> Detection {
+        Detection {
+            path: PathBuf::from("/somewhere/file.bin"),
+            size: 1,
+            sha256: "00".repeat(32),
+            verdict: Verdict::Malicious,
+            trust: None,
+            findings,
+            findings_omitted: 0,
+        }
+    }
+
+    fn skipped(name: &str, detail_bytes: usize) -> Skipped {
+        Skipped {
+            path: PathBuf::from(name),
+            folder: false,
+            reason: SkipReason::AccessDenied,
+            detail: "d".repeat(detail_bytes),
+        }
+    }
+
+    /// Everything that `send` puts on a connection, read back.
+    fn sent(send: impl FnOnce(&mut Connection<memory::Stream>)) -> Vec<ServerMessage> {
+        let (near, far) = memory::pair();
+        let mut service = Connection::new(far);
+        send(&mut service);
+        drop(service);
+        let mut caller = Connection::new(near);
+        let mut messages = Vec::new();
+        loop {
+            match caller.receive::<ServerMessage>() {
+                Ok(message) => messages.push(message),
+                Err(error) if error.is_closed() => return messages,
+                Err(error) => panic!("{error}"),
+            }
+        }
+    }
+
+    #[test]
+    fn an_entry_that_fits_goes_as_it_is() {
+        let entry = detection(vec![finding(Confidence::High, 100)]);
+        let (value, size) = fit(&entry).unwrap();
+        assert_eq!(value, serde_json::to_value(&entry).unwrap());
+        assert_eq!(size, serde_json::to_vec(&entry).unwrap().len());
+    }
+
+    #[test]
+    fn an_entry_that_is_too_large_keeps_its_strongest_findings_and_counts_the_rest() {
+        // A hundred findings of twenty kilobytes each: two megabytes. Ten
+        // of them are certain, and they are not at the front.
+        let mut findings: Vec<Finding> =
+            (0..90).map(|_| finding(Confidence::Low, 20_000)).collect();
+        for index in 0..10 {
+            findings.insert(index * 9 + 5, finding(Confidence::Definitive, 20_000));
+        }
+        let entry = detection(findings);
+        assert!(serde_json::to_vec(&entry).unwrap().len() > 2 * MAX_ENTRY - 200_000);
+
+        let (value, size) = fit(&entry).unwrap();
+        assert!(size <= MAX_ENTRY, "{size}");
+        let smaller: Detection = serde_json::from_value(value).unwrap();
+        // The file, its verdict and every finding that the verdict rests
+        // on are still there, and what went is counted.
+        assert_eq!(smaller.path, entry.path);
+        assert_eq!(smaller.verdict, Verdict::Malicious);
+        assert_eq!(
+            smaller.findings.len() as u64 + smaller.findings_omitted,
+            100
+        );
+        assert!(smaller.findings_omitted > 0);
+        let certain = smaller
+            .findings
+            .iter()
+            .filter(|finding| finding.confidence == Confidence::Definitive)
+            .count();
+        assert_eq!(certain, 10);
+    }
+
+    #[test]
+    fn a_large_entry_with_nothing_to_drop_is_counted_and_the_others_are_sent() {
+        let entries = vec![
+            skipped("/one", 10),
+            skipped("/huge", MAX_ENTRY + 1),
+            skipped("/three", 10),
+        ];
+        assert!(fit(&entries[1]).is_none());
+
+        let mut omitted = None;
+        let messages = sent(|connection| {
+            omitted = send_list(connection, 4, ReportList::Skipped, entries).ok();
+        });
+        assert_eq!(omitted, Some(1));
+        let [ServerMessage::ReportPart { id: 4, list, items }] = messages.as_slice() else {
+            panic!("{} messages", messages.len());
+        };
+        assert_eq!(*list, ReportList::Skipped);
+        let paths: Vec<&str> = items
+            .iter()
+            .map(|item| item["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(paths, ["/one", "/three"]);
+    }
+
+    #[test]
+    fn a_list_is_cut_into_parts_and_keeps_its_order() {
+        // Ten entries of a hundred kilobytes: two fit a part, a third
+        // does not.
+        let entries: Vec<Skipped> = (0..10)
+            .map(|index| skipped(&format!("/{index}"), 100_000))
+            .collect();
+        let messages = sent(|connection| {
+            assert!(send_list(connection, 1, ReportList::Skipped, entries).is_ok_and(|n| n == 0));
+        });
+        assert_eq!(messages.len(), 5);
+        let mut order = Vec::new();
+        for message in &messages {
+            let ServerMessage::ReportPart { items, .. } = message else {
+                panic!("not a part: {message:?}");
+            };
+            assert_eq!(items.len(), 2);
+            let bytes = serde_json::to_vec(message).unwrap().len();
+            assert!(bytes <= PART_BYTES + 1024, "{bytes}");
+            order.extend(
+                items
+                    .iter()
+                    .map(|item| item["path"].as_str().unwrap().to_owned()),
+            );
+        }
+        let expected: Vec<String> = (0..10).map(|index| format!("/{index}")).collect();
+        assert_eq!(order, expected);
+    }
+
+    #[test]
+    fn an_empty_list_is_no_message() {
+        let messages = sent(|connection| {
+            assert!(
+                send_list::<_, Skipped>(connection, 1, ReportList::Skipped, Vec::new()).is_ok()
+            );
+        });
+        assert!(messages.is_empty());
+    }
+
+    #[test]
+    fn the_cause_of_an_error_is_in_its_one_line() {
+        let error = ScanError::Root {
+            path: PathBuf::from("/nowhere"),
+            source: io::Error::new(io::ErrorKind::NotFound, "no such folder"),
+        };
+        assert_eq!(chain(&error), "cannot scan /nowhere: no such folder");
+        assert_eq!(code_of(&error), ErrorCode::NotFound);
+        assert_eq!(code_of(&ScanError::NoRoots), ErrorCode::BadRequest);
+    }
+}

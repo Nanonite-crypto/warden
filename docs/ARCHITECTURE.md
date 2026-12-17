@@ -3,11 +3,13 @@
 This document describes the design Warden is being built towards and marks
 what exists today. The phases are in [ROADMAP.md](ROADMAP.md).
 
-**Implemented so far (phases 1 to 4, and the first piece of phase 5):** the
+**Implemented so far (phases 1 to 5, and the first piece of phase 6):** the
 engine library, the signature database, hash matching, YARA rules, zip
 scanning, the heuristic layer, a verdict policy in which a finding can
 depend on a second sign and can yield to a trusted signature, the
-quarantine, the check of who signed a file, and the command-line tool.
+quarantine with the entries that start a file, the check of who signed a
+file, the command-line tool, and the service as a program in a terminal
+that the command line can ask for a scan.
 
 ## Scope
 
@@ -60,15 +62,19 @@ flowchart TB
     events --> isolation
 ```
 
-- **Core service** (phase 6). A Windows service running as SYSTEM. It owns
-  the engine, the signature store, the quarantine vault, remediation, the
-  real-time monitor, remote access isolation and all state. Anything that needs privilege, or must
-  keep running with nobody logged in, lives here.
+- **Core service** (phase 6, begun). A Windows service running as SYSTEM.
+  It owns the engine, the signature store, the quarantine vault,
+  remediation, the real-time monitor, remote access isolation and all
+  state. Anything that needs privilege, or must keep running with nobody
+  logged in, lives here. What exists of it is the program, run in a
+  terminal by a user: see [the service and its
+  callers](#the-service-and-its-callers).
 - **Desktop app** (phase 7). Tauri with a React front end, running with the
   user's normal rights. A thin client with no engine code; it cannot delete
   or restore anything by itself.
 - **CLI** (phase 1, exists). The same engine linked directly, for
-  benchmarks, CI and scripting. From phase 6 it can also drive the service.
+  benchmarks, CI and scripting. It is also the service's first caller:
+  `warden service scan`.
 
 The processes talk over a local named pipe with length-prefixed JSON:
 requests go down, progress and detection events come back. The service
@@ -76,6 +82,112 @@ treats every client as untrusted and checks each request against the
 caller's Windows token. Anything that weakens protection (restoring from
 quarantine, adding exclusions, switching real-time protection off) needs an
 elevated caller.
+
+## The service and its callers
+
+**What exists (phase 6, first piece):** the service as a program that a
+user starts in a terminal, `warden-service run --console`, and the command
+line as its first caller, `warden service scan` and `warden service
+status`. It runs with the rights of whoever started it, for that user
+alone, and nothing is installed. The service that Windows starts, for every
+user of a machine, is the next piece. What is said here about callers being
+strangers is written for that one, and holds for this one already.
+
+### The conversation
+
+A caller connects to the service's endpoint: a named pipe on Windows, and
+a Unix socket elsewhere, which is what the tests on other systems use.
+What goes over it is frames, and in each frame one message.
+
+- **A frame** is four bytes of length, least significant first, and then
+  that many bytes: at least one, at most a mebibyte. A length outside of
+  that ends the conversation, and no memory is set aside for a length
+  before the bytes arrive.
+- **A message** is one JSON object whose `type` says what it is. The
+  caller's first message is `hello` with the version of the protocol it
+  speaks. The service answers with its own `hello`, or with `refused` and
+  the versions it speaks.
+
+| Caller | Service |
+|---|---|
+| `scan`: these paths | `accepted` with the scan's job number; then `progress` a few times a second and `detection` for each file as it is found; then the report, as `report_part` as often as it takes and `finished` |
+| `cancel`: that job, over another connection | `cancelled`, and whether such a scan was running |
+| `status` | `status`: the versions, how long the service has run, the scans that run, how many have ended |
+| anything else | `error`, with a code for a program and a sentence for a person |
+
+A connection is always one side talking and the other listening. While a
+scan runs the service reads nothing from the scan's connection, which is
+why a scan is cancelled over a second one, by its job number. So neither
+side needs more than a read that waits and a write that waits, and the
+service needs no runtime for it: a thread for each caller.
+
+**A report comes in parts.** A report has four lists that grow with what a
+scan meets: the detections, the files with findings on record, what was
+skipped, and what was scanned in part. A scan of a whole disk by a user
+who may not read all of it fills them beyond what a frame holds. So the
+lists travel ahead of the report in `report_part` messages, and `finished`
+carries the rest. Every message fits a frame, whatever the scan met.
+
+### Every caller is a stranger, and so is the service
+
+The service is written to run with more rights than its callers, so it
+reads what a caller sends the way the engine reads a file from the
+internet.
+
+- **A path has to mean what it says, on this computer.** A full path,
+  without `..`. On Windows a path on a drive: no share on another
+  computer, no device, no pipe, none of the `\\?\` forms, no name that
+  Windows takes for a device (`NUL`, `COM1`), and none that it cuts a dot
+  or a space off. A service that opens whatever path it is given can be
+  made to log on to a computer of the caller's choosing.
+- **Limits.** Two scans at a time and 32 callers by default, and 64 paths
+  in a request. One more is told that the service is busy.
+- **A scan does not wait for its caller.** What a scan says while it runs
+  goes into a queue, and a second thread writes the queue to the caller.
+  If the caller reads slowly, what does not fit is dropped: progress is
+  out of date a moment later, and every detection is in the report again.
+  So a caller that stops reading cannot hold a scan up, a scan can always
+  be cancelled, and a caller that is gone has its scan stopped at the
+  service's next word to it, a tenth of a second later.
+- **No file can cost a scan its report.** Each entry of a report is
+  measured before it is sent. One that is larger than a frame has its
+  weaker findings dropped and counted until it fits. The engine's limits
+  keep an entry far below that, and the service measures anyway.
+
+The other direction gets the same care. Whoever has the endpoint's name
+first serves it, and a caller cannot know that this is the service. On
+Windows the command line opens the pipe so that the program at the other
+end can see who is calling and cannot act as the caller. What comes back
+is printed only after it was made safe to print, the names that the
+engine itself writes included, and a report of another layout than the
+caller reads is turned down by its number.
+
+### The endpoint
+
+On Windows the service creates its pipe as the first of its name, so that
+a program that took the name first is not joined: the service does not
+start. The pipe turns callers from other computers away. For the service
+in a terminal its access rights name the owner and nobody else; without
+that, Windows lets every user of the computer open a pipe for reading.
+The listener keeps an instance of the pipe at all times, because a pipe
+whose last instance is closed has given up its name. On other systems the
+socket is a file with access for its owner only, and a socket that an
+earlier service left behind is replaced only if nobody answers at it.
+
+### What is not there yet
+
+- **A caller that says nothing.** One that connects and never says a word
+  keeps its connection for as long as it likes, and on Windows so does one
+  that stops reading its report. Each takes one of the connections that
+  the service has. It matters when callers are other users, and is for
+  the next piece.
+- **Who is calling.** In a terminal every caller is the user who started
+  the service, or somebody with more rights. The installed service will
+  look at each caller's Windows token, scan a user's files as that user,
+  and keep what weakens protection for administrators:
+  [the plan](ROADMAP.md#phase-6-a-service-and-scans-on-a-schedule).
+- **State.** Nothing is kept between two runs: no history, no settings,
+  no schedule.
 
 ## Design rules
 
@@ -129,6 +241,15 @@ crates/
   warden-autostart/ what makes Windows start a file: the four places, the
                     record of an entry, the rules for removing and putting
                     back, and the one module that asks Windows
+  warden-layers/    the scanner as Warden ships it: the engine with its
+                    detection layers put together, the same for every
+                    program that scans
+  warden-ipc/       what the service and its callers say to each other:
+                    the messages, how they are framed, the caller's half
+                    of a conversation, and where the service is reached
+  warden-service/   the service: the scans that run, a conversation with
+                    one caller, the checks on what a caller asks, and the
+                    one module that asks Windows for a pipe
   warden-cli/       the `warden` command-line tool
   warden-calibrate/ development tool: measures the indicators on a public
                     dataset and fits their weights; not part of the scanner
@@ -165,8 +286,18 @@ Scheduler and for shortcuts, which are COM interfaces. Every other crate
 uses the smaller `windows-sys`, which leaves COM out by design. The larger
 one is built for this crate alone, on Windows alone.
 
-Crates planned for later phases: `realtime`, `ipc`, `service`, `netwatch`
-and `isolate` for remote access isolation, and the Tauri app.
+The messages are a crate of their own so that a caller needs nothing of
+the service to talk to it, and so that the fuzzer can read them without
+either. The crate does not know the scan engine: a detection or a report
+travels as the JSON that the engine writes.
+
+The assembly of the scanner is a crate of its own because two programs
+scan, the command line and the service, and each would otherwise put the
+layers together by itself. It is forty lines, and the one place that says
+in which order the layers run.
+
+Crates planned for later phases: `realtime`, `netwatch` and `isolate` for
+remote access isolation, and the Tauri app.
 
 ## The scan pipeline
 
@@ -202,12 +333,24 @@ flowchart LR
    included. See [the verdict policy](#the-verdict-policy). If a finding
    that yields to a trusted signature would be reported, the worker first
    asks [who signed the file](#who-signed-a-file).
-7. The **calling thread** collects outcomes, so an observer (a progress
-   line today, the service's event stream later) needs no locking.
+7. The **calling thread** collects outcomes, so an observer (the command
+   line's progress line, or the service's queue of what to tell its
+   caller) needs no locking.
 
 Both queues are bounded, which gives back-pressure: the walker cannot run
 far ahead of the workers and fill memory with paths. A scan can be cancelled
 at any time and still returns a report of what it covered.
+
+**What cancelling leaves.** A cancelled scan starts no further file, and it
+does not finish the ones it is reading either: a file of many gigabytes
+that is being hashed and an archive that is being unpacked are left where
+they are. Such a file is in the report neither as scanned nor as skipped,
+like the files that the scan never reached; the report says that it was
+cancelled. Half an archive would be no result to stand by. What runs to
+its end is one pass of the detectors over the file or the archive member
+at hand, and the limits on those sizes bound it. Before, a cancelled scan
+read every file at hand to its end, which for the image of a disk is
+minutes.
 
 ### Detection layers
 

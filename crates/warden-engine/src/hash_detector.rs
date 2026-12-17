@@ -111,10 +111,7 @@ impl Detector for HashDetector {
                 InfoValue::Count(database.created_unix_secs()),
             );
         }
-        DetectorInfo {
-            id: Self::ID,
-            details,
-        }
+        DetectorInfo::new(Self::ID, details)
     }
 
     fn session(&self) -> Box<dyn Session + '_> {

@@ -46,7 +46,8 @@ heuristic indicator, a test that fits the heuristic weights to the counts
 in `calibration/` again and compares them with the scanner's, the tests of
 the quarantine with every operation cut off at every step, the tests of the
 signature check and of the autostart entries with stand-ins that answer for
-Windows, and tests that drive the `warden` binary the way a user would.
+Windows, the tests of the service and of a conversation with it, and tests
+that drive the `warden` binary the way a user would.
 Among the last are two that give the program an output nobody reads any
 more, as `warden scan … | head` does: it has to end quietly, and it used to
 panic.
@@ -60,12 +61,16 @@ cargo doc --workspace --no-deps --locked        (with RUSTDOCFLAGS=-D warnings)
 cargo test --workspace --locked
 ```
 
-On Windows, `scripts\win\check.cmd` builds the release binary, checks EICAR
-detection, asks who signed two files of Windows, times a look at what
-Windows starts on the machine, runs the tests and measures scan speed in
-one go. It writes its results to `target\check\`. Of the look it keeps
-how long it took and how many entries of each kind there are, and not the
-list: that would say what is installed on the machine. With `-Rules` it
+On Windows, `scripts\win\check.cmd` builds the release binaries, checks
+EICAR detection, asks who signed two files of Windows, times a look at what
+Windows starts on the machine, runs the tests, measures scan speed, and
+scans the benchmark folder through the service and by `warden scan` in
+turns, all in one go. It writes its results to `target\check\`. Of the
+look it keeps how long it took and how many entries of each kind there
+are, and not the list: that would say what is installed on the machine.
+For the scan through the service it starts `warden-service` in its own
+terminal, as the user who runs the script, and ends it when the step is
+over: nothing is installed. With `-Rules` it
 also downloads the pinned rule package, builds the rule bundle and counts
 false positives in the Windows system folder.
 
@@ -267,7 +272,7 @@ Anything Warden parses is treated as hostile, because for a scanner it is.
 
 The tests above try the damage somebody thought of. A fuzzer tries what
 nobody thought of: it runs a function millions of times on inputs it
-mutates, and keeps the mutations that reach new code. `fuzz/` holds six
+mutates, and keeps the mutations that reach new code. `fuzz/` holds seven
 targets for [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz):
 
 | Target | What it runs | What must hold |
@@ -278,6 +283,7 @@ targets for [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz):
 | `trust_signature_file` | The reader that digs the signed digests out of a package's signature file | No panic |
 | `trust_block_map` | The reader of a package's block map, and the comparison of a file with its entry | No panic, no hang |
 | `trust_signature_area` | The look through the table of an executable that holds its signature | No panic |
+| `ipc_messages` | The frames and the messages that the service and its callers exchange, read from a stream of arbitrary bytes | No panic, no hang, and no frame beyond the largest size |
 
 The YARA layer has no target here: YARA-X fuzzes its own parsers and
 compiler upstream.
@@ -290,7 +296,9 @@ The first run, on 2026-11-18, made 123,277 executions of `pe_read`, 54,970
 of `scan_bytes` and 18.2 million of `sigdb`, and found nothing. The three
 targets of the signature check ran first on 2026-11-21: 12.9 million
 executions of `trust_signature_file`, 1.9 million of `trust_block_map` and
-15.1 million of `trust_signature_area`, and nothing found either. To run a
+15.1 million of `trust_signature_area`, and nothing found either. The
+target for the service's messages ran first on 2026-12-17: 3.9 million
+executions, and nothing found. To run a
 target yourself (Linux or macOS, nightly toolchain):
 
 ```
@@ -545,6 +553,90 @@ had run, and two of the ten after it had not
 ([BENCHMARKS.md](BENCHMARKS.md#restarts-with-and-without-warden)). For
 whoever repeats the run in a virtual machine: a restart that hangs there
 says nothing about what ran before it.
+
+## The service
+
+[ARCHITECTURE.md](ARCHITECTURE.md#the-service-and-its-callers) describes
+the service and what a caller says to it. It is tested in three places.
+None of them installs anything, and none changes the machine: the service
+in these tests is a program that the test starts and ends, or a part of
+the test's own process.
+
+| Where | What runs | What it shows |
+|---|---|---|
+| In memory, on every system | The service's side of a conversation, with the caller in the same process and two ends of a queue for a connection | What is answered to what. A scan through the service is the scan the engine makes. A report of four thousand detections comes in parts that each fit a frame. A caller of another protocol, a request before `hello`, a frame whose length lies, and a request that makes no sense each get their answer. Two callers that scan at once get their own detections and none of the other's |
+| Behind a real endpoint | The same service, listening on a named pipe on Windows and a Unix socket elsewhere, under a name of the test's own | Callers reach it. A second service does not start where one listens. One caller more than the service takes is told that it is busy. Stopping the service ends the scan that runs, and the caller still gets its report |
+| As the programs | `warden-service run --console`, started by the test as a person starts it, with a caller in the test; and `warden service ...`, against a service in the test | What the two programs do as they are shipped: `warden service scan` prints what `warden scan` prints, line for line but the two lines with times; the exit codes; a second service at the same endpoint ends with an error; Ctrl-C |
+
+Each of the two programs is tried against the library that the other is
+made of. Both programs together, as two processes, are what the
+acceptance script runs: see [Running the tests](#running-the-tests).
+
+**A scan that lasts.** A test that stops a scan needs one that would run
+on. Two kinds are used. Where the service is part of the test, its
+scanner gets a detector that finds nothing and sleeps a twentieth of a
+second over every file, which makes a scan of 400 files last twenty
+seconds on one worker. Where the service is the program as shipped, the
+scan is of one file of four gigabytes that was never written: a file that
+is made longer without being written to reads as zeros, and hashing it
+takes a test build minutes. Such a file takes no room on the disk, on
+Linux by itself and on Windows because the test first marks it as sparse
+with the system's own `fsutil`. If that fails, it takes its four
+gigabytes for the moment of the test.
+
+**Four tests assert a time**, and print what they measured:
+
+| What | Has to be under | In the development container, five runs | On CI's Windows, two runs |
+|---|---|---|---|
+| A scan that is cancelled over a second connection, until it has ended | 1 s | 3 ms to 8 ms | 13 ms both times |
+| The scan of the four gigabytes by the program, from the request to cancel until it has ended | 1 s | 1 ms to 6 ms | 7 ms and 8 ms |
+| The scan of a caller that vanished, until it is over in the service | 2 s in memory, 3 s for the program | 151 ms to 155 ms in memory, 121 ms to 127 ms for the program | 153 ms and 103 ms in memory, 124 ms and 123 ms for the program |
+| Ctrl-C to `warden service scan`, until the program has printed the report of its cancelled scan and ended | 2 s | 152 ms to 155 ms | Not run there |
+
+The first of them can take up to the twentieth of a second that the
+sleeping detector spends on the file at hand; the test happens to cancel
+shortly before a file is done. The last two are as long as they are
+because of the tenth of a second between two words of the service while a
+scan runs: that is when the service finds out that a caller is gone, and
+when `warden service scan` looks whether Ctrl-C was pressed.
+
+**A resident antivirus** looks at a new file before others may read it,
+and for a file of four gigabytes that is time a test would count against
+Warden. So that file is made in the folder that `WARDEN_EICAR_DIR` names,
+if the variable is set, which is a folder the antivirus was told to leave
+alone ([EICAR and your antivirus](#eicar-and-your-antivirus)); the test
+reads its first bytes once before the watch runs. No test of the service
+writes the EICAR test file: what the scans find are harmless bytes that a
+throwaway database names.
+
+**The other end as a stranger.** `warden service scan` is run against a
+stand-in that has the endpoint and is not the service. It answers with a
+report that has terminal escape sequences in every place that takes text,
+the engine's own names included, and counts that do not fit its lists;
+with an error whose text has them; and with a `hello` that has them. None
+gets through to the terminal, and the program neither panics nor prints a
+number below zero. A report of another layout than the program reads is
+turned down by its number.
+
+**Not tested:**
+
+- **Ctrl-C on Windows.** Where a test can send Ctrl-C it does, as a
+  signal, to the service and to `warden service scan`. Windows has no
+  signals, and a console's Ctrl-C cannot be sent to one program from a
+  test without reaching the test as well. It is the same handler on both
+  systems, and on Windows it is tried by hand.
+- **A caller that is another user.** Every caller in these tests is the
+  user who runs them. The pipe is created with access for its owner
+  only, and the tests connect as the owner; that another user is turned
+  away is not shown, for want of a second user on the machines. That is
+  for the next piece, which needs one anyway.
+- **A caller on another computer**, which the pipe is created to turn
+  away.
+- **Callers that hold on.** One that connects and says nothing, and on
+  Windows one that stops reading its report, keep their connections.
+  The architecture document lists both as not handled yet. What is
+  tested is the other half: a caller that stops reading does not hold up
+  its scan.
 
 ## Signatures
 
