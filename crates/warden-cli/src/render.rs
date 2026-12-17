@@ -234,7 +234,7 @@ fn member_line(member: &Member) -> String {
         "inside: {} ({} bytes, sha256 {})",
         shown(&member.path.join(" > ")),
         group_digits(member.size),
-        member.sha256
+        shown(&member.sha256)
     )
 }
 
@@ -257,7 +257,7 @@ fn findings_text(out: &mut String, findings: &[Finding], omitted: u64) {
             let _ = writeln!(
                 out,
                 "{indent}{} [{category}]: {}",
-                finding.detector,
+                shown(&finding.detector),
                 shown(reason)
             );
         }
@@ -273,10 +273,16 @@ fn findings_text(out: &mut String, findings: &[Finding], omitted: u64) {
 }
 
 /// Renders a scan report as plain text.
+///
+/// The report may be one that this program did not make: `warden service
+/// scan` prints what the service sent, and cannot be sure that the program
+/// at the other end is the service. So every piece of text in a report is
+/// made safe to print, the engine's own names included, and no count is
+/// trusted to fit another.
 pub fn report_text(report: &ScanReport, show_skipped: bool) -> String {
     let stats = &report.stats;
     let mut out = String::new();
-    let _ = writeln!(out, "Warden {}", report.engine_version);
+    let _ = writeln!(out, "Warden {}", shown(&report.engine_version));
     let _ = writeln!(out);
     let _ = writeln!(
         out,
@@ -402,7 +408,7 @@ pub fn report_text(report: &ScanReport, show_skipped: bool) -> String {
             let _ = writeln!(
                 out,
                 "    sha256 {} ({} bytes)",
-                detection.sha256,
+                shown(&detection.sha256),
                 group_digits(detection.size)
             );
             findings_text(&mut out, &detection.findings, detection.findings_omitted);
@@ -429,12 +435,14 @@ pub fn report_text(report: &ScanReport, show_skipped: bool) -> String {
             let _ = writeln!(
                 out,
                 "    sha256 {} ({} bytes)",
-                recorded.sha256,
+                shown(&recorded.sha256),
                 group_digits(recorded.size)
             );
             findings_text(&mut out, &recorded.findings, recorded.findings_omitted);
         }
-        let unlisted = stats.files_recorded - report.recorded.len().min(RECORDED_SHOWN) as u64;
+        let unlisted = stats
+            .files_recorded
+            .saturating_sub(report.recorded.len().min(RECORDED_SHOWN) as u64);
         if unlisted > 0 {
             let _ = writeln!(out);
             let _ = writeln!(
