@@ -296,7 +296,9 @@ The first run, on 2026-11-18, made 123,277 executions of `pe_read`, 54,970
 of `scan_bytes` and 18.2 million of `sigdb`, and found nothing. The three
 targets of the signature check ran first on 2026-11-21: 12.9 million
 executions of `trust_signature_file`, 1.9 million of `trust_block_map` and
-15.1 million of `trust_signature_area`, and nothing found either. To run a
+15.1 million of `trust_signature_area`, and nothing found either. The
+target for the service's messages ran first on 2026-12-17: 3.9 million
+executions, and nothing found. To run a
 target yourself (Linux or macOS, nightly toolchain):
 
 ```
@@ -584,11 +586,11 @@ gigabytes for the moment of the test.
 
 **Four tests assert a time**, and print what they measured:
 
-| What | Has to be under | In the development container, five runs | On CI's Windows, one run |
+| What | Has to be under | In the development container, five runs | On CI's Windows, two runs |
 |---|---|---|---|
-| A scan that is cancelled over a second connection, until it has ended | 1 s | 3 ms to 8 ms | 13 ms |
-| The scan of the four gigabytes by the program, from the request to cancel until it has ended | 1 s | 1 ms to 6 ms | 7 ms |
-| The scan of a caller that vanished, until it is over in the service | 2 s in memory, 3 s for the program | 151 ms to 155 ms in memory, 121 ms to 127 ms for the program | 153 ms in memory, 124 ms for the program |
+| A scan that is cancelled over a second connection, until it has ended | 1 s | 3 ms to 8 ms | 13 ms both times |
+| The scan of the four gigabytes by the program, from the request to cancel until it has ended | 1 s | 1 ms to 6 ms | 7 ms and 8 ms |
+| The scan of a caller that vanished, until it is over in the service | 2 s in memory, 3 s for the program | 151 ms to 155 ms in memory, 121 ms to 127 ms for the program | 153 ms and 103 ms in memory, 124 ms and 123 ms for the program |
 | Ctrl-C to `warden service scan`, until the program has printed the report of its cancelled scan and ended | 2 s | 152 ms to 155 ms | Not run there |
 
 The first of them can take up to the twentieth of a second that the
