@@ -617,6 +617,29 @@ neither of them before the second piece:
 
 ## Open decisions
 
+- **Names that Windows reads as something else.** Found on 2026-12-17,
+  while the service's checks on paths were written, and then tried on
+  CI's Windows: the branch `names-probe` has eight tests, and five of
+  them fail. Windows drops a dot or a space from the end of a name, and
+  takes `NUL` in any folder for a device, unless a path begins with
+  `\\?\`. A program can make a file under such a name. The engine opens
+  files by their ordinary paths, so a scan of the folder does not read
+  that file:
+
+  | The file | What a scan of its folder said |
+  |---|---|
+  | `NUL` | Scanned, 0 bytes, clean. The device was read, and the file never |
+  | `setup.exe.` next to a clean `setup.exe` | Two files scanned, both clean. The clean one was read twice |
+  | `invoice.exe.` or `invoice.exe ` by itself | Skipped as not found |
+  | Any file in a folder named `folder.` | The folder skipped as not found, and counted as a file |
+  | `aux.exe`, `COM1` | Found, on this Windows. Earlier versions of Windows are documented to read these as devices as well, and none was at hand |
+
+  The first two are silent, which the design rules say a scan must never
+  be. The quarantine opens files by the same paths, so it would take the
+  clean namesake. The fix is to walk and to open by the literal form of
+  a path on Windows, and to show paths without it. It reaches into the
+  engine of phase 1 and into the quarantine, which are accepted, so when
+  it is done is the author's decision.
 - **Real samples, scanned and never run.** Asked on 2026-11-25: whether
   Warden's detection can be measured on real malware, scanned inside the
   offline virtual machine and never executed. The evaluation says it can,
