@@ -77,6 +77,21 @@ pub fn human_duration(duration: Duration) -> String {
     }
 }
 
+/// Formats for how long something has been running, from whole seconds:
+/// `42 s`, `3 min 5 s`, `2 h 4 min`, `3 d 2 h`.
+pub fn human_uptime(seconds: u64) -> String {
+    let (minutes, hours, days) = (seconds / 60, seconds / 3600, seconds / 86_400);
+    if minutes == 0 {
+        format!("{seconds} s")
+    } else if hours == 0 {
+        format!("{minutes} min {} s", seconds % 60)
+    } else if days == 0 {
+        format!("{hours} h {} min", minutes % 60)
+    } else {
+        format!("{} d {} h", group_digits(days), hours % 24)
+    }
+}
+
 /// Formats seconds since the Unix epoch as an RFC 3339 UTC timestamp.
 pub fn human_timestamp(unix_secs: u64) -> String {
     i64::try_from(unix_secs)
@@ -589,6 +604,18 @@ mod tests {
         assert_eq!(human_duration(Duration::from_millis(250)), "250 ms");
         assert_eq!(human_duration(Duration::from_millis(1500)), "1.50 s");
         assert_eq!(human_duration(Duration::from_secs(125)), "2 min 5 s");
+    }
+
+    #[test]
+    fn a_running_time_names_its_two_largest_units() {
+        assert_eq!(human_uptime(0), "0 s");
+        assert_eq!(human_uptime(59), "59 s");
+        assert_eq!(human_uptime(60), "1 min 0 s");
+        assert_eq!(human_uptime(3_599), "59 min 59 s");
+        assert_eq!(human_uptime(3_600), "1 h 0 min");
+        assert_eq!(human_uptime(86_399), "23 h 59 min");
+        assert_eq!(human_uptime(86_400), "1 d 0 h");
+        assert_eq!(human_uptime(u64::MAX), "213,503,982,334,601 d 7 h");
     }
 
     #[test]

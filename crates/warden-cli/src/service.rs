@@ -249,7 +249,7 @@ fn status(args: &StatusArgs) -> anyhow::Result<ExitCode> {
     )?;
     outln!(
         "Running for     {}",
-        render::human_duration(Duration::from_secs(status.uptime_seconds))
+        render::human_uptime(status.uptime_seconds)
     )?;
     let jobs: Vec<String> = status.jobs.iter().map(u64::to_string).collect();
     outln!(

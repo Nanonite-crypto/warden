@@ -347,6 +347,12 @@ fn status_says_how_the_service_is_doing() {
         )),
         "{said}"
     );
+    assert!(
+        ["0 s", "1 s", "2 s", "3 s"]
+            .iter()
+            .any(|time| said.contains(&format!("Running for     {time}\n"))),
+        "{said}"
+    );
     assert!(said.contains("Scans running   none\n"), "{said}");
     assert!(said.contains("Scans finished  1\n"), "{said}");
 
