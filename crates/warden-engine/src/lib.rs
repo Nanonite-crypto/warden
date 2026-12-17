@@ -140,6 +140,7 @@ pub fn sha256_reader(reader: &mut impl std::io::Read) -> std::io::Result<Sha256>
     use sha2::Digest;
     let mut hasher = sha2::Sha256::new();
     let mut chunk = vec![0u8; session::STREAM_CHUNK_BYTES];
-    session::hash_stream(reader, &mut hasher, &mut chunk)?;
+    // Nothing stops it, so it gets to the end.
+    session::hash_stream(reader, &mut hasher, &mut chunk, &|| false)?;
     Ok(hasher.finalize().into())
 }

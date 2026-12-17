@@ -11,11 +11,12 @@
 use std::io::{Cursor, Write};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use proptest::prelude::*;
 use warden_engine::{
-    ArchiveOptions, CancelToken, FileResult, HashDetector, NoObserver, PartialReason, ScanOptions,
-    Scanner, Verdict, eicar,
+    ArchiveOptions, CancelToken, Detector, DetectorError, FileResult, FileView, Finding,
+    HashDetector, NoObserver, PartialReason, ScanOptions, Scanner, Session, Verdict, eicar,
 };
 use warden_sigdb::{Category, SigDb, SigDbBuilder};
 use zip::CompressionMethod;
@@ -648,4 +649,98 @@ proptest! {
         prop_assert!(result.members_scanned <= 50);
         prop_assert!(result.member_bytes <= 100_000);
     }
+}
+
+/// A detector that finds nothing, and cancels the scan when it is shown
+/// the first member of an archive.
+struct CancelAtFirstMember {
+    cancel: CancelToken,
+    members_seen: AtomicUsize,
+}
+
+impl Detector for CancelAtFirstMember {
+    fn id(&self) -> &'static str {
+        "cancel-at-first-member"
+    }
+
+    fn needs_content(&self) -> bool {
+        true
+    }
+
+    fn session(&self) -> Box<dyn Session + '_> {
+        Box::new(self)
+    }
+}
+
+impl Session for &CancelAtFirstMember {
+    fn inspect(&mut self, file: &FileView<'_>) -> Result<Vec<Finding>, DetectorError> {
+        if !file.member().is_empty() {
+            self.members_seen.fetch_add(1, Ordering::SeqCst);
+            self.cancel.cancel();
+        }
+        Ok(Vec::new())
+    }
+}
+
+#[test]
+fn an_archive_that_is_being_unpacked_when_the_scan_is_cancelled_is_left() {
+    // The threat is the last of a hundred members. The scan is cancelled
+    // at the first, so it never gets there, and the archive is not
+    // reported as a clean file that was scanned.
+    let filler: Vec<Vec<u8>> = (0..99u8).map(|seed| fixture(seed, 64)).collect();
+    let names: Vec<String> = (0..99).map(|index| format!("{index:03}.bin")).collect();
+    let threat = threat();
+    let mut members: Vec<(&str, &[u8])> = names
+        .iter()
+        .zip(&filler)
+        .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+        .collect();
+    members.push(("zzz-threat.bin", &threat));
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("many.zip"), zip_of(&members)).unwrap();
+
+    let cancel = CancelToken::new();
+    let detector = CancelAtFirstMember {
+        cancel: cancel.clone(),
+        members_seen: AtomicUsize::new(0),
+    };
+    let mut builder = SigDbBuilder::new();
+    builder
+        .add(
+            warden_engine::sha256(&threat),
+            "Test.Packed",
+            Category::Malware,
+        )
+        .unwrap();
+    let database = Arc::new(SigDb::from_bytes(builder.build().unwrap().0).unwrap());
+    let scanner = Scanner::builder()
+        .detector(HashDetector::with_database(database))
+        .detector(detector)
+        .options(ScanOptions {
+            threads: 1,
+            ..ScanOptions::default()
+        })
+        .build();
+    let report = scanner
+        .scan(&[dir.path().to_path_buf()], &mut NoObserver, &cancel)
+        .unwrap();
+
+    assert!(report.cancelled);
+    assert_eq!(report.stats.files_scanned, 0);
+    assert_eq!(report.stats.archive_members_scanned, 0);
+    assert!(report.detections.is_empty());
+    assert!(report.skipped.is_empty());
+
+    // The same archive, with nobody cancelling: the threat is found. So
+    // what the cancelled scan left out is the archive, and not the threat
+    // because it could not have found it.
+    let found = self::scanner()
+        .scan(
+            &[dir.path().to_path_buf()],
+            &mut NoObserver,
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(found.detections.len(), 1);
+    assert_eq!(found.stats.archive_members_scanned, 100);
 }

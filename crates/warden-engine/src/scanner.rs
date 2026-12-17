@@ -267,7 +267,7 @@ impl Scanner {
 
     /// Worker thread body: takes paths until the queue closes.
     fn work(&self, jobs: &Receiver<PathBuf>, outcomes: &Sender<Outcome>, cancel: &CancelToken) {
-        let mut session = self.session();
+        let mut session = ScanSession::for_scan(self, cancel);
         for path in jobs {
             if cancel.is_cancelled() {
                 // Keep draining so the walker is never blocked on a full queue.
@@ -275,12 +275,17 @@ impl Scanner {
             }
             // A panic in a detector must not take the scan down with it. The
             // file is reported as skipped and the worker carries on.
-            let attempt = panic::catch_unwind(AssertUnwindSafe(|| session.scan_file(&path)));
+            let attempt = panic::catch_unwind(AssertUnwindSafe(|| {
+                session.scan_file_unless_cancelled(&path)
+            }));
             let outcome = match attempt {
-                Ok(Ok(result)) => Outcome::Scanned {
+                Ok(Ok(Some(result))) => Outcome::Scanned {
                     path,
                     result: Box::new(result),
                 },
+                // The scan was cancelled while this file was being read.
+                // It is left, like the files that were never reached.
+                Ok(Ok(None)) => continue,
                 Ok(Err((reason, detail))) => Outcome::Skipped(Skipped {
                     path,
                     folder: false,
@@ -290,7 +295,7 @@ impl Scanner {
                 Err(payload) => {
                     // Whatever the detectors were in the middle of is gone;
                     // start them afresh for the next file.
-                    session = self.session();
+                    session = ScanSession::for_scan(self, cancel);
                     Outcome::Skipped(Skipped {
                         path,
                         folder: false,

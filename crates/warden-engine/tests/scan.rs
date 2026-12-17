@@ -1075,3 +1075,49 @@ fn a_report_with_everything_in_it_survives_the_trip() {
     let original: serde_json::Value = serde_json::from_str(text).unwrap();
     assert_eq!(again, original);
 }
+
+/// Cancels the scan the first time it is told how the scan is going, a
+/// tenth of a second in.
+struct CancelAtFirstProgress<'a>(&'a CancelToken);
+
+impl ScanObserver for CancelAtFirstProgress<'_> {
+    fn on_progress(&mut self, _progress: &Progress) {
+        self.0.cancel();
+    }
+}
+
+#[test]
+fn a_file_that_is_being_read_when_the_scan_is_cancelled_is_left() {
+    // A gigabyte that was never written: a file made longer without
+    // writing to it reads as zeros, and takes seconds to hash. A tenth of
+    // a second in, the scan is in the middle of it.
+    let dir = tempfile::tempdir().unwrap();
+    let large = fs::File::create(dir.path().join("large.bin")).unwrap();
+    large.set_len(1 << 30).unwrap();
+    drop(large);
+
+    let scanner = hash_scanner(
+        &[],
+        ScanOptions {
+            threads: 1,
+            ..ScanOptions::default()
+        },
+    );
+    let cancel = CancelToken::new();
+    let report = scanner
+        .scan(
+            &[dir.path().to_path_buf()],
+            &mut CancelAtFirstProgress(&cancel),
+            &cancel,
+        )
+        .unwrap();
+
+    // Read to its end, the file would count as scanned. It was left, and
+    // it is not listed as a file that could not be read either: the report
+    // of a cancelled scan says that the scan did not get to everything.
+    assert!(report.cancelled);
+    assert_eq!(report.stats.files_scanned, 0);
+    assert_eq!(report.stats.bytes_scanned, 0);
+    assert_eq!(report.stats.files_skipped, 0);
+    assert!(report.skipped.is_empty());
+}

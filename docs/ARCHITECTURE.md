@@ -218,6 +218,17 @@ Both queues are bounded, which gives back-pressure: the walker cannot run
 far ahead of the workers and fill memory with paths. A scan can be cancelled
 at any time and still returns a report of what it covered.
 
+**What cancelling leaves.** A cancelled scan starts no further file, and it
+does not finish the ones it is reading either: a file of many gigabytes
+that is being hashed and an archive that is being unpacked are left where
+they are. Such a file is in the report neither as scanned nor as skipped,
+like the files that the scan never reached; the report says that it was
+cancelled. Half an archive would be no result to stand by. What runs to
+its end is one pass of the detectors over the file or the archive member
+at hand, and the limits on those sizes bound it. Before, a cancelled scan
+read every file at hand to its end, which for the image of a disk is
+minutes.
+
 ### Detection layers
 
 | Layer | Phase | What it catches | Its weakness |
