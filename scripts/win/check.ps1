@@ -6,7 +6,8 @@
     Builds the release binary, checks that the EICAR antivirus test file is
     detected in each of its forms and that Warden can tell who signed two
     files of Windows, times a look at what Windows starts on this machine,
-    runs the test suite and measures scan throughput.
+    runs the test suite, measures scan throughput, and scans the benchmark
+    folder through Warden's service to see what the way through it costs.
     With -Rules it also builds a rule bundle from YARA Forge,
     without the rules that rules\exclusions.toml names, and counts false
     positives over the benchmark folder.
@@ -32,12 +33,17 @@
       entries of each kind there are.
     - The test suite never runs the tests that register a service or a
       task. Those are for a machine made for the purpose.
+    - The scan through the service starts warden-service.exe in this
+      terminal, as the user who runs the script, for the minute the step
+      takes, and ends it again. It listens on a pipe with a name of this
+      run's own that only that user can open. Nothing is installed, and
+      Windows is told of no service.
     - It never changes a Windows or antivirus setting, and it never updates
       rustup.
 
     Results are written to target\check\ so they can be read back later:
     summary.json, system.json, bench.json, eicar-scan.json, trust.json,
-    autostart.json, fp.json and one log per step.
+    autostart.json, service.json, fp.json and one log per step.
 
 .PARAMETER BenchPath
     Folder to benchmark and, with -Rules, to check for false positives.
@@ -54,6 +60,13 @@
 
 .PARAMETER SkipAutostart
     Skip the look at what Windows starts on this machine.
+
+.PARAMETER SkipService
+    Skip the scan through the service.
+
+.PARAMETER ServiceRuns
+    How often the benchmark folder is scanned each way, by warden scan and
+    through the service, in turns. Defaults to 3.
 
 .PARAMETER Rules
     Also fetch the pinned YARA Forge rule package, build a rule bundle from
@@ -77,6 +90,8 @@ param(
     [switch]$SkipTests,
     [switch]$SkipBench,
     [switch]$SkipAutostart,
+    [switch]$SkipService,
+    [int]$ServiceRuns = 3,
     [switch]$Rules,
     [switch]$AllRules,
     [switch]$RequireEicar
@@ -535,7 +550,126 @@ if ($SkipBench) {
     }
 }
 
-# --- 8. Rule bundle and false positives ------------------------------------------------------
+# --- 8. A scan through the service -----------------------------------------------------------
+if ($SkipService) {
+    $steps.service = 'skipped'
+} else {
+    Write-Heading "Service: $BenchPath by warden scan and through warden-service, $ServiceRuns times each (read-only)"
+    $steps.service = 'failed'
+    $serviceProgram = Join-Path $targetDir 'release\warden-service.exe'
+    # A name of this run's own, so that no other service is asked by mistake
+    # and none is in the way.
+    $endpoint = "warden-check-$PID"
+    $serviceSaid = Join-Path $out 'service.log'
+    $serviceListens = Join-Path $out 'service-listens.log'
+    Remove-Item -LiteralPath $serviceSaid, $serviceListens -Force -ErrorAction SilentlyContinue
+    $serviceProcess = $null
+    try {
+        if (-not (Test-Path -LiteralPath $serviceProgram)) {
+            throw "warden-service.exe is not at $serviceProgram"
+        }
+        # In this terminal, as this user, until the step ends. It writes one
+        # line to its output when it takes callers, and what it does to its
+        # error stream: scans by their numbers, and no names of files.
+        $serviceProcess = Start-Process -FilePath $serviceProgram -ArgumentList @('run', '--console', '--endpoint', $endpoint) -NoNewWindow -PassThru -RedirectStandardOutput $serviceListens -RedirectStandardError $serviceSaid
+        $waited = [System.Diagnostics.Stopwatch]::StartNew()
+        $listening = $false
+        while (-not $listening -and -not $serviceProcess.HasExited -and $waited.Elapsed.TotalSeconds -lt 60) {
+            Start-Sleep -Milliseconds 100
+            $line = Get-Content -LiteralPath $serviceListens -Raw -ErrorAction SilentlyContinue
+            if ($line -and $line -match 'listening at') {
+                $listening = $true
+            }
+        }
+        if (-not $listening) {
+            $why = Get-Content -LiteralPath $serviceSaid -Raw -ErrorAction SilentlyContinue
+            throw "warden-service did not start to listen within a minute. It said: $why"
+        }
+        $status = Invoke-Tool "`"$warden`" service status --endpoint $endpoint"
+        if ($LASTEXITCODE -ne 0) {
+            throw "warden service status failed: $status"
+        }
+        Write-Host $status
+        Write-Host ''
+
+        # The same folder each way, in turns, so that neither way has the
+        # files fresher in memory than the other.
+        $direct = New-Object 'System.Collections.Generic.List[object]'
+        $through = New-Object 'System.Collections.Generic.List[object]'
+        $report = Join-Path $out 'service-scan-report.json'
+        for ($run = 1; $run -le $ServiceRuns; $run++) {
+            foreach ($way in @('direct', 'service')) {
+                Remove-Item -LiteralPath $report -Force -ErrorAction SilentlyContinue
+                $watch = [System.Diagnostics.Stopwatch]::StartNew()
+                if ($way -eq 'direct') {
+                    & $warden scan $BenchPath --no-progress --report $report | Out-Null
+                } else {
+                    & $warden service scan $BenchPath --endpoint $endpoint --no-progress --report $report | Out-Null
+                }
+                $code = $LASTEXITCODE
+                $watch.Stop()
+                # 0 says that nothing was found and 1 that something was.
+                # Either is a scan that ran.
+                if ($code -ne 0 -and $code -ne 1) {
+                    throw "the scan ($way, run $run) ended with exit code $code"
+                }
+                $read = Get-Content -LiteralPath $report -Raw -Encoding UTF8 | ConvertFrom-Json
+                # The report names files of this machine. The numbers are
+                # kept, the report is not.
+                Remove-Item -LiteralPath $report -Force -ErrorAction SilentlyContinue
+                $entry = [ordered]@{
+                    run           = $run
+                    program_ms    = [long]$watch.ElapsedMilliseconds
+                    scan_ms       = [long]$read.duration_ms
+                    files_scanned = [long]$read.stats.files_scanned
+                    files_skipped = [long]$read.stats.files_skipped
+                    detections    = [long]$read.stats.detections
+                }
+                if ($way -eq 'direct') {
+                    $direct.Add($entry)
+                } else {
+                    $through.Add($entry)
+                }
+                Write-Host ('  {0,-8} run {1}: {2} files, the scan {3} ms, the program from start to end {4} ms' -f $way, $run, $entry.files_scanned, $entry.scan_ms, $entry.program_ms)
+            }
+        }
+        # The run in the middle, by the time the program took.
+        $middleOf = {
+            param($entries)
+            $sorted = @($entries | Sort-Object { $_.program_ms })
+            return $sorted[[int][math]::Floor(($sorted.Count - 1) / 2)]
+        }
+        $directMiddle = & $middleOf $direct
+        $throughMiddle = & $middleOf $through
+        $result = [ordered]@{
+            schema          = 1
+            path            = $BenchPath
+            runs_each_way   = $ServiceRuns
+            direct          = $direct
+            through_service = $through
+            middle          = [ordered]@{
+                direct_program_ms  = $directMiddle.program_ms
+                service_program_ms = $throughMiddle.program_ms
+                direct_scan_ms     = $directMiddle.scan_ms
+                service_scan_ms    = $throughMiddle.scan_ms
+            }
+        }
+        Write-Utf8 (Join-Path $out 'service.json') ($result | ConvertTo-Json -Depth 6)
+        Write-Host ''
+        Write-Host "  the run in the middle: $($directMiddle.program_ms) ms by warden scan, $($throughMiddle.program_ms) ms through the service"
+        $notes.service = "$($directMiddle.program_ms) ms by warden scan, $($throughMiddle.program_ms) ms through the service"
+        $steps.service = 'passed'
+    } catch {
+        Write-Host "The scan through the service failed: $($_.Exception.Message)" -ForegroundColor Red
+    } finally {
+        if ($serviceProcess -and -not $serviceProcess.HasExited) {
+            Stop-Process -Id $serviceProcess.Id -Force -ErrorAction SilentlyContinue
+            try { [void]$serviceProcess.WaitForExit(10000) } catch { }
+        }
+    }
+}
+
+# --- 9. Rule bundle and false positives ------------------------------------------------------
 if ($Rules) {
     Write-Heading 'Rule bundle from YARA Forge'
     # The bundle is kept next to the package it is built from. Microsoft
