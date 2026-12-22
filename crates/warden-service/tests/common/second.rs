@@ -50,7 +50,7 @@ pub const MAY_BE_CHANGED: &str = "this-machine-may-be-changed";
 
 /// The account's name. One name, so that an account which a run left
 /// behind is found and removed by the next.
-const NAME: &str = "warden-test-user";
+pub const NAME: &str = "warden-test-user";
 
 /// What the account says about itself. An account of that name which
 /// says anything else was not made here, and is left alone.

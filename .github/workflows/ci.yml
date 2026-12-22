@@ -439,6 +439,58 @@ jobs:
           Copy-Item -LiteralPath (Join-Path $early 'restart-study.json') -Destination 'target\check\restart-study-rehearsal-early-end.json'
           Write-Host 'Ending a study early went as it should: four rounds, their results and every file passed on, and nothing left.'
           exit 0
+      # The run for the installed service in the virtual machine is two
+      # runs of a script with a restart of Windows between them. It is
+      # rehearsed here like the other kit: the same two runs with the same
+      # programs, and the automated test of the installed service as a
+      # program, without the restart. Everything has to hold except what
+      # only a restart can make true: that Windows was started in between
+      # and has started the service by itself. The programs go into the
+      # kit before the test is built, because the build of the test puts
+      # a warden-service.exe of its own where they were.
+      - name: Rehearse the service kit
+        shell: pwsh
+        run: |
+          $kit = Join-Path $env:RUNNER_TEMP 'service-kit'
+          New-Item -ItemType Directory -Force -Path $kit | Out-Null
+          Copy-Item -Path 'target\release\warden.exe', 'target\release\warden-service.exe', 'scripts\win\service-kit.ps1', 'scripts\win\service-kit.cmd' -Destination $kit
+          $built = cargo test --release --locked -p warden-service --test installed --no-run --message-format=json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $tests = $built | ForEach-Object { try { $_ | ConvertFrom-Json } catch { } } |
+            Where-Object { $_.reason -eq 'compiler-artifact' -and $_.executable -and $_.target.name -eq 'installed' } |
+            Select-Object -Last 1 -ExpandProperty executable
+          if (-not $tests) { Write-Host '::error::cargo did not say where it put the test program.'; exit 1 }
+          Copy-Item -LiteralPath $tests -Destination (Join-Path $kit 'service-tests.exe')
+          $out = Join-Path "$env:SystemDrive\" 'warden-out'
+          foreach ($run in 1..2) {
+            Write-Host "::group::Run $run"
+            powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $kit 'service-kit.ps1') -SerialPort none
+            Write-Host "Run $run ended with exit code $LASTEXITCODE."
+            Write-Host '::endgroup::'
+          }
+          Write-Host '::group::What the automated test printed'
+          Get-Content -LiteralPath (Join-Path $out 'service-kit-tests.txt') -ErrorAction SilentlyContinue
+          Write-Host '::endgroup::'
+          Write-Host '::group::What Windows shows of the registration, and what the programs without administrator rights printed'
+          Get-ChildItem -LiteralPath $out -Filter 'service-kit-*.txt' | Where-Object { $_.Name -ne 'service-kit-tests.txt' } | ForEach-Object {
+            Write-Host "--- $($_.Name)"
+            Get-Content -LiteralPath $_.FullName
+          }
+          Write-Host '::endgroup::'
+          $result = Get-Content -LiteralPath (Join-Path $out 'service-kit.json') -Raw | ConvertFrom-Json
+          foreach ($check in @($result.checks)) {
+            if ($check.held) { Write-Host "ok     $($check.check)" } else { Write-Host "WRONG  $($check.check): $($check.detail)" }
+          }
+          $wrong = @($result.checks | Where-Object { -not $_.held } | ForEach-Object { $_.check })
+          $needRestart = @($wrong | Where-Object { $_ -like 'after the restart: *' })
+          $other = @($wrong | Where-Object { $_ -notlike 'after the restart: *' })
+          Write-Host "$(@($result.checks).Count) checks, of which $($wrong.Count) did not hold."
+          Copy-Item -LiteralPath (Join-Path $out 'service-kit.json') -Destination 'target\check\service-kit-rehearsal.json'
+          if (-not $result.finished) { Write-Host '::error::The second run did not finish.'; exit 1 }
+          if ($other.Count -gt 0) { $other | ForEach-Object { Write-Host "::error::Did not hold: $_" }; exit 1 }
+          if ($needRestart.Count -ne 3) { Write-Host "::error::$($needRestart.Count) of the 3 checks that need a restart did not hold. Without a restart all 3 should fail."; exit 1 }
+          Write-Host 'The rehearsal went as it should: everything held but the three checks that need a restart.'
+          exit 0
       # The list of a machine's own events once came back without any of
       # Defender's. Its query named 25 event numbers, Windows takes 22 in
       # one query, and the answer read as if there were no such events. The

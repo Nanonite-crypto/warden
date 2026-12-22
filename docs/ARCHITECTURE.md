@@ -512,6 +512,22 @@ writes into its log what it runs as and what it holds. On CI's Windows:
 Warden's service 0.1.0 starts as S-1-5-18, with the privileges SeChangeNotifyPrivilege, SeImpersonatePrivilege
 ```
 
+It is a rule and not only a line in the log: a service that finds any
+other privilege on itself, or cannot read what it holds, does not run.
+Then it was registered some other way than by `warden service
+install`, and what it holds is not left to that.
+
+This narrows what a fault in the service can reach. It is no wall
+around it. A program that runs as the system is still the system to
+every access list on the computer, and can get privileges back in
+other ways, by registering a service of its own for one. The wall is
+that the service does nothing for a caller with its own rights.
+
+The registration is made in three steps, so that none of them, cut
+off, leaves a service that Windows would start with everything: it is
+registered switched off, then told what it keeps, and only then set to
+start with the computer.
+
 **Its two folders are its own, or it does not use them.** What the
 service reads from the first it reads as the system, and what it
 writes into the second it writes as the system. A user who could put a
@@ -534,17 +550,34 @@ a folder in it, and whoever makes one owns it. So:
   why.
 - The service looks again each time it starts: it is the one that
   reads and writes there. If the folder for its state is not its own,
-  it does not start. If the folder of its programs is not, it reads no
-  rules and no signatures from it, says so in its log, and goes by
-  what is part of the program.
+  it does not start.
+- **A folder's access rights say who may put a file into it, and not
+  who may write to a file that is there.** A file has rights of its
+  own. One that an administrator moves into the folder brings them
+  along from where it was, and one that is written over keeps what it
+  had. So the installer does not write over a file that is in the way:
+  it removes it and makes the file new, which takes its rights from
+  the folder, and then looks at the file as it looked at the folder.
+  And the service looks at each file that it is about to read with
+  the system's rights, by the same rule.
+
+A user who makes `C:\ProgramData\Warden` before Warden is installed
+has not gained anything by it, and has kept Warden from being
+installed until an administrator removes the folder: the installer
+says whose it is and stops.
 
 **It reads rules and signatures from its own folder, and from nowhere
 else.** A rule bundle is a file that a parser with the system's rights
 reads, so it is never one that a caller names. `warden service install
 --rules <bundle>` copies a bundle next to the service's program under
-a fixed name, and the service uses a file of that name if it is there,
-and only if the folder passed the look above. Without one it goes by
-the rules and signatures that are part of the program.
+a fixed name, and the service uses a file of that name if it is there.
+Without one it goes by the rules and signatures that are part of the
+program. If one is there and a user could have written it, because the
+folder or the file itself is not closed, the service does not start.
+An earlier version went on without the file then. That is a service
+which says "nothing found" with fewer rules than whoever installed it
+believes it has, and a service that is down, with a number that says
+why, is the more honest of the two.
 
 **Its log** is a file in the folder of the state: when it started and
 as what, where it listens, each scan when it starts and when it ends,
@@ -556,9 +589,11 @@ was asked for, cut to 300 characters. The log does not grow past a
 mebibyte. A full file is put aside in place of the one before it, so
 the two are never more than twice that, however long the service runs
 and whatever its callers do to make it write; what is lost that way is
-the oldest of it. A line is one line: control characters are taken out
-of what is written, so the text of an error, or of a path, cannot make
-a line that the service did not write.
+the oldest of it. So a user who makes the service write a great deal
+can push old lines out. The log is a diary for whoever looks after the
+computer, and not evidence. A line is one line: control characters are
+taken out of what is written, so the text of an error, or of a path,
+cannot make a line that the service did not write.
 
 **When it cannot run, it says why.** The service manager is told a
 number, which `sc query WardenService` shows as `SERVICE_EXIT_CODE`
@@ -567,10 +602,11 @@ and which the command line puts into words:
 | Number | The service stopped because |
 |---|---|
 | 1 | The folder for its state is not closed to the users of the computer, or its log cannot be written |
-| 2 | The rule bundle or the signature database in the folder of its programs cannot be used |
+| 2 | The rule bundle or the signature database in the folder of its programs cannot be used: it is not what it should be, or a user could have written it |
 | 3 | The name of its pipe was taken by another program |
 | 4 | Taking callers failed again and again |
 | 5 | A fault in the program |
+| 6 | It holds more of the system's privileges than it is to have |
 
 **Which service the command line talks to.** `warden service scan` and
 `status` without `--endpoint` ask Windows' service manager whether
@@ -581,6 +617,30 @@ looking for a service in a terminal then, because where that one
 listens, any program can, and a scan that came back clean from there
 would be worth nothing. If no service is registered, they talk to one
 in a terminal, as before.
+
+While a service is installed, nothing but an `--endpoint` that was
+typed on the command line names another one, and the command says so
+when one is typed. The variable `WARDEN_ENDPOINT`, which names the
+endpoint of a service in a terminal, is not used then, and the command
+says that too. Any program of a user's can write a variable into that
+user's environment for good. The user's next terminal has it, also one
+that is started as administrator, and the scan would be asked of a
+stranger and its "nothing found" printed.
+
+**Stopping.** A service is told to stop by a flag, and is made to look
+at the flag by a caller of its own that connects and leaves at once.
+On Windows a listener is told of a caller that has left again before
+it was taken, and the first version passed over such a caller and
+waited for the next. The one that was sent to wake the service was
+then lost whenever it came while the service was not waiting, between
+two callers or right after the service had said that it runs, and the
+service hung in "stopping" until somebody called. A review found that
+by reading, a test showed it on CI, and now the listener hands such a
+caller back to the loop that serves, which looks at the flag. The
+service then waits ten seconds for the scans that run, or two when the
+computer shuts down, because Windows gives a service about five then.
+Scans only read, so one that is cut off loses its report and nothing
+else.
 
 **Uninstalling** stops the service, takes it off Windows' list, and
 removes the files that the installer put there, by their names, and
@@ -602,6 +662,14 @@ empties.
   today is one that every user may make. The requests of the table's
   right-hand column, to restore from the quarantine or to change a
   setting, come with the pieces that bring those things.
+- **What the service runs with, for a caller to see.** Whether it has a
+  rule bundle or a signature database of its own is in its log, which
+  only administrators read. `warden service status` is to say it, when
+  the service has settings to report.
+- **Starting again after a failure.** If the service stops with one of
+  its numbers, or its program ends, it stays down until the computer
+  starts again or an administrator starts it. Windows can be told to
+  start a service again, and is not told so yet.
 - **State.** Nothing is kept between two runs but the log: no history,
   no settings, no schedule.
 
