@@ -10,6 +10,8 @@
 
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::mpsc::{self, Sender};
+use std::thread;
 use std::time::Duration;
 
 use anyhow::{Context, anyhow, bail};
@@ -158,36 +160,53 @@ fn scan(args: &ScanArgs) -> anyhow::Result<ExitCode> {
     let mut progress = ProgressLine::new(!args.json && !args.no_progress);
     let mut job = None;
     let mut asked_to_stop = false;
-    let outcome = client.scan(roots, &mut |event| {
-        match event {
-            ScanEvent::Accepted { job: number } => job = Some(number),
-            ScanEvent::Progress(numbers) => progress.on_progress(&Progress {
-                files_scanned: numbers.files_scanned,
-                bytes_scanned: numbers.bytes_scanned,
-                files_skipped: numbers.files_skipped,
-                detections: numbers.detections,
-                elapsed: Duration::from_millis(numbers.elapsed_ms),
-            }),
-            // The report lists them at the end, as `warden scan` does.
-            ScanEvent::Detection(_) => {}
-        }
-        // The service says something a few times a second, so Ctrl-C is
-        // seen here soon after it was pressed. The scan's own connection
-        // is busy with the scan; the request to stop goes over a second.
-        if ctrl_c.is_cancelled()
-            && !asked_to_stop
-            && let Some(job) = job
-        {
-            asked_to_stop = true;
-            let stopped = call(&endpoint)
-                .and_then(|mut second| second.cancel(job).map_err(|error| from_service(&error)));
-            if let Err(error) = stopped {
-                errln!(
-                    "warning: the service could not be asked to stop the scan ({error:#}). Press Ctrl-C again to leave it running and end this program."
-                );
-            }
-        }
-    });
+    let outcome = with_a_voice(
+        |say| match say {
+            Say::Numbers(numbers) => progress.on_progress(&numbers),
+            Say::Warning(text) => errln!("{text}"),
+        },
+        |voice| {
+            client.scan(roots, &mut |event| {
+                match event {
+                    ScanEvent::Accepted { job: number } => job = Some(number),
+                    ScanEvent::Progress(numbers) => say(
+                        voice,
+                        Say::Numbers(Progress {
+                            files_scanned: numbers.files_scanned,
+                            bytes_scanned: numbers.bytes_scanned,
+                            files_skipped: numbers.files_skipped,
+                            detections: numbers.detections,
+                            elapsed: Duration::from_millis(numbers.elapsed_ms),
+                        }),
+                    ),
+                    // The report lists them at the end, as `warden scan`
+                    // does.
+                    ScanEvent::Detection(_) => {}
+                }
+                // The service says something a few times a second, so
+                // Ctrl-C is seen here soon after it was pressed. The
+                // scan's own connection is busy with the scan; the
+                // request to stop goes over a second.
+                if ctrl_c.is_cancelled()
+                    && !asked_to_stop
+                    && let Some(job) = job
+                {
+                    asked_to_stop = true;
+                    let stopped = call(&endpoint).and_then(|mut second| {
+                        second.cancel(job).map_err(|error| from_service(&error))
+                    });
+                    if let Err(error) = stopped {
+                        say(
+                            voice,
+                            Say::Warning(format!(
+                                "warning: the service could not be asked to stop the scan ({error:#}). Press Ctrl-C again to leave it running and end this program."
+                            )),
+                        );
+                    }
+                }
+            })
+        },
+    );
     progress.clear();
     let result = outcome.map_err(|error| from_service(&error))?;
 
@@ -234,6 +253,48 @@ fn scan(args: &ScanArgs) -> anyhow::Result<ExitCode> {
     })
 }
 
+/// What the reading of a scan wants written to the terminal.
+enum Say {
+    /// How far the scan is.
+    Numbers(Progress),
+    /// Something the user has to know now.
+    Warning(String),
+}
+
+/// Hands something to whoever writes to the terminal. If that one is
+/// gone, there is no terminal to write to either.
+fn say(voice: &Sender<Say>, what: Say) {
+    let _ = voice.send(what);
+}
+
+/// Runs `read`, which reads what the service says about a scan, and has
+/// what it wants written to the terminal written by `show`, on a thread
+/// of its own.
+///
+/// A terminal can stop taking output. In a console window of Windows,
+/// text that is selected holds everything that is written up for as long
+/// as it stays selected. If the reading waited for the terminal, the
+/// service would see a caller that has stopped listening, and when its
+/// patience was over it would let the caller go and stop the scan. So
+/// the reading never waits for the writing: what is to be written queues
+/// up, a few numbers at a time, and is written when the terminal takes
+/// it.
+fn with_a_voice<T>(mut show: impl FnMut(Say) + Send, read: impl FnOnce(&Sender<Say>) -> T) -> T {
+    let (voice, said) = mpsc::channel();
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            for what in said {
+                show(what);
+            }
+        });
+        let result = read(&voice);
+        // Nothing more will be said: the thread above writes what is
+        // left and ends, and the scope waits for it.
+        drop(voice);
+        result
+    })
+}
+
 fn status(args: &StatusArgs) -> anyhow::Result<ExitCode> {
     let endpoint = args.reach.endpoint()?;
     let mut client = call(&endpoint)?;
@@ -270,6 +331,55 @@ fn status(args: &StatusArgs) -> anyhow::Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_terminal_that_takes_nothing_does_not_stop_the_reading() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        // Whoever writes to the terminal is held up at its first word,
+        // as by a console in which text is selected, until the reading
+        // is through with everything the service had to say.
+        let read_is_done = &AtomicBool::new(false);
+        let (open, gate) = mpsc::channel::<()>();
+        let shown = &std::sync::Mutex::new(Vec::new());
+        let held_up = &std::sync::Mutex::new(None);
+        let read = with_a_voice(
+            // The gate goes with whoever waits at it.
+            move |what| {
+                if held_up.lock().unwrap().is_none() {
+                    let _ = gate.recv_timeout(Duration::from_secs(30));
+                    *held_up.lock().unwrap() = Some(read_is_done.load(Ordering::SeqCst));
+                }
+                if let Say::Numbers(numbers) = what {
+                    shown.lock().unwrap().push(numbers.files_scanned);
+                }
+            },
+            |voice| {
+                let mut read = 0_u64;
+                for files_scanned in 0..5_000 {
+                    say(
+                        voice,
+                        Say::Numbers(Progress {
+                            files_scanned,
+                            bytes_scanned: 0,
+                            files_skipped: 0,
+                            detections: 0,
+                            elapsed: Duration::ZERO,
+                        }),
+                    );
+                    read += 1;
+                }
+                read_is_done.store(true, Ordering::SeqCst);
+                open.send(()).unwrap();
+                read
+            },
+        );
+        // Everything was read while nothing could be written, and all
+        // of it was written afterwards, in its order.
+        assert_eq!(read, 5_000);
+        assert_eq!(*held_up.lock().unwrap(), Some(true));
+        assert_eq!(*shown.lock().unwrap(), (0..5_000).collect::<Vec<u64>>());
+    }
 
     #[test]
     fn a_path_is_made_full_before_it_is_sent() {

@@ -674,6 +674,14 @@ four tenths of a thousandth of a second early. What the test is there to
 show is that the caller is not let go at once, and that is what it holds
 now.
 
+A third test behind the endpoint is for a caller that is given up
+before it listens at all: it connects, the service lets go of it and
+closes its end, and only a second later does the caller read. It still
+gets `timeout`, and after it the end of the connection. And the command
+line has one for its own half: whoever writes to the terminal is held up
+at the first word, as by a console in which text is selected, and the
+reading gets through five thousand messages meanwhile.
+
 The Windows half was written where it cannot run, and type-checked
 there. Its first run was this one on CI, and every test of the service
 passed in it, those from before over the changed pipe included.

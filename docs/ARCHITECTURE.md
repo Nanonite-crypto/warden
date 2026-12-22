@@ -172,6 +172,14 @@ internet.
   one user may take is for the installed service, which knows who its
   callers are.
 
+  The thirty seconds are why the command line reads what the service
+  says on one thread and writes to the terminal on another. A terminal
+  can stop taking output: in a console window of Windows, text that is
+  selected holds up everything written to it. A program that read and
+  wrote in one go would then stop reading, the service would see a
+  caller that does not listen, and the scan would be given up for a
+  mouse that was left on a word.
+
 The other direction gets the same care. Whoever has the endpoint's name
 first serves it, and a caller cannot know that this is the service. On
 Windows the command line opens the pipe so that the program at the other

@@ -280,6 +280,40 @@ fn a_caller_that_says_nothing_does_not_keep_its_place() {
 }
 
 #[test]
+fn a_caller_that_was_given_up_before_it_listened_still_hears_why() {
+    // The service lets go of a silent caller and closes its end. The
+    // caller reads only long after that. What it was told has to be
+    // there still, and after it the end of the connection.
+    let config = Config {
+        patience: Patience {
+            hello: Duration::from_millis(300),
+            ..Patience::default()
+        },
+        ..Config::default()
+    };
+    let mut service = run(scanner(), config);
+    let silent = service.at.endpoint.connect().unwrap();
+    thread::sleep(Duration::from_millis(1_200));
+
+    let mut connection = Connection::new(silent);
+    let said = connection.receive::<ServerMessage>().unwrap();
+    assert!(
+        matches!(
+            said,
+            ServerMessage::Error {
+                id: 0,
+                code: ErrorCode::Timeout,
+                ..
+            }
+        ),
+        "{said:?}"
+    );
+    let after = connection.receive::<ServerMessage>().unwrap_err();
+    assert!(after.is_closed(), "{after}");
+    service.stop();
+}
+
+#[test]
 fn a_caller_that_stops_reading_does_not_keep_its_place() {
     // A report of some hundred thousand bytes, which is more than a pipe
     // or a socket holds for a caller that does not read.
