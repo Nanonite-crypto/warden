@@ -121,12 +121,14 @@ impl Listener {
         Ok(Self { inner, path, owner })
     }
 
-    pub(super) fn accept(&self) -> io::Result<Caller> {
+    /// Waits for the next caller. A socket hands over a caller that
+    /// has left again like any other, so there is always one.
+    pub(super) fn take(&self) -> io::Result<Option<Caller>> {
         let (stream, _) = self.inner.accept()?;
-        Ok(Caller {
+        Ok(Some(Caller {
             stream,
             owner: self.owner.clone(),
-        })
+        }))
     }
 }
 

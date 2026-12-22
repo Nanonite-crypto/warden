@@ -927,49 +927,46 @@ impl Listener {
         }
     }
 
-    pub(super) fn accept(&self) -> io::Result<Caller> {
-        loop {
-            // Only one thread takes callers, so the instance is there. It
-            // is put back on every way out of this loop but the last.
-            let Some(waiting) = self.lock().take() else {
-                return Err(io::Error::other(
-                    "the pipe has no instance that waits for a caller",
-                ));
-            };
-            if let Err(error) = self.connect(&waiting) {
-                // A caller that connected and left again before it was
-                // taken: the instance waits for the next one.
-                let left_again =
-                    error.raw_os_error().map(i32::cast_unsigned) == Some(ERROR_NO_DATA);
-                if left_again {
-                    Self::let_go(&waiting);
-                }
-                *self.lock() = Some(waiting);
-                if left_again {
-                    continue;
-                }
-                return Err(error);
+    /// Waits for the next caller. None for one that connected and left
+    /// again before it was taken: its instance waits for the next, and
+    /// whoever called is told, because that is also how a service that
+    /// waits here is made to look up.
+    pub(super) fn take(&self) -> io::Result<Option<Caller>> {
+        // Only one thread takes callers, so the instance is there. It is
+        // put back on every way out of this function but the one that
+        // hands it to a caller.
+        let Some(waiting) = self.lock().take() else {
+            return Err(io::Error::other(
+                "the pipe has no instance that waits for a caller",
+            ));
+        };
+        if let Err(error) = self.connect(&waiting) {
+            let left_again = error.raw_os_error().map(i32::cast_unsigned) == Some(ERROR_NO_DATA);
+            if left_again {
+                Self::let_go(&waiting);
             }
-            // What the caller's reads and writes are waited for with, and
-            // the instance for the caller after this one. Without either,
-            // this caller is let go and its instance waits again.
-            let ready = event().and_then(|done| Ok((done, self.instance(false)?)));
-            match ready {
-                Ok((done, next)) => {
-                    *self.lock() = Some(next);
-                    return Ok(Caller {
-                        pipe: waiting,
-                        done,
-                        read_limit: None,
-                        write_limit: None,
-                        token: None,
-                    });
-                }
-                Err(error) => {
-                    Self::let_go(&waiting);
-                    *self.lock() = Some(waiting);
-                    return Err(error);
-                }
+            *self.lock() = Some(waiting);
+            return if left_again { Ok(None) } else { Err(error) };
+        }
+        // What the caller's reads and writes are waited for with, and
+        // the instance for the caller after this one. Without either,
+        // this caller is let go and its instance waits again.
+        let ready = event().and_then(|done| Ok((done, self.instance(false)?)));
+        match ready {
+            Ok((done, next)) => {
+                *self.lock() = Some(next);
+                Ok(Some(Caller {
+                    pipe: waiting,
+                    done,
+                    read_limit: None,
+                    write_limit: None,
+                    token: None,
+                }))
+            }
+            Err(error) => {
+                Self::let_go(&waiting);
+                *self.lock() = Some(waiting);
+                Err(error)
             }
         }
     }

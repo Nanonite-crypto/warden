@@ -19,7 +19,7 @@ use std::time::Duration;
 use warden_engine::Rights;
 use warden_ipc::{Endpoint, Identity, Timeouts};
 
-use crate::server::Server;
+use crate::server::{STOP_PATIENCE, Server};
 use crate::who::{Known, Withheld};
 
 #[cfg(unix)]
@@ -33,9 +33,6 @@ use unix as system;
 use windows as system;
 #[cfg(windows)]
 pub(crate) use windows::{asks_as_an_administrator, own_user};
-
-/// How long a service that was stopped waits for its scans to end.
-const STOP_PATIENCE: Duration = Duration::from_secs(10);
 
 /// After how many failures in a row to take a caller the service gives up
 /// listening.
@@ -100,7 +97,23 @@ impl Listener {
     ///
     /// If the system fails to hand a caller over.
     pub fn accept(&self) -> io::Result<Caller> {
-        self.inner.accept().map(Caller)
+        loop {
+            if let Some(caller) = self.take()? {
+                return Ok(caller);
+            }
+        }
+    }
+
+    /// Waits for the next caller, and comes back with nobody if one
+    /// connected and was gone again before it could be taken.
+    ///
+    /// [`serve`] needs to know of that. A service is told to stop by a
+    /// flag, and is made to look at the flag by a caller that connects
+    /// and leaves at once. If that caller arrives while the service is
+    /// busy with something else, a wait that skipped it would go on to
+    /// wait for the next caller, with the flag set and nobody looking.
+    pub(crate) fn take(&self) -> io::Result<Option<Caller>> {
+        Ok(self.inner.take()?.map(Caller))
     }
 }
 
@@ -172,12 +185,29 @@ impl Stopper {
     }
 
     /// Stops the service: its scans are asked to end, and [`serve`]
-    /// returns when they have.
+    /// returns when they have, or when it has waited ten seconds for
+    /// them.
     pub fn stop(&self) {
-        self.server.stop();
+        self.stop_within(STOP_PATIENCE);
+    }
+
+    /// [`stop`](Self::stop) for a service that has less time than that:
+    /// Windows gives a service a few seconds when the computer shuts
+    /// down. Scans only read, so one that is cut off loses nothing but
+    /// its report.
+    pub fn stop_within(&self, patience: Duration) {
+        self.server.stop_within(patience);
         // The loop waits for a caller and looks at nothing else in the
-        // meantime. A caller that says nothing and leaves wakes it.
-        let _ = self.endpoint.knock();
+        // meantime. A caller that says nothing and leaves makes it look
+        // up. If that caller cannot get there, the loop looks up when
+        // the next real caller comes, and the log says why it took so
+        // long.
+        if let Err(error) = self.endpoint.knock() {
+            self.server.note(&format!(
+                "asked to stop, and the service could not be made to look up at once ({error}): \
+                 it stops when the next caller comes"
+            ));
+        }
     }
 }
 
@@ -190,8 +220,14 @@ impl Stopper {
 pub fn serve(server: &Arc<Server>, listener: &Listener) -> io::Result<()> {
     let mut failures = 0;
     loop {
-        let stream = match listener.accept() {
-            Ok(stream) => stream,
+        let stream = match listener.take() {
+            Ok(Some(stream)) => stream,
+            // Somebody connected and left before the service got to
+            // it: a caller that changed its mind, or the one that
+            // `Stopper` sends. Neither is a failure, and there is
+            // nothing to wait for before the next.
+            Ok(None) if server.is_stopping() => break,
+            Ok(None) => continue,
             Err(_) if server.is_stopping() => break,
             Err(error) => {
                 failures += 1;
@@ -221,6 +257,6 @@ pub fn serve(server: &Arc<Server>, listener: &Listener) -> io::Result<()> {
     }
     // The scans were asked to end when the service was. Their reports are
     // still on their way.
-    let _ = server.jobs().wait_until_idle(STOP_PATIENCE);
+    let _ = server.jobs().wait_until_idle(server.stop_patience());
     Ok(())
 }

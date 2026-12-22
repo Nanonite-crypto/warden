@@ -46,7 +46,7 @@
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -86,6 +86,9 @@ const PROGRESS_BYTES: usize = 128;
 /// How much of a text that came from a caller is put into one line of the
 /// log.
 const LOGGED_CHARS: usize = 300;
+
+/// How long a service that was stopped waits for its scans to end.
+pub(crate) const STOP_PATIENCE: Duration = Duration::from_secs(10);
 
 /// How long the service waits for a caller, at each point where it does.
 ///
@@ -236,6 +239,9 @@ pub struct Server {
     connections: AtomicUsize,
     seats: Mutex<Seats>,
     stopping: AtomicBool,
+    /// How long whoever serves waits for the scans once the service
+    /// was stopped, in thousandths of a second.
+    stop_millis: AtomicU64,
     started: Instant,
     log: Box<Log>,
 }
@@ -283,6 +289,9 @@ impl Server {
             connections: AtomicUsize::new(0),
             seats: Mutex::new(Seats::default()),
             stopping: AtomicBool::new(false),
+            stop_millis: AtomicU64::new(
+                u64::try_from(STOP_PATIENCE.as_millis()).unwrap_or(u64::MAX),
+            ),
             started: Instant::now(),
             log,
         }
@@ -315,6 +324,26 @@ impl Server {
     pub fn stop(&self) {
         self.stopping.store(true, Ordering::SeqCst);
         self.jobs.close();
+    }
+
+    /// [`stop`](Self::stop), and how long whoever serves is to wait for
+    /// the scans to end. The shortest time that is ever asked for
+    /// holds.
+    pub(crate) fn stop_within(&self, patience: Duration) {
+        let millis = u64::try_from(patience.as_millis()).unwrap_or(u64::MAX);
+        self.stop_millis.fetch_min(millis, Ordering::SeqCst);
+        self.stop();
+    }
+
+    /// How long to wait for the scans of a service that was stopped.
+    pub(crate) fn stop_patience(&self) -> Duration {
+        Duration::from_millis(self.stop_millis.load(Ordering::SeqCst))
+    }
+
+    /// Writes a line to the service's log, for the parts of the service
+    /// that are not a conversation.
+    pub(crate) fn note(&self, line: &str) {
+        (self.log)(line);
     }
 
     /// Whether [`stop`](Self::stop) was called.
