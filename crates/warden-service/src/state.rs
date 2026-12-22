@@ -509,7 +509,10 @@ impl<T: Stored> Part<T> {
         let written = write_whole(&folder, &value, self.pause);
         let (not_through, replaced) = match (written, in_the_way) {
             (Ok(not_through), replaced) => (not_through, replaced),
-            (Err(source), Some(reason)) => {
+            // The new file was there, whole, and was refused the place
+            // of the one that is in the way: that file is what has to
+            // go, and the answer says so.
+            (Err(NotWritten::Placed(source)), Some(reason)) => {
                 return Err(NotChanged::InTheWay {
                     called: T::CALLED,
                     file: T::FILE,
@@ -517,7 +520,10 @@ impl<T: Stored> Part<T> {
                     source,
                 });
             }
-            (Err(source), None) => {
+            // Anything else is a change that could not be written, with
+            // or without a file in the way: removing that file would
+            // not have helped.
+            (Err(NotWritten::Made(source) | NotWritten::Placed(source)), _) => {
                 return Err(NotChanged::Write {
                     called: T::CALLED,
                     source,
@@ -925,13 +931,21 @@ pub fn with_those_put_aside(folder: &Path, name: &str) -> Vec<PathBuf> {
 /// the part's file in one step. If that worked and the folder could
 /// then not be written through to the disk, what comes back says why:
 /// the change is made all the same.
-fn write_whole<T: Stored>(folder: &Path, value: &T, pause: Duration) -> io::Result<Option<String>> {
-    let mut whole = serde_json::to_value(value).map_err(io::Error::other)?;
-    let fields = whole
-        .as_object_mut()
-        .ok_or_else(|| io::Error::other("a part of the state is a JSON object"))?;
+fn write_whole<T: Stored>(
+    folder: &Path,
+    value: &T,
+    pause: Duration,
+) -> Result<Option<String>, NotWritten> {
+    let mut whole = serde_json::to_value(value)
+        .map_err(io::Error::other)
+        .map_err(NotWritten::Made)?;
+    let fields = whole.as_object_mut().ok_or_else(|| {
+        NotWritten::Made(io::Error::other("a part of the state is a JSON object"))
+    })?;
     fields.insert("layout".to_owned(), Value::from(T::LAYOUT));
-    let mut text = serde_json::to_vec_pretty(&whole).map_err(io::Error::other)?;
+    let mut text = serde_json::to_vec_pretty(&whole)
+        .map_err(io::Error::other)
+        .map_err(NotWritten::Made)?;
     text.push(b'\n');
 
     let path = folder.join(T::FILE);
@@ -955,8 +969,10 @@ fn write_whole<T: Stored>(folder: &Path, value: &T, pause: Duration) -> io::Resu
         // file that this is there to prevent.
         file.sync_all()?;
         drop(file);
-        replace(&new, &path, pause)
-    })();
+        Ok(())
+    })()
+    .map_err(NotWritten::Made)
+    .and_then(|()| replace(&new, &path, pause).map_err(NotWritten::Placed));
     if written.is_err() {
         let _ = fs::remove_file(&new);
     }
@@ -975,6 +991,15 @@ fn write_whole<T: Stored>(folder: &Path, value: &T, pause: Duration) -> io::Resu
         return Ok(Some(error.to_string()));
     }
     Ok(None)
+}
+
+/// Which half of replacing a part's file failed.
+enum NotWritten {
+    /// The new file could not be made or filled: the disk is full, say.
+    Made(io::Error),
+    /// The new file is whole, and could not be put in the old one's
+    /// place.
+    Placed(io::Error),
 }
 
 /// Puts the file at `new` in the place of the one at `path`, in one
@@ -1745,25 +1770,14 @@ mod tests {
             // The same at the next start: the file is still there.
             assert_eq!(load_it().notes(), notes);
 
-            // A change whose new file cannot be put in place says what
-            // is to be done about the file that is in the way, and
-            // changes nothing. A folder where the new file is to be
-            // made stands in for a file that cannot be replaced either.
+            // A change whose new file cannot even be made, on a disk
+            // that takes no more, say, is a change that could not be
+            // written. Removing the file that is in the way would not
+            // help, and nobody is told to. A folder where the new file
+            // is to be made stands in for the disk.
             fs::create_dir(dir.path().join("sample.json.new")).unwrap();
             let refused = part.set(changed()).unwrap_err();
-            assert!(matches!(refused, NotChanged::InTheWay { .. }), "{refused}");
-            let said = refused.to_string();
-            assert!(
-                said.starts_with(&format!(
-                    "the samples were not changed: the file sample.json is one that the \
-                     service can neither use nor replace ({reason}; and a new file could not \
-                     be put in its place: "
-                )) && said.ends_with(
-                    "An administrator has to remove that file, which may be marked \
-                     read-only, and the defaults are in use until then"
-                ),
-                "{said}"
-            );
+            assert!(matches!(refused, NotChanged::Write { .. }), "{refused}");
             assert_eq!(part.get(), &Sample::default());
             assert!(matches!(part.standing(), Standing::InTheWay(_)));
             assert_eq!(fs::read(dir.path().join("sample.json")).unwrap(), as_it_was);
@@ -1780,6 +1794,44 @@ mod tests {
             assert_eq!(again.standing(), &Standing::Sound);
             assert!(again.notes().is_empty());
         }
+
+        // A file in the way that the new file cannot take the place of
+        // either: on Windows one that is marked read-only besides.
+        // Here a folder with something in it is where the part's file
+        // should be, which no file is put in the place of on any
+        // system. The change is refused with what is to be done about
+        // that, and changes nothing.
+        let dir = tempfile::tempdir().unwrap();
+        let in_the_way = dir.path().join("sample.json");
+        fs::create_dir(&in_the_way).unwrap();
+        fs::write(in_the_way.join("something"), "").unwrap();
+        nothing_more_can_be_put_aside(dir.path(), "sample.json");
+        let mut part = Part::<Sample>::load_with(dir.path(), Duration::ZERO, Some(&refused));
+        let Standing::InTheWay(reason) = part.standing().clone() else {
+            panic!("{:?}", part.standing());
+        };
+        let not_changed = part.set(changed()).unwrap_err();
+        assert!(
+            matches!(not_changed, NotChanged::InTheWay { .. }),
+            "{not_changed}"
+        );
+        let said = not_changed.to_string();
+        assert!(
+            said.starts_with(&format!(
+                "the samples were not changed: the file sample.json is one that the service \
+                 can neither use nor replace ({reason}; and a new file could not be put in its \
+                 place: "
+            )) && said.ends_with(
+                "An administrator has to remove that file, which may be marked read-only, and \
+                 the defaults are in use until then"
+            ),
+            "{said}"
+        );
+        assert_eq!(part.get(), &Sample::default());
+        assert!(matches!(part.standing(), Standing::InTheWay(_)));
+        assert!(in_the_way.join("something").exists());
+        // The new file that was not put in place is not left there.
+        assert!(!dir.path().join("sample.json.new").exists());
 
         // If somebody removes the file that is in the way while the
         // service runs, the next change replaces nothing, and does not

@@ -1306,25 +1306,18 @@ fn settings_that_are_in_the_way_are_replaced_by_an_administrators_change_and_by_
             there
         );
 
-        // An administrator's change whose new file cannot be put in the
-        // place either: a folder where the new file is to be made
-        // stands in for a file that Windows does not let the service
-        // replace, one that is marked read-only besides. Nothing is
-        // changed, and the answer says what is to be done.
+        // An administrator's change whose new file cannot even be made:
+        // a folder where it is to be made stands in for a disk that
+        // takes no more. That is a change that could not be written,
+        // and nobody is told to remove the file that is in the way,
+        // which would not help.
         fs::create_dir(state.join(format!("{SETTINGS_FILE}.new"))).unwrap();
         let (code, message) = refusal(admin.set(Setting::Archives(false)));
-        assert_eq!(code, ErrorCode::Unavailable);
+        assert_eq!(code, ErrorCode::Internal);
         assert!(
-            message.starts_with(
-                "the settings were not changed: the file settings.json is one that the \
-                 service can neither use nor replace (the service itself may not open it ("
-            ) && message.ends_with(
-                "An administrator has to remove that file, which may be marked read-only, \
-                 and the defaults are in use until then"
-            ),
+            message.starts_with("the settings could not be written: "),
             "{message}"
         );
-        assert!(lines(&log).contains(&message), "{:?}", lines(&log));
         assert_eq!(admin.settings().unwrap().0, Settings::default());
         assert_eq!(
             fs::read_to_string(state.join(SETTINGS_FILE)).unwrap(),
@@ -1406,6 +1399,81 @@ fn settings_that_are_in_the_way_are_replaced_by_an_administrators_change_and_by_
         (Settings { archives: false }, vec![])
     );
     drop(user_);
+    service.join().unwrap();
+}
+
+#[test]
+fn settings_in_the_way_that_cannot_be_replaced_either_say_what_is_to_be_done() {
+    // Where the service's reach ends: a file that it can neither use
+    // nor move away, and that no new file can be put in the place of.
+    // On Windows that is a file which gives the system nothing and is
+    // marked read-only besides. Here a folder with something in it is
+    // where the file of the settings should be, which no file takes the
+    // place of on any system, and the service is refused the look at it.
+    let (_keep, state) = folder();
+    let in_the_way = state.join(SETTINGS_FILE);
+    fs::create_dir(&in_the_way).unwrap();
+    fs::write(in_the_way.join("something"), "").unwrap();
+    cannot_be_put_aside(&state, SETTINGS_FILE);
+    let vet = refused_the_look_at(SETTINGS_FILE);
+
+    let (server, log) = common::server_keeping_closed(scanner(), Config::installed(), &state, &vet);
+    let (mut admin, service) = caller_from(&server, administrator(ADMINISTRATOR));
+
+    // The defaults, and a note that speaks of a try.
+    let (settings, notes) = admin.settings().unwrap();
+    assert_eq!(settings, Settings::default());
+    assert!(
+        notes.iter().any(|note| note.contains(
+            "The next change that an administrator makes to the settings tries to put a new \
+             file in the place of settings.json"
+        )),
+        "{notes:?}"
+    );
+
+    // The change is refused. That is nothing wrong with the service,
+    // and the answer says what an administrator has to do. So does the
+    // log.
+    let (code, message) = refusal(admin.set(Setting::Archives(false)));
+    assert_eq!(code, ErrorCode::Unavailable);
+    assert!(
+        message.starts_with(
+            "the settings were not changed: the file settings.json is one that the service \
+             can neither use nor replace (the service itself may not open it ("
+        ) && message.contains("; and a new file could not be put in its place: ")
+            && message.ends_with(
+                "An administrator has to remove that file, which may be marked read-only, and \
+                 the defaults are in use until then"
+            ),
+        "{message}"
+    );
+    assert!(lines(&log).contains(&message), "{:?}", lines(&log));
+    // Nothing was changed: not what a caller is told, not what is in
+    // the way, not the record. And the new file that was not put in
+    // place is not left there.
+    assert_eq!(admin.settings().unwrap().0, Settings::default());
+    assert!(in_the_way.join("something").exists());
+    assert!(!state.join(format!("{SETTINGS_FILE}.new")).exists());
+    assert_eq!(admin.changes(0).unwrap().changes, []);
+
+    // Once an administrator has removed it, a change is a change.
+    fs::remove_file(in_the_way.join("something")).unwrap();
+    fs::remove_dir(&in_the_way).unwrap();
+    assert_eq!(
+        admin.set(Setting::Archives(false)).unwrap().0,
+        Settings { archives: false }
+    );
+    assert_eq!(on_disk(&state), json!({"archives": false, "layout": 1}));
+    let record = admin.changes(0).unwrap();
+    let whats: Vec<&str> = record
+        .changes
+        .iter()
+        .map(|change| change.what.as_str())
+        .collect();
+    // No file was replaced by that, and no line says that one was.
+    assert_eq!(whats, ["settings.archives", "settings.seen_to"]);
+
+    drop(admin);
     service.join().unwrap();
 }
 

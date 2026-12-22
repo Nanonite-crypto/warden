@@ -1354,6 +1354,13 @@ the documents at `4da4ec9`, and found that both promised too much:
 | The line about a replaced file of settings did not say what the settings are, and what the old file had said about them is not known | It has all the settings as they are from then on, and says that the defaults were in use while the file was there |
 | If somebody removed the file by hand while the service ran, the next change still said that it had replaced one | It looks before it says so |
 
+Two smaller things from the review's reading of that, in the commit
+after `4163b00`: a change that fails while a file is in the way tells
+an administrator to remove that file only if the new file was whole
+and was refused the place, and not when it could not be made at all,
+as on a disk that is full; and the comment about a record that could
+not be opened says what happens when a later try is refused outright.
+
 **What the review asks of the second step**, which builds on this one:
 the history gets a file type of its own, because its cut keeps the
 start of a scan that still runs and the record's does not; a lock of

@@ -190,6 +190,11 @@ impl FileLog {
     /// Why a file of data could not be opened, if it has not been
     /// opened since: when it was to be opened first, or at the last
     /// line that tried. Its lines are refused until one opens it.
+    ///
+    /// If a later try is refused the file, which is no reason of the
+    /// moment, this goes on saying that the file was not opened, with
+    /// that refusal as the reason. Nothing more is done about the file
+    /// in this run: whoever opens it at the next start deals with it.
     #[must_use]
     pub fn not_opened(&self) -> Option<String> {
         self.inner
