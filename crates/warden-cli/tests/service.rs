@@ -723,13 +723,31 @@ fn settings_and_changes_from_the_other_end_cannot_rewrite_the_terminal() {
         vec![ServerMessage::Changes {
             id,
             record: warden_ipc::Record {
-                changes: vec![warden_ipc::Change {
-                    at: format!("2026-12-22{ESCAPE}"),
-                    who: format!("S-1-5-21{ESCAPE}"),
-                    what: format!("settings.archives{ESCAPE}"),
-                    from: json!(format!("on{ESCAPE}")),
-                    to: json!({"deep": [format!("off{ESCAPE}"), "y".repeat(100_000)]}),
-                }],
+                changes: vec![
+                    warden_ipc::Change {
+                        at: format!("2026-12-22{ESCAPE}"),
+                        by: warden_ipc::By::User,
+                        who: format!("S-1-5-21{ESCAPE}"),
+                        what: format!("settings.archives{ESCAPE}"),
+                        from: json!(format!("on{ESCAPE}")),
+                        to: json!({"deep": [format!("off{ESCAPE}"), "y".repeat(100_000)]}),
+                        reason: None,
+                    },
+                    // A line of the service's own, and a name where
+                    // none belongs: it is not printed as who it was.
+                    warden_ipc::Change {
+                        at: "2026-12-23".to_owned(),
+                        by: warden_ipc::By::Service,
+                        who: "S-1-5-21-not-the-service".to_owned(),
+                        what: "record.gap".to_owned(),
+                        from: Value::Null,
+                        to: Value::Null,
+                        reason: Some(format!(
+                            "2 lines are missing{ESCAPE}{}",
+                            "z".repeat(100_000)
+                        )),
+                    },
+                ],
                 omitted: u64::MAX,
                 notes: vec![format!("3 lines could not be read{ESCAPE}")],
             },
@@ -742,10 +760,12 @@ fn settings_and_changes_from_the_other_end_cannot_rewrite_the_terminal() {
         "2026-12-22",
         "S-1-5-21",
         "settings.archives",
+        "2026-12-23  the service  record.gap: 2 lines are missing",
         "Note: 3 lines could not be read",
     ] {
         assert!(said.contains(expected), "{expected:?} is missing in {said}");
     }
+    assert!(!said.contains("not-the-service"), "{said}");
     assert!(!said.contains('\u{1b}'), "{said:?}");
     assert!(said.len() < 10_000, "{} bytes", said.len());
 }

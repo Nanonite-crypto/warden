@@ -23,10 +23,10 @@ use time::format_description::well_known::Rfc3339;
 use warden_engine::{ArchiveOptions, HashDetector, ScanOptions, ScanReport, Scanner};
 use warden_ipc::frame::{read_frame, write_frame};
 use warden_ipc::{
-    Change, Client, ClientError, ClientMessage, ErrorCode, PROTOCOL, ScanEvent, ServerMessage,
+    By, Change, Client, ClientError, ClientMessage, ErrorCode, PROTOCOL, ScanEvent, ServerMessage,
     Setting, Settings, memory,
 };
-use warden_service::{Config, RECORD_FILE, THE_SERVICE, kept_files};
+use warden_service::{Config, RECORD_FILE, kept_files};
 
 use common::{
     administrator, caller_from, connection_from, folder, scanner, server, server_keeping,
@@ -153,7 +153,8 @@ fn an_administrator_changes_a_setting_and_a_user_reads_it_and_is_refused_the_cha
     let [change] = record.changes.as_slice() else {
         panic!("not one change: {:?}", record.changes);
     };
-    assert_eq!(change.who, ADMINISTRATOR);
+    assert_eq!((change.by, change.who.as_str()), (By::User, ADMINISTRATOR));
+    assert_eq!(change.reason, None);
     assert_eq!(change.what, "settings.archives");
     assert_eq!((&change.from, &change.to), (&json!(true), &json!(false)));
     let at = OffsetDateTime::parse(&change.at, &Rfc3339).unwrap();
@@ -412,17 +413,21 @@ fn a_file_of_settings_that_cannot_be_understood_is_put_aside_and_that_is_said_un
         panic!("not one line: {changes:?}");
     };
     assert_eq!(
-        (lost.who.as_str(), lost.what.as_str()),
-        (THE_SERVICE, "settings")
+        (lost.by, lost.who.as_str(), lost.what.as_str()),
+        (By::Service, "", "settings")
     );
+    // What holds since, and why: the defaults, and the name under which
+    // the file is to be found.
+    assert_eq!(
+        (&lost.from, &lost.to),
+        (&Value::Null, &json!({"archives": true}))
+    );
+    let reason = lost.reason.as_deref().unwrap();
     assert!(
-        lost.from
-            .as_str()
-            .is_some_and(|from| from.contains("not JSON") && from.contains(&aside)),
-        "{:?}",
-        lost.from
+        reason.starts_with("the file could not be used (it is not JSON: ")
+            && reason.ends_with(&format!("); it was put aside as {aside}")),
+        "{reason}"
     );
-    assert_eq!(lost.to, json!({"archives": true}));
 
     // An administrator sets the settings again, here to what they are:
     // that is the word that somebody has seen to it.
@@ -432,6 +437,19 @@ fn a_file_of_settings_that_cannot_be_understood_is_put_aside_and_that_is_said_un
     );
     assert!(admin.status().unwrap().notes.is_empty());
     assert_eq!(on_disk(&state), json!({"archives": true, "layout": 1}));
+    // Nothing was changed by that, and the record still says who made
+    // the note go away: the one who has seen to the file.
+    let changes = admin.changes(0).unwrap().changes;
+    assert_eq!(changes.len(), 2, "{changes:?}");
+    let seen = &changes[1];
+    assert_eq!(
+        (seen.by, seen.who.as_str(), seen.what.as_str()),
+        (By::User, ADMINISTRATOR, "settings.seen_to")
+    );
+    assert_eq!((&seen.from, &seen.to), (&json!([aside]), &Value::Null));
+    // Set once more, there is nothing left to see to, and no line.
+    admin.set(Setting::Archives(true)).unwrap();
+    assert_eq!(admin.changes(0).unwrap().changes.len(), 2);
     // What was put aside is kept, under a name that says it was seen.
     assert_eq!(
         names(&state),
@@ -513,11 +531,14 @@ fn settings_that_a_caller_could_have_written_are_not_the_settings() {
         );
         let changes = admin.changes(0).unwrap().changes;
         assert_eq!(changes.len(), 1);
-        assert_eq!(changes[0].who, THE_SERVICE);
         assert_eq!(
-            changes[0].from,
-            json!(format!(
-                "a file that could not be used ({why}), put aside as {aside}"
+            (changes[0].by, changes[0].what.as_str()),
+            (By::Service, "settings")
+        );
+        assert_eq!(
+            changes[0].reason,
+            Some(format!(
+                "the file could not be used ({why}); it was put aside as {aside}"
             ))
         );
 
@@ -549,10 +570,12 @@ fn a_record_that_a_caller_could_have_written_is_put_aside_and_the_new_one_says_s
     // could have written, and the record before it likewise.
     let forged = serde_json::to_string(&Change {
         at: "2026-12-01T00:00:00Z".to_owned(),
+        by: By::User,
         who: ADMINISTRATOR.to_owned(),
         what: "settings.archives".to_owned(),
         from: json!(true),
         to: json!(false),
+        reason: None,
     })
     .unwrap();
     let before = format!("{RECORD_FILE}.1");
@@ -571,15 +594,17 @@ fn a_record_that_a_caller_could_have_written_is_put_aside_and_the_new_one_says_s
     assert_eq!(record.changes.len(), 2, "{:?}", record.changes);
     for (change, name) in record.changes.iter().zip([RECORD_FILE, before.as_str()]) {
         assert_eq!(
-            (change.who.as_str(), change.what.as_str()),
-            (THE_SERVICE, "record")
+            (change.by, change.who.as_str(), change.what.as_str()),
+            (By::Service, "", "record")
         );
+        assert_eq!((&change.from, &change.to), (&Value::Null, &Value::Null));
+        let reason = change.reason.as_deref().unwrap();
         assert!(
-            change.from.as_str().is_some_and(|from| from
-                .contains("not closed to the users of this computer")
-                && from.ends_with(&format!("put aside as {name}.broken-1"))),
-            "{:?}",
-            change.from
+            reason.contains("not closed to the users of this computer")
+                && reason.ends_with(&format!(
+                    "it was put aside as {name}.broken-1, and the record goes on in a new file"
+                )),
+            "{reason}"
         );
     }
     assert_eq!(
@@ -657,6 +682,38 @@ fn a_file_that_cannot_be_looked_at_is_neither_read_nor_written_over() {
 }
 
 #[test]
+fn the_settings_file_of_every_layout_that_was_ever_written_is_still_read() {
+    // One file of each layout that a Warden has written, kept as it was
+    // written. A program that changes the layout has to go on reading
+    // these: what an administrator set before an update is set after
+    // it. There is one layout so far, and this is its file, written by
+    // the service of the commit that brought the settings.
+    let layout_1 = include_str!("data/settings-layout-1.json");
+    let (_keep, state) = folder();
+    fs::write(state.join(SETTINGS_FILE), layout_1).unwrap();
+    let (server, log) = server_keeping(scanner(), Config::installed(), &state);
+    let (mut user_, service) = caller_from(&server, user(USER));
+    assert_eq!(
+        user_.settings().unwrap(),
+        (Settings { archives: false }, vec![])
+    );
+    assert_eq!(lines(&log), ["settings: archives are not unpacked"]);
+    // And it is what this program writes for the same settings today,
+    // byte for byte: when that stops being so, the layout has changed,
+    // and a file of the new one belongs beside this one.
+    let (mut admin, admin_service) = caller_from(&server, administrator(ADMINISTRATOR));
+    admin.set(Setting::Archives(true)).unwrap();
+    admin.set(Setting::Archives(false)).unwrap();
+    assert_eq!(
+        fs::read_to_string(state.join(SETTINGS_FILE)).unwrap(),
+        layout_1
+    );
+    drop((user_, admin));
+    service.join().unwrap();
+    admin_service.join().unwrap();
+}
+
+#[test]
 fn a_file_of_settings_from_a_newer_warden_is_left_as_it_is() {
     let (_keep, state) = folder();
     let newer = "{\"archives\": false, \"cloud\": true, \"layout\": 2}\n";
@@ -720,10 +777,12 @@ fn the_record_gives_the_newest_changes_and_says_what_it_leaves_out() {
     for number in 0..300 {
         let change = Change {
             at: "2026-12-22T16:00:00Z".to_owned(),
+            by: By::User,
             who: ADMINISTRATOR.to_owned(),
             what: "settings.archives".to_owned(),
             from: json!(number),
             to: json!(number + 1),
+            reason: None,
         };
         record.push_str(&serde_json::to_string(&change).unwrap());
         record.push('\n');
@@ -850,8 +909,8 @@ fn a_change_that_the_record_cannot_take_is_made_and_said_to_be_missing_there() {
     let says_so = |notes: &[String]| {
         notes
             == [
-                "1 change since the service started could not be written to the record of \
-                 who changed what: the service's log has it",
+                "1 line since the service started could not be written to the record of who \
+                 changed what: the service's log has it",
             ]
     };
     let record = admin.changes(0).unwrap();
@@ -868,20 +927,125 @@ fn a_change_that_the_record_cannot_take_is_made_and_said_to_be_missing_there() {
         logged[0].starts_with("settings.archives changed from true to false by S-1-5-21-7"),
         "{logged:?}"
     );
-    assert_eq!(
-        logged[1],
-        "that change could not be written to the record of who changed what: it is too long \
-         for a line"
+    assert!(
+        logged[1].starts_with(
+            "a line could not be written to the record of who changed what (it is too long \
+             for a line): {\"at\":\""
+        ),
+        "{logged:?}"
     );
 
-    // The next change is written, and the count stays what it was.
+    // The next change is written. Before it the record gets a line of
+    // the service's own which says that one is missing there: the count
+    // above is gone with the next start, and the gap would be too.
     admin.set(Setting::Archives(true)).unwrap();
     let record = admin.changes(0).unwrap();
-    assert_eq!(record.changes.len(), 1);
     assert!(says_so(&record.notes), "{:?}", record.notes);
+    let [gap, change] = record.changes.as_slice() else {
+        panic!("not two lines: {:?}", record.changes);
+    };
+    assert_eq!((gap.by, gap.what.as_str()), (By::Service, "record.gap"));
+    assert_eq!(
+        gap.reason.as_deref(),
+        Some("1 line before this one could not be written here; the service's log has it")
+    );
+    assert_eq!(
+        (change.what.as_str(), &change.from, &change.to),
+        ("settings.archives", &json!(false), &json!(true))
+    );
+    // Said once: the next line has no such line before it.
+    admin.set(Setting::Archives(false)).unwrap();
+    assert_eq!(admin.changes(0).unwrap().changes.len(), 3);
 
+    // After a restart nothing in memory says that a line is missing,
+    // and the record still does.
     drop((long, admin, user_));
     long_service.join().unwrap();
+    admin_service.join().unwrap();
+    user_service.join().unwrap();
+    drop(server);
+    let (server, _log) = server_keeping(scanner(), Config::installed(), &state);
+    let (mut admin, admin_service) = caller_from(&server, administrator(ADMINISTRATOR));
+    let record = admin.changes(0).unwrap();
+    assert_eq!(record.notes, Vec::<String>::new());
+    assert_eq!(record.changes.len(), 3);
+    assert_eq!(record.changes[0].what, "record.gap");
+    drop(admin);
+    admin_service.join().unwrap();
+}
+
+#[test]
+fn a_record_that_is_full_and_cannot_be_put_aside_loses_nothing_and_says_so() {
+    // A record as long as it is meant to get, and something in the way
+    // where it goes when it is full: a folder with a file in it, which
+    // stands in for a file that another program holds. A log in that
+    // place is emptied, because its size counts for more than its old
+    // lines. The record is what its lines are there for.
+    let (_keep, state) = folder();
+    let line = serde_json::to_string(&Change {
+        at: "2026-12-22T16:00:00Z".to_owned(),
+        by: By::User,
+        who: ADMINISTRATOR.to_owned(),
+        what: "settings.archives".to_owned(),
+        from: json!(true),
+        to: json!(false),
+        reason: None,
+    })
+    .unwrap();
+    let before = 256 * 1024 / (line.len() + 1);
+    fs::write(state.join(RECORD_FILE), format!("{line}\n").repeat(before)).unwrap();
+    let in_the_way = state.join(format!("{RECORD_FILE}.1"));
+    fs::create_dir(&in_the_way).unwrap();
+    fs::write(in_the_way.join("held"), "").unwrap();
+
+    let (server, _log) = server_keeping(scanner(), Config::installed(), &state);
+    let (mut admin, admin_service) = caller_from(&server, administrator(ADMINISTRATOR));
+    let (mut user_, user_service) = caller_from(&server, user(USER));
+
+    // The change that takes the record over its size.
+    admin.set(Setting::Archives(false)).unwrap();
+    let kept = fs::read_to_string(state.join(RECORD_FILE)).unwrap();
+    assert_eq!(kept.lines().count(), before + 1);
+    assert!(kept.len() > 256 * 1024);
+
+    let record = admin.changes(1).unwrap();
+    assert_eq!(record.changes.len(), 1);
+    assert_eq!(record.omitted, before as u64);
+    let over = |notes: &[String]| {
+        notes.iter().any(|note| {
+            note.starts_with(
+                "the record of who changed what is longer than it is meant to get: the file \
+                 before it could not be replaced (",
+            ) && note.ends_with("Nothing was dropped, and it is tried again with the next line")
+        })
+    };
+    assert!(over(&record.notes), "{:?}", record.notes);
+    // What is in the way cannot be read as a file of the record either,
+    // and that is said too, and not passed over.
+    assert!(
+        record.notes.iter().any(|note| note.starts_with(&format!(
+            "a file of the record could not be read ({RECORD_FILE}.1: "
+        ))),
+        "{:?}",
+        record.notes
+    );
+    assert!(over(&admin.status().unwrap().notes));
+    assert_eq!(user_.status().unwrap().notes, Vec::<String>::new());
+
+    // Once the way is clear, the next line puts the record aside whole.
+    fs::remove_file(in_the_way.join("held")).unwrap();
+    fs::remove_dir(&in_the_way).unwrap();
+    admin.set(Setting::Archives(true)).unwrap();
+    assert!(in_the_way.is_file());
+    assert_eq!(
+        fs::read_to_string(&in_the_way).unwrap().lines().count(),
+        before + 1
+    );
+    let record = admin.changes(1).unwrap();
+    assert_eq!(record.notes, Vec::<String>::new());
+    assert_eq!(record.omitted, before as u64 + 1);
+
+    drop((admin, user_));
     admin_service.join().unwrap();
     user_service.join().unwrap();
 }

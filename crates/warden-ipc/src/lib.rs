@@ -46,8 +46,8 @@ pub use client::{Client, ClientError, ScanEvent, ScanResult, ServiceInfo};
 pub use connection::{Connection, Error, Timeouts};
 pub use frame::{FrameError, MAX_FRAME};
 pub use message::{
-    Change, ClientMessage, ErrorCode, Identity, MAX_ENTRY, PART_BYTES, PROTOCOL, Progress, Record,
-    ReportList, ServerMessage, Setting, Settings, Status,
+    By, Change, ClientMessage, ErrorCode, Identity, MAX_ENTRY, PART_BYTES, PROTOCOL, Progress,
+    Record, ReportList, ServerMessage, Setting, Settings, Status,
 };
 #[cfg(windows)]
 pub use transport::SYSTEM;

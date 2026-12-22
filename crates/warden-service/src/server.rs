@@ -63,8 +63,8 @@ use warden_engine::{
     ScanObserver, ScanReport, Scanner, Skipped,
 };
 use warden_ipc::{
-    Change, ClientMessage, Connection, Error, ErrorCode, MAX_ENTRY, PART_BYTES, PROTOCOL, Record,
-    ReportList, ServerMessage, Setting, Settings, Status, Timeouts,
+    By, Change, ClientMessage, Connection, Error, ErrorCode, MAX_ENTRY, PART_BYTES, PROTOCOL,
+    Record, ReportList, ServerMessage, Setting, Settings, Status, Timeouts,
 };
 
 use crate::jobs::{Jobs, Refusal};
@@ -316,9 +316,13 @@ struct Kept {
     record: Option<FileLog>,
     /// Why there is no record, if there should be one.
     record_closed: Option<String>,
-    /// How many changes since the service started were made and could
-    /// not be written to the record.
+    /// How many lines since the service started were to be written to
+    /// the record and could not be.
     unrecorded: u64,
+    /// How many of those the record itself does not say are missing
+    /// yet: the next line that can be written is preceded by one that
+    /// says so, because this count is gone with the next start.
+    unmarked: u64,
 }
 
 impl Kept {
@@ -338,21 +342,94 @@ impl Kept {
                  changed what: the service's log has {}",
                 self.unrecorded,
                 if self.unrecorded == 1 {
-                    "change"
+                    "line"
                 } else {
-                    "changes"
+                    "lines"
                 },
                 if self.unrecorded == 1 { "it" } else { "them" }
             ));
         }
+        if let Some(why) = self.record.as_ref().and_then(FileLog::held) {
+            notes.push(format!(
+                "the record of who changed what is longer than it is meant to get: the file \
+                 before it could not be replaced ({why}). Nothing was dropped, and it is tried \
+                 again with the next line"
+            ));
+        }
         notes
+    }
+
+    /// Writes `change` to the record, after a line about lines that are
+    /// missing before it if there are such. If it cannot be written, it
+    /// is counted, the log has why, and whoever reads the record is told
+    /// from then on that it lacks lines. With no record there is
+    /// nothing to write to, which is said in its own note.
+    fn write(&mut self, change: &Change, log: &Log) {
+        let Some(record) = &self.record else {
+            return;
+        };
+        let written = (|| {
+            if self.unmarked > 0 {
+                let gap = by_the_service(
+                    "record.gap",
+                    Value::Null,
+                    format!(
+                        "{} {} before this one could not be written here; the service's log \
+                         has {}",
+                        self.unmarked,
+                        if self.unmarked == 1 { "line" } else { "lines" },
+                        if self.unmarked == 1 { "it" } else { "them" }
+                    ),
+                );
+                record
+                    .entry(&as_a_record_line(&gap)?)
+                    .map_err(|error| error.to_string())?;
+            }
+            record
+                .entry(&as_a_record_line(change)?)
+                .map_err(|error| error.to_string())
+        })();
+        match written {
+            // The line about what is missing is in the record with it.
+            Ok(()) => self.unmarked = 0,
+            Err(error) => {
+                self.unrecorded += 1;
+                self.unmarked += 1;
+                log(&printable(
+                    &format!(
+                        "a line could not be written to the record of who changed what \
+                         ({error}): {}",
+                        serde_json::to_string(change).unwrap_or_default()
+                    ),
+                    SAID_CHARS,
+                ));
+            }
+        }
     }
 }
 
-/// Who a change in the record is by, if the service made it itself: it
-/// put a file of its state aside that it could not use, and went on
-/// with the defaults or with a new file.
-pub const THE_SERVICE: &str = "the service";
+/// `change` as a line of the record: JSON, and no longer than a line
+/// of the file may be.
+fn as_a_record_line(change: &Change) -> Result<String, String> {
+    let line = serde_json::to_string(change).map_err(|error| error.to_string())?;
+    if line.len() >= MAX_LINE {
+        return Err("it is too long for a line".to_owned());
+    }
+    Ok(line)
+}
+
+/// A line of the record that is the service's own.
+fn by_the_service(what: &str, to: Value, reason: String) -> Change {
+    Change {
+        at: now(),
+        by: By::Service,
+        who: String::new(),
+        what: what.to_owned(),
+        from: Value::Null,
+        to,
+        reason: Some(reason),
+    }
+}
 
 /// The file with the record of who changed what, in the folder of the
 /// state. One line of JSON for each change, the newest last.
@@ -447,6 +524,7 @@ impl Server {
                 record: None,
                 record_closed: None,
                 unrecorded: 0,
+                unmarked: 0,
             }),
             started: Instant::now(),
             log,
@@ -488,37 +566,22 @@ impl Server {
         // The record of changes, and the one before it. Neither is
         // added to or read back if a caller could have written it: it
         // is put aside, and a new record says that there was one.
-        let mut records_put_aside = Vec::new();
-        let mut record_closed = None;
-        if let Some(vet) = vet {
-            for name in [RECORD_FILE.to_owned(), format!("{RECORD_FILE}.1")] {
-                match state::put_aside_unless_closed(&folder.join(&name), vet) {
-                    Ok(None) => {}
-                    Ok(Some(aside)) => records_put_aside.push(aside),
-                    Err(error) => {
-                        record_closed = Some(format!(
-                            "{name} is not known to be closed to the users of this computer: \
-                             {error}"
-                        ));
-                    }
-                }
-            }
-        }
-        let record = match &record_closed {
-            Some(_) => None,
-            None => match FileLog::open(&folder.join(RECORD_FILE), RECORD_BYTES) {
-                Ok(record) => Some(record),
-                Err(error) => {
-                    record_closed = Some(error.to_string());
-                    None
-                }
-            },
+        let (record, records_put_aside, record_closed) = match state::open_lines(
+            &folder.join(RECORD_FILE),
+            RECORD_BYTES,
+            true,
+            vet,
+            state::PAUSE,
+        ) {
+            Ok((record, put_aside)) => (Some(record), put_aside, None),
+            Err(error) => (None, Vec::new(), Some(error.to_string())),
         };
-        let kept = Kept {
+        let mut kept = Kept {
             settings,
             record,
             record_closed,
             unrecorded: 0,
+            unmarked: 0,
         };
         for note in self
             .notes_for_all(&kept)
@@ -531,48 +594,38 @@ impl Server {
         // What the service did to its own state just now is in the
         // record with the changes that callers made, so that whoever
         // reads the record sees when the settings stopped holding, and
-        // that the record itself begins anew. If a line cannot be
-        // written, the log has it, and for the settings the note about
-        // the file that was put aside is said at every start.
-        let mut by_the_service = Vec::new();
+        // that the record itself begins anew. A line that cannot be
+        // written is counted like a caller's.
         for (name, what) in &records_put_aside {
             (self.log)(&printable(
                 &format!("a record of changes was put aside as {name}: {what}"),
                 SAID_CHARS,
             ));
-            by_the_service.push(Change {
-                at: now(),
-                who: THE_SERVICE.to_owned(),
-                what: "record".to_owned(),
-                from: json!(format!(
-                    "a file that could not be used ({what}), put aside as {name}"
-                )),
-                to: json!("a new record"),
-            });
+            let line = by_the_service(
+                "record",
+                Value::Null,
+                format!(
+                    "a file of the record could not be used ({what}); it was put aside as \
+                     {name}, and the record goes on in a new file"
+                ),
+            );
+            kept.write(&line, &self.log);
         }
-        if let Some((name, what)) = kept.settings.just_put_aside() {
+        let lost = kept
+            .settings
+            .just_put_aside()
+            .map(|(name, what)| (name.to_owned(), what.to_owned()));
+        if let Some((name, what)) = lost {
             (self.log)(&printable(
                 &format!("the settings that were found could not be used: {what}"),
                 SAID_CHARS,
             ));
-            by_the_service.push(Change {
-                at: now(),
-                who: THE_SERVICE.to_owned(),
-                what: "settings".to_owned(),
-                from: json!(format!(
-                    "a file that could not be used ({what}), put aside as {name}"
-                )),
-                to: json!(Settings::default()),
-            });
-        }
-        if let Some(record) = &kept.record {
-            for change in by_the_service {
-                if let Ok(line) = serde_json::to_string(&change)
-                    && line.len() < MAX_LINE
-                {
-                    let _ = record.entry(&line);
-                }
-            }
+            let line = by_the_service(
+                "settings",
+                json!(Settings::default()),
+                format!("the file could not be used ({what}); it was put aside as {name}"),
+            );
+            kept.write(&line, &self.log);
         }
 
         // What is not the default is said at the start: whoever reads
@@ -1037,14 +1090,29 @@ impl Server {
             // somebody who may says that the settings are as they
             // should be, after a file of them was put aside.
             match kept.settings.set(after) {
-                Ok(()) => {
+                Ok(done) => {
+                    if let Some(why) = &done.not_through {
+                        (self.log)(&printable(
+                            &format!(
+                                "the settings were changed, and the folder could not be \
+                                 written through to the disk ({why}): the change holds, and \
+                                 may not outlast the power going at this moment"
+                            ),
+                            SAID_CHARS,
+                        ));
+                    }
+                    // The setting is on the disk by now, and the record
+                    // follows it: a line in the record says what
+                    // happened, never what was only tried.
                     if after != before {
                         let change = Change {
                             at: now(),
+                            by: By::User,
                             who: who.user.clone(),
                             what: format!("settings.{}", setting.name()),
                             from,
                             to,
+                            reason: None,
                         };
                         (self.log)(&printable(
                             &format!(
@@ -1053,30 +1121,32 @@ impl Server {
                             ),
                             LOGGED_CHARS,
                         ));
-                        // The setting is on the disk by now, and the
-                        // record follows it: a line in the record says
-                        // what happened, never what was only tried. If
-                        // the line cannot be written, the change stands,
-                        // and that the record lacks it is said from here
-                        // on to whoever reads the record.
-                        let recorded = match (&kept.record, serde_json::to_string(&change)) {
-                            (Some(record), Ok(line)) if line.len() < MAX_LINE => {
-                                record.entry(&line).map_err(|error| error.to_string())
-                            }
-                            (Some(_), Ok(_)) => Err("it is too long for a line".to_owned()),
-                            (Some(_), Err(error)) => Err(error.to_string()),
-                            (None, _) => Ok(()),
+                        kept.write(&change, &self.log);
+                    }
+                    // Whoever set the settings has seen to the files of
+                    // them that were put aside: the note about those is
+                    // gone from here on, and the record says who made
+                    // it go.
+                    if !done.seen_to.is_empty() {
+                        let seen = Change {
+                            at: now(),
+                            by: By::User,
+                            who: who.user.clone(),
+                            what: "settings.seen_to".to_owned(),
+                            from: json!(done.seen_to),
+                            to: Value::Null,
+                            reason: None,
                         };
-                        if let Err(error) = recorded {
-                            kept.unrecorded += 1;
-                            (self.log)(&printable(
-                                &format!(
-                                    "that change could not be written to the record of who \
-                                     changed what: {error}"
-                                ),
-                                LOGGED_CHARS,
-                            ));
-                        }
+                        (self.log)(&printable(
+                            &format!(
+                                "the settings were set by {}, which sees to what was put \
+                                 aside of them: {}",
+                                seen.who,
+                                done.seen_to.join(", ")
+                            ),
+                            LOGGED_CHARS,
+                        ));
+                        kept.write(&seen, &self.log);
                     }
                     Ok(ServerMessage::Settings {
                         id,
@@ -1129,6 +1199,20 @@ impl Server {
                 kept.record_notes(),
             )
         };
+        // A file of the record that is there and could not be read at
+        // this moment: what is shown lacks its lines, and says so. An
+        // empty list that was really a file somebody else held would
+        // read as "nobody changed anything".
+        for unread in &lines.unread {
+            notes.push(printable(
+                &format!(
+                    "a file of the record could not be read ({unread}): the changes in it \
+                     are missing here"
+                ),
+                SAID_CHARS,
+            ));
+        }
+        let lines = lines.lines;
         // A line that is not a change is passed over, and counted: one
         // that the end of the program cut off, or one that something
         // else wrote into the file.

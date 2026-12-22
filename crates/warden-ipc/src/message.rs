@@ -366,21 +366,51 @@ impl Setting {
     }
 }
 
-/// One change to the service's state, as its record keeps it.
+/// Who a line in the record of changes is by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum By {
+    /// A caller, who is named in the line.
+    User,
+    /// The service itself: it put a file of its state aside that it
+    /// could not use, or it says that lines are missing from the
+    /// record.
+    Service,
+}
+
+/// One line of the service's record of changes.
+///
+/// `what` says which kind of line it is:
+///
+/// | `what` | By | `from` and `to` |
+/// |---|---|---|
+/// | `settings.<name>` | a user | The setting before and after |
+/// | `settings.seen_to` | a user | From: the files of settings that were put aside, by their names, which that user's setting of the settings has seen to |
+/// | `settings` | the service | To: the defaults, which hold since the file of the settings could not be used. `reason` says why and under which name the file was put aside |
+/// | `record` | the service | Nothing: a file of the record could not be used and was put aside, and the record goes on in a new one. `reason` has why and the name |
+/// | `record.gap` | the service | Nothing: `reason` says how many changes before this line could not be written here |
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Change {
     /// When, in UTC.
     pub at: String,
-    /// Who, in the form the system writes a user in. `the service` for
-    /// what the service did by itself: its settings became the defaults
-    /// because their file could not be used.
+    /// Whether a caller made it or the service itself.
+    pub by: By,
+    /// The caller, in the form the system writes a user in. Empty for
+    /// what the service did itself.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub who: String,
-    /// What was changed, by its name: `settings.archives`.
+    /// Which kind of line this is: see the table above.
     pub what: String,
-    /// What it was before.
+    /// What it was before. Nothing, where that is not known or does not
+    /// apply.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
     pub from: Value,
-    /// What it is since.
+    /// What it is since. Nothing, where that does not apply.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
     pub to: Value,
+    /// Why, in a sentence, for what the service did itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// What the service's record of changes has, as one answer holds it.
@@ -656,13 +686,26 @@ mod tests {
             ServerMessage::Changes {
                 id: 5,
                 record: Record {
-                    changes: vec![Change {
-                        at: "2026-12-22T16:00:00Z".to_owned(),
-                        who: "S-1-5-21-1-2-3-500".to_owned(),
-                        what: "settings.archives".to_owned(),
-                        from: json!(true),
-                        to: json!(false),
-                    }],
+                    changes: vec![
+                        Change {
+                            at: "2026-12-22T16:00:00Z".to_owned(),
+                            by: By::User,
+                            who: "S-1-5-21-1-2-3-500".to_owned(),
+                            what: "settings.archives".to_owned(),
+                            from: json!(true),
+                            to: json!(false),
+                            reason: None,
+                        },
+                        Change {
+                            at: "2026-12-22T16:00:01Z".to_owned(),
+                            by: By::Service,
+                            who: String::new(),
+                            what: "record.gap".to_owned(),
+                            from: Value::Null,
+                            to: Value::Null,
+                            reason: Some("2 changes are missing".to_owned()),
+                        },
+                    ],
                     omitted: 3,
                     notes: vec!["1 line could not be read".to_owned()],
                 },
@@ -729,6 +772,39 @@ mod tests {
             })
             .unwrap(),
             json!({"type": "changes", "id": 6, "changes": []})
+        );
+        // A line of the record: what does not apply is not written.
+        assert_eq!(
+            serde_json::to_value(Change {
+                at: "2026-12-22T16:00:01Z".to_owned(),
+                by: By::Service,
+                who: String::new(),
+                what: "record.gap".to_owned(),
+                from: Value::Null,
+                to: Value::Null,
+                reason: Some("2 changes are missing".to_owned()),
+            })
+            .unwrap(),
+            json!({
+                "at": "2026-12-22T16:00:01Z", "by": "service", "what": "record.gap",
+                "reason": "2 changes are missing"
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(Change {
+                at: "2026-12-22T16:00:00Z".to_owned(),
+                by: By::User,
+                who: "S-1-5-21-1-2-3-500".to_owned(),
+                what: "settings.archives".to_owned(),
+                from: json!(true),
+                to: json!(false),
+                reason: None,
+            })
+            .unwrap(),
+            json!({
+                "at": "2026-12-22T16:00:00Z", "by": "user", "who": "S-1-5-21-1-2-3-500",
+                "what": "settings.archives", "from": true, "to": false
+            })
         );
         assert_eq!(
             ErrorCode::NeedsAdministrator.as_str(),

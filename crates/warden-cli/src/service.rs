@@ -46,7 +46,9 @@ use anyhow::{Context, anyhow, bail};
 use clap::{Args, Subcommand};
 use warden_engine::{Progress, REPORT_SCHEMA, ScanObserver, ScanReport};
 use warden_ipc::transport::nobody_listens;
-use warden_ipc::{Client, ClientError, Endpoint, ErrorCode, ScanEvent, Setting, Settings, Stream};
+use warden_ipc::{
+    By, Client, ClientError, Endpoint, ErrorCode, ScanEvent, Setting, Settings, Stream,
+};
 
 use crate::EXIT_FOUND;
 use crate::render::{self, ProgressLine, shown};
@@ -735,9 +737,9 @@ fn set(args: &SetArgs) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// How many characters of a value in the record of changes are printed.
-/// Room for what the service writes about a file that it put aside,
-/// which is the longest value there is so far.
+/// How many characters of a value in the record of changes are printed,
+/// and of a reason. Room for what the service writes about a file that
+/// it put aside, which is the longest there is so far.
 const VALUE_CHARS: usize = 400;
 
 fn changes(args: &ChangesArgs) -> anyhow::Result<ExitCode> {
@@ -770,18 +772,30 @@ fn changes(args: &ChangesArgs) -> anyhow::Result<ExitCode> {
     }
     // A value is JSON in the record, and is printed as that: `false`,
     // `"a text"`. Everything in a line is the service's and is made
-    // safe to print, with a bound on each value.
+    // safe to print, with a bound on each value. A line of the
+    // service's own has a reason, and often no values.
     let value =
         |value: &serde_json::Value| warden_engine::text::printable(&value.to_string(), VALUE_CHARS);
     for change in &record.changes {
-        outln!(
-            "{}  {}  {}: {} -> {}",
-            shown(&change.at),
-            shown(&change.who),
-            shown(&change.what),
-            value(&change.from),
-            value(&change.to)
-        )?;
+        let who = match change.by {
+            By::User => shown(&change.who),
+            By::Service => "the service".to_owned(),
+        };
+        let mut line = format!("{}  {who}  {}", shown(&change.at), shown(&change.what));
+        if !change.from.is_null() || !change.to.is_null() {
+            line.push_str(&format!(
+                ": {} -> {}",
+                value(&change.from),
+                value(&change.to)
+            ));
+        }
+        if let Some(reason) = &change.reason {
+            line.push_str(&format!(
+                ": {}",
+                warden_engine::text::printable(reason, VALUE_CHARS)
+            ));
+        }
+        outln!("{line}")?;
     }
     notes(&record.notes)?;
     Ok(ExitCode::SUCCESS)

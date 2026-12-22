@@ -53,14 +53,25 @@
 //! should be, and for the same reason: what it holds is not known to
 //! be what somebody who may set it.
 //!
+//! The same holds for a file there that the service itself may not
+//! open or look at. In its own folder that is not a file that the
+//! service made, and it is not a file that is only busy: left where it
+//! is, it would keep that part of the state at its defaults at every
+//! start, and a log like it would keep the service from starting. It is
+//! tried a few times, as a file that is busy is, and put aside then.
+//! Putting a file aside takes a right on the folder and none on the
+//! file.
+//!
 //! # When a layout changes
 //!
 //! A file says the number of its layout. A program that adds a field
-//! raises the number and reads the files of the numbers before it; one
-//! that meets a higher number than its own leaves the file alone. A
-//! field that a program does not know, in a file of a layout that it
-//! does know, makes the file one that is not what it should be: half of
-//! what somebody set is not what they set.
+//! raises the number and says in [`Stored::from_older`] how a file of a
+//! number before it is read; one that meets a higher number than its
+//! own leaves the file alone, and one that meets a lower number that it
+//! has no way to read puts the file aside. A field that a program does
+//! not know, in a file of a layout that it does know, makes the file
+//! one that is not what it should be: half of what somebody set is not
+//! what they set.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -72,6 +83,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use warden_engine::text::printable;
+
+use crate::log::FileLog;
 
 /// The largest file of state that is read. One that is larger is not
 /// what the service wrote.
@@ -115,6 +128,16 @@ pub trait Stored: Serialize + DeserializeOwned + Default + Clone {
     /// The number of this layout. A file says which layout it has, and
     /// one with a higher number was written by a newer program.
     const LAYOUT: u32;
+
+    /// Brings the fields of a file of the older layout `layout` to the
+    /// current one, and says whether it could. What an older program
+    /// wrote has to be read by the one that comes after it: a setting
+    /// that an update loses is a setting that somebody set and that
+    /// does not hold. A part that has had one layout so far knows no
+    /// older one, which is what this says unless it is written anew.
+    fn from_older(_layout: u32, _fields: &mut serde_json::Map<String, Value>) -> bool {
+        false
+    }
 }
 
 /// The settings are kept as they travel: the file has what a caller is
@@ -156,6 +179,20 @@ pub struct Part<T> {
     /// The file that this reading of the part put aside, with what was
     /// wrong with it.
     just_put_aside: Option<(String, String)>,
+    /// How long is waited between two tries, of a file that is held.
+    pause: Duration,
+}
+
+/// What a change of a part came to, beyond that it was made.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Done {
+    /// The files of the part that had been put aside and that count as
+    /// seen to since this change, by the names they had until now.
+    pub seen_to: Vec<String>,
+    /// Why the change, which was made and holds, may not outlast the
+    /// power going at this moment: the folder could not be written
+    /// through to the disk.
+    pub not_through: Option<String>,
 }
 
 /// Why a part of the state was not changed.
@@ -207,6 +244,9 @@ enum Read_<T> {
     Newer(u32),
     /// Not opened or not read to its end.
     Unreadable(io::Error),
+    /// In a folder that users are kept out of: the service itself was
+    /// refused the file, or the look at it.
+    Denied(io::Error),
 }
 
 impl<T: Stored> Part<T> {
@@ -219,6 +259,7 @@ impl<T: Stored> Part<T> {
             standing: Standing::NotKept,
             put_aside: Vec::new(),
             just_put_aside: None,
+            pause: PAUSE,
         }
     }
 
@@ -252,16 +293,26 @@ impl<T: Stored> Part<T> {
         let read = loop {
             tries += 1;
             match read::<T>(&path, vet) {
-                Read_::Unreadable(_) if tries < TRIES => thread::sleep(pause),
+                Read_::Unreadable(_) | Read_::Denied(_) if tries < TRIES => thread::sleep(pause),
                 other => break other,
             }
+        };
+        // In a folder that the users of the computer are kept out of, a
+        // file that the service itself may not open is not one that the
+        // service made. It goes the way of a file that is not what it
+        // should be.
+        let read = match read {
+            Read_::Denied(error) => Read_::Broken(not_the_services(&error)),
+            other => other,
         };
         let mut just_put_aside = None;
         let (value, standing) = match read {
             Read_::Missing => (T::default(), Standing::Sound),
             Read_::Value(value) => (value, Standing::Sound),
             Read_::Newer(layout) => (T::default(), Standing::Newer(layout)),
-            Read_::Unreadable(error) => (T::default(), Standing::Unreadable(error.to_string())),
+            Read_::Unreadable(error) | Read_::Denied(error) => {
+                (T::default(), Standing::Unreadable(error.to_string()))
+            }
             Read_::Broken(what) => match put_aside(&path) {
                 Ok(name) => {
                     just_put_aside = Some((name, what));
@@ -283,6 +334,7 @@ impl<T: Stored> Part<T> {
             standing,
             put_aside: files_put_aside(folder, T::FILE),
             just_put_aside,
+            pause,
         }
     }
 
@@ -345,13 +397,15 @@ impl<T: Stored> Part<T> {
     }
 
     /// Makes `value` the part, on the disk first and then here. After
-    /// this, files of the part that were put aside count as seen to.
+    /// this, files of the part that were put aside count as seen to,
+    /// and what comes back names them.
     ///
     /// # Errors
     ///
     /// If the part cannot be changed as it stands, or the new file could
-    /// not be written or put in place. The part is then what it was.
-    pub fn set(&mut self, value: T) -> Result<(), NotChanged> {
+    /// not be written or put in place. The part is then what it was,
+    /// here and on the disk.
+    pub fn set(&mut self, value: T) -> Result<Done, NotChanged> {
         let folder = match (&self.folder, &self.standing) {
             (None, _) | (_, Standing::NotKept) => return Err(NotChanged::NotKept(T::CALLED)),
             (_, Standing::Unreadable(reason)) => {
@@ -369,38 +423,60 @@ impl<T: Stored> Part<T> {
             }
             (Some(folder), Standing::Sound) => folder.clone(),
         };
-        write_whole(&folder, &value).map_err(|source| NotChanged::Write {
-            called: T::CALLED,
-            source,
-        })?;
+        let not_through =
+            write_whole(&folder, &value, self.pause).map_err(|source| NotChanged::Write {
+                called: T::CALLED,
+                source,
+            })?;
         self.value = value;
         // Somebody who may has set the part again: what was put aside
         // has been seen to. The files stay, under a name that says so,
         // and only the newest few of them.
+        let mut seen_to = Vec::new();
         for name in std::mem::take(&mut self.put_aside) {
-            let _ = fs::rename(folder.join(&name), folder.join(format!("{name}{SEEN}")));
+            if fs::rename(folder.join(&name), folder.join(format!("{name}{SEEN}"))).is_ok() {
+                seen_to.push(name);
+            }
         }
         forget_the_oldest_seen(&folder, T::FILE);
         self.put_aside = files_put_aside(&folder, T::FILE);
-        Ok(())
+        Ok(Done {
+            seen_to,
+            not_through,
+        })
     }
 }
 
 /// Reads and checks one file.
 fn read<T: Stored>(path: &Path, vet: Option<&Vetting<'_>>) -> Read_<T> {
-    let mut file = match File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Read_::Missing,
-        Err(error) => return Read_::Unreadable(error),
-    };
-    // Who could have written it comes before what it says.
+    // No file is the defaults, and nothing to look at.
+    if let Err(error) = fs::symlink_metadata(path)
+        && error.kind() == io::ErrorKind::NotFound
+    {
+        return Read_::Missing;
+    }
+    // Who could have written it comes before what it says, and before
+    // the file is opened to be read: what is said about a file that is
+    // not the service's is then why it is not.
     if let Some(vet) = vet {
         match vet(path) {
             Ok(Ok(())) => {}
             Ok(Err(why)) => return Read_::Broken(not_closed(&why)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Read_::Missing,
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                return Read_::Denied(error);
+            }
             Err(error) => return Read_::Unreadable(error),
         }
     }
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Read_::Missing,
+        Err(error) if vet.is_some() && error.kind() == io::ErrorKind::PermissionDenied => {
+            return Read_::Denied(error);
+        }
+        Err(error) => return Read_::Unreadable(error),
+    };
     let mut bytes = Vec::new();
     // One byte more than may be there, to tell a file of exactly the
     // limit from one that is larger.
@@ -426,6 +502,11 @@ fn read<T: Stored>(path: &Path, vet: Option<&Vetting<'_>>) -> Read_<T> {
     };
     if layout > T::LAYOUT {
         return Read_::Newer(layout);
+    }
+    if layout < T::LAYOUT && !T::from_older(layout, fields) {
+        return Read_::Broken(format!(
+            "it has the layout {layout}, which this program has no way to read"
+        ));
     }
     match serde_json::from_value::<T>(whole) {
         Ok(value) => Read_::Value(value),
@@ -460,18 +541,79 @@ fn not_closed(why: &str) -> String {
 pub fn put_aside_unless_closed(
     path: &Path,
     vet: &Vetting<'_>,
+    pause: Duration,
 ) -> io::Result<Option<(String, String)>> {
     match fs::symlink_metadata(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
         Ok(_) => {}
     }
-    match vet(path)? {
-        Ok(()) => Ok(None),
-        Err(why) => {
-            let name = put_aside(path)?;
-            Ok(Some((name, not_closed(&why))))
+    let mut tries = 0;
+    let looked = loop {
+        tries += 1;
+        match vet(path) {
+            Err(error) if tries < TRIES && error.kind() != io::ErrorKind::NotFound => {
+                thread::sleep(pause);
+            }
+            looked => break looked,
         }
+    };
+    let why = match looked {
+        Ok(Ok(())) => return Ok(None),
+        Ok(Err(why)) => not_closed(&why),
+        // Gone between the two looks.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => not_the_services(&error),
+        Err(error) => return Err(error),
+    };
+    let name = put_aside(path)?;
+    Ok(Some((name, why)))
+}
+
+/// Opens the file of lines at `path`, in a folder that the users of the
+/// computer are kept out of if `vet` is given: the file and the one
+/// before it are looked at first, and one that does not pass is put
+/// aside. So is the file itself if it passed and the service is then
+/// refused the opening: with an empty list of access rights nobody but
+/// the owner can change a file, and nobody can write to it either.
+/// What comes back is the open file, and for each file that was put
+/// aside its new name and what was wrong with it.
+///
+/// # Errors
+///
+/// If the file can be neither made nor opened, or one of the two
+/// could not be looked at or put aside.
+pub fn open_lines(
+    path: &Path,
+    limit: u64,
+    data: bool,
+    vet: Option<&Vetting<'_>>,
+    pause: Duration,
+) -> io::Result<(FileLog, Vec<(String, String)>)> {
+    let open = |path: &Path| {
+        if data {
+            FileLog::open_for_data(path, limit)
+        } else {
+            FileLog::open(path, limit)
+        }
+    };
+    let Some(vet) = vet else {
+        return Ok((open(path)?, Vec::new()));
+    };
+    let mut aside = Vec::new();
+    let mut before = path.as_os_str().to_owned();
+    before.push(".1");
+    for file in [path, Path::new(&before)] {
+        aside.extend(put_aside_unless_closed(file, vet, pause)?);
+    }
+    match open(path) {
+        Ok(lines) => Ok((lines, aside)),
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            let name = put_aside(path)?;
+            aside.push((name, not_the_services(&error)));
+            Ok((open(path)?, aside))
+        }
+        Err(error) => Err(error),
     }
 }
 
@@ -489,8 +631,10 @@ pub fn with_those_put_aside(folder: &Path, name: &str) -> Vec<PathBuf> {
 }
 
 /// Writes `value` to a new file in `folder` and puts it in the place of
-/// the part's file in one step.
-fn write_whole<T: Stored>(folder: &Path, value: &T) -> io::Result<()> {
+/// the part's file in one step. If that worked and the folder could
+/// then not be written through to the disk, what comes back says why:
+/// the change is made all the same.
+fn write_whole<T: Stored>(folder: &Path, value: &T, pause: Duration) -> io::Result<Option<String>> {
     let mut whole = serde_json::to_value(value).map_err(io::Error::other)?;
     let fields = whole
         .as_object_mut()
@@ -520,18 +664,63 @@ fn write_whole<T: Stored>(folder: &Path, value: &T) -> io::Result<()> {
         // file that this is there to prevent.
         file.sync_all()?;
         drop(file);
-        fs::rename(&new, &path)
+        replace(&new, &path, pause)
     })();
     if written.is_err() {
         let _ = fs::remove_file(&new);
     }
     written?;
-    // The folder holds the name. Where a folder can be written through
-    // to the disk, it is; where the system has no such thing, the
-    // rename above is what it offers.
+    // From here on the change has happened: the part's name leads to
+    // the new file. The folder holds the name, and where a folder can
+    // be written through to the disk, it is. If that fails, the change
+    // is not taken back and not reported as one that failed, which it
+    // did not: it is reported as one that may not outlast the power
+    // going now. On Windows the standard library's rename does not ask
+    // for the change of the name to be written through, and there is
+    // no folder to write through, so nothing is promised there about
+    // that moment; the file is the old one or the new one either way.
     #[cfg(unix)]
-    File::open(folder)?.sync_all()?;
-    Ok(())
+    if let Err(error) = File::open(folder).and_then(|folder| folder.sync_all()) {
+        return Ok(Some(error.to_string()));
+    }
+    Ok(None)
+}
+
+/// Puts the file at `new` in the place of the one at `path`, in one
+/// step. On Windows another program can hold the new file for a moment,
+/// one that looks at every file that is written, and the step is
+/// refused while it does. So it is tried as often as a file that cannot
+/// be read is.
+fn replace(new: &Path, path: &Path, pause: Duration) -> io::Result<()> {
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        match fs::rename(new, path) {
+            Err(error) if tries < TRIES && is_held(&error) => thread::sleep(pause),
+            done => return done,
+        }
+    }
+}
+
+/// Whether `error` is what Windows says about a file that another
+/// program holds at this moment: access denied, a sharing violation or
+/// a lock violation. Elsewhere a rename that is refused stays refused.
+fn is_held(error: &io::Error) -> bool {
+    cfg!(windows)
+        && (error.kind() == io::ErrorKind::PermissionDenied
+            || matches!(error.raw_os_error(), Some(32 | 33)))
+}
+
+/// What is wrong with a file that the service itself is refused, in a
+/// folder that the users of the computer are kept out of.
+fn not_the_services(error: &io::Error) -> String {
+    printable(
+        &format!(
+            "the service itself may not open it ({error}), so it is not a file that the service \
+             made"
+        ),
+        REASON_CHARS,
+    )
 }
 
 /// Moves a file that is not what it should be out of the way, to a name
@@ -636,6 +825,16 @@ mod tests {
         const FILE: &'static str = "sample.json";
         const CALLED: &'static str = "the samples";
         const LAYOUT: u32 = 2;
+
+        /// The layout before this one had no `depth`: a file of it is
+        /// read with the depth that the program had then.
+        fn from_older(layout: u32, fields: &mut serde_json::Map<String, Value>) -> bool {
+            if layout != 1 {
+                return false;
+            }
+            fields.entry("depth").or_insert(Value::from(5));
+            true
+        }
     }
 
     fn load(folder: &Path) -> Part<Sample> {
@@ -923,16 +1122,22 @@ mod tests {
         let fails = |_: &Path| -> io::Result<Result<(), String>> { Err(io::Error::other("no")) };
 
         // No file: nothing to look at, and the look is not asked.
-        assert_eq!(put_aside_unless_closed(&file, &fails).unwrap(), None);
+        assert_eq!(
+            put_aside_unless_closed(&file, &fails, Duration::ZERO).unwrap(),
+            None
+        );
 
         fs::write(&file, "a line\n").unwrap();
-        assert_eq!(put_aside_unless_closed(&file, &passes).unwrap(), None);
+        assert_eq!(
+            put_aside_unless_closed(&file, &passes, Duration::ZERO).unwrap(),
+            None
+        );
         assert!(file.is_file());
         // A look that fails is an error, and the file stays.
-        assert!(put_aside_unless_closed(&file, &fails).is_err());
+        assert!(put_aside_unless_closed(&file, &fails, Duration::ZERO).is_err());
         assert!(file.is_file());
 
-        let (name, why) = put_aside_unless_closed(&file, &open_to_others)
+        let (name, why) = put_aside_unless_closed(&file, &open_to_others, Duration::ZERO)
             .unwrap()
             .unwrap();
         assert_eq!(name, "record.jsonl.broken-1");
@@ -941,7 +1146,7 @@ mod tests {
         // A second one gets the next number, and both are named for
         // whoever removes the state.
         fs::write(&file, "another\n").unwrap();
-        let (name, _) = put_aside_unless_closed(&file, &open_to_others)
+        let (name, _) = put_aside_unless_closed(&file, &open_to_others, Duration::ZERO)
             .unwrap()
             .unwrap();
         assert_eq!(name, "record.jsonl.broken-2");
@@ -982,6 +1187,139 @@ mod tests {
             .mode();
         assert_ne!(mode & 0o777, 0o604, "{mode:o}");
         assert_eq!(load(dir.path()).get(), &changed());
+    }
+
+    #[test]
+    fn a_file_of_the_layout_before_is_read_and_what_it_set_holds() {
+        // What an update has to do: the file was written by the program
+        // before this one, and what somebody set there is still set.
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("sample.json"),
+            r#"{"layout": 1, "careful": false}"#,
+        )
+        .unwrap();
+        let mut part = load(dir.path());
+        assert_eq!(
+            part.get(),
+            &Sample {
+                careful: false,
+                depth: 5
+            }
+        );
+        assert_eq!(part.standing(), &Standing::Sound);
+        assert!(part.notes().is_empty());
+        // The file is left as it is until something is set, and is of
+        // this program's layout from then on.
+        let text = fs::read_to_string(dir.path().join("sample.json")).unwrap();
+        assert_eq!(text, r#"{"layout": 1, "careful": false}"#);
+        part.set(changed()).unwrap();
+        let text = fs::read_to_string(dir.path().join("sample.json")).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["layout"], 2);
+
+        // A layout that the program has no way to read is not guessed
+        // at: the file is put aside, and the note says so.
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("sample.json"),
+            r#"{"layout": 0, "careful": false, "depth": 1}"#,
+        )
+        .unwrap();
+        let part = load(dir.path());
+        assert_eq!(part.get(), &Sample::default());
+        assert_eq!(
+            part.just_put_aside(),
+            Some((
+                "sample.json.broken-1",
+                "it has the layout 0, which this program has no way to read"
+            ))
+        );
+    }
+
+    #[test]
+    fn a_file_that_the_service_is_refused_in_its_own_folder_is_put_aside_after_the_tries() {
+        // In a folder that users are kept out of, the look at a file is
+        // refused, as Windows refuses the system a file whose rights
+        // leave the system out. That is not a file that is busy.
+        let dir = tempfile::tempdir().unwrap();
+        load(dir.path()).set(changed()).unwrap();
+        let tries = std::sync::atomic::AtomicU32::new(0);
+        let refused = |_: &Path| -> io::Result<Result<(), String>> {
+            tries.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+        };
+        let mut part = Part::<Sample>::load_with(dir.path(), Duration::ZERO, Some(&refused));
+        assert_eq!(tries.load(std::sync::atomic::Ordering::SeqCst), TRIES);
+        assert_eq!(part.get(), &Sample::default());
+        // Put aside, so the part can be set again, and it says why.
+        assert_eq!(part.standing(), &Standing::Sound);
+        let (name, what) = part.just_put_aside().unwrap();
+        assert_eq!(name, "sample.json.broken-1");
+        assert!(
+            what.starts_with("the service itself may not open it (")
+                && what.ends_with("so it is not a file that the service made"),
+            "{what}"
+        );
+        assert!(dir.path().join("sample.json.broken-1").is_file());
+        let done = part.set(changed()).unwrap();
+        assert_eq!(done.seen_to, ["sample.json.broken-1"]);
+        assert_eq!(done.not_through, None);
+
+        // Without a look, in a folder that is the user's own, a file
+        // that cannot be opened is left where it is, as before.
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("sample.json")).unwrap();
+        let part = load(dir.path());
+        assert!(matches!(part.standing(), Standing::Unreadable(_)));
+    }
+
+    #[test]
+    fn a_file_of_lines_is_opened_after_the_look_and_what_does_not_pass_is_put_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("record.jsonl");
+        fs::write(&path, "an old line\n").unwrap();
+        fs::write(dir.path().join("record.jsonl.1"), "an older line\n").unwrap();
+
+        // No look: opened as it is found.
+        let (lines, aside) = open_lines(&path, 1024, true, None, Duration::ZERO).unwrap();
+        assert_eq!(aside, []);
+        assert_eq!(lines.lines().lines, ["an older line", "an old line"]);
+        drop(lines);
+
+        // A look that passes both: the same.
+        let passes = |_: &Path| -> io::Result<Result<(), String>> { Ok(Ok(())) };
+        let (lines, aside) = open_lines(&path, 1024, true, Some(&passes), Duration::ZERO).unwrap();
+        assert_eq!(aside, []);
+        assert_eq!(lines.lines().lines.len(), 2);
+        drop(lines);
+
+        // A look that finds the file before this one open to others,
+        // and is refused the file itself: both are put aside, each with
+        // its reason, and a new file is begun.
+        let look = |file: &Path| -> io::Result<Result<(), String>> {
+            if file.ends_with("record.jsonl.1") {
+                open_to_others(file)
+            } else {
+                Err(io::Error::from(io::ErrorKind::PermissionDenied))
+            }
+        };
+        let (lines, aside) = open_lines(&path, 1024, true, Some(&look), Duration::ZERO).unwrap();
+        assert_eq!(
+            aside
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>(),
+            ["record.jsonl.broken-1", "record.jsonl.1.broken-1"]
+        );
+        assert!(aside[0].1.starts_with("the service itself may not open it"));
+        assert!(aside[1].1.starts_with("it is not closed to the users"));
+        assert_eq!(lines.lines(), crate::log::Lines::default());
+        lines.entry("a new line").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "a new line\n");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("record.jsonl.broken-1")).unwrap(),
+            "an old line\n"
+        );
     }
 
     #[test]

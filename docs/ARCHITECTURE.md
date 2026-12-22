@@ -719,7 +719,7 @@ and switching it off weakens what the service does for everybody.
 | File in the folder of the state | What it is |
 |---|---|
 | `settings.json` | The settings, as JSON, with the number of the file's layout |
-| `changes.jsonl`, and `changes.jsonl.1` before it | Who changed what: one line of JSON for each change. 256 KiB, then the file is put aside in place of the one before it |
+| `changes.jsonl`, and `changes.jsonl.1` before it | Who changed what: one line of JSON for each change. 256 KiB, then the file is put aside in place of the one before it. If that cannot be done, nothing is dropped: the file grows on, and says so |
 | `service.log`, and `service.log.1` | The installed service's log. A mebibyte each |
 | any of these with `.broken-1`, `-2`, ... | A file that the service could not use and put aside. With `.seen` after it, one that an administrator has seen to since |
 
@@ -750,7 +750,12 @@ step, so the file is the old one or the new one and never half of
 each. Only then is the caller answered. The new file is always of the
 service's own making: one that is in the way under its name is removed
 first, so that what takes the settings' place has the access rights
-that the folder gives a new file.
+that the folder gives a new file. The step is tried five times,
+because on Windows a program that looks at every new file can hold
+this one for a moment. What is not promised is that a change which
+was answered outlasts the power going in that same moment: the file's
+content is written through, and on Windows the change of the name is
+not, because the standard library's rename does not ask for it.
 
 **A file that cannot be used does not stop the service, and is not
 passed over in silence.** A file that is not there means the defaults.
@@ -761,7 +766,9 @@ Otherwise:
 | cannot be opened or read at this moment: a backup holds it, the disk fails | Tries five times. Then the defaults, the file is left where it is, and changes are refused: a file that was only busy must not be written over |
 | was read and is not what it should be: no JSON, no layout, a field missing, a field that this program does not know, more than a mebibyte | Puts it aside under a numbered name, never over one that was put aside before, and uses the defaults |
 | has a newer layout than the program | Leaves it alone, uses the defaults, refuses changes |
+| has an older layout | Reads it as the program that wrote it meant it. There is one layout so far; a file of it is kept among the tests, for the day when there are two |
 | could have been changed by a user (the installed service only, see below) | As for one that is not what it should be |
+| is one that the service itself may not open or look at (the installed service only) | Tries five times, then as for one that is not what it should be: in its own folder that is not a file that the service made, and left where it is it would hold this part at its defaults at every start |
 
 In each case `status`, `settings` and the log say so for as long as it
 is so. For a file that was put aside that is until an administrator
@@ -790,15 +797,36 @@ by saying so.
 **Who changed what** is written down when a setting changes: when, who
 as Windows writes a user, which setting, from what, to what. The
 setting is on the disk first and the line follows, written through, so
-a line says what happened and never what was only tried. If the line
-cannot be written the change stands, the log has it, and whoever reads
-the record is told that it lacks a change. What the service does to
-its own state is in the record as well, with `the service` for who: a
-file that it put aside. A line that cannot be read back is passed over
-and counted, and a last line that the end of the program cut off does
-not take the next one with it. The record is for knowing what
-happened, among those who may change the settings. It is no
-protection against one of them: an administrator can change the file.
+a line says what happened and never what was only tried. A line says
+whether a caller made it or the service itself, in a field of its own
+and not by a name where a user's would be. The service's lines are
+about its own state: a file of the settings or of the record that it
+put aside, with the reason. And setting the settings after one of
+their files was put aside leaves a line too, also when nothing was
+changed by it: that is how the note about the file goes away, and the
+record says who made it go.
+
+What the record lacks, it says:
+
+- A line that cannot be written leaves the change standing. The log
+  has it, whoever reads the record is told how many lines it lacks,
+  and the next line that can be written is preceded by one of the
+  service's own that says how many are missing before it. The count
+  is gone with the next start; the line is not.
+- A record that is full is put aside in place of the one before it. If
+  that cannot be done, because another program holds that file, the
+  record is not emptied, as the log is in that case. It grows on, the
+  next line tries again, and whoever reads it is told.
+- A file of the record that is there and cannot be read when somebody
+  asks is named in the answer. An empty list that was really a file
+  that a backup held would read as "nobody changed anything".
+- A line that cannot be read back is passed over and counted. A line
+  that was cut off, by the end of the program or by a write that
+  failed halfway, does not take the next one with it.
+
+The record is for knowing what happened, among those who may change
+the settings. It is no protection against one of them: an
+administrator can change the file.
 
 ### What is not there yet
 

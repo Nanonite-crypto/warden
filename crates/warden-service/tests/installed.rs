@@ -47,9 +47,9 @@ use std::time::{Duration, Instant};
 
 use warden_engine::{ScanReport, SkipReason};
 use warden_ipc::transport::nobody_listens;
-use warden_ipc::{Client, Endpoint, ErrorCode, ScanEvent, Setting, Settings, Stream};
+use warden_ipc::{By, Client, Endpoint, ErrorCode, ScanEvent, Setting, Settings, Stream};
 use warden_service::installed::{self, InstallError, Source, State, exit};
-use warden_service::{Callers, Config, Listener, RECORD_FILE, Stopper, THE_SERVICE, serve};
+use warden_service::{Callers, Config, Listener, RECORD_FILE, Stopper, serve};
 
 use common::second::{self, ADMINISTRATORS, THE_SYSTEM, USERS, icacls};
 use common::{folder, text, threat, tree};
@@ -637,6 +637,8 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
     let settings_file = layout.state.join("settings.json");
     let on = Settings { archives: true };
     let off = Settings { archives: false };
+    // The test's own account, as `icacls` takes one.
+    let own_account = format!("*{}", caller.user);
 
     // As installed: archives are unpacked, there is nothing to say
     // about the state, and `status` has what the service scans with.
@@ -991,18 +993,33 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
     let record = caller.changes(0).unwrap();
     let last = record.changes.last().expect("a line by the service");
     println!(
-        "the last line of the record: {}  {}  {}: {} -> {}",
-        last.at, last.who, last.what, last.from, last.to
+        "the last line of the record: {}",
+        serde_json::to_string(last).unwrap()
     );
-    assert_eq!(
-        (last.who.as_str(), last.what.as_str()),
-        (THE_SERVICE, "settings")
+    assert_eq!((last.by, last.what.as_str()), (By::Service, "settings"));
+    assert!(
+        last.reason
+            .as_deref()
+            .is_some_and(|reason| reason.ends_with("it was put aside as settings.json.broken-1")),
+        "{:?}",
+        last.reason
     );
-    // An administrator sets them again, and the note is gone. The file
-    // that the service writes is one of its own making, so the next
-    // start reads it without a word.
+    // An administrator sets them again, and the note is gone. The
+    // record has who made it go. The file that the service writes is
+    // one of its own making, so the next start reads it without a word.
     assert_eq!(caller.set(Setting::Archives(true)).unwrap(), (on, vec![]));
     assert!(caller.status().unwrap().notes.is_empty());
+    let record = caller.changes(0).unwrap();
+    let last = record.changes.last().expect("a line about the seeing to");
+    println!(
+        "and after the test set the settings again: {}",
+        serde_json::to_string(last).unwrap()
+    );
+    assert_eq!(
+        (last.by, last.what.as_str()),
+        (By::User, "settings.seen_to")
+    );
+    assert_eq!(last.from, serde_json::json!(["settings.json.broken-1"]));
     drop(caller);
     assert_eq!(installed::stop(PATIENCE).unwrap().state, State::Stopped);
     assert_eq!(installed::start(PATIENCE).unwrap().state, State::Running);
@@ -1032,6 +1049,64 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
         fs::read_to_string(layout.state.join("service.log.broken-1")).unwrap(),
         before
     );
+    assert_eq!(installed::stop(PATIENCE).unwrap().state, State::Stopped);
+
+    // The other side of the same case: a file in the folder that the
+    // service itself may not open. Its owner is the test's own account
+    // and its access rights name that account and nobody else, so the
+    // system has no right to it, and the service has kept none of the
+    // privileges that would let it pass. Such a file is not one that
+    // the service made. Left where it is, settings like that would be
+    // the defaults at every start with changes refused, and a log like
+    // that would keep the service from starting.
+    let close_to_the_system = |file: &Path| {
+        icacls(file, &["/setowner", &own_account]);
+        icacls(
+            file,
+            &["/inheritance:r", "/grant:r", &format!("{own_account}:(F)")],
+        );
+    };
+    fs::write(&settings_file, weaker).unwrap();
+    close_to_the_system(&settings_file);
+    close_to_the_system(&layout.log());
+    let started = installed::start(PATIENCE).unwrap();
+    println!("started with settings and a log that the system itself may not open: {started:?}");
+    assert_eq!(started.state, State::Running);
+    let mut caller = Client::connect(endpoint.connect().unwrap(), "test").unwrap();
+    let (settings, notes) = caller.settings().unwrap();
+    println!("the settings are {settings:?}, and the service says: {notes:?}");
+    assert_eq!(settings, on);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].contains("put aside as settings.json.broken-2"),
+        "{notes:?}"
+    );
+    let log = log_of(&layout);
+    println!("its new log:\n{log}");
+    let first = log.lines().next().unwrap();
+    assert!(
+        first.contains(
+            "a log that was here was put aside as service.log.broken-2 and is not added to: \
+             the service itself may not open it"
+        ),
+        "{log}"
+    );
+    assert!(
+        log.lines().any(|line| line.contains(
+            "the settings that were found could not be used: the service itself may not open it"
+        )),
+        "{log}"
+    );
+    for name in ["settings.json.broken-2", "service.log.broken-2"] {
+        assert!(
+            fs::symlink_metadata(layout.state.join(name)).is_ok(),
+            "{name} is not there"
+        );
+    }
+    // An administrator sets the settings, and all is as it should be.
+    assert_eq!(caller.set(Setting::Archives(true)).unwrap(), (on, vec![]));
+    assert!(caller.status().unwrap().notes.is_empty());
+    drop(caller);
     assert_eq!(installed::stop(PATIENCE).unwrap().state, State::Stopped);
 
     // A program that has the name of the pipe first keeps the service

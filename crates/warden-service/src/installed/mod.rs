@@ -122,8 +122,8 @@ pub const PRIVILEGES: [&str; 2] = ["SeChangeNotifyPrivilege", "SeImpersonatePriv
 pub mod exit {
     /// The folder for its state is not one that only the system and
     /// the administrators can write to, or its log cannot be written,
-    /// or a log is there that users could change and that cannot be
-    /// put aside.
+    /// or a log is there that is not the service's to add to and that
+    /// cannot be put aside.
     pub const STATE: u32 = 1;
     /// The scanner could not be put together: a rule bundle or a
     /// signature database in the folder of the programs is not what it
@@ -186,7 +186,6 @@ fn as_the_manager_runs_it(running: &control::Running) -> Result<(), u32> {
 
     use warden_ipc::Endpoint;
 
-    use crate::log::FileLog;
     use crate::{Callers, Config, Listener, SERVICE_VERSION, Server, Stopper, serve};
 
     // The state first: without its log the service cannot say anything
@@ -199,16 +198,19 @@ fn as_the_manager_runs_it(running: &control::Running) -> Result<(), u32> {
     // looked at before it is read or added to, the log first. One that
     // a user could have changed is put aside, and a new one is begun
     // that says so.
+    // The same goes for a file there that the service itself is
+    // refused: it is not one that the service made, and left where it
+    // is, a log like that would keep the service from starting.
     let closed = |file: &std::path::Path| folders::examine_file(file, folders::Kind::State);
-    let mut logs_put_aside = Vec::new();
-    for file in [layout.log(), layout.log_before()] {
-        if let Some(aside) =
-            crate::state::put_aside_unless_closed(&file, &closed).map_err(|_| exit::STATE)?
-        {
-            logs_put_aside.push(aside);
-        }
-    }
-    let log = Arc::new(FileLog::open(&layout.log(), LOG_BYTES).map_err(|_| exit::STATE)?);
+    let (log, logs_put_aside) = crate::state::open_lines(
+        &layout.log(),
+        LOG_BYTES,
+        false,
+        Some(&closed),
+        crate::state::PAUSE,
+    )
+    .map_err(|_| exit::STATE)?;
+    let log = Arc::new(log);
     let say = {
         let log = Arc::clone(&log);
         move |line: &str| log.line(line)
