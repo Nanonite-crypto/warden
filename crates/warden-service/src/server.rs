@@ -408,49 +408,57 @@ impl Server {
         }
     }
 
-    /// The first exchange: the caller names its protocol, and the service
-    /// agrees or says which it speaks. Between the two the service finds
-    /// out who the caller is, and whether there is a place for it.
+    /// The start of a conversation. The service finds out who made the
+    /// connection and whether that user has a place left. Then the
+    /// caller names its protocol, and the service agrees or says which
+    /// it speaks.
     fn greet<S: Read + Write + Timeouts + Known>(
         &self,
         caller: &mut Line<S>,
     ) -> Result<(Identity, Reading, Seat<'_>), Gone> {
+        // Who is calling is asked of the connection before the caller
+        // has said a word. A caller is whoever made the connection, and
+        // not whoever writes on it: a program can be handed a
+        // connection that somebody else made, and what it writes there
+        // is still the other's call.
+        let who = match caller.connection.stream_mut().who() {
+            Ok(who) => who,
+            Err(error) => {
+                (self.log)(&format!(
+                    "a caller was let go: who it is could not be found out: {}",
+                    printable(&error.to_string(), LOGGED_CHARS)
+                ));
+                let _ = caller.refuse(
+                    0,
+                    ErrorCode::NotAllowed,
+                    "the service could not find out who is calling; it takes callers whose \
+                     connection says who made it",
+                );
+                return Err(Gone);
+            }
+        };
+        // From this moment the caller has one of its user's places, and
+        // not only from its first word: a caller that connects and says
+        // nothing counts like any other.
+        let seat = match self.seat(&who) {
+            Ok(seat) => seat,
+            Err(why) => {
+                let _ = caller.refuse(0, ErrorCode::Busy, &why);
+                return Err(Gone);
+            }
+        };
+        // Asked with the question who it is, so that both answers are
+        // about the same caller for as long as the conversation lasts.
+        // A caller whose rights are not to be had is still a caller: it
+        // is told so when it asks for a scan, and may ask for
+        // everything else.
+        let reading = self.reading(caller.connection.stream_mut());
+
         let patience = self.config.patience;
         match caller.hear(patience.hello, patience.message) {
             Ok(ClientMessage::Hello {
                 protocol: PROTOCOL, ..
             }) => {
-                // Asked of the connection, now that the caller has
-                // spoken: for a caller whose identity comes with its
-                // messages, a pipe has nothing to say before.
-                let who = match caller.connection.stream_mut().who() {
-                    Ok(who) => who,
-                    Err(error) => {
-                        (self.log)(&format!(
-                            "a caller was let go: who it is could not be found out: {}",
-                            printable(&error.to_string(), LOGGED_CHARS)
-                        ));
-                        let _ = caller.refuse(
-                            0,
-                            ErrorCode::Internal,
-                            "the service could not find out who is calling",
-                        );
-                        return Err(Gone);
-                    }
-                };
-                let seat = match self.seat(&who) {
-                    Ok(seat) => seat,
-                    Err(why) => {
-                        let _ = caller.refuse(0, ErrorCode::Busy, &why);
-                        return Err(Gone);
-                    }
-                };
-                // Asked now, with the question who it is, so that both
-                // answers are about the same caller for as long as the
-                // conversation lasts. A caller whose rights are not to
-                // be had is still a caller: it is told so when it asks
-                // for a scan, and may ask for everything else.
-                let reading = self.reading(caller.connection.stream_mut());
                 caller.say(&ServerMessage::Hello {
                     protocol: PROTOCOL,
                     service: SERVICE_VERSION.to_owned(),

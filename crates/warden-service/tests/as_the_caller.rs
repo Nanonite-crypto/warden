@@ -36,7 +36,8 @@ use std::thread::{self, JoinHandle};
 
 use warden_engine::{ScanReport, SkipReason};
 use warden_ipc::{
-    Client, ClientMessage, Connection, ErrorCode, Identity, PROTOCOL, ServerMessage, Stream,
+    Client, ClientMessage, Connection, Endpoint, ErrorCode, Identity, PROTOCOL, ServerMessage,
+    Stream,
 };
 use warden_service::{Callers, Config, Known, Listener, ScansAs, Server, Stopper, serve};
 
@@ -186,12 +187,23 @@ fn a_caller_that_only_lets_itself_be_looked_at_gets_no_scan_and_is_told_so() {
     service.stop();
 }
 
+/// Opens the pipe at `endpoint` by hand, once, with what the other end
+/// may do with the caller given as Windows' flags.
+///
+/// The command line takes two looks at a pipe that it lets act for it,
+/// so a listener sees two callers. The tests below are about one.
+fn opened_by_hand(endpoint: &Endpoint, how: u32) -> Stream {
+    let opened = std::fs::OpenOptions::new()
+        .access_mode(READ_WRITE_AND_SEE_THE_OWNER)
+        .security_qos_flags(how)
+        .open(endpoint.pipe())
+        .unwrap();
+    Stream::from(opened)
+}
+
 /// What the service's listener makes of a caller that has opened the
 /// pipe with `how` and has not written anything, and then what it makes
 /// of the same caller once its first message was read.
-///
-/// The pipe is opened by hand, once. With both looks of the command
-/// line the listener would see two callers, and this is about one.
 fn asked_before_and_after_it_spoke(
     how: u32,
 ) -> (std::io::Result<Identity>, std::io::Result<Identity>, bool) {
@@ -200,15 +212,11 @@ fn asked_before_and_after_it_spoke(
 
     let (speak, may_speak) = std::sync::mpsc::channel::<()>();
     let caller = {
-        let pipe = at.endpoint.pipe().to_owned();
+        let endpoint = at.endpoint.clone();
         thread::spawn(move || {
-            let opened = std::fs::OpenOptions::new()
-                .access_mode(READ_WRITE_AND_SEE_THE_OWNER)
-                .security_qos_flags(how)
-                .open(pipe)
-                .unwrap();
+            let stream = opened_by_hand(&endpoint, how);
             may_speak.recv().unwrap();
-            let mut connection = Connection::new(Stream::from(opened));
+            let mut connection = Connection::new(stream);
             connection
                 .send(&ClientMessage::Hello {
                     protocol: PROTOCOL,
@@ -245,31 +253,15 @@ fn asked_before_and_after_it_spoke(
 }
 
 #[test]
-fn a_caller_that_connects_as_the_command_line_does_gives_nothing_away_before_it_speaks() {
-    // What the caller's two looks at the pipe's owner rest on. The
-    // second look opens the pipe so that Windows takes the caller's
-    // identity along with each message. A caller that has done that and
-    // has not written has given nothing away: Windows refuses the
-    // program that serves the pipe. Here that program is the service's
-    // own listener, asked too early on purpose.
-    let (before, after, lent_before) =
-        asked_before_and_after_it_spoke(SECURITY_IMPERSONATION | SECURITY_CONTEXT_TRACKING);
-    let early = before.unwrap_err();
-    println!("asked who a caller is that has not written: {early}");
-    assert_eq!(early.raw_os_error(), Some(ERROR_CANNOT_IMPERSONATE));
-    assert!(!lent_before);
-    // Once the caller has said something and it was read, the same
-    // question has an answer.
-    println!("asked again after its first message: {:?}", after.unwrap());
-}
-
-#[test]
-fn a_caller_that_opens_the_pipe_the_plain_way_is_the_other_ends_at_once() {
-    // The case that the command line avoids, kept as a test so that
-    // nobody takes the flag above for decoration. Opened without it,
-    // the pipe hands the other end the caller at the opening. The first
-    // version of the second look did this, and this test, then written
-    // to show the opposite, is what found it.
+fn a_caller_is_whoever_opened_the_pipe_from_the_opening_on() {
+    // A pipe that is opened the plain way hands the other end its
+    // caller at the opening, written to or not. That is why the command
+    // line settles who serves a pipe before it opens it in this way,
+    // and it is what lets the service know a caller, and give the
+    // caller's user one of its places, before the caller has said a
+    // word. The first version of the command line's second look assumed
+    // the opposite, and this test, then written to confirm that, is
+    // what showed it.
     let (before, after, lent_before) = asked_before_and_after_it_spoke(SECURITY_IMPERSONATION);
     let at_once = before.unwrap();
     println!(
@@ -277,6 +269,50 @@ fn a_caller_that_opens_the_pipe_the_plain_way_is_the_other_ends_at_once() {
     );
     assert!(lent_before);
     assert_eq!(after.unwrap(), at_once);
+}
+
+#[test]
+fn a_caller_whose_identity_comes_with_its_messages_is_nobody_until_it_has_written() {
+    // Windows' other way to open a pipe: who the caller is travels with
+    // each message. Such a caller is nobody before its first message
+    // was read, which Windows says with its error 1368, and after that
+    // it is whoever wrote what was read last. The command line does not
+    // open a pipe this way, and the service does not take a caller that
+    // did: the next test.
+    let (before, after, lent_before) =
+        asked_before_and_after_it_spoke(SECURITY_IMPERSONATION | SECURITY_CONTEXT_TRACKING);
+    let early = before.unwrap_err();
+    println!("asked who a caller of that kind is that has not written: {early}");
+    assert_eq!(early.raw_os_error(), Some(ERROR_CANNOT_IMPERSONATE));
+    assert!(!lent_before);
+    println!("asked again after its first message: {:?}", after.unwrap());
+}
+
+#[test]
+fn the_service_turns_away_a_caller_that_is_nobody_when_it_connects() {
+    // Who is calling is settled when the caller connects, and stays
+    // settled. A caller that would only become somebody by writing
+    // could become somebody else by letting another program write.
+    let mut service = run();
+    let stream = opened_by_hand(
+        &service.at.endpoint,
+        SECURITY_IMPERSONATION | SECURITY_CONTEXT_TRACKING,
+    );
+    let refused = match Client::connect(stream, "test") {
+        Ok(_) => panic!("a caller was taken that the service could not name"),
+        Err(error) => error,
+    };
+    println!("{refused}");
+    assert_eq!(refused.code(), Some(ErrorCode::NotAllowed));
+    let log = service.log();
+    println!("{log:?}");
+    assert!(
+        log.iter().any(|line| line
+            .starts_with("a caller was let go: who it is could not be found out: ")
+            && line.contains("1368")),
+        "{log:?}"
+    );
+    service.stop();
 }
 
 /// Whether this machine may be given a second user for a test.
@@ -345,19 +381,16 @@ fn a_second_user_gets_a_scan_of_what_is_open_to_it_and_of_nothing_else() {
     let mut service = run();
     println!("the service's pipe belongs to {}", service.owner);
 
-    // The second user calls. Connecting and the first message are done
-    // as that user, on this thread: Windows takes who a caller is along
-    // with what it writes, and the service asks once, after the first
-    // message. Everything after that is written by the thread as
-    // itself, and changes nothing about whose connection it is.
-    let mut second_user = logged_on.act(|| {
-        let stream = service
-            .at
-            .endpoint
-            .connect_trusting(&service.owner)
-            .unwrap();
-        Client::connect(stream, "test").unwrap()
-    });
+    // The second user calls. Only the connecting is done as that user:
+    // a caller is whoever opened the pipe. Everything that is said on
+    // the connection, the first message included, is written by this
+    // thread as itself, which is the user of the service and an
+    // administrator. If the service went by who writes, it would take
+    // this caller for an administrator. It has to go by who connected.
+    let stream = logged_on
+        .act(|| service.at.endpoint.connect_trusting(&service.owner))
+        .unwrap();
+    let mut second_user = Client::connect(stream, "test").unwrap();
     let caller = second_user.status().unwrap().caller.unwrap();
     println!(
         "the service takes this caller for {}, with administrator rights: {}",
@@ -428,6 +461,36 @@ fn a_second_user_gets_a_scan_of_what_is_open_to_it_and_of_nothing_else() {
     println!("the user of the service tried the same: {served:?}");
     served.unwrap();
 
+    // Where the installed service's pipe will be: in the part of the
+    // pipe names that Windows keeps for administrators and the system.
+    // A user cannot take a name there, with or without asking to be the
+    // first of that name, and can take one anywhere else. The user of
+    // the service, an administrator, can take one there.
+    let protected = Endpoint::protected(&format!("{}-kept", service.at.name)).unwrap();
+    assert!(protected.is_protected());
+    for first in [false, true] {
+        let taken = logged_on.act(|| second::try_to_take(protected.pipe(), first));
+        println!(
+            "the second user tried to take the name {} (as the first of it: {first}): {taken:?}",
+            protected.pipe()
+        );
+        assert_eq!(
+            taken.unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+    }
+    let ordinary = endpoint();
+    let taken = logged_on.act(|| second::try_to_take(ordinary.endpoint.pipe(), true));
+    println!("the second user tried to take an ordinary name: {taken:?}");
+    taken.unwrap();
+    // A service there, for the users of the computer: the second user
+    // can call at it, and reads who owns it.
+    let kept = Listener::bind_for(&protected, Callers::Users).unwrap();
+    let looked = logged_on.act(|| protected.connect().and_then(|stream| stream.owner()));
+    println!("the second user called at a service there and read its owner: {looked:?}");
+    assert_eq!(looked.unwrap(), service.owner);
+    drop(kept);
+
     // A drive letter means what each user made it mean. The second user
     // gives a letter to the folder that it may read, the user of the
     // service gives the same letter to another folder. A scan of that
@@ -486,8 +549,8 @@ mod second {
         LOGON32_PROVIDER_DEFAULT, LogonUserW, LookupAccountSidW, RevertToSelf, WinBuiltinUsersSid,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        DDD_EXACT_MATCH_ON_REMOVE, DDD_REMOVE_DEFINITION, DefineDosDeviceW, FILE_FLAG_OVERLAPPED,
-        GetLogicalDrives, PIPE_ACCESS_DUPLEX,
+        DDD_EXACT_MATCH_ON_REMOVE, DDD_REMOVE_DEFINITION, DefineDosDeviceW,
+        FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, GetLogicalDrives, PIPE_ACCESS_DUPLEX,
     };
     use windows_sys::Win32::System::Pipes::{
         CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
@@ -801,13 +864,25 @@ mod second {
     /// pipe. What comes back is that it was made, and it is closed at
     /// once, or why there is none.
     pub fn try_to_serve(pipe: &str) -> io::Result<()> {
+        try_to_take(pipe, false)
+    }
+
+    /// Tries to make an instance of a pipe of this name, which makes
+    /// the pipe if there is none. With `first`, Windows is asked to
+    /// refuse if a pipe of the name is there already.
+    pub fn try_to_take(pipe: &str, first: bool) -> io::Result<()> {
+        let first = if first {
+            FILE_FLAG_FIRST_PIPE_INSTANCE
+        } else {
+            0
+        };
         // SAFETY: the name ends in a zero and lives through the call,
         // and the last argument may be null: no access rights of its
         // own.
         let handle = unsafe {
             CreateNamedPipeW(
                 wide(pipe).as_ptr(),
-                PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | first,
                 PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                 PIPE_UNLIMITED_INSTANCES,
                 64 * 1024,

@@ -58,6 +58,16 @@
 //! it ends itself, because a thread of the service that is somebody else
 //! must not go on to do anything.
 //!
+//! This is done when a caller has connected, before it has written
+//! anything. A pipe that was opened the plain way knows its caller from
+//! the opening, and the caller is whoever opened it, whoever writes on
+//! it afterwards. Windows has a second way, in which a caller's
+//! identity travels with each message: such a caller is nobody until
+//! its first message was read, and then whoever wrote what was read
+//! last. Asked about one at the start, Windows answers with its error
+//! 1368, and the service lets the caller go: who is calling must not
+//! depend on who is handed the connection to write on.
+//!
 //! # With a caller's rights
 //!
 //! The token is kept for as long as the connection is, and it is asked
@@ -612,8 +622,11 @@ impl Rights for AsCaller {
 
 impl Caller {
     /// Who the caller is: the user, and whether with an administrator's
-    /// rights. For a caller whose identity comes with its messages, the
-    /// pipe has to have been read from, or Windows does not say.
+    /// rights. That is who opened the pipe, if the caller had Windows
+    /// note it at the opening, which is what the service takes. A
+    /// caller that has its identity taken along with its messages has
+    /// none before the first one was read, and Windows says so with its
+    /// error 1368.
     pub(super) fn who(&mut self) -> io::Result<Identity> {
         let token = self.token()?.token;
         Ok(Identity {

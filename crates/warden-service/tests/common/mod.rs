@@ -349,6 +349,57 @@ impl Known for From {
     }
 }
 
+/// The service's end of a connection in memory that does not say who
+/// is at its other end.
+pub struct Nameless(memory::Stream);
+
+impl Read for Nameless {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buffer)
+    }
+}
+
+impl Write for Nameless {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl Timeouts for Nameless {
+    fn set_read_timeout(&mut self, limit: Option<Duration>) -> io::Result<()> {
+        self.0.set_read_timeout(limit)
+    }
+
+    fn set_write_timeout(&mut self, limit: Option<Duration>) -> io::Result<()> {
+        self.0.set_write_timeout(limit)
+    }
+}
+
+impl Known for Nameless {
+    fn who(&mut self) -> io::Result<Identity> {
+        Err(io::Error::other("the stand-in does not say"))
+    }
+
+    fn rights(&mut self) -> Result<Arc<dyn Rights>, Withheld> {
+        Err(Withheld::BySystem(io::Error::other(
+            "the stand-in does not say",
+        )))
+    }
+}
+
+/// One conversation with `server` in memory whose connection does not
+/// say who the caller is: the caller's end before `hello`, and the
+/// service's thread.
+pub fn connection_of_nobody(server: &Arc<Server>) -> (memory::Stream, JoinHandle<()>) {
+    let (near, far) = memory::pair();
+    let server = Arc::clone(server);
+    (near, thread::spawn(move || server.handle(Nameless(far))))
+}
+
 /// One conversation with `server` in memory, with a caller that the
 /// service takes for `who`: the caller's end before `hello`, and the
 /// service's thread.

@@ -15,47 +15,64 @@
 //! # What the other end may do with a caller
 //!
 //! A program that serves a pipe can ask Windows to act as its caller,
-//! unless the caller forbids it when it connects. A caller cannot see the
-//! program at the other end: whoever takes the pipe's name first serves
-//! it. It can see who owns the pipe, and one owner says enough: a pipe
-//! that the system owns was made with the system's rights or an
-//! administrator's, and a program that has those needs nobody's leave
-//! for anything.
+//! unless the caller forbids it when it opens the pipe. A caller cannot
+//! see the program at the other end: whoever takes the pipe's name
+//! first serves it.
 //!
 //! The installed service runs as the system and scans with its callers'
-//! rights, so it has to be let. [`Endpoint::connect`] therefore connects
-//! in two looks:
+//! rights, so it has to be let. Nothing else has to be. And a pipe that
+//! is opened so that the other end may act for the caller hands the
+//! caller over at that moment, written to or not. So the question who
+//! serves the pipe has to be settled before the opening, and
+//! [`Endpoint::connect`] settles it from two things that a program
+//! without an administrator's rights cannot make up:
 //!
-//! 1. It opens the pipe in the way that lets the other end see who is
-//!    calling and nothing more, and asks who owns the pipe. If that is
-//!    anybody but the system, this is the connection: a service in a
-//!    terminal is somebody's own program and is told no more than that.
-//! 2. If it is the system, it opens the pipe again, this time letting
-//!    the other end act as the caller, and asks once more who owns it,
-//!    on the connection that it is about to use and before a word is
-//!    said on it. Only the system's pipe gets a word. A pipe that changed
-//!    hands between the two looks gets none.
+//! - **Where the pipe is.** Windows keeps a part of its pipe names for
+//!   administrators and the system: under
+//!   `\\.\pipe\ProtectedPrefix\Administrators\` nobody else can
+//!   create a pipe, whatever name it asks for. The installed service's
+//!   pipe is there (`Endpoint::protected`).
+//! - **Whose the pipe is.** A pipe that the system owns was made with
+//!   the system's rights or an administrator's.
 //!
-//! # Why leaving without a word is enough
+//! The connecting itself is done in two looks:
 //!
-//! It is not enough by itself. A pipe that is opened the plain way hands
-//! the other end the caller's identity at the opening: a program that
-//! serves the pipe can act as the caller from that moment, whether the
-//! caller ever writes or not. The first version of the second look
-//! opened the pipe that way, on the strength of a sentence in Windows'
-//! documentation, and a test on Windows showed the service's own
-//! listener acting for a caller that had said nothing.
+//! 1. The pipe is opened in the way that lets the other end see who is
+//!    calling and nothing more, and its owner is read. If the pipe is
+//!    not in the protected part, or is not the system's, this is the
+//!    connection: a service in a terminal is somebody's own program and
+//!    is told who calls, and no more.
+//! 2. Otherwise the pipe is opened again, this time letting the other
+//!    end act as the caller, and the owner is read once more, on the
+//!    connection that is about to be used. A pipe that is somebody
+//!    else's by then gets no word.
 //!
-//! Windows has a second way, and the sentence was about that one. A
-//! caller can ask that its identity be taken along with each message it
-//! writes, and not at the opening. A program at the other end then has
-//! an identity to act with once it has read a message, and none before:
-//! Windows refuses it, with its error 1368. The second look opens the
-//! pipe that way. So between the opening and the first word there is
-//! nothing for the other end to take, and a caller that reads the wrong
-//! owner and leaves has given nothing away. The same test now shows
-//! both: the refusal for a caller that connects as the second look
-//! does, and what the plain way would have handed over.
+//! A program with an administrator's rights could serve a pipe in the
+//! protected part and write the system in as its owner. Such a program
+//! can do what it likes on the computer without anybody's pipe, so
+//! nothing is handed to it that it did not have.
+//!
+//! # Two wrong turns on the way here
+//!
+//! The first version of the second look rested on a sentence in
+//! Windows' documentation: a program cannot act as a pipe's caller
+//! before it has read from the pipe. If that held, a caller could open
+//! any pipe in the lending way, look, and leave without a word, and
+//! nothing would be lost. A test on Windows showed the service's own
+//! listener naming a caller that had said nothing.
+//!
+//! The sentence is about a second way to open a pipe, in which Windows
+//! takes the caller's identity along with each message. The second
+//! version opened the pipe that way. A review then pointed at what the
+//! second way does to the question who is calling: the caller becomes
+//! whoever wrote the message that was read last. A program can be
+//! handed a connection that somebody else made, and its writing there
+//! would make it the caller.
+//!
+//! So the pipe is opened the plain way after all: the caller is whoever
+//! opened it, for good. What keeps the opening from handing anything to
+//! a stranger is where the pipe is and whose it is, as above. The
+//! service, for its part, takes callers of the plain kind only.
 
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -75,6 +92,12 @@ const CONSOLE_PIPE: &str = "warden-console";
 /// something.
 #[cfg(windows)]
 pub const SYSTEM: &str = "S-1-5-18";
+
+/// Where Warden's pipes are that only an administrator or the system
+/// can create: the part of the pipe names that Windows keeps for them,
+/// and in it a folder of Warden's own.
+#[cfg(windows)]
+const PROTECTED: &str = r"\\.\pipe\ProtectedPrefix\Administrators\Warden\";
 
 /// The file name of the socket when the service runs in a terminal and
 /// none is given, inside the folder that the system keeps for the user's
@@ -179,9 +202,10 @@ impl Endpoint {
 
     /// Connects to the service that listens here.
     ///
-    /// On Windows the other end may act as the caller if the system owns
-    /// the pipe, and may only see who is calling otherwise: see the
-    /// [module](self).
+    /// On Windows the other end may act as the caller if the pipe is in
+    /// the part of the pipe names that Windows keeps for administrators
+    /// and the system, and the system owns it. Otherwise it may only see
+    /// who is calling: see the [module](self).
     ///
     /// # Errors
     ///
@@ -191,7 +215,13 @@ impl Endpoint {
     pub fn connect(&self) -> io::Result<Stream> {
         #[cfg(windows)]
         {
-            windows::connect(&self.pipe, SYSTEM).map(Stream)
+            // Only behind a name that users cannot take, and only the
+            // system's.
+            if self.is_protected() {
+                windows::connect(&self.pipe, Some(SYSTEM)).map(Stream)
+            } else {
+                windows::connect(&self.pipe, None).map(Stream)
+            }
         }
         #[cfg(unix)]
         {
@@ -199,21 +229,49 @@ impl Endpoint {
         }
     }
 
-    /// [`connect`](Self::connect), with `owner` in the place of the
-    /// system: the other end may act as the caller if the pipe belongs
-    /// to `owner`, written as Windows writes a user or a group.
+    /// [`connect`](Self::connect) for the tests of the service: the
+    /// other end may act as the caller if the pipe belongs to `owner`,
+    /// written as Windows writes a user or a group, wherever the pipe
+    /// is.
     ///
-    /// This is for the tests of the service, which cannot run it as the
-    /// system and have to see it act for a caller all the same. No
-    /// program of Warden's calls it: which owner a caller trusts is not
-    /// something that an option, a file or the environment can say.
+    /// The tests cannot run the service as the system, and on a
+    /// developer's machine they cannot create a pipe in the protected
+    /// part either, and they have to see the service act for a caller
+    /// all the same. No program of Warden's calls this: whom a caller
+    /// trusts is not something that an option, a file or the environment
+    /// can say.
     ///
     /// # Errors
     ///
     /// As [`connect`](Self::connect).
     #[cfg(windows)]
     pub fn connect_trusting(&self, owner: &str) -> io::Result<Stream> {
-        windows::connect(&self.pipe, owner).map(Stream)
+        windows::connect(&self.pipe, Some(owner)).map(Stream)
+    }
+
+    /// The endpoint with this name in the part of the pipe names that
+    /// Windows keeps for administrators and the system. A program
+    /// without those rights cannot listen there, so it cannot take the
+    /// name while the service is not running.
+    ///
+    /// # Errors
+    ///
+    /// If `name` is not the name of an endpoint.
+    #[cfg(windows)]
+    pub fn protected(name: &str) -> Result<Self, EndpointError> {
+        if !is_name(name) {
+            return Err(EndpointError::BadName(name.to_owned()));
+        }
+        Ok(Self {
+            pipe: format!("{PROTECTED}{name}"),
+        })
+    }
+
+    /// Whether this endpoint is in that part.
+    #[cfg(windows)]
+    #[must_use]
+    pub fn is_protected(&self) -> bool {
+        self.pipe.starts_with(PROTECTED)
     }
 
     /// Connects and leaves again without a word, in the way that gives
@@ -335,14 +393,11 @@ mod windows {
     /// the caller": `SECURITY_IDENTIFICATION` of the Windows API.
     const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
     /// "The other end may act as the caller, on this computer":
-    /// `SECURITY_IMPERSONATION` of the Windows API.
+    /// `SECURITY_IMPERSONATION` of the Windows API. Without the flag
+    /// that would have Windows take the caller's identity along with
+    /// each message: the caller is whoever opens the pipe, from the
+    /// opening on.
     const SECURITY_IMPERSONATION: u32 = 0x0002_0000;
-    /// "Take who the caller is along with each message, and not once at
-    /// the opening": `SECURITY_CONTEXT_TRACKING` of the Windows API.
-    /// With it, the other end has nobody to act as until it has read a
-    /// message. Without it, it has the caller from the moment the pipe
-    /// is opened.
-    const SECURITY_CONTEXT_TRACKING: u32 = 0x0004_0000;
     /// Windows' error number for "all instances of the pipe are busy".
     const ERROR_PIPE_BUSY: i32 = 231;
     /// How long a caller waits for a pipe whose instances are all taken.
@@ -392,9 +447,13 @@ mod windows {
 
     /// Connects to a pipe. The other end may act as the caller if the
     /// pipe belongs to `trusted`, and may only see who is calling
-    /// otherwise. See the top of this file for the two looks.
-    pub(super) fn connect(pipe: &str, trusted: &str) -> io::Result<File> {
+    /// otherwise, or if nobody is trusted. See the top of this file for
+    /// the two looks.
+    pub(super) fn connect(pipe: &str, trusted: Option<&str>) -> io::Result<File> {
         let looked_at = open(pipe, SECURITY_IDENTIFICATION)?;
+        let Some(trusted) = trusted else {
+            return Ok(looked_at);
+        };
         // An owner that cannot be read is an owner that is not trusted.
         if crate::pipe::owner(&looked_at).ok().as_deref() != Some(trusted) {
             return Ok(looked_at);
@@ -402,14 +461,14 @@ mod windows {
         // The first connection is given up before the second is made: a
         // service has only so many places.
         drop(looked_at);
-        // With each message, and not at the opening: until this caller
-        // has written and the other end has read, the other end has
-        // nothing to act with.
-        let lent = open(pipe, SECURITY_IMPERSONATION | SECURITY_CONTEXT_TRACKING)?;
+        let lent = open(pipe, SECURITY_IMPERSONATION)?;
         match crate::pipe::owner(&lent) {
             Ok(owner) if owner == trusted => Ok(lent),
-            // Closed without a word. Nothing was written, so nothing
-            // was handed over.
+            // Closed without a word. That takes nothing back: whoever
+            // serves the pipe now had this caller from the moment of
+            // the opening. It keeps the caller from talking to a
+            // stranger, and is the second of two checks, not the one
+            // that the opening rests on.
             Ok(owner) => Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 format!(

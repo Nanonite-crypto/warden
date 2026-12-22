@@ -4,7 +4,9 @@
 //! what a caller may ask for depends on who the caller is, and that is
 //! never taken from what a caller says. It is asked of the connection:
 //! on Windows a pipe says with whose rights its caller connected, and a
-//! caller cannot make it say anything else.
+//! caller cannot make it say anything else. It is asked before the
+//! caller's first word, and the caller is whoever made the connection:
+//! see [`Known::who`] for the one kind of caller that this leaves out.
 //!
 //! [`Known`] is that question, put to a connection. The service's end of
 //! a pipe or a socket answers it from the system. Everything that is
@@ -36,10 +38,17 @@ use warden_ipc::memory;
 pub trait Known {
     /// Who is at the other end.
     ///
-    /// The service asks once for every caller, after the caller's first
-    /// message. On Windows a caller can have its identity taken along
-    /// with each message, and the pipe then has nothing to say before
-    /// one was read.
+    /// The service asks once for every caller, when the caller has
+    /// connected and before it has said anything. The answer is who made
+    /// the connection, and it stays the answer whoever writes on the
+    /// connection later.
+    ///
+    /// On Windows a caller chooses, when it opens the pipe, whether
+    /// Windows notes who it is at that moment or takes that along with
+    /// each message it writes. A caller of the second kind is nobody
+    /// until it has written, and is whoever wrote last after that. The
+    /// service takes callers of the first kind only: for the second,
+    /// this fails.
     ///
     /// # Errors
     ///
@@ -50,9 +59,9 @@ pub trait Known {
     /// The rights of whoever is at the other end, for a scan on that
     /// caller's behalf to list and open with.
     ///
-    /// Asked once for a caller, after [`who`](Self::who), and only by a
-    /// service that scans with its callers' rights. What is handed over
-    /// describes the same caller as `who` did, for as long as it is
+    /// Asked once for a caller, right after [`who`](Self::who), and only
+    /// by a service that scans with its callers' rights. What is handed
+    /// over describes the same caller as `who` did, for as long as it is
     /// kept: it does not go back to the connection to ask again.
     ///
     /// # Errors

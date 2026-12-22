@@ -924,6 +924,57 @@ fn one_user_gets_only_so_many_of_the_places() {
 }
 
 #[test]
+fn a_caller_has_one_of_its_users_places_from_the_moment_it_connects() {
+    // Not from its first word. A user who may have one connection
+    // makes one and says nothing on it; the next of that user is turned
+    // away, and another user is not.
+    let config = Config {
+        max_connections_per_user: 1,
+        ..Config::default()
+    };
+    let server = server(scanner(), config);
+    let (silent, one) = connection_from(&server, user("ann"));
+    let why = turned_away(&server, user("ann"));
+    assert!(why.contains("this user has 1 connections"), "{why}");
+    let (mut bob, two) = caller_from(&server, user("bob"));
+    assert!(bob.status().unwrap().jobs.is_empty());
+
+    // When the silent one leaves, its place is free.
+    drop(silent);
+    one.join().unwrap();
+    let (mut ann, three) = caller_from(&server, user("ann"));
+    assert!(ann.status().unwrap().jobs.is_empty());
+
+    drop((ann, bob));
+    two.join().unwrap();
+    three.join().unwrap();
+}
+
+#[test]
+fn a_caller_that_the_connection_does_not_name_is_turned_away_before_it_is_heard() {
+    let (server, log) = server_with_log(scanner(), Config::default());
+    let (near, service) = common::connection_of_nobody(&server);
+    // The service does not wait for a word of it.
+    service.join().unwrap();
+    let error = match warden_ipc::Client::connect(near, "test") {
+        Ok(_) => panic!("a caller was taken that the service could not name"),
+        Err(error) => error,
+    };
+    assert_eq!(error.code(), Some(ErrorCode::NotAllowed));
+    assert!(
+        error
+            .to_string()
+            .contains("the service could not find out who is calling"),
+        "{error}"
+    );
+    let lines = log.lock().unwrap().clone();
+    assert_eq!(
+        lines,
+        ["a caller was let go: who it is could not be found out: the stand-in does not say"]
+    );
+}
+
+#[test]
 fn an_administrators_own_programs_do_not_take_the_place_kept_for_him() {
     // A review found this one. Ann is an administrator. Her programs
     // without those rights fill her share, which here is everything that
