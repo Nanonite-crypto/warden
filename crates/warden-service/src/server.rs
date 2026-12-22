@@ -63,10 +63,12 @@ use warden_engine::{
     ScanObserver, ScanReport, Scanner, Skipped,
 };
 use warden_ipc::{
-    By, Change, ClientMessage, Connection, Error, ErrorCode, MAX_ENTRY, PART_BYTES, PROTOCOL,
-    Record, ReportList, ServerMessage, Setting, Settings, Status, Timeouts,
+    Asked, By, Change, ClientMessage, Connection, Error, ErrorCode, Found, MAX_ENTRY, PART_BYTES,
+    PROTOCOL, ReadAs, Record, ReportList, ScanEnd, ScanStart, ServerMessage, Setting, Settings,
+    Status, Timeouts,
 };
 
+use crate::history::{self, History, How};
 use crate::jobs::{Jobs, Refusal};
 use crate::log::{CUT, Entered, FileLog, MAX_DATA_LINE, MAX_LINE};
 use crate::request;
@@ -179,6 +181,9 @@ pub struct Config {
     pub changes_need_administrator: bool,
     /// How long a caller is waited for.
     pub patience: Patience,
+    /// How large one file of the history of scans gets before it is
+    /// cut, in bytes.
+    pub history_bytes: u64,
 }
 
 impl Default for Config {
@@ -192,6 +197,7 @@ impl Default for Config {
             scans_as: ScansAs::default(),
             changes_need_administrator: false,
             patience: Patience::default(),
+            history_bytes: history::HISTORY_BYTES,
         }
     }
 }
@@ -219,6 +225,7 @@ impl Config {
             scans_as: ScansAs::Caller,
             changes_need_administrator: true,
             patience: Patience::default(),
+            history_bytes: history::HISTORY_BYTES,
         }
     }
 }
@@ -242,6 +249,24 @@ fn now() -> String {
         .ok()
         .and_then(|now| now.format(&Rfc3339).ok())
         .unwrap_or_else(|| "at an unknown time".to_owned())
+}
+
+/// What the scans of this run of the service are called by in the
+/// history: the moment at which it started, to the thousandth of a
+/// second, in UTC. Two runs do not start at the same moment, so a scan's
+/// name is the name of one scan.
+fn this_run() -> String {
+    let now = OffsetDateTime::now_utc();
+    format!(
+        "{:04}{:02}{:02}T{:02}{:02}{:02}.{:03}Z",
+        now.year(),
+        u8::from(now.month()),
+        now.day(),
+        now.hour(),
+        now.minute(),
+        now.second(),
+        now.millisecond()
+    )
 }
 
 /// Whether `count` is 1, 10, 100 and so on: the counts at which
@@ -303,6 +328,12 @@ pub struct Server {
     unnamed: AtomicU64,
     /// What the service keeps from one run to the next.
     kept: Mutex<Kept>,
+    /// The scans that it ran, written down. It has locks of its own,
+    /// which are never held together with the one above.
+    history: History,
+    /// How many callers are being answered out of the history at this
+    /// moment.
+    reading_history: AtomicUsize,
     started: Instant,
     log: Box<Log>,
 }
@@ -531,12 +562,17 @@ pub fn kept_files(folder: &Path) -> Vec<std::path::PathBuf> {
         folder,
         &format!("{RECORD_FILE}.1"),
     ));
+    files.extend(history::files(folder));
     files
 }
 
 /// How large the record of changes gets before it is put aside, in place
 /// of the one put aside before.
 const RECORD_BYTES: u64 = 256 * 1024;
+
+/// How many callers are answered out of the history of scans at a time.
+/// Every user may ask, and an answer reads up to two files.
+const HISTORY_READERS: usize = 4;
 
 /// The most changes in one answer. A line of the record is no longer
 /// than a line of the log may be, so these fit into one frame with as
@@ -600,6 +636,8 @@ impl Server {
                 unrecorded: 0,
                 unmarked: 0,
             }),
+            history: History::not_kept(),
+            reading_history: AtomicUsize::new(0),
             started: Instant::now(),
             log,
         }
@@ -736,6 +774,19 @@ impl Server {
             (self.log)(&format!("settings: {}", as_a_line(settings)));
         }
         self.kept = Mutex::new(kept);
+
+        // The history of scans, in two files of its own.
+        let (history, said) = History::open(
+            folder,
+            &this_run(),
+            self.config.history_bytes,
+            vet,
+            state::PAUSE,
+        );
+        for line in said {
+            (self.log)(&printable(&format!("history: {line}"), SAID_CHARS));
+        }
+        self.history = history;
         self
     }
 
@@ -1098,8 +1149,9 @@ impl Server {
             }
             Ok(ClientMessage::Set { id, setting }) => self.set(caller, id, setting, who),
             Ok(ClientMessage::Changes { id, limit }) => self.changes(caller, id, limit, who),
+            Ok(ClientMessage::History { id, limit }) => self.history(caller, id, limit, who),
             Ok(ClientMessage::Status { id }) => {
-                let (settings, notes) = {
+                let (settings, mut notes) = {
                     let kept = self.kept();
                     let mut notes = self.notes_for_all(&kept);
                     if self.may_change(who) {
@@ -1107,6 +1159,9 @@ impl Server {
                     }
                     (*kept.settings.get(), notes)
                 };
+                // After the lock above is let go: the history has its
+                // own.
+                notes.extend(self.history.notes(who));
                 caller.say(&ServerMessage::Status {
                     id,
                     status: Status {
@@ -1155,6 +1210,46 @@ impl Server {
     /// changed it.
     fn may_change(&self, who: &Identity) -> bool {
         !self.config.changes_need_administrator || who.administrator
+    }
+
+    /// Tells a caller of the scans in the history that are the caller's
+    /// to know of.
+    fn history<S: Read + Write + Timeouts>(
+        &self,
+        caller: &mut Line<S>,
+        id: u64,
+        limit: u32,
+        who: &Identity,
+    ) -> Result<(), Gone> {
+        if !self.history.has_a_folder() {
+            return caller.refuse(
+                id,
+                ErrorCode::Unavailable,
+                "this service was started without a folder for its state, and keeps no history \
+                 of scans",
+            );
+        }
+        // Every user may ask, and an answer reads a file: only so many
+        // are made at a time. The count is taken before the look at it,
+        // so two callers cannot both be the last one in.
+        let reading = self.reading_history.fetch_add(1, Ordering::SeqCst);
+        let answer = if reading < HISTORY_READERS {
+            Ok(self
+                .history
+                .read(who, usize::try_from(limit).unwrap_or(usize::MAX)))
+        } else {
+            Err(())
+        };
+        self.reading_history.fetch_sub(1, Ordering::SeqCst);
+        match answer {
+            Ok(history) => caller.say(&ServerMessage::History { id, history }),
+            Err(()) => caller.refuse(
+                id,
+                ErrorCode::Busy,
+                "the service is answering as many questions about its history as it answers at \
+                 a time; asking again in a moment can work",
+            ),
+        }
     }
 
     /// Changes one setting, for a caller that may.
@@ -1419,6 +1514,7 @@ impl Server {
             Reading::As(rights) => Some(&**rights),
             Reading::Refused(code, why) => return caller.refuse(id, *code, why),
         };
+        let asked = roots;
         let roots = match request::roots(roots) {
             Ok(roots) => roots,
             Err(why) => return caller.refuse(id, ErrorCode::BadRequest, &why),
@@ -1453,7 +1549,51 @@ impl Server {
             self.scanner.with_options(options)
         });
         let scanner = own.as_ref().unwrap_or(&self.scanner);
-        caller.say(&ServerMessage::Accepted { id, job: number })?;
+        // The line about its start is in the history, and on the disk,
+        // before the scan begins: one that the end of the service cuts
+        // off is then there as one that did not finish. If the line
+        // cannot be written, the scan runs all the same.
+        let asked_for = ScanStart {
+            asked: Asked::User,
+            read_as: if rights.is_some() {
+                ReadAs::Caller
+            } else {
+                ReadAs::Service
+            },
+            archives: scanner.options().archives.unpacks(),
+            roots: asked.to_vec(),
+            roots_more: 0,
+        };
+        match self.history.started(number, &now(), who, &asked_for) {
+            Ok(None) => {}
+            Ok(Some(why)) => (self.log)(&printable(
+                &format!(
+                    "scan {number}: its start is in the history, and could not be written \
+                     through to the disk: {why}"
+                ),
+                SAID_CHARS,
+            )),
+            Err(why) => (self.log)(&printable(
+                &format!("scan {number}: its start could not be written to the history: {why}"),
+                SAID_CHARS,
+            )),
+        }
+        // From here on the scan is in the history as one that runs, and
+        // whatever way it leaves this function, its end is written.
+        let mut in_history = InHistory {
+            server: self,
+            number,
+            who,
+            ended: false,
+        };
+        if let Err(gone) = caller.say(&ServerMessage::Accepted { id, job: number }) {
+            in_history.end(
+                How::Stopped,
+                &nothing_ran("its caller was gone before it began"),
+            );
+            (self.log)(&format!("scan {number}: not begun, its caller was gone"));
+            return Err(gone);
+        }
         (self.log)(&format!(
             "scan {number}: started, {} {}{}{}",
             roots.len(),
@@ -1496,6 +1636,24 @@ impl Server {
                 Some(rights) => scanner.scan_as(&roots, &mut forward, job.cancel_token(), rights),
                 None => scanner.scan(&roots, &mut forward, job.cancel_token()),
             };
+            // The line about its end, while the scan still has its
+            // place. A scan that the status counts as ended is then in
+            // the history as ended, a caller that has its report and
+            // asks for the history at once finds it so, and a service
+            // that is told to stop, and waits for its scans, has
+            // written how each one ended before it goes.
+            let (how, ended) = match &outcome {
+                Ok(report) => (
+                    if report.cancelled {
+                        How::Stopped
+                    } else {
+                        How::Finished
+                    },
+                    as_an_end(report),
+                ),
+                Err(error) => (How::Failed, nothing_ran(&chain(error))),
+            };
+            in_history.end(how, &ended);
             // The scan has ended, whatever becomes of its report: its
             // place is free for the next one.
             drop(job);
@@ -1540,6 +1698,94 @@ impl Server {
                 }
                 caller.refuse(id, code_of(&error), &why)
             }
+        }
+    }
+}
+
+/// What the history has about the end of a scan that came to a report:
+/// its counts, and the first few files that it reported.
+fn as_an_end(report: &ScanReport) -> ScanEnd {
+    ScanEnd {
+        files: report.stats.files_scanned,
+        detected: report.stats.detections,
+        milliseconds: u64::try_from(report.duration.as_millis()).unwrap_or(u64::MAX),
+        found: report
+            .detections
+            .iter()
+            .take(history::NAMED)
+            .map(|detection| Found {
+                path: detection.path.to_string_lossy().into_owned(),
+                verdict: serde_json::to_value(detection.verdict)
+                    .ok()
+                    .and_then(|word| word.as_str().map(str::to_owned))
+                    .unwrap_or_default(),
+                name: detection
+                    .findings
+                    .first()
+                    .map(|finding| finding.name.clone())
+                    .unwrap_or_default(),
+            })
+            .collect(),
+        found_more: (report.detections.len().saturating_sub(history::NAMED)) as u64,
+        why: None,
+    }
+}
+
+/// What the history has about the end of a scan of which nothing ran.
+fn nothing_ran(why: &str) -> ScanEnd {
+    ScanEnd {
+        files: 0,
+        detected: 0,
+        milliseconds: 0,
+        found: Vec::new(),
+        found_more: 0,
+        why: Some(why.to_owned()),
+    }
+}
+
+/// A scan whose start is in the history. An end that nobody wrote would
+/// leave the scan there as one that runs, for as long as the service
+/// does: if this is dropped without one, as it is when the scan's
+/// thread is taken down by a fault, it writes one itself.
+struct InHistory<'a> {
+    server: &'a Server,
+    number: u64,
+    who: &'a Identity,
+    ended: bool,
+}
+
+impl InHistory<'_> {
+    /// Writes down that the scan ended, and how. If the line cannot be
+    /// written, the service's log says so.
+    fn end(&mut self, how: How, end: &ScanEnd) {
+        self.ended = true;
+        let said = match self
+            .server
+            .history
+            .ended(self.number, &now(), self.who, how, end)
+        {
+            Ok(None) => return,
+            Ok(Some(why)) => format!(
+                "scan {}: its end is in the history, and could not be written through to the \
+                 disk: {why}",
+                self.number
+            ),
+            Err(why) => format!(
+                "scan {}: its end could not be written to the history: {why}",
+                self.number
+            ),
+        };
+        (self.server.log)(&printable(&said, SAID_CHARS));
+    }
+}
+
+impl Drop for InHistory<'_> {
+    fn drop(&mut self) {
+        if !self.ended {
+            self.end(
+                How::Failed,
+                &nothing_ran("the scan was cut off by a fault in the service"),
+            );
         }
     }
 }
@@ -1861,10 +2107,11 @@ impl<S: Read + Write + Timeouts> Line<S> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::path::PathBuf;
 
     use warden_engine::{Confidence, SkipReason, ThreatCategory, Verdict};
-    use warden_ipc::memory;
+    use warden_ipc::{Ending, memory};
 
     use super::*;
 
@@ -1977,6 +2224,123 @@ mod tests {
                 Err(error) => panic!("{error}"),
             }
         }
+    }
+
+    const SOMEBODY: &str = "S-1-5-21-7-7-7-1001";
+
+    fn somebody() -> Identity {
+        Identity {
+            user: SOMEBODY.to_owned(),
+            administrator: false,
+        }
+    }
+
+    /// A service that scans with nothing and keeps its state in `dir`.
+    fn keeping(dir: &std::path::Path) -> Server {
+        Server::new(
+            Scanner::builder().build(),
+            Config::default(),
+            Box::new(|_| {}),
+        )
+        .keeping_state_in(dir)
+    }
+
+    #[test]
+    fn only_so_many_callers_are_answered_out_of_the_history_at_a_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = keeping(dir.path());
+        let who = somebody();
+
+        // As many as are answered at a time are being answered. The
+        // test says so: callers that really are cannot be had when a
+        // test wants them. One more is turned away, and told that
+        // asking again can work.
+        server
+            .reading_history
+            .store(HISTORY_READERS, Ordering::SeqCst);
+        let messages = sent(|caller| {
+            assert!(server.history(caller, 7, 0, &who).is_ok());
+        });
+        let [ServerMessage::Error { id, code, message }] = messages.as_slice() else {
+            panic!("{messages:?}");
+        };
+        assert_eq!((*id, *code), (7, ErrorCode::Busy));
+        assert!(message.contains("asking again in a moment can work"));
+        // Whoever was turned away is not counted any more.
+        assert_eq!(
+            server.reading_history.load(Ordering::SeqCst),
+            HISTORY_READERS
+        );
+
+        // With one of them gone, the next is answered, and is not
+        // counted any more after that either.
+        server
+            .reading_history
+            .store(HISTORY_READERS - 1, Ordering::SeqCst);
+        let messages = sent(|caller| {
+            assert!(server.history(caller, 8, 0, &who).is_ok());
+        });
+        let [ServerMessage::History { id: 8, history }] = messages.as_slice() else {
+            panic!("{messages:?}");
+        };
+        assert_eq!(*history, warden_ipc::History::default());
+        assert!(!history.of_everybody);
+        assert_eq!(
+            server.reading_history.load(Ordering::SeqCst),
+            HISTORY_READERS - 1
+        );
+    }
+
+    #[test]
+    fn a_scan_that_leaves_without_an_end_is_given_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = keeping(dir.path());
+        let who = somebody();
+        let start = ScanStart {
+            asked: Asked::User,
+            read_as: ReadAs::Service,
+            archives: true,
+            roots: vec!["/somewhere".to_owned()],
+            roots_more: 0,
+        };
+
+        // A scan whose thread a fault takes down: nobody writes its
+        // end. It would be in the history as one that runs for as long
+        // as the service does.
+        server.history.started(3, &now(), &who, &start).unwrap();
+        drop(InHistory {
+            server: &server,
+            number: 3,
+            who: &who,
+            ended: false,
+        });
+        // One whose end was written is not given a second one.
+        server.history.started(4, &now(), &who, &start).unwrap();
+        let mut in_history = InHistory {
+            server: &server,
+            number: 4,
+            who: &who,
+            ended: false,
+        };
+        in_history.end(
+            How::Finished,
+            &ScanEnd {
+                files: 5,
+                ..nothing_ran("")
+            },
+        );
+        drop(in_history);
+
+        let told = server.history.read(&who, 0);
+        let endings: Vec<Ending> = told.scans.iter().map(|scan| scan.ending).collect();
+        assert_eq!(endings, [Ending::Failed, Ending::Finished]);
+        assert_eq!(
+            told.scans[0].end.as_ref().unwrap().why.as_deref(),
+            Some("the scan was cut off by a fault in the service")
+        );
+        assert_eq!(told.scans[1].end.as_ref().unwrap().files, 5);
+        let lines = fs::read_to_string(dir.path().join(history::USERS_FILE)).unwrap();
+        assert_eq!(lines.lines().count(), 4);
     }
 
     #[test]

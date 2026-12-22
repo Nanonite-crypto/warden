@@ -114,7 +114,7 @@ use crate::log::{FileLog, not_read_only, put_in_place};
 const MAX_BYTES: u64 = 1024 * 1024;
 
 /// How often a file that cannot be opened or read is tried.
-const TRIES: u32 = 5;
+pub(crate) const TRIES: u32 = 5;
 
 /// How long is waited between two tries.
 pub const PAUSE: Duration = Duration::from_millis(200);
@@ -795,19 +795,62 @@ pub fn open_lines(
     let Some(vet) = vet else {
         return Ok((open(path)?, Vec::new()));
     };
-    // Both are looked at before anything is opened or replaced: a look
-    // that fails for a reason of the moment ends this with nothing
-    // written.
+    // The file before this one is looked at before anything is opened
+    // or replaced, as the file itself is: a look that fails for a
+    // reason of the moment ends this with nothing written.
     let mut before = path.as_os_str().to_owned();
     before.push(".1");
     let before = PathBuf::from(before);
-    let looked = put_aside_unless_closed(path, vet, pause)?;
     let looked_before = put_aside_unless_closed(&before, vet, pause)?;
+    let (lines, mut cleared) = open_cleared(path, data, Some(vet), pause, &open)?;
+    match looked_before {
+        Looked::Fine => {}
+        Looked::PutAside { name, why } => cleared.push(Cleared::PutAside { name, why }),
+        Looked::Stuck { why } => {
+            lines.leave_the_one_before_alone(&why);
+            cleared.push(Cleared::LeftAlone {
+                name: before
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                why,
+            });
+        }
+    }
+    Ok((lines, cleared))
+}
+
+/// The part of [`open_lines`] that is about the file itself, for any
+/// file of the state that is opened to be added to: the look at it, what
+/// is done if it does not pass or is in the way, and the opening, by
+/// `open`. `data` says whether what the file holds is data, which is not
+/// replaced.
+///
+/// `open` is to say that the program is refused the file with
+/// [`io::ErrorKind::PermissionDenied`], which is dealt with here, and
+/// to cope with a reason of the moment in its own way: a log by an
+/// error, which makes this try again, and a file of data by opening
+/// without its file.
+///
+/// # Errors
+///
+/// As [`open_lines`].
+pub fn open_cleared<T>(
+    path: &Path,
+    data: bool,
+    vet: Option<&Vetting<'_>>,
+    pause: Duration,
+    open: &dyn Fn(&Path) -> io::Result<T>,
+) -> Result<(T, Vec<Cleared>), NotOpened> {
+    let Some(vet) = vet else {
+        return Ok((open(path)?, Vec::new()));
+    };
+    let looked = put_aside_unless_closed(path, vet, pause)?;
 
     let mut cleared = Vec::new();
     // Not to be used and not to be moved: a log is replaced, data is
     // not.
-    let replace = |why: String, cleared: &mut Vec<Cleared>| -> Result<FileLog, NotOpened> {
+    let replace = |why: String, cleared: &mut Vec<Cleared>| -> Result<T, NotOpened> {
         if data {
             return Err(NotOpened::InTheWay(why));
         }
@@ -820,7 +863,7 @@ pub fn open_lines(
         cleared.push(Cleared::Replaced { why });
         Ok(open(path)?)
     };
-    let lines = match looked {
+    let opened = match looked {
         Looked::Stuck { why } => replace(why, &mut cleared)?,
         looked => {
             if let Looked::PutAside { name, why } = looked {
@@ -853,7 +896,7 @@ pub fn open_lines(
                 }
             };
             match opened {
-                Ok(lines) => lines,
+                Ok(opened) => opened,
                 // It passed the look, and the service may not write to
                 // it all the same.
                 Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
@@ -873,21 +916,7 @@ pub fn open_lines(
             }
         }
     };
-    match looked_before {
-        Looked::Fine => {}
-        Looked::PutAside { name, why } => cleared.push(Cleared::PutAside { name, why }),
-        Looked::Stuck { why } => {
-            lines.leave_the_one_before_alone(&why);
-            cleared.push(Cleared::LeftAlone {
-                name: before
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-                why,
-            });
-        }
-    }
-    Ok((lines, cleared))
+    Ok((opened, cleared))
 }
 
 /// Makes a new, empty file and puts it in the place of the one at
@@ -1007,7 +1036,7 @@ enum NotWritten {
 /// one that looks at every file that is written, and the step is
 /// refused while it does. So it is tried as often as a file that cannot
 /// be read is.
-fn replace(new: &Path, path: &Path, pause: Duration) -> io::Result<()> {
+pub(crate) fn replace(new: &Path, path: &Path, pause: Duration) -> io::Result<()> {
     let mut tries = 0;
     loop {
         tries += 1;
@@ -1021,7 +1050,7 @@ fn replace(new: &Path, path: &Path, pause: Duration) -> io::Result<()> {
 /// Whether `error` is what Windows says about a file that another
 /// program holds at this moment: access denied, a sharing violation or
 /// a lock violation. Elsewhere a rename that is refused stays refused.
-fn is_held(error: &io::Error) -> bool {
+pub(crate) fn is_held(error: &io::Error) -> bool {
     cfg!(windows)
         && (error.kind() == io::ErrorKind::PermissionDenied
             || matches!(error.raw_os_error(), Some(32 | 33)))

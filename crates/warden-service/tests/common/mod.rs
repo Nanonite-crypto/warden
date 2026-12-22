@@ -455,6 +455,79 @@ impl Known for From {
     }
 }
 
+/// The service's end of a connection in memory whose caller is somebody
+/// in particular, with a look at every piece that the service writes
+/// before it goes: `before` is shown the piece, and if it answers with
+/// an error, that is what becomes of the write. A test sees with it
+/// what was so at the moment the service said something, and can have
+/// the caller be gone at that moment.
+pub struct Watched<F> {
+    inner: From,
+    before: F,
+}
+
+impl<F> Read for Watched<F> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.inner.read(buffer)
+    }
+}
+
+impl<F: FnMut(&[u8]) -> io::Result<()>> Write for Watched<F> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        (self.before)(bytes)?;
+        self.inner.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl<F> Timeouts for Watched<F> {
+    fn set_read_timeout(&mut self, limit: Option<Duration>) -> io::Result<()> {
+        self.inner.set_read_timeout(limit)
+    }
+
+    fn set_write_timeout(&mut self, limit: Option<Duration>) -> io::Result<()> {
+        self.inner.set_write_timeout(limit)
+    }
+}
+
+impl<F> Known for Watched<F> {
+    fn who(&mut self) -> io::Result<Identity> {
+        self.inner.who()
+    }
+
+    fn rights(&mut self) -> Result<Arc<dyn Rights>, Withheld> {
+        self.inner.rights()
+    }
+}
+
+/// One conversation with `server` in memory, with a caller that the
+/// service takes for `who`, and with `before` shown every piece that
+/// the service writes: the caller's end before `hello`, and the
+/// service's thread.
+pub fn connection_watched<F>(
+    server: &Arc<Server>,
+    who: Identity,
+    before: F,
+) -> (memory::Stream, JoinHandle<()>)
+where
+    F: FnMut(&[u8]) -> io::Result<()> + Send + 'static,
+{
+    let (near, far) = memory::pair();
+    let server = Arc::clone(server);
+    let stream = Watched {
+        inner: From {
+            stream: far,
+            who,
+            lends: Lends::Own,
+        },
+        before,
+    };
+    (near, thread::spawn(move || server.handle(stream)))
+}
+
 /// The service's end of a connection in memory that does not say who
 /// is at its other end.
 pub struct Nameless(memory::Stream);

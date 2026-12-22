@@ -613,6 +613,297 @@ fn a_setting_is_shown_changed_and_kept_through_the_command_line() {
     );
 }
 
+/// The lines that every answer to a caller without administrator rights
+/// ends with, if the answer is such a one.
+fn whose(of_everybody: bool) -> &'static str {
+    if of_everybody {
+        ""
+    } else {
+        "These are the scans that this user asked for without administrator rights. Others are \
+         shown to administrators.\n"
+    }
+}
+
+#[test]
+fn the_history_of_scans_is_shown_and_outlasts_the_service() {
+    let fixture = fixture();
+    let state = tempfile::tempdir().unwrap();
+    let tree = fixture.tree.to_str().unwrap().to_owned();
+    let found = fixture
+        .tree
+        .join("nested")
+        .join("fixture.bin")
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let missing = fixture.tree.join("not-there").to_str().unwrap().to_owned();
+    let lines_of_both;
+    {
+        let service = service_keeping(scanner_with(&fixture.database), state.path());
+        let at = &service.at.name;
+        let ask = |words: &[&str]| {
+            let mut command = warden();
+            command.arg("service").args(words).args(["--endpoint", at]);
+            command
+        };
+        // Whose scans the service shows this program depends on who
+        // runs the tests: an administrator's terminal is shown
+        // everybody's. The answer says which, and the text follows it.
+        let nothing: Value =
+            serde_json::from_str(&stdout_of(&mut ask(&["history", "--json"]))).unwrap();
+        let of_everybody = nothing["of_everybody"].as_bool().unwrap();
+        assert_eq!(nothing, json!({"of_everybody": of_everybody, "scans": []}));
+        assert_eq!(
+            stdout_of(&mut ask(&["history"])),
+            format!(
+                "{}\n{}",
+                if of_everybody {
+                    "No scan is in the service's history."
+                } else {
+                    "No scan of this user's is in the service's history."
+                },
+                whose(of_everybody)
+            )
+        );
+
+        // A scan that finds something, and one of a folder that is not
+        // there.
+        ask(&["scan"]).arg(&fixture.tree).assert().code(1);
+        ask(&["scan"]).arg(&missing).assert().code(2);
+
+        let answer: Value =
+            serde_json::from_str(&stdout_of(&mut ask(&["history", "--json"]))).unwrap();
+        let scans = answer["scans"].as_array().unwrap();
+        assert_eq!(scans.len(), 2);
+        assert_eq!(scans[0]["ending"], "finished");
+        assert_eq!(scans[0]["start"]["roots"], json!([tree]));
+        assert_eq!(scans[0]["end"]["files"], 3);
+        assert_eq!(
+            scans[0]["end"]["found"],
+            json!([{"path": found, "verdict": "malicious", "name": "Test.Fixture"}])
+        );
+        assert_eq!(scans[1]["ending"], "failed");
+        let why = scans[1]["end"]["why"].as_str().unwrap();
+        assert!(why.contains("not-there"), "{why}");
+
+        // As text: what became of each scan, then what was scanned and
+        // what was reported, set in.
+        let said = stdout_of(&mut ask(&["history"]));
+        let by = |scan: &Value| {
+            if of_everybody {
+                format!(
+                    "    by {}{}; scan {}\n",
+                    scan["who"].as_str().unwrap(),
+                    if scan["administrator"] == true {
+                        ", with administrator rights"
+                    } else {
+                        ""
+                    },
+                    scan["scan"].as_str().unwrap()
+                )
+            } else {
+                String::new()
+            }
+        };
+        let first = format!(
+            "{}  finished  3 files, 1 detected, ",
+            scans[0]["started"].as_str().unwrap()
+        );
+        assert!(said.starts_with(&first), "{said}");
+        let after_the_time = said[first.len()..].split_once('\n').unwrap().1;
+        assert_eq!(
+            after_the_time,
+            format!(
+                "{}    {tree}\n    malicious  {found}  (Test.Fixture)\n{}  failed: {why}\n{}    \
+                 {missing}\n{}",
+                by(&scans[0]),
+                scans[1]["started"].as_str().unwrap(),
+                by(&scans[1]),
+                whose(of_everybody)
+            ),
+            "{said}"
+        );
+        lines_of_both = said;
+
+        // The newest only, with a word about the rest.
+        let newest = stdout_of(&mut ask(&["history", "--limit", "1"]));
+        assert_eq!(
+            newest,
+            format!(
+                "1 older scan is in the history and not shown (--limit)\n{}",
+                &lines_of_both[lines_of_both.find("  failed: ").unwrap() - 20..]
+            )
+        );
+    }
+
+    // Another service with the same folder, as after a restart: the
+    // scans are still there, and what the new one ran comes after them.
+    let service = service_keeping(scanner_with(&fixture.database), state.path());
+    let at = &service.at.name;
+    let ask = |words: &[&str]| {
+        let mut command = warden();
+        command.arg("service").args(words).args(["--endpoint", at]);
+        command
+    };
+    assert_eq!(stdout_of(&mut ask(&["history"])), lines_of_both);
+    ask(&["set", "archives", "off"]).assert().success();
+    ask(&["scan"]).arg(&fixture.clean).assert().code(0);
+    let said = stdout_of(&mut ask(&["history", "--limit", "0"]));
+    let rest = said.strip_prefix(lines_of_both.trim_end_matches(whose(false)));
+    let rest = rest.unwrap_or_else(|| panic!("{said}"));
+    assert!(rest.contains("  finished  1 file, 0 detected, "), "{rest}");
+    assert!(
+        rest.contains(&format!(
+            "    {}\n    archives were not unpacked\n",
+            fixture.clean.to_str().unwrap()
+        )),
+        "{rest}"
+    );
+}
+
+#[test]
+fn a_service_that_keeps_nothing_has_no_history_and_says_so() {
+    let fixture = fixture();
+    let service = service(&fixture.database);
+    let output = warden()
+        .args(["service", "history", "--endpoint", &service.at.name])
+        .assert()
+        .code(2)
+        .stdout("")
+        .get_output()
+        .clone();
+    let remarked = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        remarked.contains("started without a folder for its state, and keeps no history"),
+        "{remarked}"
+    );
+}
+
+#[test]
+fn a_history_from_the_other_end_cannot_rewrite_the_terminal() {
+    use warden_ipc::{Asked, Ending, Found, History, PastScan, ReadAs, ScanEnd, ScanStart};
+    // The escape in every place that takes text, texts without an end,
+    // counts that are as large as a count gets, and a scan that has
+    // neither a start nor an end.
+    let hostile = |of_everybody: bool| {
+        move |id| {
+            vec![ServerMessage::History {
+                id,
+                history: History {
+                    of_everybody,
+                    scans: vec![
+                        PastScan {
+                            scan: format!("run-1{ESCAPE}"),
+                            started: format!("2026-12-22{ESCAPE}"),
+                            ended: format!("2026-12-23{ESCAPE}"),
+                            who: format!("S-1-5-21{ESCAPE}"),
+                            administrator: true,
+                            ending: Ending::Finished,
+                            start: Some(ScanStart {
+                                asked: Asked::Other,
+                                read_as: ReadAs::Other,
+                                archives: false,
+                                roots: vec![format!("C:\\a folder{ESCAPE}"), "r".repeat(100_000)],
+                                roots_more: u64::MAX,
+                            }),
+                            end: Some(ScanEnd {
+                                files: u64::MAX,
+                                detected: u64::MAX,
+                                milliseconds: u64::MAX,
+                                found: vec![Found {
+                                    path: format!("C:\\a file{ESCAPE}{}", "p".repeat(100_000)),
+                                    verdict: format!("malicious{ESCAPE}"),
+                                    name: format!("A.Name{ESCAPE}{}", "n".repeat(100_000)),
+                                }],
+                                found_more: u64::MAX,
+                                why: None,
+                            }),
+                        },
+                        PastScan {
+                            scan: String::new(),
+                            started: String::new(),
+                            ended: String::new(),
+                            who: String::new(),
+                            administrator: false,
+                            ending: Ending::Failed,
+                            start: None,
+                            end: Some(ScanEnd {
+                                files: 0,
+                                detected: 0,
+                                milliseconds: 0,
+                                found: Vec::new(),
+                                found_more: 0,
+                                why: Some(format!("no such folder{ESCAPE}{}", "w".repeat(100_000))),
+                            }),
+                        },
+                        PastScan {
+                            scan: String::new(),
+                            started: "2026-12-24".to_owned(),
+                            ended: String::new(),
+                            who: "S-1-5-21-7".to_owned(),
+                            administrator: false,
+                            ending: Ending::Other,
+                            start: None,
+                            end: None,
+                        },
+                    ],
+                    omitted: u64::MAX,
+                    notes: vec![format!("the history is not whole{ESCAPE}")],
+                },
+            }]
+        }
+    };
+
+    let (at, serving) = stand_in(honest_hello(), hostile(true));
+    let said = stdout_of(warden().args(["service", "history", "--endpoint", &at.name]));
+    serving.join().unwrap();
+    for expected in [
+        // Fewer scans than were asked for, and some left out all the
+        // same: that is not the limit's doing.
+        "18,446,744,073,709,551,615 older scans are in the history and not shown: one answer of \
+         the service holds no more\n",
+        "2026-12-22",
+        "  finished  18,446,744,073,709,551,615 files, 18,446,744,073,709,551,615 detected, ",
+        "    by S-1-5-21",
+        ", with administrator rights; scan run-1",
+        "    C:\\a folder",
+        "    and 18,446,744,073,709,551,615 more paths\n",
+        "    archives were not unpacked\n",
+        "    it came to be in a way that this program does not know\n",
+        "    malicious",
+        "C:\\a file",
+        "    and 18,446,744,073,709,551,615 more files that the history does not name\n",
+        "at an unknown time  failed: no such folder",
+        "    what was scanned is not known: the line about its start is not in the history\n",
+        "2026-12-24  ended in a way that this program does not know\n",
+        "    by S-1-5-21-7\n",
+        "Note: the history is not whole",
+    ] {
+        assert!(said.contains(expected), "{expected:?} is missing in {said}");
+    }
+    assert!(!said.contains('\u{1b}'), "{said:?}");
+    assert!(said.len() < 20_000, "{} bytes", said.len());
+    // An answer about everybody's scans does not end with the words
+    // about the caller's own.
+    assert!(
+        !said.contains("These are the scans that this user"),
+        "{said}"
+    );
+
+    // The same as an answer about the caller's own: nobody is named,
+    // and the last line says whose scans these are.
+    let (at, serving) = stand_in(honest_hello(), hostile(false));
+    let said = stdout_of(warden().args(["service", "history", "--endpoint", &at.name]));
+    serving.join().unwrap();
+    assert!(!said.contains("    by "), "{said}");
+    assert!(!said.contains("run-1"), "{said}");
+    assert!(
+        said.contains(&format!("{}Note: the history is not whole", whose(false))),
+        "{said}"
+    );
+    assert!(!said.contains('\u{1b}'), "{said:?}");
+}
+
 #[test]
 fn a_service_that_keeps_nothing_says_that_nothing_can_be_changed() {
     let fixture = fixture();
@@ -791,7 +1082,8 @@ fn stand_in(
                 | ClientMessage::Status { id }
                 | ClientMessage::Settings { id }
                 | ClientMessage::Set { id, .. }
-                | ClientMessage::Changes { id, .. },
+                | ClientMessage::Changes { id, .. }
+                | ClientMessage::History { id, .. },
             ) => id,
             // The caller did not like the `hello` and has hung up.
             Err(error) if error.is_closed() => return,

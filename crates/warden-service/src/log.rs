@@ -488,7 +488,7 @@ pub(crate) fn not_read_only(_path: &Path) {}
 /// whose line cannot be closed, is written to all the same. For lines
 /// of data that is an error: the next line could stick to half a line
 /// and be counted as written.
-fn at_the_start_of_a_line(path: &Path, data: bool) -> io::Result<(File, u64)> {
+pub(crate) fn at_the_start_of_a_line(path: &Path, data: bool) -> io::Result<(File, u64)> {
     let mut file = append_to(path)?;
     let mut bytes = file.metadata()?.len();
     if bytes == 0 {

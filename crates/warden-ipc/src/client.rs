@@ -17,8 +17,8 @@ use serde_json::Value;
 
 use crate::connection::{Connection, Error};
 use crate::message::{
-    ClientMessage, ErrorCode, PROTOCOL, Progress, Record, ReportList, ServerMessage, Setting,
-    Settings, Status,
+    ClientMessage, ErrorCode, History, PROTOCOL, Progress, Record, ReportList, ServerMessage,
+    Setting, Settings, Status,
 };
 
 /// Why a request did not get its answer.
@@ -318,6 +318,23 @@ impl<S: Read + Write> Client<S> {
         }
     }
 
+    /// The scans that the service ran and that this caller may be told
+    /// of: at most `limit`, the newest last, with how many older ones
+    /// were left out. Zero for as many as one answer holds.
+    ///
+    /// # Errors
+    ///
+    /// If the connection fails, or the service refuses.
+    pub fn history(&mut self, limit: u32) -> Result<History, ClientError> {
+        let id = self.next_id();
+        self.connection
+            .send(&ClientMessage::History { id, limit })?;
+        match self.answer(id)? {
+            ServerMessage::History { history, .. } => Ok(history),
+            other => Err(unexpected(&other)),
+        }
+    }
+
     /// The one answer to a request that has one. An `error` becomes an
     /// error, and an answer to another request too.
     fn answer(&mut self, id: u64) -> Result<ServerMessage, ClientError> {
@@ -335,6 +352,7 @@ impl<S: Read + Write> Client<S> {
             | ServerMessage::Status { id: about, .. }
             | ServerMessage::Settings { id: about, .. }
             | ServerMessage::Changes { id: about, .. }
+            | ServerMessage::History { id: about, .. }
                 if *about == id =>
             {
                 Ok(message)
@@ -392,6 +410,7 @@ fn unexpected(message: &ServerMessage) -> ClientError {
         ServerMessage::Status { .. } => "status",
         ServerMessage::Settings { .. } => "settings",
         ServerMessage::Changes { .. } => "changes",
+        ServerMessage::History { .. } => "history",
         ServerMessage::Error { .. } => "error",
     };
     ClientError::Unexpected(format!("a message of the kind {kind:?}"))

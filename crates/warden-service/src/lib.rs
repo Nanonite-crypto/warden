@@ -66,6 +66,7 @@
 //! - a service that has more rights than a caller reads with the
 //!   caller's, or not at all.
 
+pub mod history;
 pub mod installed;
 pub mod jobs;
 pub mod log;

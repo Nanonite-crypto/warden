@@ -29,6 +29,14 @@
 //! still there when Windows has stopped the service and started it
 //! again.
 //!
+//! And the second: the history of scans. What an administrator and a
+//! user are each told of, with the two real users; that the scans of a
+//! run are there after Windows has stopped the service and started it
+//! again; that a scan which was running when the service was stopped in
+//! good order is there as stopped; and that one which was running when
+//! the service's process was ended from outside is there as one that
+//! did not finish.
+//!
 //! Nothing here is malware. A "threat" is a few harmless bytes whose hash
 //! a throwaway signature database names. The test installs that database
 //! next to the service's program, which is also how it sees that the
@@ -41,13 +49,17 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use warden_engine::{ScanReport, SkipReason};
 use warden_ipc::transport::nobody_listens;
-use warden_ipc::{By, Client, Endpoint, ErrorCode, ScanEvent, Setting, Settings, Stream};
+use warden_ipc::{
+    By, Client, Ending, Endpoint, ErrorCode, PastScan, ScanEvent, Setting, Settings, Stream,
+};
+use warden_service::history::{ADMINISTRATORS_FILE, USERS_FILE};
 use warden_service::installed::{self, InstallError, Source, State, exit};
 use warden_service::{Callers, Config, Listener, RECORD_FILE, Stopper, serve};
 
@@ -826,6 +838,177 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
             scan.stdout
         );
     }
+
+    // The history of scans, the second thing that the service keeps.
+    // Every scan that got a number since the service was installed is
+    // in it. An administrator is told of all of them, in the order in
+    // which they ran, and that order is across two files: the scans
+    // that were asked for with an administrator's rights are in one,
+    // the others in another.
+    let users_file = layout.state.join(USERS_FILE);
+    let administrators_file = layout.state.join(ADMINISTRATORS_FILE);
+    let all = administrator.history(0).unwrap();
+    println!(
+        "the history of scans, as an administrator is told of it: {} scans, {} left out; the \
+         service says about it: {:?}",
+        all.scans.len(),
+        all.omitted,
+        all.notes
+    );
+    for scan in &all.scans {
+        println!(
+            "  {}  {:?}  {}{}  {}",
+            scan.started,
+            scan.ending,
+            scan.who,
+            if scan.administrator {
+                ", with administrator rights"
+            } else {
+                ""
+            },
+            scan.scan
+        );
+    }
+    assert!(all.of_everybody);
+    assert_eq!(all.omitted, 0);
+    assert!(all.notes.is_empty(), "{:?}", all.notes);
+    // As many as the service counts as ended since it started: none is
+    // missing from the history, and none is in it twice.
+    let status = administrator.status().unwrap();
+    assert!(status.jobs.is_empty());
+    assert_eq!(all.scans.len() as u64, status.scans_finished);
+    let numbers: Vec<u64> = all
+        .scans
+        .iter()
+        .map(|scan| scan.scan.rsplit_once('-').unwrap().1.parse().unwrap())
+        .collect();
+    assert!(
+        numbers.windows(2).all(|pair| pair[0] < pair[1]),
+        "{numbers:?}"
+    );
+    // Each has its start and its end. Some were stopped, and one, of a
+    // file that its caller may not read, failed.
+    for scan in &all.scans {
+        assert!(scan.start.is_some() && scan.end.is_some(), "{scan:?}");
+        assert!(
+            matches!(
+                scan.ending,
+                Ending::Finished | Ending::Stopped | Ending::Failed
+            ),
+            "{scan:?}"
+        );
+    }
+    assert!(
+        all.scans
+            .iter()
+            .any(|scan| scan.who == caller.user && scan.administrator)
+    );
+    println!(
+        "{} has {} lines",
+        administrators_file.display(),
+        fs::read_to_string(&administrators_file)
+            .unwrap()
+            .lines()
+            .count()
+    );
+
+    if let Some((user, logged_on)) = &second {
+        // The second user is told of the scans that the same user asked
+        // for, to the letter as the administrator is told of them, but
+        // for their names: the numbers in those count up for everybody.
+        let stream = logged_on.act(|| endpoint.connect()).unwrap();
+        let mut second_user = Client::connect(stream, "test").unwrap();
+        let own = second_user.history(0).unwrap();
+        let counted = second_user.status().unwrap().scans_finished;
+        println!(
+            "the second user is told of {} scans, {} left out; the service says about it: \
+             {:?}; and of scans that have ended, the user is told {counted}",
+            own.scans.len(),
+            own.omitted,
+            own.notes
+        );
+        assert!(!own.of_everybody);
+        assert_eq!(own.omitted, 0);
+        assert!(own.notes.is_empty(), "{:?}", own.notes);
+        assert_eq!(own.scans.len() as u64, counted);
+        assert!(!own.scans.is_empty());
+        assert!(own.scans.len() < all.scans.len());
+        let as_the_administrator_is_told: Vec<PastScan> = all
+            .scans
+            .iter()
+            .filter(|scan| scan.who == user.sid && !scan.administrator)
+            .map(|scan| PastScan {
+                scan: String::new(),
+                ..scan.clone()
+            })
+            .collect();
+        assert_eq!(own.scans, as_the_administrator_is_told);
+        drop(second_user);
+
+        // The same from the command line that the user starts.
+        let shown = user
+            .run(
+                &installed_command_line,
+                &["service", "history", "--limit", "0"],
+                &printed,
+            )
+            .unwrap();
+        println!(
+            "`warden service history --limit 0`, started by the second user (exit code \
+             {}):\n{}{}",
+            shown.code, shown.stdout, shown.stderr
+        );
+        assert_eq!(shown.code, 0);
+        assert!(
+            shown.stdout.ends_with(
+                "These are the scans that this user asked for without administrator rights. \
+                 Others are shown to administrators.\n"
+            ),
+            "{}",
+            shown.stdout
+        );
+        // A line for each scan that begins at the margin, and nobody
+        // is named: not the user, and not the test's own account.
+        assert_eq!(
+            shown
+                .stdout
+                .lines()
+                .filter(|line| !line.starts_with(' ') && !line.starts_with("These are"))
+                .count(),
+            own.scans.len(),
+            "{}",
+            shown.stdout
+        );
+        assert!(!shown.stdout.contains("    by "), "{}", shown.stdout);
+        assert!(!shown.stdout.contains(&caller.user), "{}", shown.stdout);
+        assert!(
+            shown.stdout.contains(&format!("    {}\n", text(&dir))),
+            "{}",
+            shown.stdout
+        );
+        assert!(shown.stdout.contains("  failed: "), "{}", shown.stdout);
+
+        // The files of the history are in the folder that is closed to
+        // the users of the computer: what the service does not tell a
+        // user, the user does not read there either.
+        println!(
+            "{} has {} lines",
+            users_file.display(),
+            fs::read_to_string(&users_file).unwrap().lines().count()
+        );
+        for file in [&users_file, &administrators_file] {
+            let read = logged_on.act(|| fs::read(file).map(drop));
+            println!("the second user tried to read {}: {read:?}", file.display());
+            assert_eq!(
+                read.unwrap_err().kind(),
+                std::io::ErrorKind::PermissionDenied
+            );
+        }
+    } else {
+        // Without a second user, nobody asked without the rights, and
+        // the file for such scans was never made.
+        assert!(!users_file.exists());
+    }
     drop(administrator);
 
     // Windows stops it, and it says that it stopped because it was
@@ -849,6 +1032,7 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
     println!("started again through the service manager: {again:?}");
     assert_eq!(again.state, State::Running);
     assert_ne!(again.process, first_process);
+    let second_process = again.process;
     assert_eq!(
         log_of(&layout)
             .lines()
@@ -858,6 +1042,19 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
     );
     let mut caller = Client::connect(endpoint.connect().unwrap(), "test").unwrap();
     assert!(caller.status().unwrap().jobs.is_empty());
+
+    // The history is still there, to the letter: the service that
+    // Windows started just now has it from its files, and has counted
+    // no scan of its own yet.
+    let kept = caller.history(0).unwrap();
+    println!(
+        "after the stop and the start, the history has {} scans, and the service has counted \
+         {} since it started",
+        kept.scans.len(),
+        caller.status().unwrap().scans_finished
+    );
+    assert_eq!(kept, all);
+    assert_eq!(caller.status().unwrap().scans_finished, 0);
 
     // What was set is still there. The service that Windows started
     // just now is another process than the one that was told, and has
@@ -898,6 +1095,132 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
             ("settings.archives", serde_json::json!(true))
         ]
     );
+
+    // A scan of this run has a name of this run: the moment at which
+    // the service started is in it, and the numbers begin again.
+    let before = caller.history(0).unwrap();
+    assert_eq!(before.scans[..all.scans.len()], all.scans[..]);
+    assert_eq!(before.scans.len(), all.scans.len() + 2);
+    let newest = &before.scans[before.scans.len() - 1].scan;
+    let (run, number) = newest.rsplit_once('-').unwrap();
+    println!("the newest scan of this run is called {newest}");
+    assert_eq!(number, "2");
+    assert!(
+        all.scans
+            .iter()
+            .all(|scan| !scan.scan.starts_with(&format!("{run}-"))),
+        "{newest}"
+    );
+
+    // A scan that the end of the service cuts off. The test ends the
+    // service's process from outside, in the middle of a scan that
+    // lasts, as a fault in the program would end it: nothing is asked
+    // of the service, and it writes nothing. Windows' service manager
+    // finds its service gone.
+    let windows = PathBuf::from(std::env::var("SystemRoot").unwrap());
+    let lasting = text(&windows.join("System32"));
+    let (job, cut_off) = lasting_scan(endpoint.connect().unwrap(), &lasting);
+    assert_eq!(
+        caller.history(0).unwrap().scans.len(),
+        before.scans.len() + 1
+    );
+    drop(caller);
+    let ended = Command::new(windows.join("System32").join("taskkill.exe"))
+        .args(["/F", "/PID", &second_process.to_string()])
+        .output()
+        .unwrap();
+    println!(
+        "the service's process {second_process} was ended from outside while scan {job} ran: \
+         {}{}",
+        String::from_utf8_lossy(&ended.stdout).trim(),
+        String::from_utf8_lossy(&ended.stderr).trim()
+    );
+    assert!(ended.status.success());
+    let told = cut_off.join().unwrap();
+    println!(
+        "the caller of that scan was told: {}",
+        match &told {
+            Ok(_) => "a report".to_owned(),
+            Err(error) => error.to_string(),
+        }
+    );
+    assert!(told.is_err());
+    let asked = Instant::now();
+    let gone = loop {
+        let now = installed::registered().unwrap().unwrap();
+        if now.state == State::Stopped {
+            break now;
+        }
+        assert!(asked.elapsed() < PATIENCE, "{now:?}");
+        thread::sleep(Duration::from_millis(100));
+    };
+    println!("what the service manager says of it then: {gone:?}");
+    // The next start has the scan as one that did not finish, with what
+    // was asked for and nothing about an end, and everything before it
+    // as it was.
+    assert_eq!(installed::start(PATIENCE).unwrap().state, State::Running);
+    let mut caller = Client::connect(endpoint.connect().unwrap(), "test").unwrap();
+    let after = caller.history(0).unwrap();
+    assert!(after.notes.is_empty(), "{:?}", after.notes);
+    assert_eq!(after.scans[..before.scans.len()], before.scans[..]);
+    assert_eq!(after.scans.len(), before.scans.len() + 1);
+    let unfinished = &after.scans[before.scans.len()];
+    println!("the history has it as: {unfinished:?}");
+    assert_eq!(unfinished.ending, Ending::Unfinished);
+    assert_eq!(unfinished.scan, format!("{run}-{job}"));
+    assert_eq!((unfinished.ended.as_str(), &unfinished.end), ("", &None));
+    assert_eq!(
+        unfinished.start.clone().unwrap().roots,
+        std::slice::from_ref(&lasting)
+    );
+    let test_sid = own_account.trim_start_matches('*');
+    assert_eq!(
+        (unfinished.who.as_str(), unfinished.administrator),
+        (test_sid, true)
+    );
+    // And the command line says it in words, to the test, which is an
+    // administrator: with who asked, and with the scan's name.
+    let shown = Command::new(&installed_command_line)
+        .args(["service", "history", "--limit", "1"])
+        .output()
+        .unwrap();
+    let shown = String::from_utf8_lossy(&shown.stdout).into_owned();
+    println!("`warden service history --limit 1`, started by the test:\n{shown}");
+    assert!(
+        shown.contains("  not finished: the service ended while it ran\n"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains(&format!(
+            "    by {test_sid}, with administrator rights; scan {run}-{job}\n"
+        )),
+        "{shown}"
+    );
+    assert!(shown.contains(&format!("    {lasting}\n")), "{shown}");
+
+    // A scan that runs when Windows stops the service in good order.
+    // The service stops its scans and waits for them, and has written
+    // how each one ended before its program ends: the scan is there as
+    // stopped, with what it had read, and not as one that was cut off.
+    let (job, stopped_scan) = lasting_scan(endpoint.connect().unwrap(), &lasting);
+    drop(caller);
+    assert_eq!(installed::stop(PATIENCE).unwrap().state, State::Stopped);
+    println!(
+        "the service was stopped while scan {job} ran, and the caller of that scan was told: {}",
+        match stopped_scan.join().unwrap() {
+            Ok(result) => format!("a report, cancelled: {}", result.report["cancelled"]),
+            Err(error) => error.to_string(),
+        }
+    );
+    assert_eq!(installed::start(PATIENCE).unwrap().state, State::Running);
+    let mut caller = Client::connect(endpoint.connect().unwrap(), "test").unwrap();
+    let last = caller.history(1).unwrap().scans.remove(0);
+    println!("the history has it as: {last:?}");
+    assert!(last.scan.ends_with(&format!("-{job}")), "{}", last.scan);
+    assert_eq!(last.ending, Ending::Stopped);
+    let end = last.end.unwrap();
+    assert_eq!(end.why, None);
+    assert!(!last.ended.is_empty());
     drop(caller);
     assert_eq!(installed::stop(PATIENCE).unwrap().state, State::Stopped);
 
@@ -1560,6 +1883,7 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
     assert!(layout.log().is_file());
     assert!(settings_file.is_file());
     assert!(layout.state.join(RECORD_FILE).is_file());
+    assert!(administrators_file.is_file());
     let kept: Vec<String> = fs::read_dir(&layout.state)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())

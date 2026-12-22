@@ -18,7 +18,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use warden_engine::ScanReport;
-use warden_ipc::{Client, ClientError, ErrorCode, ScanEvent, Setting, Settings, Stream};
+use warden_ipc::{
+    Client, ClientError, Ending, ErrorCode, ReadAs, ScanEvent, Setting, Settings, Stream,
+};
 
 use common::{
     TestEndpoint, database_bytes, endpoint, folder, large_empty_file, quiet_folder, text, tree,
@@ -347,6 +349,91 @@ fn a_scan_of_a_file_that_would_take_minutes_is_cancelled_within_a_second() {
     assert!(report.cancelled);
     assert_eq!(report.stats.files_scanned, 0);
     assert!(other.status().unwrap().jobs.is_empty());
+}
+
+#[test]
+fn a_scan_that_the_end_of_the_program_cut_off_is_in_the_history_as_one_that_did_not_finish() {
+    // A file that takes the program minutes to read, so that the scan
+    // runs for as long as the test wants it to.
+    let (_keep, dir) = quiet_folder();
+    large_empty_file(&dir.join("large.bin"), 4 << 30);
+    let (_keep_small, small) = folder();
+    tree(&small, 2, 0);
+    let (_keep_state, kept) = folder();
+    let state = text(&kept.join("state"));
+    let arguments = [
+        "--no-yara",
+        "--no-heuristics",
+        "--no-archives",
+        "--state",
+        &state,
+    ];
+    let root = text(&dir);
+    {
+        let service = start(&arguments, None);
+        let mut scanning = service.caller();
+        let mut other = service.caller();
+
+        let (events, told) = mpsc::channel();
+        let asked = root.clone();
+        let scan = thread::spawn(move || {
+            scanning.scan(vec![asked], &mut |event| {
+                if let ScanEvent::Accepted { job } = event {
+                    let _ = events.send(job);
+                }
+            })
+        });
+        told.recv_timeout(SOON).unwrap();
+        // The line about its start is in the history before the caller
+        // is told that the scan began.
+        let history = other.history(0).unwrap();
+        let [running] = history.scans.as_slice() else {
+            panic!("{history:?}");
+        };
+        assert_eq!(running.ending, Ending::Running);
+
+        // The program is ended here without a word, in the middle of
+        // the scan, as a failure ends it. Nobody writes a line about
+        // that.
+        drop(service);
+        assert!(scan.join().unwrap().is_err());
+    }
+
+    // The next program that is started on the folder has the scan as
+    // one that did not finish, with what was asked for and how, and
+    // without anything about an end.
+    let service = start(&arguments, None);
+    let mut caller = service.caller();
+    let who = caller.status().unwrap().caller.unwrap();
+    let history = caller.history(0).unwrap();
+    let [cut_off] = history.scans.as_slice() else {
+        panic!("{history:?}");
+    };
+    assert_eq!(cut_off.ending, Ending::Unfinished);
+    assert_eq!(
+        (cut_off.who.as_str(), cut_off.administrator),
+        (who.user.as_str(), who.administrator)
+    );
+    assert!(!cut_off.started.is_empty());
+    assert_eq!(cut_off.ended, "");
+    assert_eq!(cut_off.end, None);
+    let start = cut_off.start.clone().unwrap();
+    assert_eq!(start.roots, [root]);
+    // A program in a terminal reads with its own rights, and this one
+    // was started without the unpacking of archives.
+    assert_eq!((start.read_as, start.archives), (ReadAs::Service, false));
+    // Nothing is missing from the history, and it says nothing.
+    assert_eq!((history.omitted, history.notes.len()), (0, 0));
+
+    // A scan of this run comes after it.
+    let result = caller.scan(vec![text(&small)], &mut |_| {}).unwrap();
+    let report: ScanReport = serde_json::from_value(result.report).unwrap();
+    assert_eq!(report.stats.files_scanned, 2);
+    let history = caller.history(0).unwrap();
+    let endings: Vec<Ending> = history.scans.iter().map(|scan| scan.ending).collect();
+    assert_eq!(endings, [Ending::Unfinished, Ending::Finished]);
+    assert_eq!(history.scans[0], *cut_off);
+    assert_eq!(history.scans[1].end.clone().unwrap().files, 2);
 }
 
 #[test]

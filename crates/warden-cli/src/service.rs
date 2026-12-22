@@ -29,6 +29,11 @@
 //! caller has the rights is Windows' word about the caller's end of the
 //! pipe, and nothing that a program could say about itself.
 //!
+//! `warden service history` shows the scans that the service ran: to a
+//! user those that the same user asked for without an administrator's
+//! rights, and to a terminal with those rights everybody's. Which of the
+//! two an answer is, the service says with it.
+//!
 //! The program at the other end is taken for a stranger, as the service
 //! takes its callers. What it sends is printed only after it was made
 //! safe to print. The installed service is the one exception to "a
@@ -47,7 +52,8 @@ use clap::{Args, Subcommand};
 use warden_engine::{Progress, REPORT_SCHEMA, ScanObserver, ScanReport};
 use warden_ipc::transport::nobody_listens;
 use warden_ipc::{
-    By, Client, ClientError, Endpoint, ErrorCode, ScanEvent, Setting, Settings, Stream,
+    Asked, By, Client, ClientError, Ending, Endpoint, ErrorCode, PastScan, ScanEvent, Setting,
+    Settings, Stream,
 };
 
 use crate::EXIT_FOUND;
@@ -89,6 +95,14 @@ pub enum ServiceCommand {
     /// At a service that is installed for all users of a computer this
     /// takes an administrator's rights.
     Changes(ChangesArgs),
+
+    /// Show the scans that the service ran, the newest last
+    ///
+    /// A user is shown the scans that the same user asked for without
+    /// administrator rights. A terminal with administrator rights is
+    /// shown everybody's. A scan that the end of the service cut off is
+    /// there as one that did not finish.
+    History(HistoryArgs),
 
     /// Install the service for all users of this computer (Windows,
     /// with an administrator's rights)
@@ -136,8 +150,8 @@ pub struct InstallArgs {
 
 #[derive(Debug, Args)]
 pub struct UninstallArgs {
-    /// Also remove what the service kept: its log, its settings and
-    /// the record of who changed them
+    /// Also remove what the service kept: its log, its settings, the
+    /// record of who changed them and the history of its scans
     #[arg(long)]
     remove_state: bool,
 }
@@ -237,6 +251,21 @@ pub struct ChangesArgs {
     json: bool,
 }
 
+#[derive(Debug, Args)]
+pub struct HistoryArgs {
+    #[command(flatten)]
+    reach: Reach,
+
+    /// Show this many scans, the newest. 0 for as many as the service
+    /// gives in one answer
+    #[arg(long, value_name = "N", default_value_t = 20)]
+    limit: u32,
+
+    /// Print the answer as JSON
+    #[arg(long)]
+    json: bool,
+}
+
 pub fn run(command: &ServiceCommand) -> anyhow::Result<ExitCode> {
     match command {
         ServiceCommand::Scan(args) => scan(args),
@@ -244,6 +273,7 @@ pub fn run(command: &ServiceCommand) -> anyhow::Result<ExitCode> {
         ServiceCommand::Settings(args) => settings(args),
         ServiceCommand::Set(args) => set(args),
         ServiceCommand::Changes(args) => changes(args),
+        ServiceCommand::History(args) => history(args),
         ServiceCommand::Install(args) => install(args),
         ServiceCommand::Uninstall(args) => uninstall(args),
     }
@@ -801,6 +831,155 @@ fn changes(args: &ChangesArgs) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn history(args: &HistoryArgs) -> anyhow::Result<ExitCode> {
+    let reached = args.reach.reached()?;
+    let mut client = call(&reached)?;
+    let history = client
+        .history(args.limit)
+        .map_err(|error| from_service(&error))?;
+    if args.json {
+        outln!("{}", serde_json::to_string_pretty(&history)?)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if history.omitted > 0 {
+        outln!(
+            "{} older {} in the history and not shown{}",
+            render::group_digits(history.omitted),
+            if history.omitted == 1 {
+                "scan is"
+            } else {
+                "scans are"
+            },
+            // Fewer than were asked for: the service's answer was full.
+            if args.limit > 0 && history.scans.len() >= args.limit as usize {
+                " (--limit)"
+            } else {
+                ": one answer of the service holds no more"
+            }
+        )?;
+    }
+    if history.scans.is_empty() && history.omitted == 0 {
+        outln!(
+            "{}",
+            if history.of_everybody {
+                "No scan is in the service's history."
+            } else {
+                "No scan of this user's is in the service's history."
+            }
+        )?;
+    }
+    for scan in &history.scans {
+        for line in scan_lines(scan, history.of_everybody) {
+            outln!("{line}")?;
+        }
+    }
+    if !history.of_everybody {
+        outln!(
+            "These are the scans that this user asked for without administrator rights. Others \
+             are shown to administrators."
+        )?;
+    }
+    notes(&history.notes)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `count` with the word for what is counted.
+fn counted(count: u64, one: &str, many: &str) -> String {
+    format!(
+        "{} {}",
+        render::group_digits(count),
+        if count == 1 { one } else { many }
+    )
+}
+
+/// One scan of the service's history as lines of text: what became of
+/// it first, and then, set in, who asked for it if the answer is about
+/// everybody's scans, what was scanned, and what was reported.
+///
+/// Every word of it is the service's and is made safe to print.
+fn scan_lines(scan: &PastScan, of_everybody: bool) -> Vec<String> {
+    let at = [&scan.started, &scan.ended]
+        .into_iter()
+        .find(|time| !time.is_empty())
+        .map_or_else(|| "at an unknown time".to_owned(), |time| shown(time));
+    let mut first = format!(
+        "{at}  {}",
+        match scan.ending {
+            Ending::Running => "running",
+            Ending::Finished => "finished",
+            Ending::Stopped => "stopped",
+            Ending::Failed => "failed",
+            Ending::Unfinished => "not finished: the service ended while it ran",
+            Ending::EndNotWritten =>
+                "ended, and how is not known: the line about its end could not be written",
+            Ending::Other => "ended in a way that this program does not know",
+        }
+    );
+    if let Some(end) = &scan.end {
+        match &end.why {
+            // Nothing ran, or not to an end that has numbers.
+            Some(why) => first.push_str(&format!(": {}", shown(why))),
+            None => first.push_str(&format!(
+                "  {}, {} detected, {}",
+                counted(end.files, "file", "files"),
+                render::group_digits(end.detected),
+                render::human_duration(Duration::from_millis(end.milliseconds))
+            )),
+        }
+    }
+    let mut lines = vec![first];
+    if of_everybody {
+        let mut by = format!("    by {}", shown(&scan.who));
+        if scan.administrator {
+            by.push_str(", with administrator rights");
+        }
+        if !scan.scan.is_empty() {
+            by.push_str(&format!("; scan {}", shown(&scan.scan)));
+        }
+        lines.push(by);
+    }
+    match &scan.start {
+        Some(start) => {
+            for root in &start.roots {
+                lines.push(format!("    {}", shown(root)));
+            }
+            if start.roots_more > 0 {
+                lines.push(format!(
+                    "    and {}",
+                    counted(start.roots_more, "more path", "more paths")
+                ));
+            }
+            if !start.archives {
+                lines.push("    archives were not unpacked".to_owned());
+            }
+            if start.asked == Asked::Other {
+                lines.push("    it came to be in a way that this program does not know".to_owned());
+            }
+        }
+        None => lines.push(
+            "    what was scanned is not known: the line about its start is not in the history"
+                .to_owned(),
+        ),
+    }
+    if let Some(end) = &scan.end {
+        for found in &end.found {
+            lines.push(format!(
+                "    {}  {}  ({})",
+                shown(&found.verdict),
+                shown(&found.path),
+                shown(&found.name)
+            ));
+        }
+        if end.found_more > 0 {
+            lines.push(format!(
+                "    and {} that the history does not name",
+                counted(end.found_more, "more file", "more files")
+            ));
+        }
+    }
+    lines
+}
+
 /// What is not on Windows: a service manager to install into.
 #[cfg(not(windows))]
 const ONLY_ON_WINDOWS: &str = "the service is installed on Windows only, where the service manager starts it. Here it runs in a terminal: warden-service run --console";
@@ -857,7 +1036,7 @@ fn uninstall(args: &UninstallArgs) -> anyhow::Result<ExitCode> {
     }
     if removed.state_kept {
         outln!(
-            "Kept            {} (its log). To remove that too: warden service uninstall --remove-state",
+            "Kept            {} (its log, its settings and the history of its scans). To remove that too: warden service uninstall --remove-state",
             removed.layout.state.display()
         )?;
     }

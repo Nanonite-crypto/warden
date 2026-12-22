@@ -5,8 +5,8 @@
 //!
 //! ```text
 //! caller                              service
-//!   hello, protocol 2          -->
-//!                              <--    hello, protocol 2
+//!   hello, protocol 3          -->
+//!                              <--    hello, protocol 3
 //!   scan 7: these folders      -->
 //!                              <--    accepted 7: it is job 12
 //!                              <--    progress 7 ...
@@ -55,6 +55,28 @@
 //!   changes 5                  -->
 //!                              <--    changes 5: who, when, from, to
 //! ```
+//!
+//! # The history of scans
+//!
+//! `history` asks which scans the service ran. Any caller may ask, and
+//! what a caller is told depends on who it is, as with the scans that
+//! run: a caller with an administrator's rights is told of everybody's
+//! scans, and one without them of the scans that the same user asked
+//! for without them. The answer says which of the two it is.
+//!
+//! ```text
+//!   history 6: the newest 20   -->
+//!                              <--    history 6: the scans, the newest
+//!                                     last; how many older ones were
+//!                                     left out; what the history has
+//!                                     to say about itself
+//! ```
+//!
+//! A scan in the answer is one that runs, one that finished, was
+//! stopped or failed, or one that has a start and no end: the service
+//! ended while it ran. A service that keeps nothing answers with the
+//! error `unavailable`, which is not the same as a history in which
+//! nothing happened.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -84,7 +106,9 @@ pub const PART_BYTES: usize = 256 * 1024;
 /// the record of who changed what. `status` says what the service runs
 /// with and what is to be known about its state, and a request that
 /// takes an administrator's rights is refused with a code of its own.
-pub const PROTOCOL: u32 = 2;
+///
+/// Version 3 has the history of scans.
+pub const PROTOCOL: u32 = 3;
 
 /// What a caller sends.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,6 +152,18 @@ pub enum ClientMessage {
     /// Who changed what in the service's state, the newest last. For a
     /// caller that may, as for `set`.
     Changes {
+        /// The caller's number for this request.
+        id: u64,
+        /// At most this many, the newest. Zero for as many as one answer
+        /// holds.
+        #[serde(default)]
+        limit: u32,
+    },
+    /// The scans that the service ran, as it has written them down, the
+    /// newest last. A caller is told of its own, as [`Status`] says for
+    /// the scans that run, and only a caller with an administrator's
+    /// rights of everybody's.
+    History {
         /// The caller's number for this request.
         id: u64,
         /// At most this many, the newest. Zero for as many as one answer
@@ -250,6 +286,14 @@ pub enum ServerMessage {
         /// The answer.
         #[serde(flatten)]
         record: Record,
+    },
+    /// The answer to `history`.
+    History {
+        /// The request this answers.
+        id: u64,
+        /// The answer.
+        #[serde(flatten)]
+        history: History,
     },
     /// The answer to `status`.
     Status {
@@ -434,6 +478,165 @@ pub struct Record {
     pub notes: Vec<String>,
 }
 
+/// How a scan came to be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Asked {
+    /// A caller asked for it.
+    User,
+    /// In a way that this program does not know: a newer service wrote
+    /// the entry.
+    #[serde(other)]
+    Other,
+}
+
+/// With whose rights a scan read what it scanned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadAs {
+    /// With the rights of the caller who asked for it.
+    Caller,
+    /// With the service's own.
+    Service,
+    /// In a way that this program does not know.
+    #[serde(other)]
+    Other,
+}
+
+/// How a scan in the service's history stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ending {
+    /// It runs.
+    Running,
+    /// It ran to its end.
+    Finished,
+    /// It was stopped before its end: somebody asked for that, its
+    /// caller was gone, or the service was told to stop.
+    Stopped,
+    /// It could not be run, or not to its end, and the entry says why.
+    Failed,
+    /// The history has its start and no end: the service ended while
+    /// the scan ran.
+    Unfinished,
+    /// It ended, and the line about its end could not be written to the
+    /// history. Only the run of the service that the scan was in can
+    /// say this; after it, such a scan reads as one that did not
+    /// finish.
+    EndNotWritten,
+    /// It ended in a way that this program does not know: a newer
+    /// service wrote the entry.
+    #[serde(other)]
+    Other,
+}
+
+/// What the history has about the start of a scan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScanStart {
+    /// How the scan came to be.
+    pub asked: Asked,
+    /// With whose rights it read.
+    #[serde(rename = "as")]
+    pub read_as: ReadAs,
+    /// Whether it looked inside archives: the setting as it was when
+    /// the scan started.
+    pub archives: bool,
+    /// What was to be scanned. A long path is cut and says so, and only
+    /// the first few are named.
+    pub roots: Vec<String>,
+    /// How many more paths there were.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub roots_more: u64,
+}
+
+/// A file that a scan reported, as the history keeps it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Found {
+    /// Where the file is. A long path is cut and says so.
+    pub path: String,
+    /// The verdict, in the report's word for it.
+    pub verdict: String,
+    /// The name of the first finding about it.
+    pub name: String,
+}
+
+/// What the history has about the end of a scan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScanEnd {
+    /// Files read and checked.
+    pub files: u64,
+    /// Files whose verdict was not clean.
+    pub detected: u64,
+    /// How long the scan took, in thousandths of a second.
+    pub milliseconds: u64,
+    /// The first few of the files that were reported.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub found: Vec<Found>,
+    /// How many more were reported.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub found_more: u64,
+    /// Why, for a scan that failed and for one of which nothing ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+/// One scan in the service's history, as a caller is told of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PastScan {
+    /// The scan's name in the history: the moment at which the service
+    /// started, and the number of the job in that run, which is the
+    /// number in the service's log. Told to a caller with an
+    /// administrator's rights only: the numbers count up for everybody,
+    /// so a user's own would say how many scans of others lie between.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub scan: String,
+    /// When it started, in UTC. Empty if the history has no line about
+    /// its start.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub started: String,
+    /// When it ended, in UTC. Empty if it has not, or the history has
+    /// no line about its end.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ended: String,
+    /// Who asked for it, in the form the system writes a user in.
+    pub who: String,
+    /// Whether it was asked for with an administrator's rights.
+    pub administrator: bool,
+    /// How it stands.
+    pub ending: Ending,
+    /// What the history has about its start. Nothing, if that line
+    /// could not be written or is not in the history any more: then
+    /// what was scanned is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<ScanStart>,
+    /// What the history has about its end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<ScanEnd>,
+}
+
+/// What the service's history of scans has, as one answer holds it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct History {
+    /// Whether these are everybody's scans. They are for a caller with
+    /// an administrator's rights. For a caller without them they are
+    /// the scans that the same user asked for without them and no
+    /// others, and nothing here says whether there are others.
+    #[serde(default)]
+    pub of_everybody: bool,
+    /// The scans that the caller may be told of, the newest last.
+    pub scans: Vec<PastScan>,
+    /// How many older ones of those the history holds that this answer
+    /// leaves out. Counted after what the caller may not be told of was
+    /// taken out, so it says nothing about anybody else's scans.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub omitted: u64,
+    /// What is to be known about the history itself, a sentence for
+    /// each thing: that it is not being kept, that older scans were cut
+    /// from it. Empty if there is nothing to say.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+}
+
 /// Who a caller is, as the system says it.
 ///
 /// The service never takes this from the caller. It asks the connection:
@@ -614,6 +817,8 @@ mod tests {
             },
             ClientMessage::Changes { id: 6, limit: 0 },
             ClientMessage::Changes { id: 6, limit: 20 },
+            ClientMessage::History { id: 7, limit: 0 },
+            ClientMessage::History { id: 7, limit: 5 },
         ];
         for message in client {
             let text = serde_json::to_string(&message).unwrap();
@@ -718,6 +923,34 @@ mod tests {
                 id: 5,
                 record: Record::default(),
             },
+            ServerMessage::History {
+                id: 7,
+                history: History {
+                    of_everybody: false,
+                    scans: vec![PastScan {
+                        scan: String::new(),
+                        started: "2026-12-22T19:00:00Z".to_owned(),
+                        ended: String::new(),
+                        who: "S-1-5-21-1-2-3-1001".to_owned(),
+                        administrator: false,
+                        ending: Ending::Running,
+                        start: Some(ScanStart {
+                            asked: Asked::User,
+                            read_as: ReadAs::Service,
+                            archives: false,
+                            roots: vec!["/home/x".to_owned()],
+                            roots_more: 2,
+                        }),
+                        end: None,
+                    }],
+                    omitted: 4,
+                    notes: vec!["older scans were cut".to_owned()],
+                },
+            },
+            ServerMessage::History {
+                id: 7,
+                history: History::default(),
+            },
             ServerMessage::Error {
                 id: 1,
                 code: ErrorCode::NotFound,
@@ -821,6 +1054,155 @@ mod tests {
         assert_eq!(
             serde_json::to_value(ErrorCode::Unavailable).unwrap(),
             json!("unavailable")
+        );
+    }
+
+    /// The same for version 3, the history of scans.
+    #[test]
+    fn the_history_travels_under_the_names_the_document_gives() {
+        assert_eq!(
+            serde_json::to_value(ClientMessage::History { id: 7, limit: 5 }).unwrap(),
+            json!({"type": "history", "id": 7, "limit": 5})
+        );
+        assert_eq!(
+            serde_json::from_value::<ClientMessage>(json!({"type": "history", "id": 7})).unwrap(),
+            ClientMessage::History { id: 7, limit: 0 }
+        );
+        // The history lies flat in its message, and what is empty is
+        // not sent.
+        assert_eq!(
+            serde_json::to_value(ServerMessage::History {
+                id: 7,
+                history: History::default(),
+            })
+            .unwrap(),
+            json!({"type": "history", "id": 7, "of_everybody": false, "scans": []})
+        );
+        // An answer that does not say whose scans it has is taken for
+        // one with the caller's own.
+        assert_eq!(
+            serde_json::from_value::<ServerMessage>(
+                json!({"type": "history", "id": 7, "scans": []})
+            )
+            .unwrap(),
+            ServerMessage::History {
+                id: 7,
+                history: History::default(),
+            }
+        );
+        assert_eq!(
+            serde_json::from_value::<History>(json!({"of_everybody": true, "scans": []})).unwrap(),
+            History {
+                of_everybody: true,
+                ..History::default()
+            }
+        );
+        // A scan that ran to its end, as an administrator is told of it.
+        let whole = PastScan {
+            scan: "20261222T190000.123Z-7".to_owned(),
+            started: "2026-12-22T19:00:00Z".to_owned(),
+            ended: "2026-12-22T19:00:02Z".to_owned(),
+            who: "S-1-5-21-1-2-3-1001".to_owned(),
+            administrator: false,
+            ending: Ending::Finished,
+            start: Some(ScanStart {
+                asked: Asked::User,
+                read_as: ReadAs::Caller,
+                archives: true,
+                roots: vec!["C:\\Users\\x\\Downloads".to_owned()],
+                roots_more: 0,
+            }),
+            end: Some(ScanEnd {
+                files: 1200,
+                detected: 1,
+                milliseconds: 1930,
+                found: vec![Found {
+                    path: "C:\\Users\\x\\Downloads\\eicar.com".to_owned(),
+                    verdict: "malicious".to_owned(),
+                    name: "EICAR-Test-File".to_owned(),
+                }],
+                found_more: 0,
+                why: None,
+            }),
+        };
+        let wire = json!({
+            "scan": "20261222T190000.123Z-7",
+            "started": "2026-12-22T19:00:00Z",
+            "ended": "2026-12-22T19:00:02Z",
+            "who": "S-1-5-21-1-2-3-1001",
+            "administrator": false,
+            "ending": "finished",
+            "start": {
+                "asked": "user", "as": "caller", "archives": true,
+                "roots": ["C:\\Users\\x\\Downloads"]
+            },
+            "end": {
+                "files": 1200, "detected": 1, "milliseconds": 1930,
+                "found": [{
+                    "path": "C:\\Users\\x\\Downloads\\eicar.com",
+                    "verdict": "malicious",
+                    "name": "EICAR-Test-File"
+                }]
+            }
+        });
+        assert_eq!(serde_json::to_value(&whole).unwrap(), wire);
+        assert_eq!(serde_json::from_value::<PastScan>(wire).unwrap(), whole);
+        // One of which the history has only the end, as a user is told
+        // of it: no name, no start, and nothing that is empty.
+        let end_only = PastScan {
+            scan: String::new(),
+            started: String::new(),
+            ended: "2026-12-22T19:00:02Z".to_owned(),
+            who: "S-1-5-21-1-2-3-1001".to_owned(),
+            administrator: false,
+            ending: Ending::Failed,
+            start: None,
+            end: Some(ScanEnd {
+                files: 0,
+                detected: 0,
+                milliseconds: 0,
+                found: Vec::new(),
+                found_more: 0,
+                why: Some("no such folder".to_owned()),
+            }),
+        };
+        let wire = json!({
+            "ended": "2026-12-22T19:00:02Z",
+            "who": "S-1-5-21-1-2-3-1001",
+            "administrator": false,
+            "ending": "failed",
+            "end": {"files": 0, "detected": 0, "milliseconds": 0, "why": "no such folder"}
+        });
+        assert_eq!(serde_json::to_value(&end_only).unwrap(), wire);
+        assert_eq!(serde_json::from_value::<PastScan>(wire).unwrap(), end_only);
+        // The words for how a scan stands.
+        for (ending, word) in [
+            (Ending::Running, "running"),
+            (Ending::Finished, "finished"),
+            (Ending::Stopped, "stopped"),
+            (Ending::Failed, "failed"),
+            (Ending::Unfinished, "unfinished"),
+            (Ending::EndNotWritten, "end_not_written"),
+        ] {
+            assert_eq!(serde_json::to_value(ending).unwrap(), json!(word));
+        }
+        assert_eq!(
+            serde_json::to_value(ReadAs::Service).unwrap(),
+            json!("service")
+        );
+        // A word that this program does not know is no reason to lose
+        // the entry that it stands in: it is read as "other".
+        assert_eq!(
+            serde_json::from_value::<Ending>(json!("paused")).unwrap(),
+            Ending::Other
+        );
+        assert_eq!(
+            serde_json::from_value::<Asked>(json!("schedule")).unwrap(),
+            Asked::Other
+        );
+        assert_eq!(
+            serde_json::from_value::<ReadAs>(json!("somebody")).unwrap(),
+            ReadAs::Other
         );
     }
 

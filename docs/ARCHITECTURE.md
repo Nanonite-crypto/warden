@@ -104,8 +104,9 @@ the service keeps](#what-the-service-keeps), `settings`, `set` and
   the caller's rights](#with-the-callers-rights) and not with its own.
 
 The installed one keeps its settings from one run to the next, with a
-record of who changed them, and a log. The one in a terminal keeps its
-settings if it is given a folder for them, and nothing if it is not.
+record of who changed them, a history of its scans, and a log. The one
+in a terminal keeps its settings and its history if it is given a
+folder for them, and nothing if it is not.
 
 ### The conversation
 
@@ -524,7 +525,7 @@ Windows and nowhere else so far:
 | What | Where | Who can change it |
 |---|---|---|
 | The programs, and a rule bundle and a signature database if they were named when it was installed | `C:\Program Files\Warden` | The system and the administrators. Users may read and run |
-| [What the service keeps](#what-the-service-keeps): its settings, the record of who changed them, and its log | `C:\ProgramData\Warden` | The system and the administrators. Closed to users |
+| [What the service keeps](#what-the-service-keeps): its settings, the record of who changed them, the history of its scans, and its log | `C:\ProgramData\Warden` | The system and the administrators. Closed to users |
 | The registration, as `WardenService` | Windows' service manager | Administrators |
 | The pipe | `\\.\pipe\ProtectedPrefix\Administrators\Warden\service` | Nobody: the service makes it when it starts, as its owner |
 
@@ -720,6 +721,7 @@ and switching it off weakens what the service does for everybody.
 |---|---|
 | `settings.json` | The settings, as JSON, with the number of the file's layout |
 | `changes.jsonl`, and `changes.jsonl.1` before it | Who changed what: one line of JSON for each change, at most 2,042 bytes long. 256 KiB, then the file is put aside in place of the one before it. If that cannot be done, nothing is dropped: the file grows on, and says so |
+| `scans-users.jsonl` and `scans-administrators.jsonl` | [The history of scans](#the-history-of-scans): two lines of JSON for each scan, at most 4,096 bytes each. 512 KiB for each file, then it is cut to its newer half |
 | `service.log`, and `service.log.1` | The installed service's log. A mebibyte each |
 | any of these with `.broken-1`, `-2`, ... | A file that the service could not use and put aside. With `.seen` after it, one that an administrator has seen to since |
 
@@ -850,6 +852,142 @@ The record is for knowing what happened, among those who may change
 the settings. It is no protection against one of them: an
 administrator can change the file.
 
+#### The history of scans
+
+The second thing that the service keeps is what it scanned. Every scan
+that got a number leaves a line when it starts and a line when it
+ends, and `warden service history` shows them.
+
+**The first line is on the disk before the scan begins.** It is
+written through before the caller is told that its scan was taken,
+and if it is in the file and cannot be written through, the log says
+so. So
+a scan that the end of the service cuts off, by a fault in the program
+or by the power, is in the history as one that did not finish, and
+nobody has to write that down at the next start: a start without an
+end says it. The line about the end is written while the scan still
+has its place among those that run. A scan that `status` counts as
+ended is then in the history as ended, and a service that Windows
+stops in good order, which waits for its scans, has written how each
+one ended before its program ends. If something takes a scan's thread
+down without an end, an end is written for it that says so.
+
+| A scan reads as | When |
+|---|---|
+| running | It has a start and no end, and the service holds it as one that runs |
+| finished, stopped or failed | Its end says so. A failed one says why, in the words that its caller was told; so does a scan whose caller was gone before it began |
+| not finished | It has a start and no end, and is of an earlier run of the service: that run ended while the scan ran |
+| ended, how is not known | It has a start and no end, is of this run, and does not run: the line about its end could not be written. After this run it reads as not finished, because nothing else is known then |
+
+**What a line has.** The start: who asked, as Windows writes a user;
+whether with an administrator's rights; how the scan came to be, which
+so far is always that a user asked; with whose rights it reads;
+whether it looks inside archives, which is the setting as it was at
+that moment; and what was to be scanned, as the caller wrote it. The
+end: who and with which rights once more, so that an end whose start
+is gone can still be shown to the right caller and to nobody else; how
+it ended; how many files were read and how many reported; how long it
+took; and the first eight files that were reported, each with its
+verdict and the name of the first finding about it.
+
+No line is refused for its length, and none is cut. What can be long
+is shortened before the line is made: a path keeps its beginning and
+its end, where the file's name is, with a mark between them; the first
+eight paths are named and the rest counted. Then the finished line is
+measured, because JSON writes a backslash with two bytes and a control
+character with six, and names are taken off its end until it fits.
+
+**Who is told of which scans** is the rule for the scans that run. A
+caller with an administrator's rights is told of everybody's, in the
+order in which they ran. A caller without them is told of the scans
+that the same user asked for without them, and of nothing else: not
+that there are others, and not how many. So what an answer leaves out
+for its size is counted after the others' scans were taken out, and
+such a caller is not told what a scan is called, because the numbers
+in the names count up for everybody. The answer says which of the two
+it is, and the command line ends a user's list with that.
+
+**Two files**, one for the scans that were asked for without an
+administrator's rights and one for those that were asked for with
+them, so that a user's thousands of small scans cannot push out the
+one scan of an administrator that found something. A user's question
+reads the first file only. A line that does not say with which rights
+its scan was asked for is the administrators', wherever it lies. Each
+file has a lock of its own, and neither is held together with the
+lock of the settings: a scan's two lines do not wait behind somebody's
+change. Between the two files, the names of the scans decide the
+order, which are the moment at which the service started and the
+number of the job in that run; a time is written to the second, and
+two scans of one second would come out in the wrong order by it.
+
+Both files are in the folder that is closed to the users of the
+computer, and the installed service looks at each before it uses it,
+as at every file of its state. A file that does not pass is put aside
+and a new one begun, and administrators are told for as long as the
+file that was put aside is there: the scans in it are not shown.
+
+**When a file is full**, a new one is written and put in its place in
+one step, written through first, as the settings are. It begins with a
+line that says how many scans have gone since the file was begun, and
+holds about half of what a file may hold:
+
+- the start lines of the scans that run, whatever their age;
+- then the newest scans, shared out among the users who have scans in
+  the file. No user has more than an even share of the room while
+  another user's scans would have to go for it, and what is left over
+  goes to the newest of all. One user's thousand scans do not push out
+  the five of another. They do push out that same user's older scans:
+  a program that runs as a user is that user to the history;
+- a scan with both its lines, or not at all;
+- a line that is not about a scan, one of the service's own or one
+  that cannot be read, if it is in the newest part of the old file,
+  as much of it as the new file may hold. Such a line has no user in
+  whose share it could stay. No line that stays is written anew.
+
+If the new file cannot be put in place, the old one is added to past
+its size, and the cut is tried again when the file has grown by an
+eighth of its size: a cut reads and writes the whole file, and must
+not be paid for with every scan. A file that has grown to four times
+its size is not added to any more. Its lines are counted as missing
+from then on, and administrators are told why.
+
+**What the history lacks, it says.**
+
+- A line that cannot be written costs no scan. The log has it, the
+  line is counted, and the next line that can be written is preceded
+  by one of the service's own that says how many are missing before
+  it. Administrators are told the number, with `status` and with the
+  history. A user is told in general words that scans of the user's
+  own may be missing: a number would say how much others scan.
+- A file that another program holds when the service starts is tried
+  again with every line. A file that is not there is made by the
+  first line, so a service through which nobody scans leaves none.
+- A file that cannot be read at the moment somebody asks is named in
+  the answer to an administrator, and a user is told that the history
+  is not whole. An empty list alone would read as "nothing was
+  scanned".
+- A line that cannot be read is one of three things, and they are
+  told apart to administrators. It is damaged: no JSON, or half a
+  line. It is of a newer layout, which a newer Warden wrote. Or it is
+  of this layout with a word that this program does not know, for how
+  a scan ended, say: then the scan is shown, and the word reads as
+  "other".
+- A file that is [in the way](#a-file-that-is-in-the-way) is not
+  replaced. The service keeps no history in that file for the run and
+  says what ends that; the other file is kept as before.
+- A service that was given no folder keeps no history, and whoever
+  asks is told that, by an error: it is not the same as a history in
+  which nothing happened.
+
+An answer has at most 256 scans and about 256 KiB, the newest, and
+says how many of the caller's own it leaves out. Four callers are
+answered out of the history at a time, and one more is told to ask
+again: every user may ask, and an answer reads a file.
+
+The history is for knowing what the service did. It keeps the newest
+and not everything, and like the record it is no protection against
+an administrator, who can change its files.
+
 #### A file that is in the way
 
 A file in the folder whose access rights give the system nothing, or
@@ -877,6 +1015,7 @@ service does this depends on what the file is:
 | `settings.json` | Nothing by itself: it has not read what the file holds, and that may be what somebody set. The defaults hold and every caller is told. The next change by an administrator tries to put a new file in its place. If that works, the record says who did it, what was the matter with the old file, and all the settings as they are from then on: what the old file said about each of them is not known |
 | `changes.jsonl` | Does not replace it, and keeps no record for this run. Changes are made and go to the log, and administrators are told to remove the file |
 | `changes.jsonl.1` | Leaves it where it is and keeps the record. Its lines are not read back, also where they could be, and whoever reads the record is told that they are missing. When the current record is full it is not put over this file: it grows on and says so, until the file is gone |
+| `scans-users.jsonl` or `scans-administrators.jsonl` | Does not replace it, and keeps no history in that file for this run. Scans run and are in the log, the other file is kept as before, and administrators are told to remove the file. The users whose scans would be in it are told that the history is not whole |
 
 The same goes for a file that the look finds open to other users and
 that cannot be moved. A file of the service's own making that is only
@@ -913,8 +1052,8 @@ no settings and no record on its own, and says what it found.
   its numbers, or its program ends, it stays down until the computer
   starts again or an administrator starts it. Windows can be told to
   start a service again, and is not told so yet.
-- **Most of the state.** The settings are kept. A history of scans,
-  exclusions and schedules are [the next steps](ROADMAP.md#the-third-piece-as-planned).
+- **Most of the state.** The settings and the history of scans are
+  kept. Exclusions and schedules are [the next steps](ROADMAP.md#the-third-piece-as-planned).
 
 ## Design rules
 

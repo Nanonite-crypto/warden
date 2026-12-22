@@ -3,8 +3,9 @@
 //! It is started in one of two ways. In a terminal, by a user:
 //! `warden-service run --console` listens for callers until Ctrl-C,
 //! with the rights of the user who started it and for callers that have
-//! them. With `--state <folder>` it keeps its settings there from one
-//! run to the next; without, it keeps nothing. And by Windows' service
+//! them. With `--state <folder>` it keeps its settings and the history
+//! of its scans there from one run to the next; without, it keeps
+//! nothing. And by Windows' service
 //! manager, once it is installed, as
 //! `warden-service service`: with the system's rights, for every user
 //! of the computer, and with nothing on its command line or in its
@@ -84,12 +85,13 @@ struct RunArgs {
     #[arg(long, value_name = "N", default_value_t = Config::default().max_scans)]
     max_scans: usize,
 
-    /// Keep the service's settings in this folder, from one run to the
-    /// next. It is made if it is not there. Without this the service
-    /// keeps nothing, and its settings cannot be changed.
+    /// Keep the service's settings and the history of its scans in
+    /// this folder, from one run to the next. It is made if it is not
+    /// there. Without this the service keeps nothing, and its settings
+    /// cannot be changed.
     ///
     /// The folder is yours to keep closed: whoever can write there can
-    /// change what the service is set to
+    /// change what the service is set to, and what its history says
     #[arg(long, value_name = "FOLDER")]
     state: Option<PathBuf>,
 }
