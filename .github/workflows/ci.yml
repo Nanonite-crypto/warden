@@ -36,6 +36,24 @@ jobs:
         run: cargo doc --workspace --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
+      # The tests of the service may tell a caller in code whose pipe to
+      # trust: the feature `test-trust` of warden-ipc, which only the
+      # tests' own dependencies switch on. A program that is handed out
+      # must not have that function. Asked here with the dependencies that
+      # an ordinary build follows, on every system: nothing may switch the
+      # feature on. The acceptance job is the other half: it builds the
+      # programs in that ordinary way, so a program that called the
+      # function would not build there.
+      - name: No program is built with the tests' own switch
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo tree --workspace --locked --target all --edges normal,build --format '{p} [{f}]' > "$RUNNER_TEMP/features.txt"
+          if grep -F 'test-trust' "$RUNNER_TEMP/features.txt"; then
+            echo '::error::an ordinary build of the programs would switch on the feature test-trust of warden-ipc'
+            exit 1
+          fi
+          grep -c -F 'warden-ipc' "$RUNNER_TEMP/features.txt"
       # Checks that the pinned rule package still exists and still has the
       # recorded checksum, and that the fetch script works.
       - name: Fetch the pinned rule package

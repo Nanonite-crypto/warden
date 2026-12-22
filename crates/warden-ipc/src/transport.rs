@@ -35,22 +35,32 @@
 //! - **Whose the pipe is.** A pipe that the system owns was made with
 //!   the system's rights or an administrator's.
 //!
-//! The connecting itself is done in two looks:
+//! A pipe that is not in the protected part is opened in the way that
+//! lets the other end see who is calling and nothing more, and that is
+//! the connection. A service in a terminal is such a pipe: somebody's
+//! own program, which is told who calls, and no more.
 //!
-//! 1. The pipe is opened in the way that lets the other end see who is
-//!    calling and nothing more, and its owner is read. If the pipe is
-//!    not in the protected part, or is not the system's, this is the
-//!    connection: a service in a terminal is somebody's own program and
-//!    is told who calls, and no more.
-//! 2. Otherwise the pipe is opened again, this time letting the other
-//!    end act as the caller, and the owner is read once more, on the
-//!    connection that is about to be used. A pipe that is somebody
-//!    else's by then gets no word.
+//! A pipe in the protected part is the installed service's or it is
+//! nothing, and connecting to it is done in two looks:
 //!
-//! A program with an administrator's rights could serve a pipe in the
-//! protected part and write the system in as its owner. Such a program
-//! can do what it likes on the computer without anybody's pipe, so
-//! nothing is handed to it that it did not have.
+//! 1. The pipe is opened in that same way, and its owner is read. If it
+//!    is not the system's, connecting fails, and not a word was said:
+//!    whatever answers there is not Warden's service, and what it would
+//!    say is not to be printed as if it were.
+//! 2. The pipe is opened again, this time letting the other end act as
+//!    the caller, and the owner is read once more, on the connection
+//!    that is about to be used. A pipe that is somebody else's by then
+//!    gets no word either.
+//!
+//! Two cases are left as they are, on purpose. A program with an
+//! administrator's rights could serve a pipe in the protected part and
+//! write the system in as its owner; such a program can do what it
+//! likes on the computer without anybody's pipe, so nothing is handed
+//! to it that it did not have. And a program with more rights than a
+//! user could be talked into opening the service's pipe itself, as the
+//! file for its output perhaps. It is then the caller, rightly: what it
+//! writes there is its own doing, it would have to write the service's
+//! protocol, and whoever talked it into this does not see the answer.
 //!
 //! # Two wrong turns on the way here
 //!
@@ -215,8 +225,9 @@ impl Endpoint {
     pub fn connect(&self) -> io::Result<Stream> {
         #[cfg(windows)]
         {
-            // Only behind a name that users cannot take, and only the
-            // system's.
+            // Behind a name that users cannot take, the system's pipe
+            // or none. Anywhere else, a pipe that is told who calls and
+            // no more.
             if self.is_protected() {
                 windows::connect(&self.pipe, Some(SYSTEM)).map(Stream)
             } else {
@@ -230,21 +241,21 @@ impl Endpoint {
     }
 
     /// [`connect`](Self::connect) for the tests of the service: the
-    /// other end may act as the caller if the pipe belongs to `owner`,
-    /// written as Windows writes a user or a group, wherever the pipe
-    /// is.
+    /// pipe has to belong to `owner`, written as Windows writes a user
+    /// or a group, wherever the pipe is, and the other end may then act
+    /// as the caller.
     ///
     /// The tests cannot run the service as the system, and on a
     /// developer's machine they cannot create a pipe in the protected
     /// part either, and they have to see the service act for a caller
-    /// all the same. No program of Warden's calls this: whom a caller
-    /// trusts is not something that an option, a file or the environment
-    /// can say.
+    /// all the same. No program of Warden's has this function: it is
+    /// there only in a build of the tests. Whom a caller trusts is not
+    /// something that an option, a file or the environment can say.
     ///
     /// # Errors
     ///
-    /// As [`connect`](Self::connect).
-    #[cfg(windows)]
+    /// As [`connect`](Self::connect), and if the pipe is not `owner`'s.
+    #[cfg(all(windows, feature = "test-trust"))]
     pub fn connect_trusting(&self, owner: &str) -> io::Result<Stream> {
         windows::connect(&self.pipe, Some(owner)).map(Stream)
     }
@@ -445,39 +456,50 @@ mod windows {
         open(pipe, SECURITY_IDENTIFICATION).map(drop)
     }
 
-    /// Connects to a pipe. The other end may act as the caller if the
-    /// pipe belongs to `trusted`, and may only see who is calling
-    /// otherwise, or if nobody is trusted. See the top of this file for
-    /// the two looks.
+    /// Connects to a pipe. Without `trusted`, the other end may see who
+    /// is calling, and that is all. With it, the pipe has to belong to
+    /// `trusted`, and the other end may then act as the caller: see the
+    /// top of this file for the two looks.
     pub(super) fn connect(pipe: &str, trusted: Option<&str>) -> io::Result<File> {
         let looked_at = open(pipe, SECURITY_IDENTIFICATION)?;
         let Some(trusted) = trusted else {
             return Ok(looked_at);
         };
-        // An owner that cannot be read is an owner that is not trusted.
-        if crate::pipe::owner(&looked_at).ok().as_deref() != Some(trusted) {
-            return Ok(looked_at);
-        }
+        // Somebody else's pipe, or one that does not say whose it is,
+        // gets no word: not at this level, and not at the next.
+        belongs_to(&looked_at, pipe, trusted)?;
         // The first connection is given up before the second is made: a
         // service has only so many places.
         drop(looked_at);
         let lent = open(pipe, SECURITY_IMPERSONATION)?;
-        match crate::pipe::owner(&lent) {
-            Ok(owner) if owner == trusted => Ok(lent),
-            // Closed without a word. That takes nothing back: whoever
-            // serves the pipe now had this caller from the moment of
-            // the opening. It keeps the caller from talking to a
-            // stranger, and is the second of two checks, not the one
-            // that the opening rests on.
+        // Closed without a word if this fails. That takes nothing back:
+        // whoever serves the pipe now had this caller from the moment
+        // of the opening. It keeps the caller from talking to a
+        // stranger, and is the second of two checks, not the one that
+        // the opening rests on.
+        belongs_to(&lent, pipe, trusted)?;
+        Ok(lent)
+    }
+
+    /// Whether the pipe behind `connection` belongs to `trusted`, as an
+    /// error that says whose it is if it does not.
+    fn belongs_to(connection: &File, pipe: &str, trusted: &str) -> io::Result<()> {
+        match crate::pipe::owner(connection) {
+            Ok(owner) if owner == trusted => Ok(()),
             Ok(owner) => Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 format!(
-                    "the pipe {pipe} changed hands while it was being connected to: it belonged to {trusted}, and belongs to {owner} now"
+                    "the pipe {pipe} belongs to {owner} and not to {trusted}, so whatever \
+                     answers there is not the service that was asked for; nothing was said \
+                     to it"
                 ),
             )),
             Err(error) => Err(io::Error::new(
                 error.kind(),
-                format!("who owns the pipe {pipe} could not be read a second time: {error}"),
+                format!(
+                    "who owns the pipe {pipe} could not be read, so nothing was said to it: \
+                     {error}"
+                ),
             )),
         }
     }

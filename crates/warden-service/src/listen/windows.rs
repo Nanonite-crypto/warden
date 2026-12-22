@@ -429,6 +429,19 @@ fn user_of(token: &OwnedHandle) -> io::Result<String> {
 /// list either way; unless they were started with those rights, it is
 /// there only to deny.
 fn is_administrator(token: &OwnedHandle) -> io::Result<bool> {
+    counts_as_administrator(token.as_raw_handle())
+}
+
+/// Whether this program itself runs with an administrator's rights
+/// switched on.
+fn runs_as_an_administrator() -> io::Result<bool> {
+    // No token: Windows then looks at what the calling thread runs as.
+    counts_as_administrator(ptr::null_mut())
+}
+
+/// Whether the administrators' group counts in `token`, or in what the
+/// calling thread runs as if `token` is null.
+fn counts_as_administrator(token: RawHandle) -> io::Result<bool> {
     // In 32-bit pieces: a user or group begins with bytes and goes on
     // with numbers of that size.
     let mut administrators = [0_u32; MAX_SID_BYTES / 4];
@@ -449,13 +462,14 @@ fn is_administrator(token: &OwnedHandle) -> io::Result<bool> {
         return Err(io::Error::last_os_error());
     }
     let mut member = 0;
-    // SAFETY: the handle is open, and is of the kind this function
+    // SAFETY: the handle is null, which the function takes to mean the
+    // calling thread, or it is open and of the kind this function
     // takes: it describes an identity that a thread had taken on.
     // `administrators` holds the group that was just written into it,
     // and `member` is a place for one number.
     let asked = unsafe {
         CheckTokenMembership(
-            token.as_raw_handle(),
+            token,
             administrators.as_mut_ptr().cast::<c_void>(),
             &raw mut member,
         )
@@ -836,18 +850,31 @@ impl Listener {
             arrived: event()?,
         };
         let first = listener.instance(true).map_err(|error| {
+            if error.kind() != io::ErrorKind::PermissionDenied {
+                return error;
+            }
             // Windows answers "access denied" when the name is taken.
-            if error.kind() == io::ErrorKind::PermissionDenied {
-                io::Error::new(
-                    io::ErrorKind::AddrInUse,
+            // In the part of the names that it keeps for administrators
+            // and the system, it answers the same to a program that has
+            // no such rights, whether the name is taken or not. That is
+            // said as what it is, or somebody goes looking for a second
+            // service that is not there.
+            if endpoint.is_protected() && !runs_as_an_administrator().unwrap_or(true) {
+                return io::Error::new(
+                    io::ErrorKind::PermissionDenied,
                     format!(
-                        "a pipe named {} is there already: another service runs, or another program has taken the name",
+                        "a pipe named {} can only be made with an administrator's rights: Windows keeps that part of the pipe names for administrators and the system",
                         endpoint.pipe()
                     ),
-                )
-            } else {
-                error
+                );
             }
+            io::Error::new(
+                io::ErrorKind::AddrInUse,
+                format!(
+                    "a pipe named {} is there already: another service runs, or another program has taken the name",
+                    endpoint.pipe()
+                ),
+            )
         })?;
         *listener.lock() = Some(first);
         Ok(listener)
@@ -1012,6 +1039,29 @@ mod tests {
         // And Windows takes each of them for what it is.
         for text in [OWNER_ONLY, FOR_USERS] {
             Descriptor::from_text(text).expect("access rights that Windows can read");
+        }
+    }
+
+    #[test]
+    fn a_name_kept_for_administrators_is_refused_for_what_it_is() {
+        // Windows says "access denied" when a name is taken, and says
+        // the same to a program without an administrator's rights that
+        // asks for a name in the part it keeps for administrators. The
+        // listener tells the two apart. Which of the two this test sees
+        // depends on where it runs: CI's tests are an administrator's
+        // program, a developer's are usually not.
+        let name = format!("warden-test-{}-kept-for-administrators", std::process::id());
+        let endpoint = Endpoint::protected(&name).expect("a name for a pipe");
+        let bound = Listener::bind(&endpoint, Callers::Owner);
+        if runs_as_an_administrator().expect("this program's own rights") {
+            let first = bound.expect("an administrator's pipe in that part of the names");
+            let taken = Listener::bind(&endpoint, Callers::Owner).expect_err("the name is taken");
+            assert_eq!(taken.kind(), io::ErrorKind::AddrInUse);
+            drop(first);
+        } else {
+            let refused = bound.expect_err("a pipe that takes an administrator's rights");
+            assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
+            assert!(refused.to_string().contains("administrator's rights"));
         }
     }
 

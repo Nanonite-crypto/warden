@@ -489,6 +489,19 @@ pub fn endpoint() -> TestEndpoint {
     }
 }
 
+/// An endpoint of its own in the part of the pipe names that Windows
+/// keeps for administrators and the system. Listening there takes an
+/// administrator's rights.
+#[cfg(windows)]
+pub fn protected_endpoint() -> TestEndpoint {
+    let ordinary = endpoint();
+    TestEndpoint {
+        endpoint: warden_ipc::Endpoint::protected(&ordinary.name).unwrap(),
+        name: ordinary.name,
+        _folder: None,
+    }
+}
+
 /// A folder for a file whose reading is timed. If the tests were given a
 /// folder that the resident antivirus leaves alone (`WARDEN_EICAR_DIR`,
 /// see docs/TESTING.md), it is in there: an antivirus that reads a large

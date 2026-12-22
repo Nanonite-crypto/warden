@@ -45,6 +45,9 @@ windows-sys = { version = "0.61.2", features = [
 
 [dev-dependencies]
 warden-sigdb.workspace = true
+# The tests tell a caller which owner of a pipe to trust: see the
+# feature's own description.
+warden-ipc = { workspace = true, features = ["test-trust"] }
 
 tempfile.workspace = true
 

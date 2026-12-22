@@ -12,6 +12,14 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# For the tests of the service. They cannot run it as the system, and
+# have to see it act for a caller all the same, so they tell a caller in
+# code which owner of a pipe to trust. No program of Warden's is built
+# with this: a build that is not a build of the tests does not have the
+# function at all.
+test-trust = []
+
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
