@@ -498,18 +498,62 @@ what an administrator can still do. And nothing here starts the service
 on the desktop: what it costs there, running all day, is first measured
 when the app of phase 7 needs it.
 
-**Open, for the author.** Two things that the plan cannot settle alone,
-neither of them before the second piece:
+**Settled by the author on 2026-12-22.** Two things that the plan could
+not settle alone:
 
 - **A second user for the tests.** The second and fourth criteria are
   strongest with a real user without administrator rights. On CI's
-  runner and in the virtual machine the scripts would make one for the
-  time of the test and remove it again. Without that, the caller is the
-  same user with a token that the test has cut down, which shows less.
+  runner and in the virtual machine the scripts make one for the time of
+  the test and remove it again, and nowhere else.
 - **The virtual machine's restarts.** One in five hangs there, with and
-  without Warden. The third criterion needs restarts. Either they are
-  reset by hand as before, or the machine is first tried with one
-  processor, to see whether the hangs stop.
+  without Warden. The third criterion needs restarts. The machine is
+  first tried with one processor, to see whether the hangs stop.
+
+### On the way: a file that hid behind its name
+
+Found on 2026-12-17, while the service's checks on paths were written,
+and fixed on 2026-12-22, before the second piece. It is not about the
+service: it reaches into the engine of phase 1 and the quarantine of
+phase 4.
+
+Windows drops a dot or a space from the end of a name, and takes `NUL`
+in any folder for a device, unless a path begins with `\\?\`. The file
+system keeps such names apart, so a program can make a file named
+`setup.exe.` next to `setup.exe`. Warden opened files by their ordinary
+paths. Tried on CI's Windows before anything was changed, with harmless
+bytes that a throwaway database names:
+
+| The file | What a scan of its folder said | What the quarantine did when asked for it |
+|---|---|---|
+| `setup.exe.` next to a clean `setup.exe` | Two files scanned, both clean. The clean one was read twice | Took the clean `setup.exe`, and left the file it was asked for |
+| `NUL` | Scanned, 0 bytes, clean. The device was read, and the file never | Refused: "cannot look at `\\.\NUL`" |
+| `invoice.exe.` or `invoice.exe ` by itself | Skipped as not found | Refused: not found, naming the path without the dot |
+| Any file in a folder named `folder.` | The folder skipped as not found, and counted as a file | Not tried |
+| `aux.exe`, `COM1` | Found, on this Windows. Earlier versions are documented to read these as devices as well | Not tried |
+
+The first two rows of the scan are silent, which the design rules say a
+scan must never be, and the quarantine's first row is a clean file taken
+in place of the one that was named. The same run showed where the fault
+was not: given a path in the `\\?\` form, the scan found all of them and
+the quarantine took and put back the right file. What was wrong was how
+paths were made, not how files were read.
+
+So paths are now made in one place, the crate `warden-path`, and in two
+forms: the exact one that a file is opened by, and the one that is shown
+([ARCHITECTURE.md](ARCHITECTURE.md#paths-as-they-are-written)). A scan
+walks by the exact form, the quarantine takes and puts back by it, and a
+path that either of them is given is read as it is written. The tests
+that showed the gap are the tests of the fix:
+[TESTING.md](TESTING.md#names-that-windows-reads-as-something-else).
+
+What it changes for someone who uses Warden: nothing, for a file with an
+ordinary name. A file with an odd name is found, and its path is printed
+in quotes and with `\\?\` at its start, which is the path to hand to
+`warden quarantine add`. A device, `\\.\NUL`, is no longer a place to scan
+or a file to take. Through the service a caller still cannot name such a
+file as the place to scan, as decided on 2026-12-17; what a scan through
+the service finds under the place it was given is read as it is written
+like everything else.
 
 ## Decisions
 
@@ -617,32 +661,14 @@ neither of them before the second piece:
 | 2026-12-22 | The list of a machine's own events says one thing more about what Microsoft Defender found there that is not the test file: whether it was inside this repository, yes or no. It still says neither what was found nor where. A project that builds programs and writes test files has to be able to tell whether Defender took one of its own. |
 | 2026-12-22 | For the second piece of phase 6, a test may make a local user of Windows and remove it again: on CI's runner and in the virtual machine, and nowhere else. A caller without administrator rights who is somebody else than the service's user cannot be tried without one. |
 | 2026-12-22 | Before the restart runs of the third piece of phase 6, the virtual machine is tried with one processor. Its restarts hung with and without Warden in the study of phase 5. |
+| 2026-12-22 | The names that Windows reads as something else are dealt with now, before the second piece of phase 6, and not after it: a scanner that a file can hide from by its name, and a quarantine that takes the wrong file, do not wait for a service to be installed. |
+| 2026-12-22 | Warden reads a path as it is written. It walks, opens, takes and puts back by the form of a path that begins with `\\?\`, and a path that it is given is made full from its text and not otherwise changed. A path from Windows' own configuration, what an autostart entry starts, is first read the way Windows reads it. |
+| 2026-12-22 | A report, a quarantine record and a message show a path the ordinary way wherever that names the same file, and with `\\?\` at its start where it would not. The command line prints such a path in quotes. Made by the agent, and open to the author's word. |
+| 2026-12-22 | How paths are made is a crate of its own, `warden-path`, with nothing in it but the standard library. The engine, the quarantine, the trust check, the service and the command line use it. Made by the agent, and open to the author's word. |
+| 2026-12-22 | Of the paths that begin with `\\?\`, Warden takes those on a drive or a share, and it takes no device. A file that can be named through a volume's or an object's name can be named in more ways than an exclusion or a guard can compare. |
 
 ## Open decisions
 
-- **Names that Windows reads as something else.** Found on 2026-12-17,
-  while the service's checks on paths were written, and then tried on
-  CI's Windows: the branch `names-probe` has eight tests, and five of
-  them fail. Windows drops a dot or a space from the end of a name, and
-  takes `NUL` in any folder for a device, unless a path begins with
-  `\\?\`. A program can make a file under such a name. The engine opens
-  files by their ordinary paths, so a scan of the folder does not read
-  that file:
-
-  | The file | What a scan of its folder said |
-  |---|---|
-  | `NUL` | Scanned, 0 bytes, clean. The device was read, and the file never |
-  | `setup.exe.` next to a clean `setup.exe` | Two files scanned, both clean. The clean one was read twice |
-  | `invoice.exe.` or `invoice.exe ` by itself | Skipped as not found |
-  | Any file in a folder named `folder.` | The folder skipped as not found, and counted as a file |
-  | `aux.exe`, `COM1` | Found, on this Windows. Earlier versions of Windows are documented to read these as devices as well, and none was at hand |
-
-  The first two are silent, which the design rules say a scan must never
-  be. The quarantine opens files by the same paths, so it would take the
-  clean namesake. The fix is to walk and to open by the literal form of
-  a path on Windows, and to show paths without it. It reaches into the
-  engine of phase 1 and into the quarantine, which are accepted, so when
-  it is done is the author's decision.
 - **Real samples, scanned and never run.** Asked on 2026-11-25: whether
   Warden's detection can be measured on real malware, scanned inside the
   offline virtual machine and never executed. The evaluation says it can,

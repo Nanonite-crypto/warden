@@ -219,11 +219,23 @@ earlier service left behind is replaced only if nobody answers at it.
    folder that cannot be opened is reported as a folder and counted apart
    from files, because nobody knows how many files it stands for. A
    detector that panics costs one file, not the scan.
+5. **A path names one file.** Windows does not take a path as it is
+   written: it drops a dot or a space from the end of a name and takes
+   `NUL` or `COM1` for a device in any folder, while the file system
+   underneath keeps such names apart. A scanner that opens files the
+   ordinary way can be hidden from by a name, and a quarantine can be
+   made to take the wrong file. So Warden walks, opens, takes and puts
+   back by the form of a path that Windows takes as written, the one that
+   begins with `\\?\`, and it reads a path that it is given as it is
+   written. See [paths](#paths-as-they-are-written).
 
 ## Workspace layout
 
 ```
 crates/
+  warden-path/      how a path is written so that it names one file: the
+                    form to open a file by, the form to show, and which
+                    names Windows reads as something else
   warden-sigdb/     signature database: format, builder, reader, importers
   warden-engine/    detector interface, verdict policy, the parallel scan
                     pipeline, zip unpacking, the hash detector
@@ -351,6 +363,48 @@ its end is one pass of the detectors over the file or the archive member
 at hand, and the limits on those sizes bound it. Before, a cancelled scan
 read every file at hand to its end, which for the image of a disk is
 minutes.
+
+### Paths, as they are written
+
+Implemented in `warden-path`, and used by everything that touches a file
+by its name.
+
+A path has two forms. The **exact** form is the one a file is opened by.
+On Windows it begins with `\\?\`: `\\?\C:\Users\me\setup.exe.` is the file
+with the dot, and `\\?\C:\Users\me\NUL` is a file. It is made from the text
+of a path alone: the path is made full, `.` and `..` are worked out, `/`
+counts as `\`, and no name is changed. The **shown** form is for people
+and for reports: the ordinary `C:\Users\me\file.txt` wherever that names
+the same file, and the exact form where it would not. So a path in a
+report, a quarantine record or a message always names its file, and can
+be handed back to Warden as it stands. The command line prints a path in
+the exact form in quotes, because what makes a name odd can be a space at
+its end.
+
+| | Given | Opened by | Shown as |
+|---|---|---|---|
+| An ordinary name | `C:\dir\file.txt` | `\\?\C:\dir\file.txt` | `C:\dir\file.txt` |
+| A dot at the end | `C:\dir\setup.exe.` | `\\?\C:\dir\setup.exe.` | `"\\?\C:\dir\setup.exe."` |
+| A device's name | `C:\dir\NUL` | `\\?\C:\dir\NUL` | `"\\?\C:\dir\NUL"` |
+| On a share | `\\server\share\file` | `\\?\UNC\server\share\file` | `\\server\share\file` |
+| A device | `\\.\NUL` | Turned down | |
+
+A scan makes its roots and its exclusions exact, walks from there, and
+writes the shown form into its report. The quarantine makes the path
+exact that it is asked to take or to put back to, and keeps the shown
+form in its record; a record from before reads the same. Which names
+count as odd is the longest list that Microsoft documents, so a path that
+is shown the ordinary way is read the same by every version of Windows.
+
+Two things stay as they were. A path that comes from Windows' own
+configuration, what an autostart entry starts, is first read the way
+Windows reads it, because that is the file Windows would start. And of
+the paths that begin with `\\?\`, only those on a drive or a share are
+taken: a file that can be named through a volume's or an object's name
+can be named in more ways than can be compared.
+
+On other systems a name is what it says, and both forms are the path made
+full.
 
 ### Detection layers
 

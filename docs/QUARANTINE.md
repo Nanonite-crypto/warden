@@ -297,6 +297,33 @@ of its own, with a note that names the entry of the file it started.
   with it, and can be deleted by its whole identifier.
 - **A record it does not understand in every part.** A field the format
   does not know is an error, not something to skip.
+- **A device.** `\\.\NUL` is not a file.
+
+## The file that has exactly this name
+
+On Windows a path does not always name the file it seems to. Windows
+drops a dot or a space from the end of a name and takes `NUL` for a
+device, and the file system keeps such names apart, so `setup.exe.` and
+`setup.exe` can lie in one folder. Asked for `setup.exe.`, the quarantine
+once took `setup.exe`: it opened the path the ordinary way, and that is
+how Windows reads it.
+
+It now takes a path as it is written, and so does a restore. The file is
+opened, removed and put back by the form of its path that begins with
+`\\?\`, in which a name is not read as something else. The record keeps
+where the file was in the ordinary way of writing it wherever that names
+the same file, as before, and with `\\?\` at its start where it would
+not:
+
+```
+> warden quarantine add "C:\Users\me\Downloads\setup.exe."
+Quarantined  "\\?\C:\Users\me\Downloads\setup.exe."
+```
+
+The quotes are there so that a dot or a space at the end is seen to
+belong to the path. A record that was written before reads as it did.
+[ARCHITECTURE.md](ARCHITECTURE.md#paths-as-they-are-written) has the
+rule for every path that Warden handles.
 
 ## The guard
 

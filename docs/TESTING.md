@@ -204,6 +204,41 @@ on both systems, and starts the tests on Windows from PowerShell.
 The same holds for Warden itself: which folders a scan may open on Windows
 depends on how it was started, and not only on the account.
 
+## Names that Windows reads as something else
+
+Windows drops a dot or a space from the end of a name and takes `NUL` or
+`COM1` for a device, and the file system does neither. A file can be
+given such a name by a path that begins with `\\?\`, and a program that
+opens it the ordinary way gets another file, nothing, or the device.
+[ARCHITECTURE.md](ARCHITECTURE.md#paths-as-they-are-written) says how
+Warden writes paths so that this does not happen to it. The tests are in
+four places:
+
+| Where | On | What it holds |
+|---|---|---|
+| `warden-path`, in the crate | Every system | The two forms of a path, as text: what is made of a path with `..`, `/`, a share, a drive without a folder, the current folder; which paths are turned down; which names are shown the ordinary way; and that the exact form of what is shown is the path it was made from |
+| `warden-engine`, `tests/windows_names.rs` | Windows | A scan finds a file named `NUL`, `COM1`, `aux.exe`, one with a dot and one with a space at its end, one in a folder named `folder.`, and the file `setup.exe.` next to a clean `setup.exe`. Each path in the report, opened, has the bytes that were found. An exclusion of one of two namesakes leaves the other in the scan |
+| `warden-quarantine`, `tests/windows_names.rs` | Windows | Asked for such a file, by its ordinary path or by the `\\?\` form, the quarantine takes that file and no other, and puts it back under its own name. A device is not taken for a file |
+| `warden`, `tests/names_windows.rs` | Windows | The seam between the two, which is text: the path that `warden scan` prints for `setup.exe.` is given to `warden quarantine add`, the file with the dot goes, the clean one stays, a second scan is clean, and a restore brings the file back next to its namesake |
+
+The files hold harmless bytes that a throwaway database names. Each test
+makes them by their `\\?\` paths in a temporary folder and removes them
+the same way, so that nothing with such a name is left for whoever
+clears that folder.
+
+These tests were written before the fix, to find out what Warden did,
+and run on CI's Windows as they were: nine of them failed. A scan passed
+over `NUL` and over `setup.exe.` next to its namesake without a word,
+and the quarantine, asked for `setup.exe.`, took the clean `setup.exe`.
+The branch `names-probe` keeps that state, and
+[the roadmap](ROADMAP.md#on-the-way-a-file-that-hid-behind-its-name)
+has what each case showed.
+
+Not tested: a Windows older than the runner's, where more names are read
+as devices; names with characters that only a file system mounted from
+another system can hold; and a scan through the service of a place that
+is itself named so, which the service turns down.
+
 ## Hostile input
 
 Anything Warden parses is treated as hostile, because for a scanner it is.
