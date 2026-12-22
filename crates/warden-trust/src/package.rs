@@ -38,6 +38,7 @@ use std::path::{Component, Path, PathBuf};
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use warden_engine::Rights;
 
 use crate::der::{self, CONTEXT_0, DerError, OBJECT_IDENTIFIER, OCTET_STRING, SEQUENCE};
 
@@ -413,12 +414,24 @@ fn mapped_file(file: roxmltree::Node<'_, '_>) -> Option<MappedFile> {
         .then_some(MappedFile { size, blocks })
 }
 
+/// What to say when rights that a check was to open with could not be
+/// taken on, as the error of the opening that was not tried.
+pub(crate) fn not_taken_on(error: &io::Error) -> io::Error {
+    io::Error::other(format!(
+        "the rights that the scan reads with could not be taken on: {error}"
+    ))
+}
+
 /// Finds the folder of the package a file lies in.
 ///
 /// Returns that folder and the file's name inside it, with backslashes
 /// between folders as a block map writes names. A folder counts as a
 /// package's if it holds a block map and a signature; whether they are
 /// worth anything is for the caller to find out.
+///
+/// This asks the system, by name, about files in the folders above
+/// `path`. A check on behalf of somebody with fewer rights than the
+/// program calls it with that somebody's rights on.
 #[must_use]
 pub fn locate(path: &Path) -> Option<(PathBuf, String)> {
     let mut inside: Vec<&str> = vec![path.file_name()?.to_str()?];
@@ -456,16 +469,29 @@ impl PackageFiles {
     /// signature file is not built as one, or if the block map is not the
     /// one the signature names.
     pub fn read(folder: &Path) -> Result<Self, PackageError> {
+        Self::read_as(folder, None)
+    }
+
+    /// [`read`](Self::read), opening the two files with `rights` if there
+    /// are any: for a check on behalf of somebody who has fewer rights
+    /// than the program.
+    ///
+    /// # Errors
+    ///
+    /// As [`read`](Self::read), and if the rights cannot be taken on.
+    pub fn read_as(folder: &Path, rights: Option<&dyn Rights>) -> Result<Self, PackageError> {
         let signature = read_bounded(
             &folder.join(SIGNATURE_FILE),
             MAX_SIGNATURE_BYTES,
             "the package's signature",
+            rights,
         )?;
         let signed = digests(&signature)?;
         let block_map = read_bounded(
             &folder.join(BLOCK_MAP_FILE),
             MAX_BLOCK_MAP_BYTES,
             "the package's block map",
+            rights,
         )?;
         let found: [u8; 32] = Sha256::digest(&block_map).into();
         if found != signed.block_map {
@@ -506,10 +532,19 @@ impl PackageFiles {
     }
 }
 
-/// Reads a whole file, unless it is larger than `limit`.
-fn read_bounded(path: &Path, limit: u64, what: &'static str) -> Result<Vec<u8>, PackageError> {
+/// Reads a whole file, unless it is larger than `limit`. The file is
+/// opened with `rights`, if there are any, and read with the program's
+/// own.
+fn read_bounded(
+    path: &Path,
+    limit: u64,
+    what: &'static str,
+    rights: Option<&dyn Rights>,
+) -> Result<Vec<u8>, PackageError> {
     let failed = |source| PackageError::Io { what, source };
-    let file = File::open(path).map_err(failed)?;
+    let file = warden_engine::rights::with(rights, || File::open(path))
+        .map_err(|error| failed(not_taken_on(&error)))?
+        .map_err(failed)?;
     let mut bytes = Vec::new();
     // One byte more than the limit shows whether the file fits, whatever
     // the directory says about its size.

@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use warden_engine::{Sha256, TrustAnswer, TrustCheck, TrustCheckInfo};
+use warden_engine::{Rights, Sha256, TrustAnswer, TrustCheck, TrustCheckInfo};
 
 use crate::signature::Trust;
 use crate::verify::Verifier;
@@ -19,8 +19,8 @@ impl TrustCheck for Verifier {
     /// Checks the file and stops at the first route that makes it trusted.
     /// A file that has other content now than `sha256` says is not
     /// trusted.
-    fn check(&self, path: &Path, sha256: &Sha256) -> TrustAnswer {
-        match self.trust(path, Some(sha256)) {
+    fn check(&self, path: &Path, sha256: &Sha256, rights: Option<&dyn Rights>) -> TrustAnswer {
+        match self.trust_as(path, Some(sha256), rights) {
             Trust::Trusted { publisher, route } => TrustAnswer::Trusted {
                 detail: format!("signed for {publisher}, found in {}", route.in_words()),
                 publisher,
@@ -65,7 +65,7 @@ mod tests {
         let list = TrustList::builtin().expect("the built-in list");
         let (signed, _) = verifier(list, signed_by_microsoft());
         assert_eq!(
-            signed.check(&path, &scanned),
+            signed.check(&path, &scanned, None),
             TrustAnswer::Trusted {
                 publisher: "Microsoft Corporation".to_owned(),
                 route: "windows_catalog".into(),
@@ -76,7 +76,7 @@ mod tests {
 
         // The answer has to be about the content that was scanned.
         let other = [0u8; 32];
-        let answer = signed.check(&path, &other);
+        let answer = signed.check(&path, &other, None);
         assert!(
             matches!(&answer, TrustAnswer::NotTrusted { reason, .. } if reason == "changed"),
             "{answer:?}"
@@ -84,7 +84,7 @@ mod tests {
 
         // Nobody on an empty list is trusted, whatever the signature.
         let (nobody, _) = verifier(TrustList::empty(), signed_by_microsoft());
-        let answer = nobody.check(&path, &scanned);
+        let answer = nobody.check(&path, &scanned, None);
         assert!(
             matches!(
                 &answer,

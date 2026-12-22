@@ -732,3 +732,95 @@ fn rewind(mut file: &File) {
     // reads next reports its own.
     let _ = file.seek(SeekFrom::Start(0));
 }
+
+#[cfg(test)]
+mod tests {
+    //! One thing about Windows that the check leans on, asked of Windows
+    //! itself.
+
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::path::PathBuf;
+
+    use super::*;
+
+    /// Others may open the file for reading, and for nothing else: the
+    /// way the check opens a file.
+    const FILE_SHARE_READ: u32 = 0x0000_0001;
+
+    fn open(path: &Path) -> Option<File> {
+        File::options()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(path)
+            .ok()
+    }
+
+    /// The check hands Windows an open file and the file's path. It
+    /// counts on Windows reading the open file, and taking the path for
+    /// a name and nothing more.
+    ///
+    /// That matters where the check runs for somebody else. The file was
+    /// then opened with that somebody's rights, and its path is text
+    /// that they chose. If Windows opened that text once more, it would
+    /// do so with the rights of the program, which may be the system's:
+    /// the program would be reading for a caller what the caller named,
+    /// and the scan is built so that this never happens.
+    ///
+    /// So each file is asked about twice more: with a path that is not
+    /// there, and with the path of another file that nobody signed. The
+    /// answers have to be the one that the right path got.
+    #[test]
+    fn windows_is_asked_about_the_open_file_and_takes_the_path_for_a_name() {
+        let windows = Windows::new(Options { network: false });
+        let root =
+            PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()));
+        let program_files = PathBuf::from(
+            std::env::var_os("ProgramFiles").unwrap_or_else(|| "C:\\Program Files".into()),
+        );
+        let candidates = [
+            root.join("System32").join("cmd.exe"),
+            root.join("System32").join("whoami.exe"),
+            root.join("System32").join("notepad.exe"),
+            root.join("System32").join("ntdll.dll"),
+            root.join("explorer.exe"),
+            program_files.join("PowerShell").join("7").join("pwsh.exe"),
+            program_files.join("dotnet").join("dotnet.exe"),
+        ];
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let nowhere = dir.path().join("no-such-folder").join("no-such-file.exe");
+        let another = dir.path().join("nobody-signed-this.exe");
+        std::fs::write(&another, b"not a program, and not signed").expect("a file");
+
+        let mut held = 0;
+        for path in candidates {
+            let Some(file) = open(&path) else {
+                continue;
+            };
+            for route in ["in the file", "in a catalogue"] {
+                let ask = |named: &Path| match route {
+                    "in the file" => windows.embedded(named, &file),
+                    _ => windows.catalog(named, &file),
+                };
+                let by_its_path = ask(&path);
+                if !matches!(by_its_path, Found::Valid { .. }) {
+                    continue;
+                }
+                held += 1;
+                for (what, named) in [
+                    ("a path that is not there", &nowhere),
+                    ("another file's path", &another),
+                ] {
+                    assert_eq!(
+                        ask(named),
+                        by_its_path,
+                        "{}: the signature {route}, asked with {what}",
+                        path.display()
+                    );
+                }
+            }
+        }
+        // Windows has files of its own that are signed one way or the
+        // other on every installation.
+        assert!(held >= 2, "only {held} signatures were found to ask about");
+    }
+}

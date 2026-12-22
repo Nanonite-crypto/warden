@@ -17,6 +17,7 @@ use crate::detector::{DetectorError, FileView, Session};
 use crate::file;
 use crate::finding::{Finding, Member, Verdict};
 use crate::report::{Partial, PartialReason, SkipReason};
+use crate::rights::{self, Rights};
 use crate::scanner::Scanner;
 use crate::trust::TrustAnswer;
 
@@ -145,7 +146,10 @@ pub struct ScanSession<'s> {
     /// The flag of the scan that this session works for, if it works for
     /// one. A file that is being read when the flag goes up is left.
     cancel: Option<CancelToken>,
-    /// Whether the file at hand was left because of that.
+    /// The rights that files are opened with, if they are not the
+    /// program's own.
+    rights: Option<&'s dyn Rights>,
+    /// Whether the file at hand was left because of that flag.
     abandoned: bool,
 }
 
@@ -162,14 +166,21 @@ impl<'s> ScanSession<'s> {
             chunk: vec![0u8; STREAM_CHUNK_BYTES],
             members: Vec::new(),
             cancel: None,
+            rights: None,
             abandoned: false,
         }
     }
 
-    /// A session for a worker of a scan that `cancel` stops.
-    pub(crate) fn for_scan(scanner: &'s Scanner, cancel: &CancelToken) -> Self {
+    /// A session for a worker of a scan that `cancel` stops and that
+    /// opens its files with `rights`, if there are any.
+    pub(crate) fn for_scan(
+        scanner: &'s Scanner,
+        cancel: &CancelToken,
+        rights: Option<&'s dyn Rights>,
+    ) -> Self {
         Self {
             cancel: Some(cancel.clone()),
+            rights,
             ..Self::new(scanner)
         }
     }
@@ -220,7 +231,18 @@ impl<'s> ScanSession<'s> {
         let cancel = self.cancel.clone();
         let stopped = || cancel.as_ref().is_some_and(CancelToken::is_cancelled);
         let failed = |error: io::Error| (file::classify_io_error(&error), error.to_string());
-        let mut file = file::open_for_scan(path).map_err(failed)?;
+        // The one moment at which the rights of the scan count for this
+        // file: what is open is read from with no further question.
+        let mut file = rights::with(self.rights, || file::open_for_scan(path))
+            .map_err(|error| {
+                (
+                    SkipReason::InternalError,
+                    format!(
+                        "not opened: the rights that the scan was to read with could not be taken on: {error}"
+                    ),
+                )
+            })?
+            .map_err(failed)?;
         let mut hasher = sha2::Sha256::new();
 
         if !self.scanner.needs_content {
@@ -385,7 +407,7 @@ impl<'s> ScanSession<'s> {
         if !a_file_on_disk || !self.scanner.policy.asks_about_trust(found) {
             return None;
         }
-        Some(check.check(view.path(), view.sha256()))
+        Some(check.check(view.path(), view.sha256(), self.rights))
     }
 
     /// Unpacks a zip archive in memory and checks every member, going into

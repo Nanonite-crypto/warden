@@ -14,8 +14,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use warden_engine::{
-    CancelToken, Confidence, Detector, DetectorError, FileView, Finding, NoObserver, ScanReport,
-    Scanner, Session, Sha256, ThreatCategory, TrustAnswer, TrustCheck, TrustCheckInfo, Verdict,
+    CancelToken, Confidence, Detector, DetectorError, FileView, Finding, NoObserver, Rights,
+    ScanReport, Scanner, Session, Sha256, ThreatCategory, TrustAnswer, TrustCheck, TrustCheckInfo,
+    Verdict,
 };
 use zip::write::SimpleFileOptions;
 
@@ -117,8 +118,11 @@ impl TrustCheck for ByName {
         }
     }
 
-    fn check(&self, path: &Path, sha256: &Sha256) -> TrustAnswer {
+    fn check(&self, path: &Path, sha256: &Sha256, rights: Option<&dyn Rights>) -> TrustAnswer {
         self.asked.fetch_add(1, Ordering::SeqCst);
+        // A scan that reads with the program's own rights has none to
+        // hand over.
+        assert!(rights.is_none());
         // The engine has to hand over the digest of what it scanned.
         let on_disk = warden_engine::sha256(&fs::read(path).unwrap());
         assert_eq!(*sha256, on_disk, "{}", path.display());

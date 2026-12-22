@@ -28,6 +28,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use sha2::{Digest, Sha256};
+use warden_engine::Rights;
+use warden_engine::rights;
 
 use crate::list::{Anchor, TrustList};
 use crate::package::{self, BlockMap, PackageDigests, PackageFiles};
@@ -148,6 +150,18 @@ impl Verifier {
         self.examine(path, scanned, false).trust
     }
 
+    /// [`trust`](Self::trust) on behalf of somebody who has fewer rights
+    /// than the program: see [`examine_as`](Self::examine_as).
+    #[must_use]
+    pub fn trust_as(
+        &self,
+        path: &Path,
+        scanned: Option<&[u8; 32]>,
+        rights: Option<&dyn Rights>,
+    ) -> Trust {
+        self.examine_as(path, scanned, false, rights).trust
+    }
+
     /// Checks one file and reports what each route found. With
     /// `every_route`, a route is tried even when an earlier one has
     /// already made the file trusted.
@@ -158,6 +172,27 @@ impl Verifier {
         scanned: Option<&[u8; 32]>,
         every_route: bool,
     ) -> Examination {
+        self.examine_as(path, scanned, every_route, None)
+    }
+
+    /// [`examine`](Self::examine), with `rights` in place of the
+    /// program's own wherever the check finds or opens something by its
+    /// name: the file itself, and for a file in a package's folder the
+    /// two files that describe the package. A service that checks for a
+    /// caller hands in the caller's.
+    ///
+    /// Windows is asked with the program's own rights, about the file as
+    /// it was opened and about bytes that were read. What a package is
+    /// worth is not remembered from one such check to the next: what one
+    /// caller's rights opened is not handed to another.
+    #[must_use]
+    pub fn examine_as(
+        &self,
+        path: &Path,
+        scanned: Option<&[u8; 32]>,
+        every_route: bool,
+        rights: Option<&dyn Rights>,
+    ) -> Examination {
         if !self.os.available() {
             return refused(
                 None,
@@ -165,7 +200,17 @@ impl Verifier {
                 "signatures can only be checked on Windows".to_owned(),
             );
         }
-        let mut file = match open_for_check(path) {
+        let opened = match rights::with(rights, || open_for_check(path)) {
+            Ok(opened) => opened,
+            Err(error) => {
+                return refused(
+                    None,
+                    Reason::NotChecked,
+                    format!("the file was not opened: {}", package::not_taken_on(&error)),
+                );
+            }
+        };
+        let mut file = match opened {
             Ok(file) => file,
             Err(error) => {
                 return refused(
@@ -227,9 +272,19 @@ impl Verifier {
                         why: "the file has a signature table, which the hash in a catalogue does not cover".to_owned(),
                     },
                 },
-                Route::Package => match package::locate(path) {
-                    Some((folder, name)) => self.in_package(&folder, &name, &mut file, &sha256),
-                    None => Found::Nothing,
+                // Where the package's folder is, is asked of the system
+                // by name, so with the rights of whoever this is for.
+                Route::Package => match rights::with(rights, || package::locate(path)) {
+                    Ok(Some((folder, name))) => {
+                        self.in_package(&folder, &name, &mut file, &sha256, rights)
+                    }
+                    Ok(None) => Found::Nothing,
+                    Err(error) => Found::Failed {
+                        why: format!(
+                            "the file's package was not looked for: {}",
+                            package::not_taken_on(&error)
+                        ),
+                    },
                 },
             };
             if trusted.is_none()
@@ -396,8 +451,21 @@ impl Verifier {
 
     /// The package route for a file in a package's folder. `sha256` is
     /// the digest of the whole file.
-    fn in_package(&self, folder: &Path, name: &str, file: &mut File, sha256: &[u8; 32]) -> Found {
-        let package = self.package(folder);
+    fn in_package(
+        &self,
+        folder: &Path,
+        name: &str,
+        file: &mut File,
+        sha256: &[u8; 32],
+        rights: Option<&dyn Rights>,
+    ) -> Found {
+        let package = match rights {
+            // Read afresh, with the rights at hand, and not kept: what
+            // is remembered was opened with somebody's rights, and those
+            // are not everybody's.
+            Some(_) => Arc::new(self.read_package(folder, rights)),
+            None => self.package(folder),
+        };
         let (signer, digests, block_map) = match &*package {
             Package::Unusable(found) => return found.clone(),
             Package::Signed {
@@ -467,7 +535,7 @@ impl Verifier {
         }
         // Worked out without holding the lock: two threads may do it at
         // the same time, and both get the same answer.
-        let package = Arc::new(self.read_package(folder));
+        let package = Arc::new(self.read_package(folder, None));
         let mut packages = self.packages.lock().unwrap_or_else(PoisonError::into_inner);
         if packages.len() >= PACKAGES_REMEMBERED {
             packages.clear();
@@ -476,8 +544,8 @@ impl Verifier {
         package
     }
 
-    fn read_package(&self, folder: &Path) -> Package {
-        let files = match PackageFiles::read(folder) {
+    fn read_package(&self, folder: &Path, rights: Option<&dyn Rights>) -> Package {
+        let files = match PackageFiles::read_as(folder, rights) {
             Ok(files) => files,
             Err(error) => {
                 return Package::Unusable(Found::Invalid {
@@ -667,7 +735,7 @@ pub mod stand_in {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::Ordering;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use base64::Engine as _;
 
@@ -1086,6 +1154,213 @@ machine = "a test"
         assert!(trust.is_trusted(), "{trust:?}");
         // The package's signature was asked about once for both files.
         assert_eq!(answers.package_asked.load(Ordering::Relaxed), 1);
+    }
+
+    thread_local! {
+        /// Whether this thread has the stand-in rights on.
+        static ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Rights that change nothing and keep count, and that can be told
+    /// after how many times they stop letting themselves be taken on.
+    struct Counted {
+        left: AtomicUsize,
+        taken: AtomicUsize,
+        laid_down: AtomicUsize,
+    }
+
+    impl Counted {
+        fn that_last(times: usize) -> Self {
+            Self {
+                left: AtomicUsize::new(times),
+                taken: AtomicUsize::new(0),
+                laid_down: AtomicUsize::new(0),
+            }
+        }
+
+        /// How often they were taken on. Every time has to have been
+        /// followed by laying them down.
+        fn taken(&self) -> usize {
+            let taken = self.taken.load(Ordering::SeqCst);
+            assert_eq!(self.laid_down.load(Ordering::SeqCst), taken);
+            taken
+        }
+    }
+
+    impl Rights for Counted {
+        fn take_on(&self) -> io::Result<()> {
+            self.left
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                    left.checked_sub(1)
+                })
+                .map_err(|_| io::Error::other("the stand-in refuses"))?;
+            assert!(!ON.replace(true), "taken on twice");
+            self.taken.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn lay_down(&self) {
+            assert!(ON.replace(false), "laid down without being on");
+            self.laid_down.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Windows as the stand-in answers for it, and one thing more: it
+    /// insists on being asked with the program's own rights.
+    struct AskedAsItself(&'static Answers);
+
+    impl Os for AskedAsItself {
+        fn embedded(&self, path: &Path, file: &File) -> Found {
+            assert!(!ON.get(), "Windows was asked with the rights on");
+            self.0.embedded(path, file)
+        }
+
+        fn catalog(&self, path: &Path, file: &File) -> Found {
+            assert!(!ON.get(), "Windows was asked with the rights on");
+            self.0.catalog(path, file)
+        }
+
+        fn package_signature(&self, signature_file: &[u8]) -> Found {
+            assert!(!ON.get(), "Windows was asked with the rights on");
+            self.0.package_signature(signature_file)
+        }
+    }
+
+    fn verifier_asked_as_itself(answers: Answers) -> (Verifier, &'static Answers) {
+        let answers: &'static Answers = Box::leak(Box::new(answers));
+        (
+            Verifier::with_os(list(), Box::new(AskedAsItself(answers))),
+            answers,
+        )
+    }
+
+    #[test]
+    fn for_somebody_else_the_file_is_opened_with_their_rights() {
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let path = write(&dir, "tool.exe", &signed_executable());
+        let (verifier, answers) = verifier_asked_as_itself(Answers {
+            embedded: valid(listed()),
+            ..Answers::default()
+        });
+        let rights = Counted::that_last(usize::MAX);
+
+        let trust = verifier.trust_as(&path, None, Some(&rights));
+        assert!(trust.is_trusted(), "{trust:?}");
+        // One opening by name, and that with the rights on. Windows was
+        // asked about the open file, with the program's own: the
+        // stand-in for it checks that.
+        assert_eq!(rights.taken(), 1);
+        assert_eq!(answers.embedded_asked.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn without_their_rights_nothing_is_opened_for_somebody_else() {
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let path = write(&dir, "tool.exe", &signed_executable());
+        let (verifier, answers) = verifier_asked_as_itself(Answers {
+            embedded: valid(listed()),
+            ..Answers::default()
+        });
+        let rights = Counted::that_last(0);
+
+        // Not trusted, and not because of anything about the file: it
+        // was not looked at, with nobody's rights.
+        let trust = verifier.trust_as(&path, None, Some(&rights));
+        assert_eq!(
+            trust,
+            Trust::NotTrusted {
+                reason: Reason::NotChecked,
+                detail: "the file was not opened: the rights that the scan reads with could not \
+                         be taken on: the stand-in refuses"
+                    .to_owned(),
+            }
+        );
+        assert_eq!(rights.taken(), 0);
+        assert_eq!(answers.embedded_asked.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn for_somebody_else_a_package_is_found_and_read_with_their_rights_and_not_remembered() {
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let script = b"console.log('part of an app');".as_slice();
+        let root = package_folder(&dir, &[("app\\main.js", script)]);
+        let file = root.join("app").join("main.js");
+        let (verifier, answers) = verifier_asked_as_itself(Answers {
+            package: valid(listed()),
+            ..Answers::default()
+        });
+        let rights = Counted::that_last(usize::MAX);
+
+        // The file, the search for the package's folder, and the two
+        // files that describe the package: four things found or opened
+        // by name, each with the rights on.
+        let trust = verifier.trust_as(&file, None, Some(&rights));
+        assert!(trust.is_trusted(), "{trust:?}");
+        assert_eq!(rights.taken(), 4);
+        assert_eq!(answers.package_asked.load(Ordering::Relaxed), 1);
+
+        // The next check for somebody reads the package again: what one
+        // caller's rights opened is not handed to the next caller.
+        let trust = verifier.trust_as(&file, None, Some(&rights));
+        assert!(trust.is_trusted(), "{trust:?}");
+        assert_eq!(rights.taken(), 8);
+        assert_eq!(answers.package_asked.load(Ordering::Relaxed), 2);
+
+        // And it left nothing behind for a check with the program's own
+        // rights either, which reads the package once and then remembers
+        // it, as before.
+        assert!(verifier.trust(&file, None).is_trusted());
+        assert!(verifier.trust(&file, None).is_trusted());
+        assert_eq!(answers.package_asked.load(Ordering::Relaxed), 3);
+        assert_eq!(rights.taken(), 8);
+    }
+
+    #[test]
+    fn a_package_that_their_rights_do_not_reach_vouches_for_nothing() {
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let root = package_folder(&dir, &[("app\\main.js", b"console.log('an app');")]);
+        let file = root.join("app").join("main.js");
+        let (verifier, answers) = verifier_asked_as_itself(Answers {
+            package: valid(listed()),
+            ..Answers::default()
+        });
+        let package_route = |examination: &Examination| {
+            examination
+                .routes
+                .iter()
+                .find(|report| report.route == Route::Package)
+                .map(|report| report.found.clone())
+        };
+
+        // The rights last for the file and no further: the package's
+        // folder is not looked for with the program's own instead.
+        let rights = Counted::that_last(1);
+        let examination = verifier.examine_as(&file, None, false, Some(&rights));
+        assert!(!examination.trust.is_trusted());
+        assert_eq!(
+            package_route(&examination),
+            Some(Found::Failed {
+                why: "the file's package was not looked for: the rights that the scan reads \
+                      with could not be taken on: the stand-in refuses"
+                    .to_owned(),
+            })
+        );
+
+        // They last for the file and the search, and not for the
+        // package's own files: those are not read.
+        let rights = Counted::that_last(2);
+        let examination = verifier.examine_as(&file, None, false, Some(&rights));
+        assert!(!examination.trust.is_trusted());
+        assert_eq!(
+            package_route(&examination),
+            Some(Found::Invalid {
+                why: "the package's signature cannot be read: the rights that the scan reads \
+                      with could not be taken on: the stand-in refuses"
+                    .to_owned(),
+            })
+        );
+        // Windows was not asked about a signature that was not read.
+        assert_eq!(answers.package_asked.load(Ordering::Relaxed), 0);
     }
 
     #[test]

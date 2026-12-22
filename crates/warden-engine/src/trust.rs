@@ -19,7 +19,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Name, Sha256};
+use crate::{Name, Rights, Sha256};
 
 /// What a [`TrustCheck`] says about one file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,5 +79,13 @@ pub trait TrustCheck: Send + Sync {
     /// `sha256` is the digest of the content that was scanned. The answer
     /// has to be about that content: an implementation that finds other
     /// content at the path now answers that the file is not trusted.
-    fn check(&self, path: &Path, sha256: &Sha256) -> TrustAnswer;
+    ///
+    /// `rights` are the rights that the scan opens its files with, if
+    /// they are not the program's own. The check is not called with them
+    /// on. Whatever it opens by a name, the file and anything beside it,
+    /// it has to open [with them](crate::rights::with), and it does
+    /// nothing else while it has them on: a check that opened the path
+    /// with the program's own rights would be the program reading, for
+    /// its caller, a file that the caller may not read.
+    fn check(&self, path: &Path, sha256: &Sha256, rights: Option<&dyn Rights>) -> TrustAnswer;
 }

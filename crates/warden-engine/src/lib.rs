@@ -25,6 +25,12 @@
 //!    that could not be read are listed with a reason, never silently
 //!    dropped.
 //!
+//! A scan reads with the rights of the program that runs it. A program
+//! that scans for somebody with fewer rights than its own, as a service
+//! does, hands the scan that somebody's [`Rights`] with
+//! [`Scanner::scan_as`], and every folder is then listed and every file
+//! opened with those: see [`rights`].
+//!
 //! # Example
 //!
 //! ```
@@ -61,6 +67,7 @@ mod observer;
 mod options;
 mod paths;
 mod report;
+pub mod rights;
 mod scanner;
 mod session;
 pub mod text;
@@ -78,6 +85,7 @@ pub use report::{
     Detection, Partial, PartialReason, PartialScan, Recorded, ScanReport, ScanStats, SkipReason,
     Skipped,
 };
+pub use rights::Rights;
 pub use scanner::{Scanner, ScannerBuilder};
 pub use session::{FileResult, ScanSession};
 pub use trust::{TrustAnswer, TrustCheck, TrustCheckInfo};

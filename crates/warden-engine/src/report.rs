@@ -28,7 +28,9 @@ pub enum SkipReason {
     ReadError,
     /// A directory could not be listed.
     WalkError,
-    /// A bug in Warden: a detector panicked on this file.
+    /// Not about the file: a bug in Warden, where a detector panicked
+    /// on it, or rights that the scan was to open it with and could not
+    /// take on.
     InternalError,
 }
 

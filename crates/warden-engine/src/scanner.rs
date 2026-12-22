@@ -20,6 +20,7 @@ use crate::observer::{Progress, ScanObserver};
 use crate::options::ScanOptions;
 use crate::paths::{self, ExcludeSet};
 use crate::report::{Detection, PartialScan, Recorded, ScanReport, ScanStats, SkipReason, Skipped};
+use crate::rights::{self, Rights, Taken};
 use crate::session::{FileResult, ScanSession};
 use crate::trust::{TrustCheck, TrustCheckInfo};
 use crate::verdict::VerdictPolicy;
@@ -192,6 +193,41 @@ impl Scanner {
         observer: &mut dyn ScanObserver,
         cancel: &CancelToken,
     ) -> Result<ScanReport, ScanError> {
+        self.scan_with(roots, observer, cancel, None)
+    }
+
+    /// [`scan`](Self::scan), reading with `rights` and not with those of
+    /// the program: for a program that scans for somebody who has fewer
+    /// rights than it has itself.
+    ///
+    /// Every folder is listed and every file is opened with `rights`, and
+    /// so is the question whether a path to scan is there at all. What
+    /// `rights` do not open is reported as what the program itself could
+    /// not have opened would be: skipped, with the reason. See
+    /// [`rights`](crate::rights) for where exactly they are taken on, and
+    /// for what happens when they cannot be.
+    ///
+    /// # Errors
+    ///
+    /// As [`scan`](Self::scan), and [`ScanError::Rights`] if `rights`
+    /// cannot be taken on before the scan has started.
+    pub fn scan_as(
+        &self,
+        roots: &[PathBuf],
+        observer: &mut dyn ScanObserver,
+        cancel: &CancelToken,
+        rights: &dyn Rights,
+    ) -> Result<ScanReport, ScanError> {
+        self.scan_with(roots, observer, cancel, Some(rights))
+    }
+
+    fn scan_with(
+        &self,
+        roots: &[PathBuf],
+        observer: &mut dyn ScanObserver,
+        cancel: &CancelToken,
+        rights: Option<&dyn Rights>,
+    ) -> Result<ScanReport, ScanError> {
         if roots.is_empty() {
             return Err(ScanError::NoRoots);
         }
@@ -205,7 +241,12 @@ impl Scanner {
             // what is walked and opened from here on is what a listing
             // shows, whatever Windows would make of its name.
             let exact = paths::exact(root).map_err(root_error)?;
-            std::fs::metadata(&exact).map_err(root_error)?;
+            // Whether it is there is asked with the rights of the scan:
+            // asked with the program's own, the answer would tell a
+            // caller about places that are closed to it.
+            rights::with(rights, || std::fs::metadata(&exact))
+                .map_err(ScanError::Rights)?
+                .map_err(root_error)?;
             exact_roots.push(exact);
         }
         let excludes = ExcludeSet::new(&self.options.exclude)
@@ -225,12 +266,19 @@ impl Scanner {
             let roots = &exact_roots;
             let excludes = &excludes;
             scope.spawn(move || {
-                walk_guarded(roots, excludes, &job_sender, &walker_outcomes, cancel);
+                walk_guarded(
+                    roots,
+                    excludes,
+                    &job_sender,
+                    &walker_outcomes,
+                    cancel,
+                    rights,
+                );
             });
             for _ in 0..threads {
                 let jobs = job_receiver.clone();
                 let outcomes = outcome_sender.clone();
-                scope.spawn(move || self.work(&jobs, &outcomes, cancel));
+                scope.spawn(move || self.work(&jobs, &outcomes, cancel, rights));
             }
             // Only the spawned threads may keep the channels open, otherwise
             // the loop below would never see them close.
@@ -272,8 +320,16 @@ impl Scanner {
     }
 
     /// Worker thread body: takes paths until the queue closes.
-    fn work(&self, jobs: &Receiver<PathBuf>, outcomes: &Sender<Outcome>, cancel: &CancelToken) {
-        let mut session = ScanSession::for_scan(self, cancel);
+    fn work(
+        &self,
+        jobs: &Receiver<PathBuf>,
+        outcomes: &Sender<Outcome>,
+        cancel: &CancelToken,
+        rights: Option<&dyn Rights>,
+    ) {
+        // The detectors are set up with the program's own rights, before
+        // any file is opened with others.
+        let mut session = ScanSession::for_scan(self, cancel, rights);
         for path in jobs {
             if cancel.is_cancelled() {
                 // Keep draining so the walker is never blocked on a full queue.
@@ -301,7 +357,7 @@ impl Scanner {
                 Err(payload) => {
                     // Whatever the detectors were in the middle of is gone;
                     // start them afresh for the next file.
-                    session = ScanSession::for_scan(self, cancel);
+                    session = ScanSession::for_scan(self, cancel, rights);
                     Outcome::Skipped(Skipped {
                         path,
                         folder: false,
@@ -342,14 +398,38 @@ enum Outcome {
 }
 
 /// Walker thread body, with the same panic isolation as the workers.
+///
+/// With `rights`, the thread has them on for as long as it walks. It
+/// does nothing in that time but list folders, ask what an entry is, and
+/// pass on what it found.
 fn walk_guarded(
     roots: &[PathBuf],
     excludes: &ExcludeSet,
     jobs: &Sender<PathBuf>,
     outcomes: &Sender<Outcome>,
     cancel: &CancelToken,
+    rights: Option<&dyn Rights>,
 ) {
     let attempt = panic::catch_unwind(AssertUnwindSafe(|| {
+        // Laid down when the walk is over, however it ends: the value
+        // goes at the end of this block, also when a panic passes
+        // through it.
+        let _taken = match rights.map(Taken::on).transpose() {
+            Ok(taken) => taken,
+            Err(error) => {
+                // Nothing is listed with the program's own rights
+                // instead. The report says that nothing was listed.
+                let _ = outcomes.send(Outcome::Skipped(Skipped {
+                    path: PathBuf::new(),
+                    folder: true,
+                    reason: SkipReason::InternalError,
+                    detail: format!(
+                        "no folder was listed: the rights that the scan was to read with could not be taken on: {error}"
+                    ),
+                }));
+                return;
+            }
+        };
         walk(roots, excludes, jobs, outcomes, cancel);
     }));
     if let Err(payload) = attempt {

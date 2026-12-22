@@ -22,4 +22,10 @@ pub enum ScanError {
         #[source]
         source: io::Error,
     },
+
+    /// The scan was to read with rights that are not the program's own,
+    /// and they could not be taken on. Nothing was looked at: not with
+    /// those rights, and not with the program's.
+    #[error("the rights that the scan was to read with could not be taken on")]
+    Rights(#[source] io::Error),
 }
