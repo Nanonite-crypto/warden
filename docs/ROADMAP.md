@@ -1256,8 +1256,10 @@ the history.
   installed service looks at every file of its state before it reads
   it or adds to it, with the look that the second piece made for the
   rules and the signatures, and puts aside what does not pass. On
-  CI's Windows a well-formed file of settings that users may change
-  was not gone by, and a log that users may change was not added to.
+  CI's Windows the second user wrote such a file of settings, well
+  formed and saying "do not look inside archives", in the folder that
+  is closed to that user, and the write went through. The service did
+  not go by it. A log that users may change was not added to.
 - **A service in a terminal can be started so that it never unpacks**,
   with `--no-archives`, and the setting cannot switch on what the
   service does not have. `settings` and `status` say so then.
@@ -1293,10 +1295,14 @@ is longer than a line holds would have to be cut by whoever writes it,
 and the one kind of change there is has no such value; the third step,
 whose changes carry paths, has to see to that.
 
-**What CI ran.** Commit `6e318ea`: 783 tests on Linux and 853 on
-Windows, the installed service's test with the settings in it, and the
-rehearsal of the kit for the virtual machine, which ended as before
-with 31 checks of which the three that need a restart did not hold.
+**What CI ran.** Commit `6e318ea`, the first with the step in it: 783
+tests on Linux and 853 on Windows, the installed service's test with
+the settings in it, and the rehearsal of the kit for the virtual
+machine, which ended as before with 31 checks of which the three that
+need a restart did not hold. Everything Windows-only in the step ran
+there for the first time and passed as it stood. Commit `c09ffe2`,
+with three tests more and the second user as the one who writes the
+planted file: 786 and 856, and the same rehearsal.
 
 ## Decisions
 

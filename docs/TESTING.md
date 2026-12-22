@@ -1424,15 +1424,15 @@ a time.
 #### The settings, with two real users
 
 Part of the [installed service's test](#the-installed-service), on
-CI's Windows, in the run of commit `6e318ea` on 2026-12-22. The user
+CI's Windows, in the run of commit `c09ffe2` on 2026-12-22. The user
 ending in `-500` is the test itself, an administrator. What follows is
-what the test printed, with two lines of other parts left out where
-`...` stands.
+what the test printed, with the lines of its other parts left out
+where `...` stands.
 
 As installed, and what `status` has for a caller since this step:
 
 ```text
-what the service says it scans with: {"detectors":[{"id":"hash","details":{"builtin_signatures":1,"database_created_unix_secs":1700000000,"database_digest":"81a8fbdcd93020e81e8aa35dc12c1d26861160ed0f39cbc087e5305eb8a3f119","database_signatures":4000}},{"id":"yara","details":{"bundle_created_unix_secs":1797956166,"bundle_digest":"d52e46cbd81c4f59f7c6feb6a8e689c57af5c8680c5585c081ff825a55723dfd","engine":"yara-x 1.23.0","origin":"built-in rules","rule_files":1,"rules":1,"rules_generated":0}},{"id":"heuristic","details":{"indicators":43,"indicators_scored":13,"second_sign_from":14,"suspicious_from":32}}],"trust_check":{"available":true,"trust_list":"08de07104482a62b0f4e32028fc11c05515fa433915b4444ce70711d81a897c4","publishers":2}}
+what the service says it scans with: {"detectors":[{"id":"hash","details":{"builtin_signatures":1,"database_created_unix_secs":1700000000,"database_digest":"81a8fbdcd93020e81e8aa35dc12c1d26861160ed0f39cbc087e5305eb8a3f119","database_signatures":4000}},{"id":"yara","details":{"bundle_created_unix_secs":1797957523,"bundle_digest":"289f68186655ec67123953dfe0f24cce957387eb2c3009f8b9ccb84302efe7a1","engine":"yara-x 1.23.0","origin":"built-in rules","rule_files":1,"rules":1,"rules_generated":0}},{"id":"heuristic","details":{"indicators":43,"indicators_scored":13,"second_sign_from":14,"suspicious_from":32}}],"trust_check":{"available":true,"trust_list":"08de07104482a62b0f4e32028fc11c05515fa433915b4444ce70711d81a897c4","publishers":2}}
 what it is set to as installed: Some(Settings { archives: true }); what it has to say about its state: []
 a scan of a folder whose one threat is inside an archive: 3 files, 1 detected; archives unpacked: true
 ```
@@ -1445,12 +1445,9 @@ the second user reads the settings: (Settings { archives: true }, []); asked to 
 `warden service settings`, started by the second user (exit code 0):
 Archives        on: scans look inside zip archives
 
-`warden service set archives off`, started by the second user: exit code 2; error: Changing a setting takes administrator rights at the service that is installed on this computer, and this terminal has none. Open a terminal as administrator and run the command there. (The service: changing a setting takes an administrator's rights, and this caller has none; nothing was changed)
-`warden service changes`, started by the second user: exit code 2; error: Reading who changed the settings takes administrator rights at the service that is installed on this computer, and this terminal has none. Open a terminal as administrator and run the command there. (The service: who changed the service's settings is told to callers with an administrator's rights, and this caller has none)
+`warden service set archives off`, started by the second user: exit code 2; error: changing a setting takes administrator rights at the service that is installed on this computer, and this terminal has none. Open a terminal as administrator and run the command there. (The service: changing a setting takes an administrator's rights, and this caller has none; nothing was changed)
+`warden service changes`, started by the second user: exit code 2; error: reading who changed the settings takes administrator rights at the service that is installed on this computer, and this terminal has none. Open a terminal as administrator and run the command there. (The service: who changed the service's settings is told to callers with an administrator's rights, and this caller has none)
 ```
-
-(The two sentences begin with a small letter since, like the command's
-other errors.)
 
 The test switches archives off:
 
@@ -1462,7 +1459,7 @@ C:\ProgramData\Warden\settings.json now holds:
   "layout": 1
 }
 
-the record of who changed what: [Change { at: "2026-12-22T16:16:08Z", who: "S-1-5-21-1326781838-1725453237-3268527573-500", what: "settings.archives", from: Bool(true), to: Bool(false) }]
+the record of who changed what: [Change { at: "2026-12-22T16:38:45Z", who: "S-1-5-21-1326781838-1725453237-3268527573-500", what: "settings.archives", from: Bool(true), to: Bool(false) }]
 the same scan with archives switched off: 3 files, 0 detected; archives unpacked: false
 the second user tried to read the file of the settings: Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." }); and to write it: Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." })
 `warden service settings`, started by the second user (exit code 0):
@@ -1472,7 +1469,7 @@ Archives        off: scans do not look inside zip archives, and their reports sa
 Warden 0.1.0
 
 Scanned     3 files, 315 B in 1.0 ms
-Speed       2,265 files/s, 0.2 MB/s on 4 threads
+Speed       1,771 files/s, 0.2 MB/s on 4 threads
 Signatures  1 built-in, 4,000 from database (built 2023-11-14T22:13:20Z)
 Rules       1 built-in YARA rule
 Heuristics  13 scored indicators of a Windows executable's structure, suspicious from a score of 32, a second sign from 14
@@ -1488,21 +1485,23 @@ process, and the test switches archives back on:
 ```text
 stopped through the service manager: Registered { state: Stopped, stopped_with: None, windows_error: 0, process: 0 }
 ...
-started again through the service manager: Registered { state: Running, stopped_with: None, windows_error: 0, process: 8096 }
+started again through the service manager: Registered { state: Running, stopped_with: None, windows_error: 0, process: 9780 }
 after the stop and the start, the service says its settings are: (Settings { archives: false }, [])
 the record of who changed what, after that:
-  2026-12-22T16:16:08Z  S-1-5-21-1326781838-1725453237-3268527573-500  settings.archives: true -> false
-  2026-12-22T16:16:08Z  S-1-5-21-1326781838-1725453237-3268527573-500  settings.archives: false -> true
+  2026-12-22T16:38:45Z  S-1-5-21-1326781838-1725453237-3268527573-500  settings.archives: true -> false
+  2026-12-22T16:38:45Z  S-1-5-21-1326781838-1725453237-3268527573-500  settings.archives: false -> true
 ```
 
 A file of settings that users may change, in the closed folder, saying
-"do not look inside archives"; and then a log that users may change:
+"do not look inside archives" and written by the second user; and then
+a log that users may change:
 
 ```text
+the second user wrote the file of the settings, in the folder that is closed to users, once the file itself let users change it: Ok(())
 started with a file of settings that users may change: the settings are Settings { archives: true }, and the service says: ["a file of the settings that could not be used was put aside as settings.json.broken-1: what it held is not in use, and this is said until an administrator has set the settings again"]
-its log: 2026-12-22T16:16:09Z the settings that were found could not be used: it is not closed to the users of this computer: its access rights give S-1-5-32-545 the rights 0x1301bf
-the last line of the record: 2026-12-22T16:16:09Z  the service  settings: "a file that could not be used (it is not closed to the users of this computer: its access rights give S-1-5-32-545 the rights 0x1301bf), put aside as settings.json.broken-1" -> {"archives":true}
-started with a log that users may change; the new log begins: 2026-12-22T16:16:09Z a log that was here was put aside as service.log.broken-1 and is not added to: it is not closed to the users of this computer: its access rights give S-1-5-32-545 the rights 0x1301bf
+its log: 2026-12-22T16:38:46Z the settings that were found could not be used: it is not closed to the users of this computer: its access rights give S-1-5-32-545 the rights 0x1301bf
+the last line of the record: 2026-12-22T16:38:46Z  the service  settings: "a file that could not be used (it is not closed to the users of this computer: its access rights give S-1-5-32-545 the rights 0x1301bf), put aside as settings.json.broken-1" -> {"archives":true}
+started with a log that users may change; the new log begins: 2026-12-22T16:38:46Z a log that was here was put aside as service.log.broken-1 and is not added to: it is not closed to the users of this computer: its access rights give S-1-5-32-545 the rights 0x1301bf
 ```
 
 And at the end, after the uninstall that keeps the state and before the
@@ -1531,10 +1530,19 @@ and with what it kept: Removed { was_registered: false, layout: Layout { program
   service and has what the folder gives a new file.
 - Settings that users could have changed were not the settings,
   although the file was well formed and said what a user who wanted
-  the service weaker would write. In this run the test itself wrote
-  that file, as an administrator. Whether the second user could have
-  written it, in a folder that is closed to the user, was not tried
-  in this run.
+  the service weaker would write. And it was the second user who
+  wrote it: the folder is closed to that user, who can neither list
+  it nor read the service's own file in it, and the write went
+  through all the same, `Ok(())`, once the file itself let users
+  change it. So the look at the file closes a way in that is there,
+  and is not only a rule. What it takes for the way to be there is an
+  administrator who puts such a file into the folder. By the folder's
+  access rights no user can; that a user's attempt to make a file
+  there fails was not tried.
+- The run had 786 tests on Linux and 856 on Windows. The run before
+  it, of `6e318ea`, was the first that had any of this on a Windows,
+  and everything in it passed as it stood; there the test itself had
+  written the file of settings that users may change.
 - The kit for the virtual machine, which runs this test and then asks
   its own questions of a service that it installs with the command
   line, was [rehearsed](#the-kit-for-the-virtual-machine-rehearsed) in

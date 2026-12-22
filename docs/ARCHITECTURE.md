@@ -774,7 +774,10 @@ access rights of `C:\ProgramData\Warden` say who may put a file there.
 They do not say who may write to a file that is there: a file that an
 administrator moved in brought its rights along, and by default
 Windows does not ask the folders above a file when a program opens
-the file by its full name.
+the file by its full name. On CI's Windows a user without
+administrator rights [wrote such a file](TESTING.md#the-settings-with-two-real-users)
+in the folder that the same user can neither list nor read the
+service's own files in.
 So the installed service looks at every file of its state before it
 reads it or adds to it, with the look that it has for its rules and
 signatures: the system or the administrators own it, and nobody else
