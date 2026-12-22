@@ -724,7 +724,7 @@ fn set(args: &SetArgs) -> anyhow::Result<ExitCode> {
     };
     let (settings, said) = client.set(setting).map_err(|error| {
         if error.code() == Some(ErrorCode::NeedsAdministrator) {
-            needs_an_administrator(&reached, "Changing a setting", &error)
+            needs_an_administrator(&reached, "changing a setting", &error)
         } else {
             from_service(&error)
         }
@@ -736,14 +736,16 @@ fn set(args: &SetArgs) -> anyhow::Result<ExitCode> {
 }
 
 /// How many characters of a value in the record of changes are printed.
-const VALUE_CHARS: usize = 120;
+/// Room for what the service writes about a file that it put aside,
+/// which is the longest value there is so far.
+const VALUE_CHARS: usize = 400;
 
 fn changes(args: &ChangesArgs) -> anyhow::Result<ExitCode> {
     let reached = args.reach.reached()?;
     let mut client = call(&reached)?;
     let record = client.changes(args.limit).map_err(|error| {
         if error.code() == Some(ErrorCode::NeedsAdministrator) {
-            needs_an_administrator(&reached, "Reading who changed the settings", &error)
+            needs_an_administrator(&reached, "reading who changed the settings", &error)
         } else {
             from_service(&error)
         }

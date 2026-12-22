@@ -614,6 +614,8 @@ only on machines that are thrown away afterwards.
 Each of the two programs is tried against the library that the other is
 made of. Both programs together, as two processes, are what the
 acceptance script runs: see [Running the tests](#running-the-tests).
+The service's settings and what it keeps of them are tried in the same
+four places, and have [a table of their own](#what-the-service-keeps).
 
 **A scan that lasts.** A test that stops a scan needs one that would run
 on. Two kinds are used. Where the service is part of the test, its
@@ -1398,6 +1400,150 @@ nine such runs on CI, twenty-seven rounds, it had stopped within a
 thousandth of a second in twenty-three, and in four the test found it
 stopped at its second look, a tenth of a second later.
 
+### What the service keeps
+
+The service's settings, the record of who changed them, and what
+happens to a file of its state that it cannot use:
+[ARCHITECTURE.md](ARCHITECTURE.md#what-the-service-keeps) describes it.
+It is tested in the same four places as the rest of the service.
+
+| Where | What runs | What it shows |
+|---|---|---|
+| In memory, on every system: `tests/settings.rs`, 20 tests | The service's side with a folder for its state in the test's temporary folder, and callers that the test names: a user of the computer, an administrator | An administrator changes the setting, a user reads it and is refused the change and the record, with the code for it, on a connection that goes on. What was set is there for a second service with the same folder. A scan unpacks archives or leaves them closed as the setting says, and one that was running when the setting changed goes on as it began. Settings that cannot be understood, that are of a newer layout, that could have been written by a caller, or that cannot be looked at: what the service does with each, and what it says for how long. The record: the newest changes, how many were left out, lines that cannot be read, a record that cannot be opened, one that a caller could have written. A change that cannot be written is refused and changes nothing, and one that was made and that the record cannot take is said to be missing there. Four callers that change the setting at the same time. A setting that the service does not know. Every file that the state can leave is on the list for whoever removes it |
+| Unit tests of the two modules: 15 for the state, one of them on Unix only, and 8 for the file of lines | One part of the state with a made-up layout, and the file that the log and the record are written to | The file is replaced whole and says its layout. Six ways for a file not to be what it should be. A second file put aside does not take the place of the first, and only the newest three that were seen to are kept. A new file that was left half written changes nothing. A file that is in the way under the new file's name is not what takes the part's place. A line of data is written as it is and through to the disk, the two files never pass their limit, and a last line that was cut off does not take the next one with it |
+| As the programs | `warden-service run --console --state <folder>`, started by the test, and `warden service settings`, `set` and `changes` against a service in the test | The folder is made if it is not there, on Unix for the user alone. The program is ended without a word right after it answered a change, and the next one has the setting. Without `--state` a change is refused and says why. A folder that cannot be one is an error at the start. What the command line prints, its exit codes, that a value other than `on` and `off` is refused before anybody is asked, and that nothing the other end sends can rewrite the terminal |
+| [Installed](#the-settings-with-two-real-users), on CI's Windows only | The installed service as the system, the test as an administrator, and a second user as a thread of the test and as a program that Windows starts | The same with two real users of a Windows and the service's own folder: who is refused, what is on the disk, that the second user can neither read nor write the file, that the setting is there after Windows stopped the service and started it, what the service does with settings and with a log that users could change, and that the uninstaller removes all of it |
+
+**Six ways of breaking the code** were tried against these tests before
+they were trusted, and each made tests fail: a change that is open to
+everybody; a scan that does not go by the setting; a scan that never
+reads it; the note about a file that was put aside kept in memory only;
+and the look at the settings and the look at the record skipped, one at
+a time.
+
+#### The settings, with two real users
+
+Part of the [installed service's test](#the-installed-service), on
+CI's Windows, in the run of commit `6e318ea` on 2026-12-22. The user
+ending in `-500` is the test itself, an administrator. What follows is
+what the test printed, with two lines of other parts left out where
+`...` stands.
+
+As installed, and what `status` has for a caller since this step:
+
+```text
+what the service says it scans with: {"detectors":[{"id":"hash","details":{"builtin_signatures":1,"database_created_unix_secs":1700000000,"database_digest":"81a8fbdcd93020e81e8aa35dc12c1d26861160ed0f39cbc087e5305eb8a3f119","database_signatures":4000}},{"id":"yara","details":{"bundle_created_unix_secs":1797956166,"bundle_digest":"d52e46cbd81c4f59f7c6feb6a8e689c57af5c8680c5585c081ff825a55723dfd","engine":"yara-x 1.23.0","origin":"built-in rules","rule_files":1,"rules":1,"rules_generated":0}},{"id":"heuristic","details":{"indicators":43,"indicators_scored":13,"second_sign_from":14,"suspicious_from":32}}],"trust_check":{"available":true,"trust_list":"08de07104482a62b0f4e32028fc11c05515fa433915b4444ce70711d81a897c4","publishers":2}}
+what it is set to as installed: Some(Settings { archives: true }); what it has to say about its state: []
+a scan of a folder whose one threat is inside an archive: 3 files, 1 detected; archives unpacked: true
+```
+
+The second user reads and is refused, as a thread of the test and as
+the installed command line:
+
+```text
+the second user reads the settings: (Settings { archives: true }, []); asked to switch archives off: changing a setting takes an administrator's rights, and this caller has none; nothing was changed; asked who changed what: who changed the service's settings is told to callers with an administrator's rights, and this caller has none
+`warden service settings`, started by the second user (exit code 0):
+Archives        on: scans look inside zip archives
+
+`warden service set archives off`, started by the second user: exit code 2; error: Changing a setting takes administrator rights at the service that is installed on this computer, and this terminal has none. Open a terminal as administrator and run the command there. (The service: changing a setting takes an administrator's rights, and this caller has none; nothing was changed)
+`warden service changes`, started by the second user: exit code 2; error: Reading who changed the settings takes administrator rights at the service that is installed on this computer, and this terminal has none. Open a terminal as administrator and run the command there. (The service: who changed the service's settings is told to callers with an administrator's rights, and this caller has none)
+```
+
+(The two sentences begin with a small letter since, like the command's
+other errors.)
+
+The test switches archives off:
+
+```text
+the test switched archives off, and the service answers: (Settings { archives: false }, [])
+C:\ProgramData\Warden\settings.json now holds:
+{
+  "archives": false,
+  "layout": 1
+}
+
+the record of who changed what: [Change { at: "2026-12-22T16:16:08Z", who: "S-1-5-21-1326781838-1725453237-3268527573-500", what: "settings.archives", from: Bool(true), to: Bool(false) }]
+the same scan with archives switched off: 3 files, 0 detected; archives unpacked: false
+the second user tried to read the file of the settings: Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." }); and to write it: Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." })
+`warden service settings`, started by the second user (exit code 0):
+Archives        off: scans do not look inside zip archives, and their reports say so
+
+`warden service scan` of the folder with the archive, started by the second user: exit code 0; 
+Warden 0.1.0
+
+Scanned     3 files, 315 B in 1.0 ms
+Speed       2,265 files/s, 0.2 MB/s on 4 threads
+Signatures  1 built-in, 4,000 from database (built 2023-11-14T22:13:20Z)
+Rules       1 built-in YARA rule
+Heuristics  13 scored indicators of a Windows executable's structure, suspicious from a score of 32, a second sign from 14
+Trust       2 publishers on the trust list; the match of a bundle's rule yields to a valid signature of one
+Archives    not unpacked: that was switched off for this scan
+
+No threats found.
+```
+
+Windows stops the service and starts it again, which is another
+process, and the test switches archives back on:
+
+```text
+stopped through the service manager: Registered { state: Stopped, stopped_with: None, windows_error: 0, process: 0 }
+...
+started again through the service manager: Registered { state: Running, stopped_with: None, windows_error: 0, process: 8096 }
+after the stop and the start, the service says its settings are: (Settings { archives: false }, [])
+the record of who changed what, after that:
+  2026-12-22T16:16:08Z  S-1-5-21-1326781838-1725453237-3268527573-500  settings.archives: true -> false
+  2026-12-22T16:16:08Z  S-1-5-21-1326781838-1725453237-3268527573-500  settings.archives: false -> true
+```
+
+A file of settings that users may change, in the closed folder, saying
+"do not look inside archives"; and then a log that users may change:
+
+```text
+started with a file of settings that users may change: the settings are Settings { archives: true }, and the service says: ["a file of the settings that could not be used was put aside as settings.json.broken-1: what it held is not in use, and this is said until an administrator has set the settings again"]
+its log: 2026-12-22T16:16:09Z the settings that were found could not be used: it is not closed to the users of this computer: its access rights give S-1-5-32-545 the rights 0x1301bf
+the last line of the record: 2026-12-22T16:16:09Z  the service  settings: "a file that could not be used (it is not closed to the users of this computer: its access rights give S-1-5-32-545 the rights 0x1301bf), put aside as settings.json.broken-1" -> {"archives":true}
+started with a log that users may change; the new log begins: 2026-12-22T16:16:09Z a log that was here was put aside as service.log.broken-1 and is not added to: it is not closed to the users of this computer: its access rights give S-1-5-32-545 the rights 0x1301bf
+```
+
+And at the end, after the uninstall that keeps the state and before the
+one that removes it:
+
+```text
+uninstalled: Removed { was_registered: true, layout: Layout { programs: "C:\\Program Files\\Warden", state: "C:\\ProgramData\\Warden" }, left: [], state_kept: true }
+what the service kept, and what is removed with it when that is asked for: ["changes.jsonl", "service.log", "service.log.broken-1", "settings.json", "settings.json.broken-1.seen"]
+and with what it kept: Removed { was_registered: false, layout: Layout { programs: "C:\\Program Files\\Warden", state: "C:\\ProgramData\\Warden" }, left: [], state_kept: false }
+```
+
+**What that shows.**
+
+- The clause of the second criterion that the second piece could not
+  show has its first two requests: a caller without administrator
+  rights is refused the change of a setting and the record of changes,
+  by the service, as a thread and as a program, and nothing was
+  changed. The clause is not met by that. It asks for every request of
+  the kind, and exclusions, schedules and the quarantine are to come.
+- The setting was on the disk when the caller was answered, and the
+  service that Windows started afterwards had it. That is a stop and a
+  start by the service manager, and not a restart of the computer,
+  which is for the virtual machine.
+- The second user could neither read nor write the service's file.
+  That is the folder's doing and the file's: the file was made by the
+  service and has what the folder gives a new file.
+- Settings that users could have changed were not the settings,
+  although the file was well formed and said what a user who wanted
+  the service weaker would write. In this run the test itself wrote
+  that file, as an administrator. Whether the second user could have
+  written it, in a folder that is closed to the user, was not tried
+  in this run.
+- The kit for the virtual machine, which runs this test and then asks
+  its own questions of a service that it installs with the command
+  line, was [rehearsed](#the-kit-for-the-virtual-machine-rehearsed) in
+  the same CI run with the same result as before: 31 checks, of which
+  the three that need a restart did not hold. Its last check, that no
+  folder is left after `warden service uninstall --remove-state`, now
+  also says that the command removes the record of changes, which
+  every start of the service makes.
+
 ### What of the service is not tested
 
 - **Ctrl-C on Windows.** Where a test can send Ctrl-C it does, as a
@@ -1418,11 +1564,39 @@ stopped at its second look, a tenth of a second later.
   has not asked for the rights, at the medium level, has not called in
   any test. For the service it is a caller without the rights like the
   other two.
-- **What only an administrator may ask.** The criterion asks that a
-  caller without administrator rights is refused every request that
-  takes them. No such request exists yet: they come with the history,
-  the settings and the quarantine. So that clause is not shown, and is
-  not counted as met.
+- **Most of what only an administrator may ask.** The criterion asks
+  that a caller without administrator rights is refused every request
+  that takes them. Two such requests exist, to change a setting and to
+  read who changed one, and [both are shown](#the-settings-with-two-real-users).
+  The others come with the exclusions, the schedules and the
+  quarantine. So that clause is shown in part, and is not counted as
+  met.
+- **The power going in the middle of a change.** That a setting is the
+  old one or the new one rests on the file system replacing a name in
+  one step. What is tried is what such a moment leaves: a new file
+  beside the old one that is half written changes nothing, a last line
+  of the record that was cut off does not take the next one with it,
+  and a service that was ended right after it answered has the setting
+  when it is started again. A computer was not switched off for it.
+- **A file of the state that is only busy.** That the service tries
+  again, then goes on with the defaults and refuses changes, is tried
+  with a folder where the file should be and with a look at the file
+  that fails. A backup program that holds the file on a real Windows
+  is not.
+- **A disk that is full.** A change whose file cannot be written is
+  refused, which is tried with a folder in the way of the new file. A
+  change that was made and cannot be written to the record is counted
+  and said to be missing there, which is tried with a change whose
+  line is too long for the record: a caller with a name of three
+  thousand characters, which no system gives a user. A write that the
+  disk refuses takes the same way through the code from there on, and
+  is not tried. Neither is a disk that has no room.
+- **A settings file of an older layout.** There is one layout so far.
+  That a newer one is left alone is tried; reading an older one comes
+  with the first change of the layout.
+- **The folder of a service in a terminal on Windows.** The folder
+  that `--state` names is taken as it is found. Who else can write to
+  it is the user's to see to, and the program does not look.
 - **A user who is not logged on at the computer.** The installed
   service's pipe lets in the users who are logged on at this computer,
   and administrators. A program that runs for a user who is not, a

@@ -985,6 +985,34 @@ mod tests {
     }
 
     #[test]
+    fn a_change_that_cannot_be_written_is_refused_and_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut part = load(dir.path());
+        part.set(changed()).unwrap();
+        let before = fs::read(dir.path().join("sample.json")).unwrap();
+        // A folder where the new file is to be made, which the part can
+        // neither remove as a file nor write: it stands in for a disk
+        // that takes no more.
+        fs::create_dir(dir.path().join("sample.json.new")).unwrap();
+
+        let refused = part.set(Sample::default()).unwrap_err();
+        assert!(matches!(refused, NotChanged::Write { .. }), "{refused}");
+        assert!(
+            refused
+                .to_string()
+                .starts_with("the samples could not be written: "),
+            "{refused}"
+        );
+        // Neither what the part is now nor what is on the disk.
+        assert_eq!(part.get(), &changed());
+        assert_eq!(fs::read(dir.path().join("sample.json")).unwrap(), before);
+        // And the part can be set as soon as the way is clear.
+        fs::remove_dir(dir.path().join("sample.json.new")).unwrap();
+        part.set(Sample::default()).unwrap();
+        assert_eq!(load(dir.path()).get(), &Sample::default());
+    }
+
+    #[test]
     fn a_file_that_is_too_large_is_not_what_the_service_wrote() {
         let dir = tempfile::tempdir().unwrap();
         let large = vec![b' '; (MAX_BYTES + 1) as usize];

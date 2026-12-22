@@ -803,6 +803,90 @@ fn a_record_that_cannot_be_opened_is_said_to_administrators_and_stops_no_change(
 }
 
 #[test]
+fn a_change_that_cannot_be_written_is_refused_and_the_settings_stay() {
+    let (_keep, state) = folder();
+    let (server, log) = server_keeping(scanner(), Config::installed(), &state);
+    let (mut admin, service) = caller_from(&server, administrator(ADMINISTRATOR));
+    // Something is in the way of the new file, as a disk that takes no
+    // more would be.
+    fs::create_dir(state.join(format!("{SETTINGS_FILE}.new"))).unwrap();
+
+    let (code, message) = refusal(admin.set(Setting::Archives(false)));
+    assert_eq!(code, ErrorCode::Internal);
+    assert!(
+        message.starts_with("the settings could not be written: "),
+        "{message}"
+    );
+    // Nothing was changed, nothing is in the record, and the log has
+    // why.
+    assert_eq!(admin.settings().unwrap(), (Settings::default(), vec![]));
+    assert!(!state.join(SETTINGS_FILE).exists());
+    assert_eq!(admin.changes(0).unwrap().changes, []);
+    assert_eq!(lines(&log), [message]);
+
+    drop(admin);
+    service.join().unwrap();
+}
+
+#[test]
+fn a_change_that_the_record_cannot_take_is_made_and_said_to_be_missing_there() {
+    // A line of the record has a longest length. A caller whose name
+    // alone is longer cannot be written there: no system names a user
+    // so, and it stands in for a line that the disk does not take. The
+    // change is made, and the record says that it lacks one.
+    let (_keep, state) = folder();
+    let (server, log) = server_keeping(scanner(), Config::installed(), &state);
+    let nameless = "S-1-5-21-".to_owned() + &"7".repeat(3000);
+    let (mut long, long_service) = caller_from(&server, administrator(&nameless));
+    let (mut admin, admin_service) = caller_from(&server, administrator(ADMINISTRATOR));
+    let (mut user_, user_service) = caller_from(&server, user(USER));
+
+    assert_eq!(
+        long.set(Setting::Archives(false)).unwrap().0,
+        Settings { archives: false }
+    );
+    assert_eq!(on_disk(&state), json!({"archives": false, "layout": 1}));
+
+    let says_so = |notes: &[String]| {
+        notes
+            == [
+                "1 change since the service started could not be written to the record of \
+                 who changed what: the service's log has it",
+            ]
+    };
+    let record = admin.changes(0).unwrap();
+    assert_eq!(record.changes, []);
+    assert!(says_so(&record.notes), "{:?}", record.notes);
+    assert!(says_so(&admin.status().unwrap().notes));
+    // The record is the administrators', and so is what it lacks.
+    assert_eq!(user_.status().unwrap().notes, Vec::<String>::new());
+    // The log has the change, as much of it as a line of the log takes,
+    // and why the record does not.
+    let logged = lines(&log);
+    assert_eq!(logged.len(), 2, "{logged:?}");
+    assert!(
+        logged[0].starts_with("settings.archives changed from true to false by S-1-5-21-7"),
+        "{logged:?}"
+    );
+    assert_eq!(
+        logged[1],
+        "that change could not be written to the record of who changed what: it is too long \
+         for a line"
+    );
+
+    // The next change is written, and the count stays what it was.
+    admin.set(Setting::Archives(true)).unwrap();
+    let record = admin.changes(0).unwrap();
+    assert_eq!(record.changes.len(), 1);
+    assert!(says_so(&record.notes), "{:?}", record.notes);
+
+    drop((long, admin, user_));
+    long_service.join().unwrap();
+    admin_service.join().unwrap();
+    user_service.join().unwrap();
+}
+
+#[test]
 fn status_says_what_the_service_scans_with() {
     let (_keep, dir) = folder();
     tree(&dir, 2, 1);

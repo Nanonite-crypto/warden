@@ -944,7 +944,22 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
     // file says "do not look inside archives", well formed, and users
     // may change it. The service runs, and does not go by it.
     icacls(&settings_file, &["/grant", &format!("{USERS}:(M)")]);
-    fs::write(&settings_file, "{\"archives\": false, \"layout\": 1}\n").unwrap();
+    let weaker = "{\"archives\": false, \"layout\": 1}\n";
+    match &second {
+        // Written by the second user, to see that this is a way in and
+        // not only a rule: the folder is closed to the user, and the
+        // file in it can be written all the same.
+        Some((_, logged_on)) => {
+            let written = logged_on.act(|| fs::write(&settings_file, weaker));
+            println!(
+                "the second user wrote the file of the settings, in the folder that is \
+                 closed to users, once the file itself let users change it: {written:?}"
+            );
+            written.expect("the second user could not write a file that users may change");
+        }
+        None => fs::write(&settings_file, weaker).unwrap(),
+    }
+    assert_eq!(fs::read_to_string(&settings_file).unwrap(), weaker);
     assert_eq!(installed::start(PATIENCE).unwrap().state, State::Running);
     let mut caller = Client::connect(endpoint.connect().unwrap(), "test").unwrap();
     let (settings, notes) = caller.settings().unwrap();

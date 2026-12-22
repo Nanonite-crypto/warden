@@ -88,10 +88,12 @@ elevated caller.
 
 ## The service and its callers
 
-**What exists (phase 6, the first piece and three of the four steps of
-the second):** the service as a program that runs in one of two ways,
-and the command line as its first caller, `warden service scan` and
-`warden service status`.
+**What exists (phase 6: the first piece, the second but for its run in
+a virtual machine, and the first of the third piece's five steps):** the
+service as a program that runs in one of two ways, and the command line
+as its first caller: `warden service scan` and `status`, and for [what
+the service keeps](#what-the-service-keeps), `settings`, `set` and
+`changes`.
 
 - **In a terminal**, `warden-service run --console`: with the rights of
   whoever started it, for callers that have those rights. Nothing is
@@ -101,7 +103,9 @@ and the command line as its first caller, `warden service scan` and
   every user who is logged on. It knows its callers, and it reads [with
   the caller's rights](#with-the-callers-rights) and not with its own.
 
-Both keep nothing between two runs but, for the installed one, a log.
+The installed one keeps its settings from one run to the next, with a
+record of who changed them, and a log. The one in a terminal keeps its
+settings if it is given a folder for them, and nothing if it is not.
 
 ### The conversation
 
@@ -116,13 +120,19 @@ What goes over it is frames, and in each frame one message.
 - **A message** is one JSON object whose `type` says what it is. The
   caller's first message is `hello` with the version of the protocol it
   speaks. The service answers with its own `hello`, or with `refused` and
-  the versions it speaks.
+  the versions it speaks. The version is 2. It counts up with every step
+  of the work that adds requests, so that two builds never say one
+  number and mean different things, and the two programs are installed
+  together.
 
 | Caller | Service |
 |---|---|
 | `scan`: these paths | `accepted` with the scan's job number; then `progress` a few times a second and `detection` for each file as it is found; then the report, as `report_part` as often as it takes and `finished` |
 | `cancel`: that job, over another connection | `cancelled`, and whether such a scan was running |
-| `status` | `status`: the versions, how long the service has run, the scans that run, how many have ended |
+| `status` | `status`: the versions, how long the service has run, the scans that run, how many have ended; what it scans with, in the layout of a scan's report; what it is set to; and what there is to know about its state |
+| `settings` | `settings`: what the service is set to, and what there is to know about how that is kept |
+| `set`: one setting, and what it is to be | `settings`, as they are after it. From a caller who may not: `error` with the code `needs_administrator`, and nothing was changed |
+| `changes`: at most so many | `changes`: who changed what and when, the newest last, and how many older ones were left out. From a caller who may not: `needs_administrator` |
 | anything else | `error`, with a code for a program and a sentence for a person |
 
 A connection is always one side talking and the other listening. While a
@@ -514,7 +524,7 @@ Windows and nowhere else so far:
 | What | Where | Who can change it |
 |---|---|---|
 | The programs, and a rule bundle and a signature database if they were named when it was installed | `C:\Program Files\Warden` | The system and the administrators. Users may read and run |
-| What the service keeps, which so far is its log | `C:\ProgramData\Warden` | The system and the administrators. Closed to users |
+| [What the service keeps](#what-the-service-keeps): its settings, the record of who changed them, and its log | `C:\ProgramData\Warden` | The system and the administrators. Closed to users |
 | The registration, as `WardenService` | Windows' service manager | Administrators |
 | The pipe | `\\.\pipe\ProtectedPrefix\Administrators\Warden\service` | Nobody: the service makes it when it starts, as its owner |
 
@@ -647,16 +657,17 @@ and which the command line puts into words:
 
 | Number | The service stopped because |
 |---|---|
-| 1 | The folder for its state is not closed to the users of the computer, or its log cannot be written |
+| 1 | The folder for its state is not closed to the users of the computer, or its log cannot be written, or a log is there that users could change and that cannot be put aside |
 | 2 | The rule bundle or the signature database in the folder of its programs cannot be used: it is not what it should be, or a user could have written it |
 | 3 | The name of its pipe was taken by another program |
 | 4 | Taking callers failed again and again |
 | 5 | A fault in the program |
 | 6 | It holds more of the system's privileges than it is to have |
 
-**Which service the command line talks to.** `warden service scan` and
-`status` without `--endpoint` ask Windows' service manager whether
-Warden's service is registered, which no user can make it say wrongly.
+**Which service the command line talks to.** `warden service scan`,
+`status` and the others without `--endpoint` ask Windows' service
+manager whether Warden's service is registered, which no user can make
+it say wrongly.
 If it is, they talk to the installed service, and to no other: when
 that one does not run, they say how it stopped and end. They do not go
 looking for a service in a terminal then, because where that one
@@ -692,32 +703,117 @@ else.
 removes the files that the installer put there, by their names, and
 each folder only if it is empty after that. A folder is never removed
 together with whatever is in it: what a path leads to is not always
-what its name says. The log stays unless `--remove-state` asks for it
-as well. A program cannot remove its own file while it runs, so the
-command says what is left if it was started from the folder that it
-empties.
+what its name says. What the service kept stays unless `--remove-state`
+asks for it as well: the log, the settings, the record of changes, and
+whatever of those the service put aside, each by its name. A program
+cannot remove its own file while it runs, so the command says what is
+left if it was started from the folder that it empties.
+
+### What the service keeps
+
+The first thing that the service keeps from one run to the next is its
+settings, and the first setting is whether scans look inside archives.
+It is a real one: it changes what a scan finds, so a test can see it,
+and switching it off weakens what the service does for everybody.
+
+| File in the folder of the state | What it is |
+|---|---|
+| `settings.json` | The settings, as JSON, with the number of the file's layout |
+| `changes.jsonl`, and `changes.jsonl.1` before it | Who changed what: one line of JSON for each change. 256 KiB, then the file is put aside in place of the one before it |
+| `service.log`, and `service.log.1` | The installed service's log. A mebibyte each |
+| any of these with `.broken-1`, `-2`, ... | A file that the service could not use and put aside. With `.seen` after it, one that an administrator has seen to since |
+
+The installed service has `C:\ProgramData\Warden` for this. A service
+in a terminal keeps its state where `--state <folder>` says, and
+without that it keeps nothing: its settings are the defaults and
+cannot be changed, because a setting that the next start forgets would
+be worse than none.
+
+**Who may ask for what.** Every caller may read the settings. Changing
+one, and reading who changed what, takes an administrator's rights at
+the installed service, by the same word of Windows about the caller's
+end of the pipe that decides whose scans a caller sees. A caller
+without them gets an error with a code of its own on a connection that
+goes on, so that the command line can say "open a terminal as
+administrator" and not only "no". At a service in a terminal, whose
+callers are its owner and nobody else, whoever may call it may set it.
+
+**A scan goes by the settings as they are when it starts**, to its end.
+One that runs while archives are switched off goes on unpacking them
+and says so in its report; the next one does not unpack, and its
+report says that too, also if it met no archive, because nobody
+looked. The service's log has it with each scan.
+
+**A file is replaced as a whole.** A change is written to a new file,
+written through to the disk, and put in the old one's place in one
+step, so the file is the old one or the new one and never half of
+each. Only then is the caller answered. The new file is always of the
+service's own making: one that is in the way under its name is removed
+first, so that what takes the settings' place has the access rights
+that the folder gives a new file.
+
+**A file that cannot be used does not stop the service, and is not
+passed over in silence.** A file that is not there means the defaults.
+Otherwise:
+
+| The file | What the service does |
+|---|---|
+| cannot be opened or read at this moment: a backup holds it, the disk fails | Tries five times. Then the defaults, the file is left where it is, and changes are refused: a file that was only busy must not be written over |
+| was read and is not what it should be: no JSON, no layout, a field missing, a field that this program does not know, more than a mebibyte | Puts it aside under a numbered name, never over one that was put aside before, and uses the defaults |
+| has a newer layout than the program | Leaves it alone, uses the defaults, refuses changes |
+| could have been changed by a user (the installed service only, see below) | As for one that is not what it should be |
+
+In each case `status`, `settings` and the log say so for as long as it
+is so. For a file that was put aside that is until an administrator
+has set the settings again, and it is told from the file that is still
+there, not from a note in memory that the next start would not have.
+The defaults are the safe side for the one setting there is.
+
+**The folder is closed, and a file in it has rights of its own.** The
+access rights of `C:\ProgramData\Warden` say who may put a file there.
+They do not say who may write to a file that is there: a file that an
+administrator moved in brought its rights along, and by default
+Windows does not ask the folders above a file when a program opens
+the file by its full name.
+So the installed service looks at every file of its state before it
+reads it or adds to it, with the look that it has for its rules and
+signatures: the system or the administrators own it, and nobody else
+has any right to it. Settings that do not pass are not the settings,
+well formed as they may be. A record of changes or a log that does not
+pass is not added to, since its lines would stand among lines that
+anybody could have written. Each is put aside, and the new file begins
+by saying so.
+
+**Who changed what** is written down when a setting changes: when, who
+as Windows writes a user, which setting, from what, to what. The
+setting is on the disk first and the line follows, written through, so
+a line says what happened and never what was only tried. If the line
+cannot be written the change stands, the log has it, and whoever reads
+the record is told that it lacks a change. What the service does to
+its own state is in the record as well, with `the service` for who: a
+file that it put aside. A line that cannot be read back is passed over
+and counted, and a last line that the end of the program cut off does
+not take the next one with it. The record is for knowing what
+happened, among those who may change the settings. It is no
+protection against one of them: an administrator can change the file.
 
 ### What is not there yet
 
-- **The second piece's criterion, clause by clause.** The installed
-  service is tried on CI's Windows with a second user whose calls come
-  from a thread of the test. A program that the second user starts,
-  and the run in the virtual machine with a restart in it, are the
-  last step: [the plan](ROADMAP.md#the-second-piece-as-planned).
-- **What only an administrator may ask.** Every request that exists
-  today is one that every user may make. The requests of the table's
-  right-hand column, to restore from the quarantine or to change a
-  setting, come with the pieces that bring those things.
-- **What the service runs with, for a caller to see.** Whether it has a
-  rule bundle or a signature database of its own is in its log, which
-  only administrators read. `warden service status` is to say it, when
-  the service has settings to report.
+- **The second piece's criterion in the virtual machine.** On CI's
+  Windows it was gone through clause by clause with a second user, as
+  a thread of the test and as a program that Windows starts for the
+  user. The run in the virtual machine, with a restart in it, is the
+  rest of the last step: [the plan](ROADMAP.md#the-second-piece-as-planned).
+- **Most of what only an administrator may ask.** Changing a setting
+  and reading who changed it are there. To restore from the quarantine,
+  to set an exclusion or a schedule, come with the steps and pieces
+  that bring those things.
 - **Starting again after a failure.** If the service stops with one of
   its numbers, or its program ends, it stays down until the computer
   starts again or an administrator starts it. Windows can be told to
   start a service again, and is not told so yet.
-- **State.** Nothing is kept between two runs but the log: no history,
-  no settings, no schedule.
+- **Most of the state.** The settings are kept. A history of scans,
+  exclusions and schedules are [the next steps](ROADMAP.md#the-third-piece-as-planned).
 
 ## Design rules
 
