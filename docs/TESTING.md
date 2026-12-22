@@ -662,10 +662,17 @@ Behind a real endpoint the service has one place, and the test is
 whether the next caller gets it. On Windows this is where a read and a
 write on a pipe are cancelled, which nothing else in the tests does:
 
-| A caller that | Patience | Let go after, in the development container, five runs | On CI's Windows, one run |
+| A caller that | Patience | Let go after, in the development container, five runs | On CI's Windows, two runs |
 |---|---|---|---|
-| Connects and says nothing | 0.5 s for `hello` | 511 ms to 536 ms | 500 ms |
-| Asks for a scan with 1,500 detections and reads nothing | 0.5 s for each message | 537 ms to 549 ms | 536 ms |
+| Connects and says nothing | 0.5 s for `hello` | 511 ms to 536 ms | 500.5 ms and 499.6 ms |
+| Asks for a scan with 1,500 detections and reads nothing | 0.5 s for each message | 537 ms to 549 ms | 536 ms and 523 ms |
+
+The second of the two runs failed the first of these tests, and rightly:
+the test held that the caller was let go no sooner than after its half
+second, and Windows, which waits by the ticks of its clock, came back
+four tenths of a thousandth of a second early. What the test is there to
+show is that the caller is not let go at once, and that is what it holds
+now.
 
 The Windows half was written where it cannot run, and type-checked
 there. Its first run was this one on CI, and every test of the service

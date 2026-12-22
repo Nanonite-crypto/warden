@@ -266,7 +266,10 @@ fn a_caller_that_says_nothing_does_not_keep_its_place() {
             .unwrap_err()
             .is_closed()
     );
-    assert!(took >= Duration::from_millis(500), "{took:?}");
+    // Not at once, that is. Windows waits by the ticks of its clock, a
+    // sixty-fourth of a second each, and such a wait has come back four
+    // tenths of a thousandth of a second early.
+    assert!(took >= Duration::from_millis(450), "{took:?}");
     assert!(took < SOON, "{took:?}");
 
     // And the one place is there for the next caller.
@@ -320,7 +323,8 @@ fn a_caller_that_stops_reading_does_not_keep_its_place() {
     let mut next = caller_when_there_is_room(&service.at.endpoint);
     let took = started.elapsed();
     println!("a caller that stopped reading was let go after {took:?}");
-    assert!(took >= Duration::from_millis(500), "{took:?}");
+    // Not at once: see the test above for why not half a second sharp.
+    assert!(took >= Duration::from_millis(450), "{took:?}");
     let status = next.status().unwrap();
     assert!(status.jobs.is_empty(), "{status:?}");
     assert_eq!(status.scans_finished, 1);
