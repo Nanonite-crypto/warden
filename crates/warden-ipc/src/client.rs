@@ -17,8 +17,8 @@ use serde_json::Value;
 
 use crate::connection::{Connection, Error};
 use crate::message::{
-    ClientMessage, ErrorCode, History, PROTOCOL, Progress, Record, ReportList, ServerMessage,
-    Setting, Settings, Status,
+    ClientMessage, ErrorCode, Exclusions, History, PROTOCOL, Progress, Record, ReportList,
+    ServerMessage, Setting, Settings, Status,
 };
 
 /// Why a request did not get its answer.
@@ -335,6 +335,57 @@ impl<S: Read + Write> Client<S> {
         }
     }
 
+    /// The folders that scans through the service leave out, with how
+    /// each stands at this moment.
+    ///
+    /// # Errors
+    ///
+    /// If the connection fails, or the service refuses: with
+    /// [`ErrorCode::NeedsAdministrator`] for a caller that may not read
+    /// the list.
+    pub fn exclusions(&mut self) -> Result<Exclusions, ClientError> {
+        let id = self.next_id();
+        self.connection.send(&ClientMessage::Exclusions { id })?;
+        self.exclusions_answer(id)
+    }
+
+    /// Has every scan through the service leave the folder at `path`
+    /// out from now on, which is a full path. The answer is the list as
+    /// it is after that, and names the number that the folder got.
+    ///
+    /// # Errors
+    ///
+    /// If the connection fails, or the service refuses: for a caller
+    /// that may not, a path that is no folder, a folder that cannot be
+    /// left out, or one that is left out already.
+    pub fn exclude(&mut self, path: String) -> Result<Exclusions, ClientError> {
+        let id = self.next_id();
+        self.connection.send(&ClientMessage::Exclude { id, path })?;
+        self.exclusions_answer(id)
+    }
+
+    /// Takes back the folder that has the number `exclusion` in the
+    /// list: scans no longer leave it out. The answer is the list as it
+    /// is after that, and names what was taken back.
+    ///
+    /// # Errors
+    ///
+    /// If the connection fails, or the service refuses: for a caller
+    /// that may not, or a number that the list does not have.
+    pub fn include(&mut self, exclusion: u64) -> Result<Exclusions, ClientError> {
+        let id = self.next_id();
+        self.connection
+            .send(&ClientMessage::Include { id, exclusion })?;
+        self.exclusions_answer(id)
+    }
+
+    fn exclusions_answer(&mut self, id: u64) -> Result<Exclusions, ClientError> {
+        match self.answer(id)? {
+            ServerMessage::Exclusions { exclusions, .. } => Ok(exclusions),
+            other => Err(unexpected(&other)),
+        }
+    }
+
     /// The one answer to a request that has one. An `error` becomes an
     /// error, and an answer to another request too.
     fn answer(&mut self, id: u64) -> Result<ServerMessage, ClientError> {
@@ -353,6 +404,7 @@ impl<S: Read + Write> Client<S> {
             | ServerMessage::Settings { id: about, .. }
             | ServerMessage::Changes { id: about, .. }
             | ServerMessage::History { id: about, .. }
+            | ServerMessage::Exclusions { id: about, .. }
                 if *about == id =>
             {
                 Ok(message)
@@ -369,6 +421,7 @@ fn position(list: ReportList) -> usize {
         ReportList::Recorded => 1,
         ReportList::Skipped => 2,
         ReportList::PartiallyScanned => 3,
+        ReportList::LeftOut => 4,
     }
 }
 
@@ -411,6 +464,7 @@ fn unexpected(message: &ServerMessage) -> ClientError {
         ServerMessage::Settings { .. } => "settings",
         ServerMessage::Changes { .. } => "changes",
         ServerMessage::History { .. } => "history",
+        ServerMessage::Exclusions { .. } => "exclusions",
         ServerMessage::Error { .. } => "error",
     };
     ClientError::Unexpected(format!("a message of the kind {kind:?}"))
@@ -571,6 +625,7 @@ mod tests {
                     ReportList::Skipped,
                     vec![json!({"path": "/a/2"}), json!({"path": "/a/3"})],
                 ),
+                (ReportList::LeftOut, vec![json!({"path": "/a/games"})]),
             ] {
                 send(
                     &mut connection,
@@ -583,7 +638,7 @@ mod tests {
                     id,
                     report: json!({
                         "cancelled": false, "detections": [], "recorded": [], "skipped": [],
-                        "partially_scanned": []
+                        "partially_scanned": [], "left_out": []
                     }),
                     omitted: 0,
                 },
@@ -609,7 +664,8 @@ mod tests {
                 "detections": [{"path": "/a/x"}],
                 "recorded": [],
                 "skipped": [{"path": "/a/1"}, {"path": "/a/2"}, {"path": "/a/3"}],
-                "partially_scanned": []
+                "partially_scanned": [],
+                "left_out": [{"path": "/a/games"}]
             })
         );
         service.join().unwrap();
@@ -731,6 +787,7 @@ mod tests {
                         scans_finished: 2,
                         runs_with: None,
                         settings: None,
+                        exclusions: None,
                         notes: Vec::new(),
                         caller: None,
                     },
@@ -741,6 +798,97 @@ mod tests {
         let status = client.status().unwrap();
         assert_eq!(status.jobs, [4]);
         assert_eq!(status.scans_finished, 2);
+        service.join().unwrap();
+    }
+
+    #[test]
+    fn the_requests_about_folders_to_leave_out_get_their_answers() {
+        use crate::message::{Exclusion, Stands};
+
+        let folder = |id: u64| Exclusion {
+            id,
+            written: format!("/games-{id}"),
+            place: format!("/games-{id}"),
+            at: "2026-12-23T01:00:00Z".to_owned(),
+            by: "uid 0".to_owned(),
+            stands: Stands::LeftOut,
+            notes: Vec::new(),
+        };
+        let (mut client, service) = against(move |mut connection| {
+            let answer = |id, exclusions| ServerMessage::Exclusions { id, exclusions };
+            // What is asked, in the order in which the test asks it,
+            // each answered with a list that says what it answers.
+            let ClientMessage::Exclusions { id } = connection.receive().unwrap() else {
+                panic!("not the list");
+            };
+            connection
+                .send(&answer(
+                    id,
+                    Exclusions {
+                        folders: vec![folder(1)],
+                        ..Exclusions::default()
+                    },
+                ))
+                .unwrap();
+            let ClientMessage::Exclude { id, path } = connection.receive().unwrap() else {
+                panic!("not a folder to leave out");
+            };
+            assert_eq!(path, "/games-2");
+            connection
+                .send(&answer(
+                    id,
+                    Exclusions {
+                        folders: vec![folder(1), folder(2)],
+                        added: Some(2),
+                        ..Exclusions::default()
+                    },
+                ))
+                .unwrap();
+            let ClientMessage::Include { id, exclusion } = connection.receive().unwrap() else {
+                panic!("not a folder to take back");
+            };
+            assert_eq!(exclusion, 1);
+            connection
+                .send(&answer(
+                    id,
+                    Exclusions {
+                        folders: vec![folder(2)],
+                        removed: Some(folder(1)),
+                        ..Exclusions::default()
+                    },
+                ))
+                .unwrap();
+            // A refusal, and an answer to another request.
+            let ClientMessage::Exclusions { id } = connection.receive().unwrap() else {
+                panic!("not the list");
+            };
+            connection
+                .send(&ServerMessage::Error {
+                    id,
+                    code: ErrorCode::NeedsAdministrator,
+                    message: "not for this caller".to_owned(),
+                })
+                .unwrap();
+            let ClientMessage::Exclusions { id } = connection.receive().unwrap() else {
+                panic!("not the list");
+            };
+            connection
+                .send(&answer(id + 1, Exclusions::default()))
+                .unwrap();
+        });
+        assert_eq!(client.exclusions().unwrap().folders, [folder(1)]);
+        let named = client.exclude("/games-2".to_owned()).unwrap();
+        assert_eq!(named.added, Some(2));
+        assert_eq!(named.folders.len(), 2);
+        let taken_back = client.include(1).unwrap();
+        assert_eq!(taken_back.removed, Some(folder(1)));
+        assert_eq!(taken_back.folders, [folder(2)]);
+        let refused = client.exclusions().unwrap_err();
+        assert_eq!(refused.code(), Some(ErrorCode::NeedsAdministrator));
+        assert!(matches!(
+            client.exclusions(),
+            Err(ClientError::Unexpected(_))
+        ));
         service.join().unwrap();
     }
 

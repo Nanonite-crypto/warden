@@ -22,35 +22,30 @@
 use std::ffi::c_void;
 use std::fs::OpenOptions;
 use std::io;
-use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::ptr;
 
-use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_SUCCESS, LocalFree, S_OK};
-use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, GetSecurityInfo, SE_FILE_OBJECT,
-};
+use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_SUCCESS};
+use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
-    DACL_SECURITY_INFORMATION, GetAce, GetAclInformation, IsWellKnownSid,
-    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
-    WELL_KNOWN_SID_TYPE, WinBuiltinAdministratorsSid, WinBuiltinUsersSid, WinLocalSystemSid,
+    DACL_SECURITY_INFORMATION, GetAce, GetAclInformation, OWNER_SECURITY_INFORMATION,
+    PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, WinBuiltinAdministratorsSid,
+    WinBuiltinUsersSid, WinLocalSystemSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateDirectoryW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE,
     FILE_GENERIC_READ, FILE_READ_ATTRIBUTES, READ_CONTROL,
 };
-use windows_sys::Win32::System::Com::CoTaskMemFree;
-use windows_sys::Win32::UI::Shell::{
-    FOLDERID_ProgramData, FOLDERID_ProgramFiles, SHGetKnownFolderPath,
-};
-use windows_sys::core::GUID;
+use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramData, FOLDERID_ProgramFiles};
 
 use super::{COMMAND_LINE_PROGRAM, LOG_FILE, RULES_FILE, SERVICE_PROGRAM, SIGDB_FILE};
-use crate::win::{Descriptor, text_at, wide_path};
+use crate::win::{
+    Descriptor, Local, is_well_known as is, known_folder as known, sid_text as written, wide_path,
+};
 
 /// The name of Warden's folder in the folder for programs and in the
 /// folder for their data.
@@ -174,36 +169,6 @@ impl Layout {
     pub fn log_before(&self) -> PathBuf {
         self.state.join(format!("{LOG_FILE}.1"))
     }
-}
-
-/// One of the folders that Windows has a fixed place for.
-fn known(folder: &GUID) -> io::Result<PathBuf> {
-    let mut path: *mut u16 = ptr::null_mut();
-    // SAFETY: `folder` names a folder that every Windows has. No flags,
-    // and no token: the folder is the computer's and not a user's.
-    // `path` is a place for one pointer, which the function fills in
-    // with memory that is given back below, also if it fails.
-    let status = unsafe { SHGetKnownFolderPath(folder, 0, ptr::null_mut(), &raw mut path) };
-    let found = if status == S_OK && !path.is_null() {
-        let mut length = 0;
-        // SAFETY: the function succeeded, so `path` points to 16-bit
-        // units that end in a zero, and the loop reads no further.
-        while unsafe { *path.add(length) } != 0 {
-            length += 1;
-        }
-        // SAFETY: the `length` units before the zero were just read one
-        // by one.
-        let units = unsafe { std::slice::from_raw_parts(path, length) };
-        Ok(PathBuf::from(std::ffi::OsString::from_wide(units)))
-    } else {
-        Err(io::Error::other(format!(
-            "Windows does not say where one of its folders is (result {status:#010x})"
-        )))
-    };
-    // SAFETY: the pointer is null or came from the function above, whose
-    // memory is given back with this function, once.
-    unsafe { CoTaskMemFree(path.cast::<c_void>()) };
-    found
 }
 
 /// Makes the folder at `path` with the access rights of its kind, or,
@@ -396,45 +361,6 @@ fn look_at(path: &Path, kind: Kind, a_folder: bool) -> io::Result<Result<(), Str
         }
     }
     Ok(Ok(()))
-}
-
-/// Memory that Windows handed out and that is given back with
-/// `LocalFree`, once, when this is dropped.
-struct Local(*mut c_void);
-
-impl Drop for Local {
-    fn drop(&mut self) {
-        // SAFETY: the pointer came from a function of Windows that says
-        // its memory is given back with `LocalFree`, and nothing else
-        // gives it back.
-        unsafe {
-            LocalFree(self.0);
-        }
-    }
-}
-
-/// Whether `whom` is the user or group that every Windows has under
-/// this name.
-fn is(whom: PSID, known: WELL_KNOWN_SID_TYPE) -> bool {
-    // SAFETY: `whom` points to a user or group in memory that the
-    // caller keeps for the length of the call.
-    unsafe { IsWellKnownSid(whom, known) != 0 }
-}
-
-/// A user or group in the form that Windows writes one in.
-fn written(whom: PSID) -> String {
-    let mut text: *mut u16 = ptr::null_mut();
-    // SAFETY: `whom` points to a user or group in memory that the caller
-    // keeps for the length of the call. `text` is a place for one
-    // pointer, which the function fills in on success.
-    if unsafe { ConvertSidToStringSidW(whom, &raw mut text) } == 0 {
-        return "somebody whom Windows cannot write down".to_owned();
-    }
-    let _text = Local(text.cast::<c_void>());
-    // SAFETY: the function succeeded, so `text` points to 16-bit units
-    // that end in a zero, in memory that is given back only when
-    // `_text` is dropped.
-    unsafe { text_at(text) }
 }
 
 #[cfg(test)]

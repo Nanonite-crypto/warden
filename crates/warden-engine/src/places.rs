@@ -86,6 +86,7 @@
 
 use std::fs::File;
 use std::io;
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
@@ -130,6 +131,23 @@ impl Place {
     pub fn bytes(&self) -> usize {
         self.volume.len() + self.names.iter().map(|name| name.len() + 1).sum::<usize>()
     }
+}
+
+/// Opens the folder at `path` to ask the system about it, and for
+/// nothing else: nothing is listed or read through what this returns.
+/// It is how a scan opens a folder of rules 3 and 4, for whoever wants
+/// to ask about a folder what a scan would be told.
+///
+/// A link at the end of `path` is followed, as it is when a scan lists
+/// the folder by that path. On Windows the folder is opened with no
+/// right to what is in it: nobody needs the right to list a folder to
+/// be told where it is.
+///
+/// # Errors
+///
+/// If the folder cannot be opened.
+pub fn open_to_ask(path: &Path) -> io::Result<File> {
+    crate::file::open_to_ask(path)
 }
 
 /// Asks the system about a file that is open.

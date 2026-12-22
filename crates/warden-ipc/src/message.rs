@@ -5,8 +5,8 @@
 //!
 //! ```text
 //! caller                              service
-//!   hello, protocol 3          -->
-//!                              <--    hello, protocol 3
+//!   hello, protocol 4          -->
+//!                              <--    hello, protocol 4
 //!   scan 7: these folders      -->
 //!                              <--    accepted 7: it is job 12
 //!                              <--    progress 7 ...
@@ -27,14 +27,15 @@
 //!
 //! # A report comes in parts
 //!
-//! A report has four lists that grow with what a scan meets: the
-//! detections, the files with findings on record, what was skipped, and
-//! what was scanned in part. A scan of a whole disk by a user who may not
-//! read all of it fills them with thousands of entries, more than a frame
-//! holds. So the lists travel ahead of the report, cut into as many
-//! `report_part` messages as it takes, and `finished` carries the report
-//! with the four lists empty. Whoever wants the whole report puts the
-//! entries back in the order they came; [`crate::Client`] does.
+//! A report has five lists that grow with what a scan meets: the
+//! detections, the files with findings on record, what was skipped,
+//! what was scanned in part, and what was left out because of where it
+//! is. A scan of a whole disk by a user who may not read all of it fills
+//! them with thousands of entries, more than a frame holds. So the lists
+//! travel ahead of the report, cut into as many `report_part` messages
+//! as it takes, and `finished` carries the report with the five lists
+//! empty. Whoever wants the whole report puts the entries back in the
+//! order they came; [`crate::Client`] does.
 //!
 //! A `detection` message is the same entry a second time, sent the moment
 //! the scan has it, for a caller that shows detections while the scan
@@ -77,6 +78,34 @@
 //! ended while it ran. A service that keeps nothing answers with the
 //! error `unavailable`, which is not the same as a history in which
 //! nothing happened.
+//!
+//! # Folders that scans leave out
+//!
+//! `exclude` names a folder that every scan through the service is to
+//! leave out from then on, `include` takes one back by its number, and
+//! `exclusions` asks for the list. All three are answered with the list
+//! as it is after them, and all three are for a caller that may change
+//! the service's state: a list of what is not scanned is where a
+//! program goes that does not want to be found. Every caller is told
+//! how many folders there are, by `status`, and a caller's own scan
+//! names what it left out in its report.
+//!
+//! ```text
+//!   exclude 8: D:\Games        -->
+//!                              <--    exclusions 8: it is number 3;
+//!                                     the list, with how each folder
+//!                                     stands and what is to be known
+//!                                     about it
+//!   include 9: number 3        -->
+//!                              <--    exclusions 9: what was taken
+//!                                     back; the list
+//! ```
+//!
+//! A folder is left out as that folder and for where it really is, not
+//! for a path: the service's own documents say what that means. An
+//! entry of the list says how its folder stands at the moment of the
+//! answer, because only a folder that is there, and is still the one
+//! that was named, is left out.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -108,7 +137,12 @@ pub const PART_BYTES: usize = 256 * 1024;
 /// takes an administrator's rights is refused with a code of its own.
 ///
 /// Version 3 has the history of scans.
-pub const PROTOCOL: u32 = 3;
+///
+/// Version 4 has the folders that scans leave out: naming one, taking
+/// one back, and the list. `status` says how many there are, a report
+/// has a fifth list that comes in parts, of what a scan left out, and
+/// the history says how much a scan left out.
+pub const PROTOCOL: u32 = 4;
 
 /// What a caller sends.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,6 +204,28 @@ pub enum ClientMessage {
         /// holds.
         #[serde(default)]
         limit: u32,
+    },
+    /// Leave this folder out of every scan from now on. For a caller
+    /// that may, as for `set`.
+    Exclude {
+        /// The caller's number for this request.
+        id: u64,
+        /// The folder, as a full path.
+        path: String,
+    },
+    /// Take a folder back that scans leave out, by its number. For a
+    /// caller that may, as for `set`.
+    Include {
+        /// The caller's number for this request.
+        id: u64,
+        /// The number that the folder has in the list.
+        exclusion: u64,
+    },
+    /// Which folders scans leave out. For a caller that may, as for
+    /// `set`.
+    Exclusions {
+        /// The caller's number for this request.
+        id: u64,
     },
     /// How the service is doing.
     Status {
@@ -295,6 +351,15 @@ pub enum ServerMessage {
         #[serde(flatten)]
         history: History,
     },
+    /// The answer to `exclusions`, and to an `exclude` or an `include`
+    /// that was carried out, with the list as it is after it.
+    Exclusions {
+        /// The request this answers.
+        id: u64,
+        /// The answer.
+        #[serde(flatten)]
+        exclusions: Exclusions,
+    },
     /// The answer to `status`.
     Status {
         /// The request this answers.
@@ -328,15 +393,18 @@ pub enum ReportList {
     Skipped,
     /// Files that were scanned only in part.
     PartiallyScanned,
+    /// Files and folders that were left out because of where they are.
+    LeftOut,
 }
 
 impl ReportList {
     /// Every list, in the order the service sends them.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Detections,
         Self::Recorded,
         Self::Skipped,
         Self::PartiallyScanned,
+        Self::LeftOut,
     ];
 
     /// The name of the list in a report and in a message.
@@ -347,6 +415,7 @@ impl ReportList {
             Self::Recorded => "recorded",
             Self::Skipped => "skipped",
             Self::PartiallyScanned => "partially_scanned",
+            Self::LeftOut => "left_out",
         }
     }
 }
@@ -432,6 +501,11 @@ pub enum By {
 /// | `settings.seen_to` | a user | From: the files of settings that were put aside, by their names, which that user's setting of the settings has seen to. The newest ten are named; if there were more, `reason` says how many older ones |
 /// | `settings.replaced` | a user | To: all the settings as they are since. That user's setting of the settings put a new file in the place of one that the service could not use and could not move away, and the defaults had been in use while it was there. `reason` says what was the matter with that file. What it held is gone, so each setting that the user did not name is its default from here on |
 /// | `settings` | the service | To: the defaults, which hold since the file of the settings could not be used. `reason` says why and under which name the file was put aside |
+/// | `exclusions.added` | a user | To: the number that the folder got in the list of folders that scans leave out, the path by which it was named (`as`), and where it really is (`place`). A long path has lost its middle and says so |
+/// | `exclusions.removed` | a user | From: the same three, of the folder that was taken back |
+/// | `exclusions.seen_to` | a user | As `settings.seen_to`, for files of the list that were put aside: that user's change of the list has seen to them |
+/// | `exclusions.replaced` | a user | To: how many folders the list has since. As `settings.replaced`: that user's change put a new file in the place of one that the service could not use, and no folder was left out while it was there |
+/// | `exclusions` | the service | To: 0, the number of folders that are left out since the file of the list could not be used. `reason` says why and under which name the file was put aside |
 /// | `record` | the service | Nothing: a file of the record could not be used and was put aside, and the record goes on in a new one. `reason` has why and the name |
 /// | `record.gap` | the service | Nothing: `reason` says how many changes before this line could not be written here |
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -575,9 +649,26 @@ pub struct ScanEnd {
     /// How many more were reported.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub found_more: u64,
+    /// Folders that the scan passed over because of where they are: an
+    /// administrator has set that scans leave them out. Nobody counted
+    /// what is in them.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub folders_left_out: u64,
+    /// Files that the scan left out one by one for the same reason.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub files_left_out: u64,
     /// Why, for a scan that failed and for one of which nothing ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+}
+
+impl ScanEnd {
+    /// Whether the scan read no file and left something out: it found
+    /// nothing, and nobody looked. Not a clean result.
+    #[must_use]
+    pub fn nothing_was_scanned(&self) -> bool {
+        self.files == 0 && self.folders_left_out + self.files_left_out > 0
+    }
 }
 
 /// One scan in the service's history, as a caller is told of it.
@@ -681,6 +772,11 @@ pub struct Status {
     /// older than this field says nothing here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<Settings>,
+    /// How many folders the service's scans leave out, the caller's
+    /// own scans included. Told to every caller: which folders they
+    /// are is not. A service older than this field says nothing here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclusions: Option<u64>,
     /// What is to be known about the service's state, a sentence for
     /// each thing: a file that could not be read or was put aside.
     /// Empty if all is as it should be.
@@ -689,6 +785,74 @@ pub struct Status {
     /// Who the service takes the caller for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller: Option<Identity>,
+}
+
+/// How a folder that scans are to leave out stands at this moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stands {
+    /// The folder is there, it is the one that was named, and scans
+    /// leave it out.
+    LeftOut,
+    /// No folder is at its place. Nothing is left out for this entry
+    /// while that is so.
+    NotThere,
+    /// Another folder is at its place than the one that was named. That
+    /// one is scanned.
+    AnotherFolder,
+    /// The service could not look at the folder. Nothing is left out
+    /// for this entry while that is so.
+    NotLookedAt,
+    /// A word that this program does not know.
+    #[serde(other)]
+    Other,
+}
+
+/// A folder that scans through the service leave out, as a caller that
+/// may read the list is told of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Exclusion {
+    /// The number by which it is taken back.
+    pub id: u64,
+    /// The folder as it was written when it was named. A long path is
+    /// cut and says so.
+    #[serde(rename = "as")]
+    pub written: String,
+    /// Where the folder really is, as the service writes a place for a
+    /// person: at this moment if the folder is there, and as it was
+    /// when it was named otherwise. A long one is cut and says so.
+    pub place: String,
+    /// When it was named, in UTC.
+    pub at: String,
+    /// Who named it, in the form the system writes a user in.
+    pub by: String,
+    /// How it stands at this moment.
+    pub stands: Stands,
+    /// What is to be known about it, a sentence for each thing: that
+    /// somebody other than an administrator can write into it, for
+    /// one. Empty if there is nothing to say.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+}
+
+/// The folders that scans through the service leave out, as one answer
+/// holds them: the answer to `exclusions`, `exclude` and `include`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Exclusions {
+    /// The folders, in the order in which they were named.
+    pub folders: Vec<Exclusion>,
+    /// In the answer to `exclude`: the number that the folder got.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added: Option<u64>,
+    /// In the answer to `include`: the entry that was taken back, as it
+    /// stood.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed: Option<Exclusion>,
+    /// What is to be known about how the list is kept, a sentence for
+    /// each thing: a file that could not be read, for one. Empty if all
+    /// is as it should be.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// The kinds of failure a request can end in.
@@ -875,6 +1039,7 @@ mod tests {
                         "trust_check": null,
                     })),
                     settings: Some(Settings { archives: false }),
+                    exclusions: Some(2),
                     notes: vec!["the settings could not be read".to_owned()],
                     caller: Some(Identity {
                         user: "S-1-5-21-1-2-3-1001".to_owned(),
@@ -1122,6 +1287,8 @@ mod tests {
                     name: "EICAR-Test-File".to_owned(),
                 }],
                 found_more: 0,
+                folders_left_out: 1,
+                files_left_out: 2,
                 why: None,
             }),
         };
@@ -1142,7 +1309,8 @@ mod tests {
                     "path": "C:\\Users\\x\\Downloads\\eicar.com",
                     "verdict": "malicious",
                     "name": "EICAR-Test-File"
-                }]
+                }],
+                "folders_left_out": 1, "files_left_out": 2
             }
         });
         assert_eq!(serde_json::to_value(&whole).unwrap(), wire);
@@ -1163,6 +1331,8 @@ mod tests {
                 milliseconds: 0,
                 found: Vec::new(),
                 found_more: 0,
+                folders_left_out: 0,
+                files_left_out: 0,
                 why: Some("no such folder".to_owned()),
             }),
         };
@@ -1228,6 +1398,165 @@ mod tests {
         // that this build does not know is not read as if it were whole.
         assert!(serde_json::from_str::<Settings>(r#"{"archives":true,"cloud":true}"#).is_err());
         assert!(serde_json::from_str::<Settings>(r#"{}"#).is_err());
+    }
+
+    /// The same for version 4, the folders that scans leave out.
+    #[test]
+    fn the_exclusions_travel_under_the_names_the_document_gives() {
+        assert_eq!(
+            serde_json::to_value(ClientMessage::Exclude {
+                id: 8,
+                path: "D:\\Games".to_owned()
+            })
+            .unwrap(),
+            json!({"type": "exclude", "id": 8, "path": "D:\\Games"})
+        );
+        assert_eq!(
+            serde_json::to_value(ClientMessage::Include {
+                id: 9,
+                exclusion: 3
+            })
+            .unwrap(),
+            json!({"type": "include", "id": 9, "exclusion": 3})
+        );
+        assert_eq!(
+            serde_json::to_value(ClientMessage::Exclusions { id: 10 }).unwrap(),
+            json!({"type": "exclusions", "id": 10})
+        );
+        // A request that does not say which folder, or which number, is
+        // none.
+        for text in [
+            r#"{"type":"exclude","id":8}"#,
+            r#"{"type":"include","id":9}"#,
+            r#"{"type":"include","id":9,"exclusion":"all"}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<ClientMessage>(text).is_err(),
+                "{text}"
+            );
+        }
+
+        // The list lies flat in its message, and what is empty is not
+        // sent.
+        assert_eq!(
+            serde_json::to_value(ServerMessage::Exclusions {
+                id: 10,
+                exclusions: Exclusions::default(),
+            })
+            .unwrap(),
+            json!({"type": "exclusions", "id": 10, "folders": []})
+        );
+        let folder = Exclusion {
+            id: 3,
+            written: "D:\\games".to_owned(),
+            place: "D:\\Games".to_owned(),
+            at: "2026-12-23T01:00:00Z".to_owned(),
+            by: "S-1-5-21-1-2-3-500".to_owned(),
+            stands: Stands::LeftOut,
+            notes: vec!["every user of this computer can write into it".to_owned()],
+        };
+        let answer = ServerMessage::Exclusions {
+            id: 8,
+            exclusions: Exclusions {
+                folders: vec![folder.clone()],
+                added: Some(3),
+                removed: None,
+                notes: vec!["a file of the exclusions was put aside".to_owned()],
+            },
+        };
+        let wire = json!({
+            "type": "exclusions", "id": 8,
+            "folders": [{
+                "id": 3, "as": "D:\\games", "place": "D:\\Games",
+                "at": "2026-12-23T01:00:00Z", "by": "S-1-5-21-1-2-3-500",
+                "stands": "left_out",
+                "notes": ["every user of this computer can write into it"]
+            }],
+            "added": 3,
+            "notes": ["a file of the exclusions was put aside"]
+        });
+        assert_eq!(serde_json::to_value(&answer).unwrap(), wire);
+        assert_eq!(
+            serde_json::from_value::<ServerMessage>(wire).unwrap(),
+            answer
+        );
+        // What was taken back travels as it stood, and an entry without
+        // anything to say about it has no notes.
+        let taken_back = Exclusions {
+            folders: Vec::new(),
+            added: None,
+            removed: Some(Exclusion {
+                stands: Stands::NotThere,
+                notes: Vec::new(),
+                ..folder
+            }),
+            notes: Vec::new(),
+        };
+        let wire = json!({
+            "folders": [],
+            "removed": {
+                "id": 3, "as": "D:\\games", "place": "D:\\Games",
+                "at": "2026-12-23T01:00:00Z", "by": "S-1-5-21-1-2-3-500",
+                "stands": "not_there"
+            }
+        });
+        assert_eq!(serde_json::to_value(&taken_back).unwrap(), wire);
+        assert_eq!(
+            serde_json::from_value::<Exclusions>(wire).unwrap(),
+            taken_back
+        );
+        // The words for how a folder stands, and a word of a later
+        // version.
+        for (stands, word) in [
+            (Stands::LeftOut, "left_out"),
+            (Stands::NotThere, "not_there"),
+            (Stands::AnotherFolder, "another_folder"),
+            (Stands::NotLookedAt, "not_looked_at"),
+        ] {
+            assert_eq!(serde_json::to_value(stands).unwrap(), json!(word));
+            assert_eq!(
+                serde_json::from_value::<Stands>(json!(word)).unwrap(),
+                stands
+            );
+        }
+        assert_eq!(
+            serde_json::from_value::<Stands>(json!("on_holiday")).unwrap(),
+            Stands::Other
+        );
+        // The fifth list of a report.
+        assert_eq!(ReportList::LeftOut.as_str(), "left_out");
+        assert_eq!(ReportList::ALL.len(), 5);
+        assert_eq!(ReportList::ALL[4], ReportList::LeftOut);
+    }
+
+    #[test]
+    fn the_end_of_a_scan_says_whether_anything_was_scanned() {
+        let end = |files: u64, folders_left_out: u64, files_left_out: u64| ScanEnd {
+            files,
+            detected: 0,
+            milliseconds: 5,
+            found: Vec::new(),
+            found_more: 0,
+            folders_left_out,
+            files_left_out,
+            why: None,
+        };
+        assert!(end(0, 1, 0).nothing_was_scanned());
+        assert!(end(0, 0, 2).nothing_was_scanned());
+        // A file that was read is a scan, and so is a scan of an empty
+        // folder, which left nothing out.
+        assert!(!end(1, 1, 0).nothing_was_scanned());
+        assert!(!end(0, 0, 0).nothing_was_scanned());
+        // An end that an older service wrote says nothing of what was
+        // left out, and is read as one that left nothing out.
+        let older: ScanEnd =
+            serde_json::from_value(json!({"files": 0, "detected": 0, "milliseconds": 5})).unwrap();
+        assert_eq!(older, end(0, 0, 0));
+        // And nothing is written that is zero.
+        assert_eq!(
+            serde_json::to_value(end(3, 0, 0)).unwrap(),
+            json!({"files": 3, "detected": 0, "milliseconds": 5})
+        );
     }
 
     #[test]

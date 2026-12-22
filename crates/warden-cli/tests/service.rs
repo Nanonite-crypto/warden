@@ -539,7 +539,11 @@ fn a_setting_is_shown_changed_and_kept_through_the_command_line() {
             serde_json::from_str::<Value>(&stdout_of(&mut ask(&["settings", "--json"]))).unwrap(),
             json!({"settings": {"archives": false}, "notes": []})
         );
-        assert!(stdout_of(&mut ask(&["status"])).ends_with(off));
+        // The status has it too, before what it says about the folders
+        // that scans leave out.
+        assert!(stdout_of(&mut ask(&["status"])).ends_with(&format!(
+            "{off}Left out        nothing: scans leave no folder out\n"
+        )));
 
         // The same scan finds nothing now, and its report says that
         // nobody looked into the archive.
@@ -816,6 +820,8 @@ fn a_history_from_the_other_end_cannot_rewrite_the_terminal() {
                                     name: format!("A.Name{ESCAPE}{}", "n".repeat(100_000)),
                                 }],
                                 found_more: u64::MAX,
+                                folders_left_out: u64::MAX,
+                                files_left_out: u64::MAX,
                                 why: None,
                             }),
                         },
@@ -833,6 +839,8 @@ fn a_history_from_the_other_end_cannot_rewrite_the_terminal() {
                                 milliseconds: 0,
                                 found: Vec::new(),
                                 found_more: 0,
+                                folders_left_out: 0,
+                                files_left_out: 0,
                                 why: Some(format!("no such folder{ESCAPE}{}", "w".repeat(100_000))),
                             }),
                         },
@@ -964,7 +972,17 @@ fn only_a_setting_that_there_is_can_be_set_and_only_to_on_or_off() {
 
 #[test]
 fn a_refusal_for_want_of_an_administrators_rights_is_an_error_with_the_services_words() {
-    for words in [&["set", "archives", "off"][..], &["changes"][..]] {
+    for words in [
+        &["set", "archives", "off"][..],
+        &["changes"][..],
+        &["exclusions"][..],
+        &[
+            "exclusions",
+            "add",
+            if cfg!(windows) { "C:\\Games" } else { "/games" },
+        ][..],
+        &["exclusions", "remove", "1"][..],
+    ] {
         let (at, serving) = stand_in(honest_hello(), |id| {
             vec![ServerMessage::Error {
                 id,
@@ -1061,6 +1079,291 @@ fn settings_and_changes_from_the_other_end_cannot_rewrite_the_terminal() {
     assert!(said.len() < 10_000, "{} bytes", said.len());
 }
 
+#[test]
+fn folders_that_scans_leave_out_are_named_shown_and_taken_back_through_the_command_line() {
+    let fixture = fixture();
+    let state = tempfile::tempdir().unwrap();
+    let nested = fixture.tree.join("nested");
+    let none = "Scans through the service leave no folder out.\n";
+    {
+        let service = service_keeping(scanner_with(&fixture.database), state.path());
+        let at = &service.at.name;
+        let ask = |words: &[&str]| {
+            let mut command = warden();
+            command.arg("service").args(words).args(["--endpoint", at]);
+            command
+        };
+
+        assert_eq!(stdout_of(&mut ask(&["exclusions"])), none);
+        assert!(
+            stdout_of(&mut ask(&["status"]))
+                .ends_with("Left out        nothing: scans leave no folder out\n")
+        );
+        ask(&["scan"]).arg(&fixture.tree).assert().code(1);
+
+        // Named: the answer says which number it got, and shows the
+        // list as it is now.
+        let named = stdout_of(ask(&["exclusions", "add"]).arg(&nested));
+        let head = format!(
+            "Left out of every scan through the service from now on, as number 1.\n\nScans \
+             through the service leave out what is in this folder:\n\n  1  {}\n",
+            nested.display()
+        );
+        assert!(named.starts_with(&head), "{named}");
+        assert!(named.contains("\n     named 20"), "{named}");
+        assert!(named.contains("\n     scans leave it out\n"), "{named}");
+        assert!(
+            named.contains("\n     Note: when it was named, there was no folder below it\n"),
+            "{named}"
+        );
+        // The list by itself is the same without the first line.
+        let listed = stdout_of(&mut ask(&["exclusions"]));
+        assert_eq!(
+            listed,
+            named.split_once("\n\n").unwrap().1,
+            "{listed}\n---\n{named}"
+        );
+        let json: Value =
+            serde_json::from_str(&stdout_of(&mut ask(&["exclusions", "--json"]))).unwrap();
+        assert_eq!(json["folders"][0]["id"], 1);
+        assert_eq!(json["folders"][0]["stands"], "left_out");
+        assert_eq!(json["folders"][0]["as"], nested.to_str().unwrap());
+        assert!(stdout_of(&mut ask(&["status"])).contains(
+            "Left out        1 folder, in every scan through the service (`warden service \
+             exclusions` lists them)\n"
+        ));
+
+        // A scan of the folder above: the threat is not found, because
+        // nobody looked, and the report says so in so many words.
+        let output = ask(&["scan"])
+            .arg(&fixture.tree)
+            .assert()
+            .code(0)
+            .get_output()
+            .clone();
+        let report = String::from_utf8(output.stdout).unwrap();
+        for expected in [
+            "Scanned     1 file, ",
+            "Left out    1 folder, for where it is: an administrator has set that scans leave \
+             that out\n            What is in a folder that was left out was not scanned, and \
+             not counted.\n",
+            "\nNo threats found.\n",
+            "Run again with --show-skipped to list what was skipped, left out or not checked \
+             in full.\n",
+        ] {
+            assert!(
+                report.contains(expected),
+                "{expected:?} is missing in\n{report}"
+            );
+        }
+        let listing = stdout_of(ask(&["scan", "--show-skipped"]).arg(&fixture.tree));
+        assert!(
+            listing.ends_with(&format!(
+                "\nLeft out for where they are\n  folder  {}\n",
+                nested.display()
+            )),
+            "{listing}"
+        );
+
+        // A scan of the folder itself reads nothing. It does not end
+        // like a scan that found nothing, in words or in its exit code.
+        let output = ask(&["scan"])
+            .arg(&nested)
+            .assert()
+            .code(3)
+            .get_output()
+            .clone();
+        let report = String::from_utf8(output.stdout).unwrap();
+        let (_, after_the_version) = report.split_once("\n\n").unwrap();
+        assert!(
+            after_the_version.starts_with(&format!(
+                "Left out    {}\n            Asked for, and not scanned: an administrator has \
+                 set that scans through the service leave it out.\n\nScanned     0 files, ",
+                nested.display()
+            )),
+            "{report}"
+        );
+        assert!(
+            report.ends_with(
+                "\nNothing was scanned: all that this scan came to is left out. That is not a \
+                 clean result.\n"
+            ),
+            "{report}"
+        );
+        assert!(!report.contains("No threats found"), "{report}");
+        // The same in JSON, with the same exit code.
+        let output = ask(&["scan", "--json"])
+            .arg(&nested)
+            .assert()
+            .code(3)
+            .get_output()
+            .clone();
+        let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(json["left_out"][0]["root"], true);
+        assert_eq!(json["stats"]["folders_left_out"], 1);
+        // A file in it, asked for by name, is left out by itself.
+        ask(&["scan"])
+            .arg(nested.join("fixture.bin"))
+            .assert()
+            .code(3);
+        // Asked for together with something that is scanned: the exit
+        // code is that of the scan, and the first thing the report says
+        // is what was asked for and not scanned.
+        let output = ask(&["scan"])
+            .arg(&nested)
+            .arg(fixture.tree.join("readme.txt"))
+            .assert()
+            .code(0)
+            .get_output()
+            .clone();
+        let report = String::from_utf8(output.stdout).unwrap();
+        let (_, after_the_version) = report.split_once("\n\n").unwrap();
+        assert!(
+            after_the_version.starts_with(&format!("Left out    {}\n", nested.display())),
+            "{report}"
+        );
+        assert!(report.contains("\nNo threats found.\n"), "{report}");
+
+        // The history says how much each scan left out, and which of
+        // them scanned nothing.
+        let history = stdout_of(&mut ask(&["history", "--limit", "0"]));
+        let firsts: Vec<&str> = history
+            .lines()
+            .filter(|line| line.contains("  finished  "))
+            .collect();
+        assert_eq!(firsts.len(), 7, "{history}");
+        assert!(!firsts[0].contains("left out"), "{history}");
+        for (line, ends) in [
+            (firsts[1], ", 1 folder left out"),
+            (firsts[3], ", 1 folder left out: nothing was scanned"),
+            (firsts[5], ", 1 file left out: nothing was scanned"),
+            (firsts[6], ", 1 folder left out"),
+        ] {
+            assert!(line.ends_with(ends), "{line}");
+        }
+        // And the record says who named the folder.
+        let changes = stdout_of(&mut ask(&["changes"]));
+        assert!(
+            changes.contains("  exclusions.added: null -> {\"id\":1,\"as\":"),
+            "{changes}"
+        );
+
+        // What cannot be left out is an error with the service's reason.
+        ask(&["exclusions", "add"])
+            .arg(fixture.tree.join("readme.txt"))
+            .assert()
+            .code(2)
+            .stdout("")
+            .stderr(predicates::str::contains(
+                "only a folder can be left out, and this is a file",
+            ));
+        ask(&["exclusions", "add"])
+            .arg(&nested)
+            .assert()
+            .code(2)
+            .stderr(predicates::str::contains(
+                "it is left out already, as number 1",
+            ));
+
+        // Taken back: the answer says what was taken back, and the
+        // folder is scanned again.
+        assert_eq!(
+            stdout_of(&mut ask(&["exclusions", "remove", "1"])),
+            format!(
+                "Taken back: number 1, {}. Scans read it again.\n\n{none}",
+                nested.display()
+            )
+        );
+        ask(&["exclusions", "remove", "1"])
+            .assert()
+            .code(2)
+            .stdout("")
+            .stderr(predicates::str::contains("has no number 1"));
+        ask(&["scan"]).arg(&fixture.tree).assert().code(1);
+        // Named once more, for the next start to find.
+        assert!(
+            stdout_of(ask(&["exclusions", "add"]).arg(&nested)).starts_with(
+                "Left out of every scan through the service from now on, as number 2."
+            )
+        );
+    }
+
+    // Another service with the same folder, as after a restart: the
+    // list is as it was left, and holds.
+    let service = service_keeping(scanner_with(&fixture.database), state.path());
+    let at = &service.at.name;
+    let listed = stdout_of(warden().args(["service", "exclusions", "--endpoint", at]));
+    assert!(
+        listed.starts_with(&format!(
+            "Scans through the service leave out what is in this folder:\n\n  2  {}\n",
+            nested.display()
+        )),
+        "{listed}"
+    );
+    warden()
+        .args(["service", "scan", "--endpoint", at])
+        .arg(&fixture.tree)
+        .assert()
+        .code(0);
+}
+
+#[test]
+fn a_list_of_folders_from_the_other_end_cannot_rewrite_the_terminal() {
+    let folder = |id: u64, stands: warden_ipc::Stands| warden_ipc::Exclusion {
+        id,
+        written: format!("C:\\Games{ESCAPE}{}", "g".repeat(20_000)),
+        place: format!("D:\\Elsewhere{ESCAPE}{}", "e".repeat(20_000)),
+        at: format!("2026-12-23{ESCAPE}"),
+        by: format!("S-1-5-21{ESCAPE}"),
+        stands,
+        notes: vec![
+            format!("every user can write into it{ESCAPE}"),
+            "n".repeat(20_000),
+        ],
+    };
+    let (at, serving) = stand_in(honest_hello(), move |id| {
+        vec![ServerMessage::Exclusions {
+            id,
+            exclusions: warden_ipc::Exclusions {
+                folders: vec![
+                    folder(u64::MAX, warden_ipc::Stands::LeftOut),
+                    folder(2, warden_ipc::Stands::NotThere),
+                    folder(3, warden_ipc::Stands::AnotherFolder),
+                    folder(4, warden_ipc::Stands::NotLookedAt),
+                    folder(5, warden_ipc::Stands::Other),
+                ],
+                added: Some(u64::MAX),
+                removed: Some(folder(7, warden_ipc::Stands::LeftOut)),
+                notes: vec![format!("a file of the exclusions was put aside{ESCAPE}")],
+            },
+        }]
+    });
+    let said = stdout_of(warden().args(["service", "exclusions", "--endpoint", &at.name]));
+    serving.join().unwrap();
+    for expected in [
+        "Left out of every scan through the service from now on, as number \
+         18446744073709551615.",
+        "Taken back: number 7, C:\\Games",
+        "Scans through the service leave out what is in these 5 folders:",
+        "18446744073709551615  C:\\Games",
+        "     really at D:\\Elsewhere",
+        "     named 2026-12-23",
+        " by S-1-5-21",
+        "     scans leave it out",
+        "     NOT LEFT OUT: its folder is not there",
+        "     NOT LEFT OUT: something else is at its place",
+        "     NOT LEFT OUT: the service could not look at its folder",
+        "     how it stands is not known to this program",
+        "     Note: every user can write into it",
+        "Note: a file of the exclusions was put aside",
+    ] {
+        assert!(said.contains(expected), "{expected:?} is missing in {said}");
+    }
+    assert!(!said.contains('\u{1b}'), "{said:?}");
+    // Six folders with five texts each that have no end: each is cut.
+    assert!(said.len() < 40_000, "{} bytes", said.len());
+}
+
 /// A program that has the endpoint and is not the service: it answers
 /// `hello`, and then sends whatever `answer` makes of the next request.
 fn stand_in(
@@ -1083,7 +1386,10 @@ fn stand_in(
                 | ClientMessage::Settings { id }
                 | ClientMessage::Set { id, .. }
                 | ClientMessage::Changes { id, .. }
-                | ClientMessage::History { id, .. },
+                | ClientMessage::History { id, .. }
+                | ClientMessage::Exclusions { id }
+                | ClientMessage::Exclude { id, .. }
+                | ClientMessage::Include { id, .. },
             ) => id,
             // The caller did not like the `hello` and has hung up.
             Err(error) if error.is_closed() => return,
@@ -1234,6 +1540,7 @@ fn an_error_from_the_other_end_cannot_rewrite_the_terminal_either() {
                         "trust_check": null,
                     })),
                     settings: None,
+                    exclusions: Some(u64::MAX),
                     notes: vec![format!("the settings{ESCAPE} were put aside")],
                     caller: Some(warden_ipc::Identity {
                         user: format!("S-1-5-21{ESCAPE}"),

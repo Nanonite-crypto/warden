@@ -22,6 +22,7 @@ use warden_engine::{
     Detector, DetectorError, FileView, Finding, HashDetector, Rights, ScanOptions, Scanner, Session,
 };
 use warden_ipc::{Client, Identity, Timeouts, memory};
+use warden_service::places::{Listed, Named, NotOpened, Place, Places, System};
 use warden_service::{Config, Known, Own, Server, Withheld};
 use warden_sigdb::{Category, SigDb, SigDbBuilder};
 
@@ -672,6 +673,227 @@ pub fn caller_from(
 ) -> (Client<memory::Stream>, JoinHandle<()>) {
     let (near, service) = connection_from(server, who);
     (Client::connect(near, "test").unwrap(), service)
+}
+
+/// The computer's own answers about folders, with some that a test
+/// makes up in their place: what a real folder cannot be made to say
+/// on demand, and what differs with who runs the tests.
+///
+/// Where a file is, how many names it has, which folder is at a place
+/// and what its number is are the computer's own, unless a test says
+/// that there is no answer. Who else can write into a folder is always
+/// the test's to say, by the folder's name, and nobody unless it says
+/// so: the real answer depends on which user the tests run as.
+pub struct Asked {
+    real: Arc<dyn System>,
+    writers: std::sync::Mutex<Vec<(String, String)>>,
+    without_a_number: std::sync::Mutex<Vec<String>>,
+    without_a_place: std::sync::Mutex<Vec<String>>,
+    not_opened: std::sync::Mutex<Vec<String>>,
+    refused: std::sync::atomic::AtomicU64,
+    not_listed: std::sync::Mutex<Vec<String>>,
+    elsewhere: std::sync::Mutex<Vec<(String, PathBuf)>>,
+    named: std::sync::Mutex<Vec<(Named, Place)>>,
+    taken_out: std::sync::atomic::AtomicBool,
+}
+
+impl Asked {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            real: warden_service::places::of_this_computer(),
+            writers: std::sync::Mutex::new(Vec::new()),
+            without_a_number: std::sync::Mutex::new(Vec::new()),
+            without_a_place: std::sync::Mutex::new(Vec::new()),
+            not_opened: std::sync::Mutex::new(Vec::new()),
+            refused: std::sync::atomic::AtomicU64::new(0),
+            not_listed: std::sync::Mutex::new(Vec::new()),
+            elsewhere: std::sync::Mutex::new(Vec::new()),
+            named: std::sync::Mutex::new(Vec::new()),
+            taken_out: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+
+    /// The computer's own answers, for a question that a test asks
+    /// itself.
+    pub fn real(&self) -> &dyn System {
+        &*self.real
+    }
+
+    /// Where the folder at `path` really is.
+    pub fn place_at(&self, path: &Path) -> Place {
+        self.real
+            .place_of(&warden_service::places::open_to_ask(path).unwrap())
+            .unwrap()
+    }
+
+    /// Says that `who` can write into every folder called `name`:
+    /// `who` is the sentence that the system would give.
+    pub fn can_write(&self, name: &str, who: &str) {
+        self.writers
+            .lock()
+            .unwrap()
+            .push((name.to_owned(), who.to_owned()));
+    }
+
+    /// Says that a folder called `name` has no number that stays with
+    /// it.
+    pub fn has_no_number(&self, name: &str) {
+        self.without_a_number.lock().unwrap().push(name.to_owned());
+    }
+
+    /// Says that the system does not tell where what is called `name`
+    /// is.
+    pub fn has_no_place(&self, name: &str) {
+        self.without_a_place.lock().unwrap().push(name.to_owned());
+    }
+
+    /// Says that the service itself cannot open a folder called `name`
+    /// by its place.
+    pub fn cannot_be_opened(&self, name: &str) {
+        self.not_opened.lock().unwrap().push(name.to_owned());
+    }
+
+    /// How often the service was refused a folder that it tried to
+    /// open, because a test said that it cannot be opened.
+    pub fn refused_to_open(&self) -> u64 {
+        self.refused.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Says that what is in a folder called `name` cannot be listed.
+    pub fn cannot_be_listed(&self, name: &str) {
+        self.not_listed.lock().unwrap().push(name.to_owned());
+    }
+
+    /// Says that the place of a folder called `name` leads to the
+    /// folder at `path` by the time the service opens it: what was
+    /// there a moment ago has been swapped for another.
+    pub fn leads_elsewhere(&self, name: &str, path: &Path) {
+        self.elsewhere
+            .lock()
+            .unwrap()
+            .push((name.to_owned(), path.to_path_buf()));
+    }
+
+    /// Says that `place` is the folder that has this name.
+    pub fn is_named(&self, which: Named, place: Place) {
+        self.named.lock().unwrap().push((which, place));
+    }
+
+    /// Says that every drive can be taken out.
+    pub fn drives_can_be_taken_out(&self) {
+        self.taken_out
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The last name of the place of what is open, as the computer
+    /// says it.
+    fn name_of(&self, open: &fs::File) -> io::Result<String> {
+        Ok(self
+            .real
+            .place_of(open)?
+            .names
+            .last()
+            .cloned()
+            .unwrap_or_default())
+    }
+}
+
+impl Places for Asked {
+    fn place_of(&self, open: &fs::File) -> io::Result<Place> {
+        let place = self.real.place_of(open)?;
+        let hidden = self.without_a_place.lock().unwrap();
+        if place.names.last().is_some_and(|name| hidden.contains(name)) {
+            return Err(io::Error::other("the stand-in does not say"));
+        }
+        Ok(place)
+    }
+
+    fn names_of(&self, open: &fs::File) -> io::Result<u64> {
+        self.real.names_of(open)
+    }
+}
+
+impl System for Asked {
+    fn open(&self, place: &Place) -> Result<fs::File, NotOpened> {
+        let name = place.names.last().cloned().unwrap_or_default();
+        if self.not_opened.lock().unwrap().contains(&name) {
+            self.refused
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            return Err(NotOpened::Failed(io::Error::other(
+                "the stand-in does not open it",
+            )));
+        }
+        let elsewhere = self.elsewhere.lock().unwrap();
+        if let Some((_, path)) = elsewhere.iter().find(|(folder, _)| *folder == name) {
+            return self.real.open(&self.place_at(path));
+        }
+        self.real.open(place)
+    }
+
+    fn number_of(&self, open: &fs::File) -> io::Result<String> {
+        let name = self.name_of(open)?;
+        if self.without_a_number.lock().unwrap().contains(&name) {
+            return Err(io::Error::other(
+                "its file system (the stand-in's) gives a folder no number that stays with it",
+            ));
+        }
+        self.real.number_of(open)
+    }
+
+    fn others_who_can_write(&self, open: &fs::File) -> io::Result<Vec<String>> {
+        let name = self.name_of(open)?;
+        Ok(self
+            .writers
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(folder, _)| *folder == name)
+            .map(|(_, who)| who.clone())
+            .collect())
+    }
+
+    fn folders_in(&self, place: &Place) -> io::Result<Listed> {
+        let name = place.names.last().cloned().unwrap_or_default();
+        if self.not_listed.lock().unwrap().contains(&name) {
+            return Err(io::Error::other("the stand-in does not list it"));
+        }
+        self.real.folders_in(place)
+    }
+
+    fn can_be_taken_out(&self, _place: &Place) -> bool {
+        self.taken_out.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn named(&self) -> Vec<(Named, Place)> {
+        self.named.lock().unwrap().clone()
+    }
+
+    fn written(&self, place: &Place) -> String {
+        self.real.written(place)
+    }
+}
+
+/// A service with `scanner` that keeps its state in `folder` and asks
+/// `system` about folders, and writes what it does into the list that
+/// is returned with it.
+pub fn server_asking(
+    scanner: Scanner,
+    config: Config,
+    folder: &Path,
+    system: Arc<dyn System>,
+) -> (Arc<Server>, Arc<std::sync::Mutex<Vec<String>>>) {
+    let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = Arc::clone(&lines);
+    let server = Arc::new(
+        Server::new(
+            scanner,
+            config,
+            Box::new(move |line| sink.lock().unwrap().push(line.to_owned())),
+        )
+        .asking(system)
+        .keeping_state_in(folder),
+    );
+    (server, lines)
 }
 
 /// Opens the pipe at `endpoint` once, by hand, to read from it and for

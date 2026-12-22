@@ -151,6 +151,11 @@ pub trait Stored: Serialize + DeserializeOwned + Default + Clone {
     /// The number of this layout. A file says which layout it has, and
     /// one with a higher number was written by a newer program.
     const LAYOUT: u32;
+    /// What holds while the part's file cannot be used, as a sentence
+    /// says it: the part is then what it is without a file. For most
+    /// parts that is "the defaults"; a part whose empty state has a
+    /// plainer name says that.
+    const DEFAULTS: &'static str = "the defaults are in use";
 
     /// Brings the fields of a file of the older layout `layout` to the
     /// current one, and says whether it could. What an older program
@@ -264,12 +269,14 @@ pub enum NotChanged {
     #[error(
         "{called} were not changed: the file {file} is one that the service can neither use \
          nor replace ({reason}; and a new file could not be put in its place: {source}). An \
-         administrator has to remove that file, which may be marked read-only, and the \
-         defaults are in use until then"
+         administrator has to remove that file, which may be marked read-only, and \
+         {defaults} until then"
     )]
     InTheWay {
         /// What the part is called.
         called: &'static str,
+        /// What holds without the part's file: [`Stored::DEFAULTS`].
+        defaults: &'static str,
         /// The name of the part's file.
         file: &'static str,
         /// What was the matter with the file.
@@ -430,24 +437,27 @@ impl<T: Stored> Part<T> {
         match &self.standing {
             Standing::Sound | Standing::NotKept => {}
             Standing::Unreadable(reason) => notes.push(format!(
-                "{} could not be read ({reason}): the defaults are in use, the file {} is left \
+                "{} could not be read ({reason}): {}, the file {} is left \
                  as it is, and nothing can be changed here until a start of the service has \
                  read it",
                 T::CALLED,
+                T::DEFAULTS,
                 T::FILE
             )),
             Standing::Newer(layout) => notes.push(format!(
                 "{} were written by a newer Warden (layout {layout}, and this one reads {}): \
-                 the defaults are in use, and the file {} is left as it is",
+                 {}, and the file {} is left as it is",
                 T::CALLED,
                 T::LAYOUT,
+                T::DEFAULTS,
                 T::FILE
             )),
             Standing::InTheWay(reason) => notes.push(format!(
-                "the file of {} could not be used ({reason}): the defaults are in use. The \
+                "the file of {} could not be used ({reason}): {}. The \
                  next change that an administrator makes to {} tries to put a new file in \
                  the place of {}, and what that file holds is then gone",
                 T::CALLED,
+                T::DEFAULTS,
                 T::CALLED,
                 T::FILE
             )),
@@ -515,6 +525,7 @@ impl<T: Stored> Part<T> {
             (Err(NotWritten::Placed(source)), Some(reason)) => {
                 return Err(NotChanged::InTheWay {
                     called: T::CALLED,
+                    defaults: T::DEFAULTS,
                     file: T::FILE,
                     reason,
                     source,
@@ -976,6 +987,15 @@ fn write_whole<T: Stored>(
         .map_err(io::Error::other)
         .map_err(NotWritten::Made)?;
     text.push(b'\n');
+    // What is written is what the next start reads, and a start reads
+    // no file that is larger than this: it would put the file aside,
+    // and everything in it would be gone from one run to the next.
+    if text.len() as u64 > MAX_BYTES {
+        return Err(NotWritten::Made(io::Error::other(format!(
+            "that takes {} bytes, and a file of the state holds {MAX_BYTES}",
+            text.len()
+        ))));
+    }
 
     let path = folder.join(T::FILE);
     let new = folder.join(format!("{}.new", T::FILE));
@@ -1372,6 +1392,103 @@ mod tests {
         assert_eq!(
             fs::read_to_string(dir.path().join("sample.json")).unwrap(),
             newer
+        );
+    }
+
+    /// A part that can be as long as a test wants it, and whose state
+    /// without a file has a name of its own.
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Long {
+        text: String,
+    }
+
+    impl Stored for Long {
+        const FILE: &'static str = "long.json";
+        const CALLED: &'static str = "the long ones";
+        const LAYOUT: u32 = 1;
+        const DEFAULTS: &'static str = "nothing is kept of them";
+    }
+
+    #[test]
+    fn what_the_next_start_would_not_read_is_not_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let load = || Part::<Long>::load_with(dir.path(), Duration::ZERO, None);
+        let mut part = load();
+        // As long as a file may be, less what is around the text in it.
+        let fits = Long {
+            text: "x".repeat(MAX_BYTES as usize - 100),
+        };
+        part.set(fits.clone()).unwrap();
+        let written = fs::metadata(dir.path().join("long.json")).unwrap().len();
+        assert!(
+            written <= MAX_BYTES && written > MAX_BYTES - 100,
+            "{written}"
+        );
+        assert_eq!(load().get(), &fits);
+        assert_eq!(load().standing(), &Standing::Sound);
+
+        // One that is longer than a start reads. Written, it would be
+        // put aside by the next start, and everything in it would be
+        // gone: so it is refused now, and what is there stays.
+        let too_long = Long {
+            text: "x".repeat(MAX_BYTES as usize),
+        };
+        let refused = part.set(too_long).unwrap_err();
+        assert!(matches!(refused, NotChanged::Write { .. }), "{refused}");
+        let said = refused.to_string();
+        let takes: u64 = said
+            .strip_prefix("the long ones could not be written: that takes ")
+            .and_then(|rest| rest.strip_suffix(" bytes, and a file of the state holds 1048576"))
+            .and_then(|bytes| bytes.parse().ok())
+            .unwrap_or_else(|| panic!("{said}"));
+        assert!(takes > MAX_BYTES && takes < MAX_BYTES + 100, "{takes}");
+        assert_eq!(part.get(), &fits);
+        assert_eq!(load().get(), &fits);
+        assert!(!dir.path().join("long.json.new").exists());
+    }
+
+    #[test]
+    fn a_part_says_in_its_own_words_what_holds_without_its_file() {
+        // A file of a newer layout, which is left alone.
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("long.json"),
+            r#"{"layout": 2, "text": "x"}"#,
+        )
+        .unwrap();
+        let part = Part::<Long>::load_with(dir.path(), Duration::ZERO, None);
+        assert_eq!(
+            part.notes(),
+            [
+                "the long ones were written by a newer Warden (layout 2, and this one reads \
+                 1): nothing is kept of them, and the file long.json is left as it is"
+            ]
+        );
+        // One that cannot be read: a folder where the file should be.
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("long.json")).unwrap();
+        let part = Part::<Long>::load_with(dir.path(), Duration::ZERO, None);
+        let notes = part.notes();
+        assert!(
+            notes[0].starts_with("the long ones could not be read (")
+                && notes[0].contains(
+                    "): nothing is kept of them, the file long.json is left as it is, and \
+                     nothing can be changed here"
+                ),
+            "{notes:?}"
+        );
+        // And a part that does not say has the defaults.
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("sample.json"),
+            r#"{"layout": 3, "careful": false, "depth": 9}"#,
+        )
+        .unwrap();
+        assert!(
+            load(dir.path()).notes()[0].contains("): the defaults are in use, and the file"),
+            "{:?}",
+            load(dir.path()).notes()
         );
     }
 

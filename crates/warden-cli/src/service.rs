@@ -52,13 +52,13 @@ use clap::{Args, Subcommand};
 use warden_engine::{Progress, REPORT_SCHEMA, ScanObserver, ScanReport};
 use warden_ipc::transport::nobody_listens;
 use warden_ipc::{
-    Asked, By, Client, ClientError, Ending, Endpoint, ErrorCode, PastScan, ScanEvent, Setting,
-    Settings, Stream,
+    Asked, By, Client, ClientError, Ending, Endpoint, ErrorCode, Exclusion, PastScan, ScanEvent,
+    Setting, Settings, Stands, Stream,
 };
 
-use crate::EXIT_FOUND;
 use crate::render::{self, ProgressLine, shown};
 use crate::scan::cancel_on_ctrl_c;
+use crate::{EXIT_FOUND, EXIT_NOTHING_SCANNED};
 
 /// What this program calls itself when it says `hello`.
 const CALLER: &str = concat!("warden ", env!("CARGO_PKG_VERSION"));
@@ -103,6 +103,19 @@ pub enum ServiceCommand {
     /// shown everybody's. A scan that the end of the service cut off is
     /// there as one that did not finish.
     History(HistoryArgs),
+
+    /// Show the folders that scans through the service leave out, name
+    /// one (`add`), or take one back (`remove`)
+    ///
+    /// A folder is left out as that folder and for where it really is,
+    /// whatever path a scan reaches it by, and every user's scans
+    /// through the service leave it out. Whoever can put a file into
+    /// such a folder can hide a file there, so the list says for every
+    /// folder what the service sees about that. At a service that is
+    /// installed for all users of a computer, the list and every change
+    /// of it take an administrator's rights. `warden service status`
+    /// tells every user how many folders there are.
+    Exclusions(ExclusionsArgs),
 
     /// Install the service for all users of this computer (Windows,
     /// with an administrator's rights)
@@ -151,7 +164,8 @@ pub struct InstallArgs {
 #[derive(Debug, Args)]
 pub struct UninstallArgs {
     /// Also remove what the service kept: its log, its settings, the
-    /// record of who changed them and the history of its scans
+    /// folders that scans leave out, the record of who changed them and
+    /// the history of its scans
     #[arg(long)]
     remove_state: bool,
 }
@@ -173,8 +187,8 @@ pub struct ScanArgs {
     #[arg(long, value_name = "FILE")]
     report: Option<PathBuf>,
 
-    /// List every skipped and partially scanned file instead of only
-    /// counting them
+    /// List every skipped and partially scanned file, and what was
+    /// left out, instead of only counting them
     #[arg(long)]
     show_skipped: bool,
 
@@ -266,6 +280,55 @@ pub struct HistoryArgs {
     json: bool,
 }
 
+#[derive(Debug, Args)]
+#[command(args_conflicts_with_subcommands = true)]
+pub struct ExclusionsArgs {
+    #[command(subcommand)]
+    change: Option<ExclusionsChange>,
+
+    #[command(flatten)]
+    to: ToTheList,
+}
+
+/// Where the list is, and how it is printed.
+#[derive(Debug, Args)]
+struct ToTheList {
+    #[command(flatten)]
+    reach: Reach,
+
+    /// Print the answer as JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Subcommand)]
+enum ExclusionsChange {
+    /// Leave a folder out of every scan through the service from now on
+    ///
+    /// The folder has to be there. It is left out as that folder: if it
+    /// is removed and another is made under its name, that one is
+    /// scanned.
+    Add {
+        /// The folder
+        #[arg(value_name = "FOLDER")]
+        folder: PathBuf,
+
+        #[command(flatten)]
+        to: ToTheList,
+    },
+
+    /// Take a folder back, by its number in the list: scans read it
+    /// again
+    Remove {
+        /// The number that the folder has in the list
+        #[arg(value_name = "NUMBER")]
+        number: u64,
+
+        #[command(flatten)]
+        to: ToTheList,
+    },
+}
+
 pub fn run(command: &ServiceCommand) -> anyhow::Result<ExitCode> {
     match command {
         ServiceCommand::Scan(args) => scan(args),
@@ -274,6 +337,7 @@ pub fn run(command: &ServiceCommand) -> anyhow::Result<ExitCode> {
         ServiceCommand::Set(args) => set(args),
         ServiceCommand::Changes(args) => changes(args),
         ServiceCommand::History(args) => history(args),
+        ServiceCommand::Exclusions(args) => exclusions(args),
         ServiceCommand::Install(args) => install(args),
         ServiceCommand::Uninstall(args) => uninstall(args),
     }
@@ -533,7 +597,12 @@ fn scan(args: &ScanArgs) -> anyhow::Result<ExitCode> {
         out!("{}", render::report_text(&report, args.show_skipped))?;
     }
 
-    Ok(if report.is_clean() {
+    Ok(if report.nothing_was_scanned() {
+        // No file was read, because all of it is left out: that is
+        // neither "clean" nor "found something", and a script that goes
+        // by the exit code must not take it for either.
+        ExitCode::from(EXIT_NOTHING_SCANNED)
+    } else if report.is_clean() {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(EXIT_FOUND)
@@ -665,6 +734,18 @@ fn status(args: &StatusArgs) -> anyhow::Result<ExitCode> {
     }
     if let Some(settings) = &status.settings {
         setting_lines(settings)?;
+    }
+    // How many folders scans leave out, this user's own scans too. Which
+    // they are is for whoever may read the list.
+    match status.exclusions {
+        Some(0) => outln!("Left out        nothing: scans leave no folder out")?,
+        Some(count) => outln!(
+            "Left out        {}, in every scan through the service (`warden service \
+             exclusions` lists them)",
+            counted(count, "folder", "folders")
+        )?,
+        // A service older than this says nothing here.
+        None => {}
     }
     notes(&status.notes)?;
     Ok(ExitCode::SUCCESS)
@@ -831,6 +912,110 @@ fn changes(args: &ChangesArgs) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// One folder of the list as lines of text. Every word of it is the
+/// service's and is made safe to print.
+fn exclusion_lines(folder: &Exclusion) -> Vec<String> {
+    let mut lines = vec![format!("{:>3}  {}", folder.id, shown(&folder.written))];
+    // Where the folder really is, if that is not what was written:
+    // a link, another spelling, a folder that was moved.
+    let same = |one: &str, other: &str| {
+        let bare = |text: &str| {
+            text.trim_end_matches(std::path::is_separator)
+                .trim_start_matches(r"\\?\")
+                .to_owned()
+        };
+        bare(one) == bare(other)
+    };
+    if !same(&folder.written, &folder.place) {
+        lines.push(format!("     really at {}", shown(&folder.place)));
+    }
+    lines.push(format!(
+        "     named {} by {}",
+        shown(&folder.at),
+        shown(&folder.by)
+    ));
+    lines.push(format!(
+        "     {}",
+        match folder.stands {
+            Stands::LeftOut => "scans leave it out",
+            Stands::NotThere => "NOT LEFT OUT: its folder is not there",
+            Stands::AnotherFolder => "NOT LEFT OUT: something else is at its place",
+            Stands::NotLookedAt => "NOT LEFT OUT: the service could not look at its folder",
+            Stands::Other => "how it stands is not known to this program",
+        }
+    ));
+    for note in &folder.notes {
+        lines.push(format!("     Note: {}", shown(note)));
+    }
+    lines
+}
+
+fn exclusions(args: &ExclusionsArgs) -> anyhow::Result<ExitCode> {
+    let to = match &args.change {
+        Some(ExclusionsChange::Add { to, .. } | ExclusionsChange::Remove { to, .. }) => to,
+        None => &args.to,
+    };
+    let reached = to.reach.reached()?;
+    let mut client = call(&reached)?;
+    let refused = |doing: &str, error: ClientError| {
+        if error.code() == Some(ErrorCode::NeedsAdministrator) {
+            needs_an_administrator(&reached, doing, &error)
+        } else {
+            from_service(&error)
+        }
+    };
+    let list = match &args.change {
+        None => client
+            .exclusions()
+            .map_err(|error| refused("reading which folders scans leave out", error))?,
+        Some(ExclusionsChange::Add { folder, .. }) => client
+            .exclude(for_the_service(folder)?)
+            .map_err(|error| refused("naming a folder that scans leave out", error))?,
+        Some(ExclusionsChange::Remove { number, .. }) => client
+            .include(*number)
+            .map_err(|error| refused("taking back a folder that scans leave out", error))?,
+    };
+    if to.json {
+        outln!("{}", serde_json::to_string_pretty(&list)?)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let Some(number) = list.added {
+        outln!("Left out of every scan through the service from now on, as number {number}.")?;
+        outln!()?;
+    }
+    if let Some(removed) = &list.removed {
+        outln!(
+            "Taken back: number {}, {}. Scans read it again.",
+            removed.id,
+            shown(&removed.written)
+        )?;
+        outln!()?;
+    }
+    if list.folders.is_empty() {
+        outln!("Scans through the service leave no folder out.")?;
+    } else {
+        outln!(
+            "Scans through the service leave out what is in {}:",
+            if list.folders.len() == 1 {
+                "this folder".to_owned()
+            } else {
+                format!("these {} folders", list.folders.len())
+            }
+        )?;
+        for folder in &list.folders {
+            outln!()?;
+            for line in exclusion_lines(folder) {
+                outln!("{line}")?;
+            }
+        }
+    }
+    if !list.notes.is_empty() {
+        outln!()?;
+    }
+    notes(&list.notes)?;
+    Ok(ExitCode::SUCCESS)
+}
+
 fn history(args: &HistoryArgs) -> anyhow::Result<ExitCode> {
     let reached = args.reach.reached()?;
     let mut client = call(&reached)?;
@@ -919,12 +1104,32 @@ fn scan_lines(scan: &PastScan, of_everybody: bool) -> Vec<String> {
         match &end.why {
             // Nothing ran, or not to an end that has numbers.
             Some(why) => first.push_str(&format!(": {}", shown(why))),
-            None => first.push_str(&format!(
-                "  {}, {} detected, {}",
-                counted(end.files, "file", "files"),
-                render::group_digits(end.detected),
-                render::human_duration(Duration::from_millis(end.milliseconds))
-            )),
+            None => {
+                first.push_str(&format!(
+                    "  {}, {} detected, {}",
+                    counted(end.files, "file", "files"),
+                    render::group_digits(end.detected),
+                    render::human_duration(Duration::from_millis(end.milliseconds))
+                ));
+                // What it left out, and never as a number of files in
+                // a folder: nobody counted those.
+                let left_out: Vec<String> = [
+                    (end.folders_left_out, "folder", "folders"),
+                    (end.files_left_out, "file", "files"),
+                ]
+                .into_iter()
+                .filter(|(count, ..)| *count > 0)
+                .map(|(count, one, many)| counted(count, one, many))
+                .collect();
+                if !left_out.is_empty() {
+                    first.push_str(&format!(", {} left out", left_out.join(" and ")));
+                }
+                // A scan that read nothing because of that did not find
+                // "nothing".
+                if end.nothing_was_scanned() {
+                    first.push_str(": nothing was scanned");
+                }
+            }
         }
     }
     let mut lines = vec![first];
@@ -1036,7 +1241,7 @@ fn uninstall(args: &UninstallArgs) -> anyhow::Result<ExitCode> {
     }
     if removed.state_kept {
         outln!(
-            "Kept            {} (its log, its settings and the history of its scans). To remove that too: warden service uninstall --remove-state",
+            "Kept            {} (its log, its settings, the folders that scans leave out and the history of its scans). To remove that too: warden service uninstall --remove-state",
             removed.layout.state.display()
         )?;
     }

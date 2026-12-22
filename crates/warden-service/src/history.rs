@@ -282,7 +282,7 @@ struct Removed {
 /// `text` in at most `most` bytes: as it is if it fits, and otherwise
 /// its beginning and its end with a mark between them. The end of a
 /// path is the name of the file, which is what somebody looks for.
-fn shortened(text: &str, most: usize) -> String {
+pub(crate) fn shortened(text: &str, most: usize) -> String {
     if text.len() <= most {
         return text.to_owned();
     }
@@ -378,6 +378,8 @@ fn end_line(scan: &str, at: &str, who: &Identity, how: How, end: &ScanEnd) -> St
                     })
                     .collect(),
                 found_more: end.found_more + (end.found.len() - named) as u64,
+                folders_left_out: end.folders_left_out,
+                files_left_out: end.files_left_out,
                 why: end.why.as_deref().map(|why| shortened(why, WHY_BYTES)),
             },
         }),
@@ -1671,6 +1673,8 @@ mod tests {
                 })
                 .collect(),
             found_more: 0,
+            folders_left_out: 0,
+            files_left_out: 0,
             why: None,
         }
     }

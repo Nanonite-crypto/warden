@@ -1,0 +1,957 @@
+//! The questions about folders, as Windows answers them.
+//!
+//! # Where an open file is
+//!
+//! Windows says of a handle by which names the file is reached from the
+//! top of its volume, each as it is written on the disk, and names the
+//! volume by a name that no drive letter is part of
+//! (`\\?\Volume{...}\`). A drive letter is each user's own to define,
+//! and that name is not. The answer is the same whatever the file was
+//! opened by: a letter that somebody made up, a link, a short name, or
+//! another spelling of upper and lower case.
+//!
+//! A file on another computer is not asked. For a file system that
+//! does not keep the names as they are written, Windows is documented
+//! to open the folders above the file one by one to find them, and the
+//! service would do that with the rights it runs with, on a computer
+//! that a caller chose. So the first question about a handle is whether
+//! it is on this computer, and a file that is not has no place.
+//!
+//! # Which folder it is
+//!
+//! NTFS and ReFS give every file and folder a number that stays with it
+//! for as long as it exists, and say of themselves that a file can be
+//! opened by it. With the number of the volume it is the folder's own.
+//! A file system that does not say that of itself, FAT and exFAT among
+//! them, has no such number, and a folder on it cannot be told from one
+//! that is put in its place.
+//!
+//! # Who can write into a folder
+//!
+//! Read from the folder's owner and its list of access rights. What
+//! counts is who is allowed to put something into the folder, or to
+//! change who may, other than the system, the administrators and the
+//! installer of Windows itself. An entry of the list that refuses
+//! something is not worked out against the ones that allow: the answer
+//! then names somebody who is allowed by one entry and refused by
+//! another, and errs on the side of saying so.
+
+#![allow(unsafe_code)]
+
+use std::ffi::c_void;
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
+use std::path::PathBuf;
+use std::ptr;
+
+use windows_sys::Win32::Foundation::{
+    ERROR_INVALID_PARAMETER, ERROR_SUCCESS, GENERIC_ALL, GENERIC_WRITE, HANDLE,
+};
+use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
+use windows_sys::Win32::Security::{
+    ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
+    CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, GetAce, GetAclInformation, INHERIT_ONLY_ACE,
+    LookupAccountSidW, OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    WinAuthenticatedUserSid, WinBuiltinAdministratorsSid, WinBuiltinUsersSid,
+    WinCreatorOwnerRightsSid, WinCreatorOwnerSid, WinInteractiveSid, WinLocalSystemSid,
+    WinWorldSid,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    BY_HANDLE_FILE_INFORMATION, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES,
+    FILE_REMOTE_PROTOCOL_INFO, FileIdInfo, FileRemoteProtocolInfo, GetDriveTypeW,
+    GetFileInformationByHandle, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
+    GetVolumeInformationByHandleW, GetVolumePathNamesForVolumeNameW, READ_CONTROL,
+    VOLUME_NAME_GUID, WRITE_DAC, WRITE_OWNER,
+};
+use windows_sys::Win32::UI::Shell::{FOLDERID_UserProfiles, FOLDERID_Windows};
+
+use super::{Listed, Named, NotOpened, Place, Places, System};
+use crate::win::{Local, is_well_known, known_folder, sid_text, wide};
+
+/// What the name of a volume begins with, in the form that has no drive
+/// letter in it.
+const VOLUME: &str = r"\\?\Volume{";
+
+/// The longest answer about where a file is that is taken, in 16-bit
+/// units: a path of Windows has at most 32,767.
+const LONGEST_PATH: usize = 40_000;
+
+/// What a file system says of itself when a file on it can be opened by
+/// its number, which is to say that the number stays with the file.
+/// Among the flags that `GetVolumeInformationByHandleW` gives.
+const FILE_SUPPORTS_OPEN_BY_FILE_ID: u32 = 0x0100_0000;
+
+/// What `GetDriveTypeW` answers for a drive that can be taken out, for
+/// a disc, and for a disk that is made of memory.
+const DRIVE_REMOVABLE: u32 = 2;
+const DRIVE_CDROM: u32 = 5;
+const DRIVE_RAMDISK: u32 = 6;
+
+/// The kinds of an entry in an access list that allow something: the
+/// plain one, and the one that allows it on a condition. Whether the
+/// condition holds for somebody is not worked out, so such an entry
+/// counts as one that allows. Both begin with the same fields.
+const ALLOWS: u8 = 0;
+const ALLOWS_ON_A_CONDITION: u8 = 9;
+
+/// The installer of Windows itself, which owns what belongs to Windows.
+/// Every Windows writes it like this.
+const TRUSTED_INSTALLER: &str = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+
+/// The rights that let somebody put something into a folder, by itself
+/// or as part of a right that takes in others.
+const PUTS_IN: u32 = FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | GENERIC_WRITE | GENERIC_ALL;
+
+/// The rights that let somebody change who may do what with a folder.
+const SAYS_WHO_MAY: u32 = WRITE_DAC | WRITE_OWNER;
+
+/// How many users or groups one answer names. More are counted.
+const NAMED_WRITERS: usize = 4;
+
+/// Windows' own answers.
+#[derive(Debug)]
+pub(super) struct Windows {
+    /// Where the folders are that have a name here: asked once.
+    named: Vec<(Named, Place)>,
+}
+
+impl Windows {
+    pub(super) fn new() -> Self {
+        let mut windows = Self { named: Vec::new() };
+        for (which, folder) in [
+            (Named::System, &FOLDERID_Windows),
+            (Named::Users, &FOLDERID_UserProfiles),
+        ] {
+            // A folder that Windows does not name, or whose place it
+            // does not tell, is not warned about by name: the warning
+            // is an extra, and the service starts without it.
+            let place = known_folder(folder)
+                .and_then(|path| warden_engine::places::open_to_ask(&path))
+                .and_then(|open| windows.place_of(&open));
+            if let Ok(place) = place {
+                windows.named.push((which, place));
+            }
+        }
+        windows
+    }
+}
+
+/// Fails for a file that is not on this computer.
+fn on_this_computer(handle: HANDLE) -> io::Result<()> {
+    let mut answer = FILE_REMOTE_PROTOCOL_INFO::default();
+    // SAFETY: the handle is open for as long as the caller's file
+    // lives. `answer` is writable for the length that is given with
+    // it, and the function writes no further.
+    let remote = unsafe {
+        GetFileInformationByHandleEx(
+            handle,
+            FileRemoteProtocolInfo,
+            (&raw mut answer).cast::<c_void>(),
+            size_of::<FILE_REMOTE_PROTOCOL_INFO>() as u32,
+        )
+    };
+    if remote != 0 {
+        // Only a file that is reached over a network has an answer to
+        // this question.
+        return Err(io::Error::other(
+            "it is on another computer, and only this computer is asked where its files are",
+        ));
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error().map(i32::cast_unsigned) == Some(ERROR_INVALID_PARAMETER) {
+        // What Windows says for a file on a disk of this computer.
+        return Ok(());
+    }
+    Err(io::Error::new(
+        error.kind(),
+        format!("Windows did not say whether it is on this computer: {error}"),
+    ))
+}
+
+/// What Windows calls the open file: the name of its volume without a
+/// drive letter, and the names from there as they are on the disk.
+fn name_of(handle: HANDLE) -> io::Result<Vec<u16>> {
+    let mut name = vec![0_u16; 512];
+    loop {
+        // SAFETY: the handle is open for as long as the caller's file
+        // lives. `name` is writable for the length that is given with
+        // it, in units, and the function writes no further.
+        let length = unsafe {
+            GetFinalPathNameByHandleW(
+                handle,
+                name.as_mut_ptr(),
+                name.len() as u32,
+                FILE_NAME_NORMALIZED | VOLUME_NAME_GUID,
+            )
+        } as usize;
+        if length == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if length < name.len() {
+            // It fitted: `length` is how many units were written, not
+            // counting the zero after them.
+            name.truncate(length);
+            return Ok(name);
+        }
+        if length > LONGEST_PATH {
+            return Err(io::Error::other(
+                "Windows names the file by more than a path can hold",
+            ));
+        }
+        // It did not fit: `length` is what it takes, with the zero.
+        name.resize(length + 1, 0);
+    }
+}
+
+/// The place that a name of Windows for an open file says.
+fn as_a_place(name: &[u16]) -> io::Result<Place> {
+    // Never text made of what is none: two names that differ only in
+    // what is no text would become the same name.
+    let name = String::from_utf16(name)
+        .map_err(|_| io::Error::other("a name on the way to the open file is not text"))?;
+    let rest = name
+        .strip_prefix(VOLUME)
+        .and_then(|rest| rest.split_once(r"}\"));
+    let Some((volume, names)) = rest else {
+        return Err(io::Error::other(
+            "Windows did not name the file by the volume it is on",
+        ));
+    };
+    Ok(Place {
+        volume: format!(r"{VOLUME}{volume}}}\"),
+        names: names
+            .split('\\')
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .collect(),
+    })
+}
+
+/// The path that leads to `place`, by the name of its volume.
+fn path_of(place: &Place) -> io::Result<PathBuf> {
+    let volume = place
+        .volume
+        .strip_prefix(VOLUME)
+        .and_then(|rest| rest.strip_suffix(r"}\"));
+    if !volume.is_some_and(|inside| !inside.contains(['\\', '/', '{', '}', '\0'])) {
+        return Err(io::Error::other(
+            "the place is on a volume that Windows does not name like that",
+        ));
+    }
+    let mut path = place.volume.clone();
+    for (index, name) in place.names.iter().enumerate() {
+        if name.is_empty() || name == "." || name == ".." || name.contains(['\\', '/', '\0']) {
+            return Err(io::Error::other(
+                "the place has a name in it that is no name of a file",
+            ));
+        }
+        if index > 0 {
+            path.push('\\');
+        }
+        path.push_str(name);
+    }
+    Ok(PathBuf::from(path))
+}
+
+impl Places for Windows {
+    fn place_of(&self, open: &File) -> io::Result<Place> {
+        let handle = open.as_raw_handle();
+        on_this_computer(handle)?;
+        as_a_place(&name_of(handle)?)
+    }
+
+    fn names_of(&self, open: &File) -> io::Result<u64> {
+        let mut about = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: the handle is open for as long as `open` lives, and
+        // `about` is a place for one structure of the kind that the
+        // function fills in.
+        if unsafe { GetFileInformationByHandle(open.as_raw_handle(), &raw mut about) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(u64::from(about.nNumberOfLinks))
+    }
+}
+
+/// A user or group as it is named in a sentence: by the form that
+/// Windows writes one in, with the name that this computer has for it
+/// where it has one. For a user of a domain, Windows may ask the
+/// domain for the name, so this is asked for the few that a sentence
+/// names and not for every entry of a list.
+fn named(whom: PSID) -> String {
+    let written = sid_text(whom);
+    let mut name = [0_u16; 256];
+    let mut domain = [0_u16; 256];
+    let (mut name_length, mut domain_length) = (name.len() as u32, domain.len() as u32);
+    let mut kind = 0;
+    // SAFETY: `whom` points to a user or group in memory that the
+    // caller keeps for the length of the call. No computer is named, so
+    // this one is asked. The two buffers are writable for the lengths
+    // that are given with them, and the three numbers are each a place
+    // for one, which the function fills in.
+    let found = unsafe {
+        LookupAccountSidW(
+            ptr::null(),
+            whom,
+            name.as_mut_ptr(),
+            &raw mut name_length,
+            domain.as_mut_ptr(),
+            &raw mut domain_length,
+            &raw mut kind,
+        )
+    };
+    if found == 0 {
+        return written;
+    }
+    let text = |units: &[u16], length: u32| {
+        String::from_utf16_lossy(&units[..(length as usize).min(units.len())])
+    };
+    let (name, domain) = (text(&name, name_length), text(&domain, domain_length));
+    if name.is_empty() {
+        written
+    } else if domain.is_empty() {
+        format!("{name} ({written})")
+    } else {
+        format!("{domain}\\{name} ({written})")
+    }
+}
+
+/// Whether `whom` is the system, the administrators, or the installer
+/// of Windows: those who can write everywhere anyway.
+fn administers(whom: PSID) -> bool {
+    is_well_known(whom, WinLocalSystemSid)
+        || is_well_known(whom, WinBuiltinAdministratorsSid)
+        || sid_text(whom) == TRUSTED_INSTALLER
+}
+
+/// Whether `whom` is a group that every user of the computer is in.
+fn is_everybody(whom: PSID) -> bool {
+    [
+        WinWorldSid,
+        WinAuthenticatedUserSid,
+        WinBuiltinUsersSid,
+        WinInteractiveSid,
+    ]
+    .into_iter()
+    .any(|group| is_well_known(whom, group))
+}
+
+impl System for Windows {
+    fn open(&self, place: &Place) -> Result<File, NotOpened> {
+        let path = path_of(place).map_err(NotOpened::Failed)?;
+        // Opened as what it is: a link at the end is not followed, and
+        // a folder can be opened at all only when that is asked for.
+        // With the right to read who may do what with it, which the
+        // look at its access rights takes.
+        let open = OpenOptions::new()
+            .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&path)
+            .map_err(|error| {
+                if error.kind() == io::ErrorKind::NotFound {
+                    NotOpened::NotThere
+                } else {
+                    NotOpened::Failed(error)
+                }
+            })?;
+        // A link is what Windows marks as standing for another place: a
+        // junction, a symbolic link. A folder can carry a mark of
+        // another kind, as one that a cloud service fills in does, and
+        // is a folder all the same: the listing of a scan goes into it,
+        // so it can be left out.
+        let kind = open.metadata().map_err(NotOpened::Failed)?.file_type();
+        if kind.is_symlink() {
+            return Err(NotOpened::NoFolder("a link"));
+        }
+        if !kind.is_dir() {
+            return Err(NotOpened::NoFolder("a file"));
+        }
+        Ok(open)
+    }
+
+    fn number_of(&self, open: &File) -> io::Result<String> {
+        let handle = open.as_raw_handle();
+        let mut flags = 0;
+        let mut file_system = [0_u16; 64];
+        // SAFETY: the handle is open for as long as `open` lives. The
+        // volume's name, its number and the longest name it takes are
+        // not asked for, so those pointers may be null. `flags` is a
+        // place for one number, and `file_system` is writable for the
+        // length that is given with it.
+        let asked = unsafe {
+            GetVolumeInformationByHandleW(
+                handle,
+                ptr::null_mut(),
+                0,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &raw mut flags,
+                file_system.as_mut_ptr(),
+                file_system.len() as u32,
+            )
+        };
+        if asked == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if flags & FILE_SUPPORTS_OPEN_BY_FILE_ID == 0 {
+            let length = file_system
+                .iter()
+                .position(|&unit| unit == 0)
+                .unwrap_or(file_system.len());
+            return Err(io::Error::other(format!(
+                "its file system ({}) gives a folder no number that stays with it",
+                String::from_utf16_lossy(&file_system[..length])
+            )));
+        }
+        let mut number = FILE_ID_INFO::default();
+        // SAFETY: as above for the handle. `number` is writable for the
+        // length that is given with it, and the function writes no
+        // further.
+        let asked = unsafe {
+            GetFileInformationByHandleEx(
+                handle,
+                FileIdInfo,
+                (&raw mut number).cast::<c_void>(),
+                size_of::<FILE_ID_INFO>() as u32,
+            )
+        };
+        if asked == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut written = format!("{:016x}-", number.VolumeSerialNumber);
+        for byte in number.FileId.Identifier {
+            written.push_str(&format!("{byte:02x}"));
+        }
+        Ok(written)
+    }
+
+    fn others_who_can_write(&self, open: &File) -> io::Result<Vec<String>> {
+        let mut owner: PSID = ptr::null_mut();
+        let mut list: *mut ACL = ptr::null_mut();
+        let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
+        // SAFETY: the handle is open for as long as `open` lives. The
+        // owner and the access list are asked for, so the pointers for
+        // the group and the other list may be null. `owner`, `list`
+        // and `descriptor` are each a place for one pointer, which the
+        // function fills in on success.
+        let status = unsafe {
+            GetSecurityInfo(
+                open.as_raw_handle(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                &raw mut owner,
+                ptr::null_mut(),
+                &raw mut list,
+                ptr::null_mut(),
+                &raw mut descriptor,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return Err(io::Error::from_raw_os_error(status.cast_signed()));
+        }
+        // The owner and the list are pointers into this memory, which
+        // lives to the end of the function.
+        let _descriptor = Local(descriptor);
+
+        let mut others = Vec::new();
+        if owner.is_null() {
+            others.push("Windows names no owner for it".to_owned());
+        } else if !administers(owner) {
+            others.push(format!(
+                "it belongs to {}, who can change who may put files into it",
+                named(owner)
+            ));
+        }
+        if list.is_null() {
+            others.push(
+                "it has no list of access rights, which lets everybody do everything with it"
+                    .to_owned(),
+            );
+            return Ok(others);
+        }
+
+        let mut size = ACL_SIZE_INFORMATION {
+            AceCount: 0,
+            AclBytesInUse: 0,
+            AclBytesFree: 0,
+        };
+        // SAFETY: `list` points to the access list inside the
+        // descriptor above. `size` is writable for the length that is
+        // given with it, which is what this question is answered with.
+        let asked = unsafe {
+            GetAclInformation(
+                list,
+                (&raw mut size).cast::<c_void>(),
+                size_of::<ACL_SIZE_INFORMATION>() as u32,
+                AclSizeInformation,
+            )
+        };
+        if asked == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // Who, in the form that Windows writes a user or group in, and
+        // what was found for them: into the folder itself, and into
+        // what is made in it from here on.
+        let mut found: Vec<(String, PSID, bool, bool)> = Vec::new();
+        let mut everybody = (false, false);
+        for index in 0..size.AceCount {
+            let mut entry: *mut c_void = ptr::null_mut();
+            // SAFETY: `list` is the access list above and `index` is
+            // below the number of its entries. `entry` is a place for
+            // one pointer, which the function fills in on success.
+            if unsafe { GetAce(list, index, &raw mut entry) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: the function succeeded, so `entry` points to an
+            // entry of the list, and every entry begins with this
+            // header.
+            let header = unsafe { entry.cast::<ACE_HEADER>().read_unaligned() };
+            // An entry that refuses, or one of a kind that names what
+            // it is about in another way, allows nothing here.
+            if !matches!(header.AceType, ALLOWS | ALLOWS_ON_A_CONDITION)
+                || usize::from(header.AceSize) < size_of::<ACCESS_ALLOWED_ACE>()
+            {
+                continue;
+            }
+            let allowed = entry.cast::<ACCESS_ALLOWED_ACE>();
+            // SAFETY: the entry is of the kind that has this layout,
+            // and is at least as long as it: both were checked above.
+            let rights = unsafe { (&raw const (*allowed).Mask).read_unaligned() };
+            // SAFETY: as above. In an entry of this kind, the user or
+            // group that it is for begins where this field is.
+            let whom: PSID = unsafe { (&raw mut (*allowed).SidStart).cast::<c_void>() };
+            if rights & (PUTS_IN | SAYS_WHO_MAY) == 0 || administers(whom) {
+                continue;
+            }
+            // "Whoever made it" and "whoever owns it" stand for a user
+            // that the entry does not name: the owner was looked at
+            // above.
+            if is_well_known(whom, WinCreatorOwnerSid)
+                || is_well_known(whom, WinCreatorOwnerRightsSid)
+            {
+                continue;
+            }
+            let flags = u32::from(header.AceFlags);
+            // An entry can be for the folder itself, or only for what
+            // is made in it from here on.
+            let here = flags & INHERIT_ONLY_ACE == 0;
+            let later = flags & (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE) != 0;
+            if !here && !later {
+                continue;
+            }
+            if is_everybody(whom) {
+                everybody.0 |= here;
+                everybody.1 |= !here;
+                continue;
+            }
+            let who = sid_text(whom);
+            match found.iter_mut().find(|(known, ..)| *known == who) {
+                Some(known) => {
+                    known.2 |= here;
+                    known.3 |= !here;
+                }
+                None => found.push((who, whom, here, !here)),
+            }
+        }
+        let said = |who: &str, here: bool| {
+            if here {
+                format!("{who} can put files into it")
+            } else {
+                format!("{who} can write to what is made in it")
+            }
+        };
+        if everybody.0 || everybody.1 {
+            others.push(said("every user of this computer", everybody.0));
+        }
+        let more = found.len().saturating_sub(NAMED_WRITERS);
+        // The pointers lead into the descriptor, which is still there.
+        for (_, whom, here, _) in found.iter().take(NAMED_WRITERS) {
+            others.push(said(&named(*whom), *here));
+        }
+        if more > 0 {
+            others.push(format!(
+                "{more} more {} can write there",
+                if more == 1 {
+                    "user or group"
+                } else {
+                    "users or groups"
+                }
+            ));
+        }
+        Ok(others)
+    }
+
+    fn folders_in(&self, place: &Place) -> io::Result<Listed> {
+        let mut listed = Listed::default();
+        for entry in fs::read_dir(path_of(place)?)? {
+            let entry = entry?;
+            // What the entry is, as the listing has it: a link to a
+            // folder is a link.
+            let kind = entry.file_type()?;
+            if !kind.is_dir() || kind.is_symlink() {
+                continue;
+            }
+            match entry.file_name().into_string() {
+                Ok(name) => listed.folders.push(name),
+                Err(_) => listed.without_a_place += 1,
+            }
+        }
+        listed.folders.sort();
+        Ok(listed)
+    }
+
+    fn can_be_taken_out(&self, place: &Place) -> bool {
+        let volume = wide(&place.volume);
+        // SAFETY: `volume` ends in a zero and lives through the call.
+        let kind = unsafe { GetDriveTypeW(volume.as_ptr()) };
+        matches!(kind, DRIVE_REMOVABLE | DRIVE_CDROM | DRIVE_RAMDISK)
+    }
+
+    fn named(&self) -> Vec<(Named, Place)> {
+        self.named.clone()
+    }
+
+    fn written(&self, place: &Place) -> String {
+        let names = place.names.join("\\");
+        let volume = wide(&place.volume);
+        let mut letters = [0_u16; 512];
+        let mut length = 0;
+        // SAFETY: `volume` ends in a zero and lives through the call.
+        // `letters` is writable for the length that is given with it,
+        // in units, and `length` is a place for one number.
+        let asked = unsafe {
+            GetVolumePathNamesForVolumeNameW(
+                volume.as_ptr(),
+                letters.as_mut_ptr(),
+                letters.len() as u32,
+                &raw mut length,
+            )
+        };
+        // The answer is one path after another, each ended by a zero:
+        // the first is the one that is shown.
+        let first = letters
+            .iter()
+            .position(|&unit| unit == 0)
+            .unwrap_or(letters.len());
+        if asked != 0 && first > 0 {
+            let root = String::from_utf16_lossy(&letters[..first]);
+            return format!("{root}{names}");
+        }
+        // A volume without a drive letter is written by its own name.
+        format!("{}{names}", place.volume)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::process::Command;
+
+    use super::*;
+
+    fn folder() -> tempfile::TempDir {
+        tempfile::tempdir().unwrap()
+    }
+
+    /// Prints what Windows said, on a machine that the tests may
+    /// change: a hosted runner, or the virtual machine for tests. The
+    /// documents quote from that. On a developer's computer it would
+    /// name that computer's user and where its files are, so there it
+    /// is not printed.
+    fn say(what: std::fmt::Arguments<'_>) {
+        if std::env::var("WARDEN_SERVICE_INSTALL_TESTS").as_deref()
+            == Ok("this-machine-may-be-changed")
+        {
+            println!("{what}");
+        }
+    }
+
+    fn asked(path: &std::path::Path) -> Place {
+        let windows = Windows::new();
+        windows
+            .place_of(&warden_engine::places::open_to_ask(path).unwrap())
+            .unwrap()
+    }
+
+    /// Makes a link of the kind that every user may make: one folder
+    /// that leads to another.
+    fn junction(at: &std::path::Path, to: &std::path::Path) {
+        let made = Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(at)
+            .arg(to)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+
+    #[test]
+    fn a_name_of_windows_is_read_as_a_volume_and_names() {
+        let units = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
+        let volume = r"\\?\Volume{0f4b2e1c-0000-0000-0000-100000000000}\";
+        let place = as_a_place(&units(&format!(r"{volume}Users\a\Games"))).unwrap();
+        assert_eq!(place.volume, volume);
+        assert_eq!(place.names, ["Users", "a", "Games"]);
+        // The top of a volume has no names.
+        assert_eq!(as_a_place(&units(volume)).unwrap().names, [""; 0]);
+        // And the way back.
+        assert_eq!(
+            path_of(&place).unwrap(),
+            PathBuf::from(format!(r"{volume}Users\a\Games"))
+        );
+        // What is not named by its volume is no place.
+        for other in [r"\\?\C:\Users", r"C:\Users", r"\\?\UNC\server\share\x", ""] {
+            assert!(as_a_place(&units(other)).is_err(), "{other}");
+        }
+        // Half of a pair of units is no text, and no text is made of
+        // it: the name next to it that has the character for "no text"
+        // in that spot is another name.
+        let mut not_text = units(&format!(r"{volume}Games\"));
+        not_text.push(0xd800);
+        assert!(as_a_place(&not_text).is_err());
+        assert!(as_a_place(&units(&format!("{volume}Games\\\u{fffd}"))).is_ok());
+        // A place that would lead somewhere else than it says is not
+        // turned into a path.
+        for bad in [
+            Place {
+                volume: r"C:\".to_owned(),
+                names: Vec::new(),
+            },
+            Place {
+                volume: r"\\?\Volume{x}\..\".to_owned(),
+                names: Vec::new(),
+            },
+            Place {
+                volume: volume.to_owned(),
+                names: vec!["..".to_owned()],
+            },
+            Place {
+                volume: volume.to_owned(),
+                names: vec![r"a\b".to_owned()],
+            },
+        ] {
+            assert!(path_of(&bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn windows_says_where_an_open_file_is_whatever_it_was_opened_by() {
+        let dir = folder();
+        let games = dir.path().join("Games");
+        fs::create_dir(&games).unwrap();
+        fs::write(games.join("File.bin"), "x").unwrap();
+        let windows = Windows::new();
+        let place = asked(&games);
+        say(format_args!("a folder for temporary files is at {place:?}"));
+        assert!(place.volume.starts_with(VOLUME) && place.volume.ends_with(r"}\"));
+        assert_eq!(place.names.last().map(String::as_str), Some("Games"));
+
+        // A file in it, opened to be read as a scan opens one.
+        let file = windows
+            .place_of(&File::open(games.join("File.bin")).unwrap())
+            .unwrap();
+        assert_eq!(file, place.of("File.bin"));
+        assert!(file.is_in(&place));
+        // By other letters, and by the form that is taken as written.
+        assert_eq!(asked(&dir.path().join("GAMES")), place);
+        let exact = PathBuf::from(format!(r"\\?\{}", games.display()));
+        if exact.exists() {
+            assert_eq!(asked(&exact), place);
+        }
+        // Through a link from somewhere else.
+        let link = dir.path().join("link");
+        junction(&link, &games);
+        assert_eq!(asked(&link), place);
+        assert_eq!(
+            windows
+                .place_of(&File::open(link.join("File.bin")).unwrap())
+                .unwrap(),
+            file
+        );
+        // And the place leads back to the folder.
+        let open = windows.open(&place).unwrap();
+        assert_eq!(windows.place_of(&open).unwrap(), place);
+        // It is written for a person with a drive letter, as the
+        // folder for temporary files is on a drive that has one.
+        let written = windows.written(&place);
+        say(format_args!("which is written {written}"));
+        assert!(written.ends_with(r"\Games") && !written.starts_with(VOLUME));
+        assert!(!windows.can_be_taken_out(&place));
+    }
+
+    #[test]
+    fn a_file_has_one_name_until_it_is_given_another() {
+        let dir = folder();
+        let path = dir.path().join("file.bin");
+        fs::write(&path, "x").unwrap();
+        let windows = Windows::new();
+        let open = File::open(&path).unwrap();
+        assert_eq!(windows.names_of(&open).unwrap(), 1);
+        fs::hard_link(&path, dir.path().join("second-name.bin")).unwrap();
+        assert_eq!(windows.names_of(&open).unwrap(), 2);
+        // Each of the two is answered for by the name it was opened by.
+        let other = File::open(dir.path().join("second-name.bin")).unwrap();
+        say(format_args!(
+            "a file with two names is at {:?} and at {:?}",
+            windows.place_of(&open).unwrap().names.last(),
+            windows.place_of(&other).unwrap().names.last()
+        ));
+    }
+
+    #[test]
+    fn a_folder_is_opened_by_its_place_and_a_link_or_a_file_there_is_no_folder() {
+        let dir = folder();
+        let games = dir.path().join("games");
+        fs::create_dir(&games).unwrap();
+        let windows = Windows::new();
+        let place = asked(&games);
+        assert!(windows.open(&place).is_ok());
+
+        fs::remove_dir(&games).unwrap();
+        assert!(matches!(windows.open(&place), Err(NotOpened::NotThere)));
+        fs::write(&games, "x").unwrap();
+        assert!(matches!(
+            windows.open(&place),
+            Err(NotOpened::NoFolder("a file"))
+        ));
+        fs::remove_file(&games).unwrap();
+        fs::create_dir(dir.path().join("elsewhere")).unwrap();
+        junction(&games, &dir.path().join("elsewhere"));
+        assert!(matches!(
+            windows.open(&place),
+            Err(NotOpened::NoFolder("a link"))
+        ));
+    }
+
+    #[test]
+    fn a_folders_number_stays_with_it_and_a_new_folder_of_its_name_has_another() {
+        let dir = folder();
+        let windows = Windows::new();
+        let number = |path: &std::path::Path| {
+            windows
+                .number_of(&warden_engine::places::open_to_ask(path).unwrap())
+                .unwrap()
+        };
+        let games = dir.path().join("games");
+        fs::create_dir(&games).unwrap();
+        let first = number(&games);
+        say(format_args!("a folder's number is written {first}"));
+        // Asked of what the place opens, which is opened another way.
+        assert_eq!(
+            windows
+                .number_of(&windows.open(&asked(&games)).unwrap())
+                .unwrap(),
+            first
+        );
+        // Another spelling of its name, another place, something in it.
+        fs::rename(&games, dir.path().join("Games")).unwrap();
+        assert_eq!(number(&dir.path().join("Games")), first);
+        fs::create_dir(dir.path().join("other")).unwrap();
+        let moved = dir.path().join("other").join("Games");
+        fs::rename(dir.path().join("Games"), &moved).unwrap();
+        fs::write(moved.join("file"), "x").unwrap();
+        assert_eq!(number(&moved), first);
+        // Removed, and a folder made under the name it had.
+        fs::remove_dir_all(dir.path().join("other")).unwrap();
+        fs::create_dir(&games).unwrap();
+        assert_ne!(number(&games), first);
+    }
+
+    #[test]
+    fn who_else_can_write_is_read_from_the_owner_and_the_access_rights() {
+        let dir = folder();
+        let windows = Windows::new();
+        let look = |path: &std::path::Path| {
+            windows
+                .others_who_can_write(&windows.open(&asked(path)).unwrap())
+                .unwrap()
+        };
+        // A folder in a user's own folder for temporary files: that
+        // user can write into it, by one entry or another.
+        let own = dir.path().join("own");
+        fs::create_dir(&own).unwrap();
+        let others = look(&own);
+        say(format_args!("an ordinary folder of a user: {others:?}"));
+        // Closed to all but the system and the administrators.
+        let closed = dir.path().join("closed");
+        fs::create_dir(&closed).unwrap();
+        let set = |path: &std::path::Path, arguments: &[&str]| {
+            let done = Command::new("icacls")
+                .arg(path)
+                .args(arguments)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "{done:?}");
+        };
+        set(&closed, &["/inheritance:r"]);
+        set(&closed, &["/grant:r", "*S-1-5-18:(OI)(CI)F"]);
+        set(&closed, &["/grant:r", "*S-1-5-32-544:(OI)(CI)F"]);
+        let others = look(&closed);
+        say(format_args!(
+            "the same closed to all but the system and the administrators: {others:?}"
+        ));
+        assert!(
+            others.iter().all(|said| said.starts_with("it belongs to")),
+            "{others:?}"
+        );
+        // Open to every user.
+        set(&closed, &["/grant", "*S-1-5-32-545:(OI)(CI)M"]);
+        let others = look(&closed);
+        say(format_args!("and then opened to the users: {others:?}"));
+        assert!(
+            others.contains(&"every user of this computer can put files into it".to_owned()),
+            "{others:?}"
+        );
+        // Open to them only in what is made in it from here on.
+        set(&closed, &["/remove:g", "*S-1-5-32-545"]);
+        set(&closed, &["/grant", "*S-1-5-32-545:(OI)(CI)(IO)M"]);
+        let others = look(&closed);
+        say(format_args!(
+            "and then only for what is made in it: {others:?}"
+        ));
+        assert!(
+            others.contains(
+                &"every user of this computer can write to what is made in it".to_owned()
+            ),
+            "{others:?}"
+        );
+        // And to read alone, which is no way in.
+        set(&closed, &["/remove:g", "*S-1-5-32-545"]);
+        set(&closed, &["/grant", "*S-1-5-32-545:(OI)(CI)RX"]);
+        let others = look(&closed);
+        assert!(
+            others.iter().all(|said| said.starts_with("it belongs to")),
+            "{others:?}"
+        );
+    }
+
+    #[test]
+    fn the_folders_that_have_a_name_are_found_and_listed() {
+        let windows = Windows::new();
+        let named = windows.named();
+        say(format_args!("the folders that have a name here: {named:?}"));
+        assert!(named.iter().any(|(which, _)| *which == Named::System));
+        assert!(named.iter().any(|(which, _)| *which == Named::Users));
+        let (_, system) = named
+            .iter()
+            .find(|(which, _)| *which == Named::System)
+            .unwrap();
+        let listed = windows.folders_in(system).unwrap();
+        assert!(
+            listed.folders.iter().any(|name| name == "System32"),
+            "{:?}",
+            &listed.folders[..listed.folders.len().min(10)]
+        );
+        // Who else can write into the folder of Windows itself: nobody
+        // into the folder, on a Windows as it is installed.
+        let others = windows
+            .others_who_can_write(&windows.open(system).unwrap())
+            .unwrap();
+        say(format_args!(
+            "who else can write into the folder of Windows: {others:?}"
+        ));
+    }
+}

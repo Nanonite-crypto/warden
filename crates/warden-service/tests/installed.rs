@@ -57,7 +57,7 @@ use std::time::{Duration, Instant};
 use warden_engine::{ScanReport, SkipReason};
 use warden_ipc::transport::nobody_listens;
 use warden_ipc::{
-    By, Client, Ending, Endpoint, ErrorCode, PastScan, ScanEvent, Setting, Settings, Stream,
+    By, Client, Ending, Endpoint, ErrorCode, PastScan, ScanEvent, Setting, Settings, Stands, Stream,
 };
 use warden_service::history::{ADMINISTRATORS_FILE, USERS_FILE};
 use warden_service::installed::{self, InstallError, Source, State, exit};
@@ -839,6 +839,394 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
         );
     }
 
+    // The folders that scans leave out. Naming one takes an
+    // administrator's rights, and so does reading the list: a list of
+    // what is not scanned is where a program goes that does not want to
+    // be found. A folder is left out as that folder and for where it
+    // really is, which Windows says of what is open, whatever path a
+    // scan comes by.
+    //
+    // A folder that the users of the computer may write into, as a
+    // second drive often is, with a folder of games in it that an
+    // administrator wants left out, a vault, and a folder that is
+    // scanned. A threat in each.
+    let (_keep_left, left) = folder();
+    icacls(&left, &["/grant", &format!("{USERS}:(OI)(CI)M")]);
+    let games = left.join("Games");
+    let vault = left.join("vault");
+    for (folder, number) in [(&games, 11), (&vault, 12), (&left.join("scanned"), 13)] {
+        fs::create_dir(folder).unwrap();
+        fs::write(folder.join("threat.bin"), threat(number)).unwrap();
+    }
+    assert_eq!(report_of(&mut administrator, &left).stats.detections, 3);
+    assert_eq!(administrator.status().unwrap().exclusions, Some(0));
+
+    if let Some((user, logged_on)) = &second {
+        // The second user is refused the list and every change of it,
+        // as a thread of this test and as a program of the user's own.
+        let stream = logged_on.act(|| endpoint.connect()).unwrap();
+        let mut second_user = Client::connect(stream, "test").unwrap();
+        let not_told = second_user.exclusions().unwrap_err();
+        let not_named = second_user.exclude(text(&games)).unwrap_err();
+        let not_taken_back = second_user.include(1).unwrap_err();
+        println!(
+            "the second user asked which folders scans leave out: {not_told}; asked to have one \
+             left out: {not_named}; asked to take one back: {not_taken_back}"
+        );
+        for refused in [&not_told, &not_named, &not_taken_back] {
+            assert_eq!(refused.code(), Some(ErrorCode::NeedsAdministrator));
+        }
+        let refused = user
+            .run(
+                &installed_command_line,
+                &["service", "exclusions", "add", &text(&games)],
+                &printed,
+            )
+            .unwrap();
+        println!(
+            "`warden service exclusions add`, started by the second user (exit code {}): {}{}",
+            refused.code,
+            refused.stdout,
+            refused.stderr.trim()
+        );
+        assert_eq!(refused.code, 2);
+        assert!(
+            refused
+                .stderr
+                .contains("takes administrator rights at the service that is installed"),
+            "{}",
+            refused.stderr
+        );
+    }
+    assert!(!layout.state.join("exclusions.json").exists());
+
+    // The test, with an administrator's rights, names the folder of
+    // games. The answer says what the service sees about it: every user
+    // can put files into it, because the folder above gives them that.
+    let named = administrator.exclude(text(&games)).unwrap();
+    println!(
+        "the test asked to have a folder left out, and the service answered: {}",
+        serde_json::to_string_pretty(&named).unwrap()
+    );
+    assert_eq!(named.added, Some(1));
+    let entry = &named.folders[0];
+    assert_eq!(entry.stands, Stands::LeftOut);
+    assert_eq!(entry.by, caller.user);
+    assert!(entry.place.ends_with("\\Games"), "{}", entry.place);
+    assert!(
+        entry
+            .notes
+            .contains(&"every user of this computer can put files into it".to_owned()),
+        "{:?}",
+        entry.notes
+    );
+    assert!(
+        entry
+            .notes
+            .contains(&"when it was named, there was no folder below it".to_owned()),
+        "{:?}",
+        entry.notes
+    );
+    // What the service wrote down: where the folder really is, by the
+    // volume's own name, and the folder's own number.
+    let file: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(layout.state.join("exclusions.json")).unwrap())
+            .unwrap();
+    println!("the file of the list: {file}");
+    assert!(
+        file["folders"][0]["volume"]
+            .as_str()
+            .unwrap()
+            .starts_with("\\\\?\\Volume{"),
+        "{file}"
+    );
+    assert_eq!(
+        file["folders"][0]["names"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap(),
+        "Games"
+    );
+    // The command line of the installed service shows the list to the
+    // test, which is an administrator.
+    let shown = Command::new(&installed_command_line)
+        .args(["service", "exclusions"])
+        .output()
+        .unwrap();
+    println!(
+        "`warden service exclusions`, started by the test (exit code {:?}):\n{}{}",
+        shown.status.code(),
+        String::from_utf8_lossy(&shown.stdout),
+        String::from_utf8_lossy(&shown.stderr)
+    );
+    assert!(shown.status.success());
+    assert!(String::from_utf8_lossy(&shown.stdout).contains("     scans leave it out\n"));
+    // The test's own scan leaves it out too.
+    let own = report_of(&mut administrator, &left);
+    assert_eq!(own.stats.detections, 2);
+    assert_eq!(own.stats.folders_left_out + own.stats.files_left_out, 1);
+
+    if let Some((user, logged_on)) = &second {
+        let stream = logged_on.act(|| endpoint.connect()).unwrap();
+        let mut second_user = Client::connect(stream, "test").unwrap();
+        // The second user is told how many folders there are, and its
+        // scan leaves the folder out and says so.
+        assert_eq!(second_user.status().unwrap().exclusions, Some(1));
+        let report = report_of(&mut second_user, &left);
+        println!(
+            "the second user's scan of the folder above: {} files, {} detected; left out: {} \
+             folders and {} files: {:?}; the system did not say where {} files or folders are{}",
+            report.stats.files_scanned,
+            report.stats.detections,
+            report.stats.folders_left_out,
+            report.stats.files_left_out,
+            report.left_out,
+            report.stats.places_not_told,
+            report
+                .place_not_told_because
+                .as_deref()
+                .map(|why| format!(" ({why})"))
+                .unwrap_or_default()
+        );
+        assert_eq!(report.stats.files_scanned, 2);
+        assert_eq!(report.stats.detections, 2);
+        assert!(
+            report
+                .detections
+                .iter()
+                .all(|detection| !detection.path.starts_with(&games)),
+            "{:?}",
+            report.detections
+        );
+        // The folder is passed over as a folder if Windows tells the
+        // thread that lists, which acts as the second user, where the
+        // folder is. If it does not, the folder is walked and its one
+        // file is left out by its own answer. Either is the rule, and
+        // which of the two it was is printed above.
+        assert_eq!(
+            report.stats.folders_left_out + report.stats.files_left_out,
+            1
+        );
+        assert!(report.left_out[0].path.starts_with(&games));
+        // Asked for by name: nothing is scanned, and neither the words
+        // nor the exit code are those of a scan that found nothing.
+        let scan = user
+            .run(
+                &installed_command_line,
+                &["service", "scan", &text(&games), "--no-progress"],
+                &printed,
+            )
+            .unwrap();
+        println!(
+            "`warden service scan` of the folder that is left out, started by the second user: \
+             exit code {}; {}\n{}",
+            scan.code,
+            scan.stderr.trim(),
+            scan.stdout
+        );
+        assert_eq!(scan.code, 3, "{}", scan.stderr);
+        assert!(
+            scan.stdout.contains("Nothing was scanned: "),
+            "{}",
+            scan.stdout
+        );
+        assert!(!scan.stdout.contains("No threats found"), "{}", scan.stdout);
+        let status = user
+            .run(&installed_command_line, &["service", "status"], &printed)
+            .unwrap();
+        assert!(
+            status
+                .stdout
+                .contains("Left out        1 folder, in every scan through the service"),
+            "{}",
+            status.stdout
+        );
+
+        // A drive letter that the second user makes up for the folder
+        // above changes nothing: the folder is left out for where it
+        // is, and a letter is not part of that.
+        let letter = second::free_letter();
+        let lettered = {
+            let _drive = logged_on.act(|| second::Drive::define(letter, &left));
+            report_of(&mut second_user, Path::new(&format!("{letter}:\\")))
+        };
+        println!(
+            "the same through a drive letter of the second user's own, {letter}: {} files, {} \
+             detected; left out: {:?}",
+            lettered.stats.files_scanned, lettered.stats.detections, lettered.left_out
+        );
+        assert_eq!(lettered.stats.detections, 2);
+        assert_eq!(
+            lettered.stats.folders_left_out + lettered.stats.files_left_out,
+            1
+        );
+
+        // A file in the folder that has a second name outside it, which
+        // the second user gives it. It is read by that other name, and
+        // asked for by its name in the folder it is scanned too: a file
+        // with more than one name is never left out.
+        let second_name = left.join("scanned").join("also-in-games.bin");
+        logged_on
+            .act(|| fs::hard_link(games.join("threat.bin"), &second_name))
+            .unwrap();
+        let report = report_of(&mut second_user, &left);
+        let by_its_name_there = report_of(&mut second_user, &games.join("threat.bin"));
+        println!(
+            "with a second name for the file in it, outside it: a scan of the folder above \
+             detects {}; a scan of the file by its name in the folder: {} files, {} detected, \
+             {} scanned for their second name",
+            report.stats.detections,
+            by_its_name_there.stats.files_scanned,
+            by_its_name_there.stats.detections,
+            by_its_name_there.stats.scanned_with_more_names
+        );
+        // Three, and one more if the folder was walked and its file was
+        // asked by itself: then that file is read by both its names.
+        assert_eq!(
+            report.stats.detections,
+            3 + report.stats.scanned_with_more_names
+        );
+        assert!(
+            report
+                .detections
+                .iter()
+                .any(|detection| detection.path == second_name),
+            "{:?}",
+            report.detections
+        );
+        assert_eq!(by_its_name_there.stats.detections, 1);
+        assert_eq!(by_its_name_there.stats.scanned_with_more_names, 1);
+        logged_on.act(|| fs::remove_file(&second_name)).unwrap();
+
+        // The folder goes, and the second user puts a link where it
+        // was, to a folder of its own with a threat in it. The link is
+        // of the kind that every user may make. A script of the test's
+        // makes it, started by the user: the command interpreter has
+        // the one command for it.
+        let users_own = left.join("users-own");
+        logged_on
+            .act(|| {
+                fs::create_dir(&users_own)?;
+                fs::write(users_own.join("threat.bin"), threat(14))
+            })
+            .unwrap();
+        fs::remove_dir_all(&games).unwrap();
+        let link = printed.join("link.cmd");
+        fs::write(&link, "@mklink /J %1 %2\r\n").unwrap();
+        let linked = user
+            .run(&link, &[&text(&games), &text(&users_own)], &printed)
+            .unwrap();
+        println!(
+            "the second user puts a link where the folder was (exit code {}): {}{}",
+            linked.code,
+            linked.stdout.trim(),
+            linked.stderr.trim()
+        );
+        assert_eq!(linked.code, 0, "{}", linked.stderr);
+        let entry = administrator.exclusions().unwrap().folders.remove(0);
+        println!("the entry then: {:?}: {:?}", entry.stands, entry.notes);
+        assert_eq!(entry.stands, Stands::AnotherFolder);
+        assert!(
+            entry.notes[0].starts_with("there is a link at its place now, which is scanned"),
+            "{:?}",
+            entry.notes
+        );
+        // From above, the link is a link and is not followed, and the
+        // user's folder is scanned where it is. Asked for by the name
+        // that the folder had, what the link leads to is scanned.
+        let from_above = report_of(&mut second_user, &left);
+        let by_the_old_name = report_of(&mut second_user, &games);
+        println!(
+            "a scan of the folder above: {} detected, {} links not followed, left out: {:?}; a \
+             scan by the name that the folder had: {} files, {} detected, left out: {:?}",
+            from_above.stats.detections,
+            from_above.stats.links_not_followed,
+            from_above.left_out,
+            by_the_old_name.stats.files_scanned,
+            by_the_old_name.stats.detections,
+            by_the_old_name.left_out
+        );
+        assert_eq!(from_above.stats.detections, 3);
+        assert_eq!(from_above.stats.links_not_followed, 1);
+        assert!(from_above.left_out.is_empty());
+        assert_eq!(by_the_old_name.stats.detections, 1);
+        assert!(by_the_old_name.left_out.is_empty());
+
+        // And a folder that the second user makes under that name, in
+        // place of the link: another folder, and scanned.
+        logged_on
+            .act(|| {
+                fs::remove_dir(&games)?;
+                fs::create_dir(&games)?;
+                fs::write(games.join("threat.bin"), threat(15))
+            })
+            .unwrap();
+        let entry = administrator.exclusions().unwrap().folders.remove(0);
+        println!(
+            "with a folder of the user's under its name: {:?}: {:?}",
+            entry.stands, entry.notes
+        );
+        assert_eq!(entry.stands, Stands::AnotherFolder);
+        assert!(
+            entry.notes[0].starts_with("there is another folder at its place now"),
+            "{:?}",
+            entry.notes
+        );
+        let report = report_of(&mut second_user, &left);
+        assert_eq!(report.stats.detections, 4);
+        assert!(report.left_out.is_empty());
+    }
+
+    // A second folder, which stays in the list to the end. Its name is
+    // then written in other letters: Windows opens it by the old ones,
+    // it is the same folder, and it is left out where it is now.
+    assert_eq!(administrator.exclude(text(&vault)).unwrap().added, Some(2));
+    fs::rename(&vault, left.join("VAULT")).unwrap();
+    let listed = administrator.exclusions().unwrap();
+    let entry = listed.folders.last().unwrap();
+    println!(
+        "a folder whose name was written in other letters after it was named: {:?}, at {}",
+        entry.stands, entry.place
+    );
+    assert_eq!(entry.stands, Stands::LeftOut);
+    assert!(entry.place.ends_with("\\VAULT"), "{}", entry.place);
+    // With a second user, the folder of games was replaced above and
+    // rests. Without one it is still the folder that was named.
+    let left_out_now = if second.is_some() { 1 } else { 2 };
+    let report = report_of(&mut administrator, &left);
+    assert_eq!(
+        report.stats.folders_left_out + report.stats.files_left_out,
+        left_out_now
+    );
+    assert!(
+        report
+            .left_out
+            .iter()
+            .any(|left_out| left_out.path.starts_with(left.join("VAULT"))),
+        "{:?}",
+        report.left_out
+    );
+    let exclusions_before_the_stop = administrator.exclusions().unwrap();
+    let record = administrator.changes(0).unwrap();
+    println!(
+        "the record of changes has, about the list: {:?}",
+        record
+            .changes
+            .iter()
+            .filter(|change| change.what.starts_with("exclusions"))
+            .map(|change| format!("{} {} -> {}", change.what, change.from, change.to))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        record
+            .changes
+            .iter()
+            .filter(|change| change.what == "exclusions.added" && change.who == caller.user)
+            .count(),
+        2
+    );
+
     // The history of scans, the second thing that the service keeps.
     // Every scan that got a number since the service was installed is
     // in it. An administrator is told of all of them, in the order in
@@ -1056,6 +1444,39 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
     assert_eq!(kept, all);
     assert_eq!(caller.status().unwrap().scans_finished, 0);
 
+    // The list of folders that scans leave out is still there, and
+    // holds: the service that Windows started just now has it from its
+    // file, has looked at each folder again, and leaves the one out
+    // that is still the folder that was named.
+    let kept = caller.exclusions().unwrap();
+    println!(
+        "after the stop and the start, the list of folders that scans leave out: {:?}",
+        kept.folders
+            .iter()
+            .map(|folder| (folder.id, folder.stands, folder.place.clone()))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(kept, exclusions_before_the_stop);
+    assert_eq!(caller.status().unwrap().exclusions, Some(2));
+    assert!(
+        log_of(&layout).contains(" exclusions: the list has 2 folders"),
+        "{}",
+        log_of(&layout)
+    );
+    let report = report_of(&mut caller, &left);
+    assert_eq!(
+        report.stats.folders_left_out + report.stats.files_left_out,
+        left_out_now
+    );
+    assert!(
+        report
+            .left_out
+            .iter()
+            .any(|left_out| left_out.path.starts_with(left.join("VAULT"))),
+        "{:?}",
+        report.left_out
+    );
+
     // What was set is still there. The service that Windows started
     // just now is another process than the one that was told, and has
     // the setting from its file.
@@ -1084,27 +1505,45 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
             change.at, change.who, change.what, change.from, change.to
         );
     }
+    // Between the two, the record has the folders that were named to
+    // be left out.
     assert_eq!(
         record
             .changes
             .iter()
             .map(|change| (change.what.as_str(), change.to.clone()))
+            .filter(|(what, _)| what.starts_with("settings"))
             .collect::<Vec<_>>(),
         [
             ("settings.archives", serde_json::json!(false)),
             ("settings.archives", serde_json::json!(true))
         ]
     );
+    assert_eq!(
+        record
+            .changes
+            .iter()
+            .map(|change| change.what.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "settings.archives",
+            "exclusions.added",
+            "exclusions.added",
+            "settings.archives"
+        ]
+    );
 
     // A scan of this run has a name of this run: the moment at which
-    // the service started is in it, and the numbers begin again.
+    // the service started is in it, and the numbers begin again. Three
+    // scans so far: one of the folder with the folder that is left
+    // out, and two of the folder with the archive.
     let before = caller.history(0).unwrap();
     assert_eq!(before.scans[..all.scans.len()], all.scans[..]);
-    assert_eq!(before.scans.len(), all.scans.len() + 2);
+    assert_eq!(before.scans.len(), all.scans.len() + 3);
     let newest = &before.scans[before.scans.len() - 1].scan;
     let (run, number) = newest.rsplit_once('-').unwrap();
     println!("the newest scan of this run is called {newest}");
-    assert_eq!(number, "2");
+    assert_eq!(number, "3");
     assert!(
         all.scans
             .iter()

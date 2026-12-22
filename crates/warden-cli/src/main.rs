@@ -36,6 +36,10 @@ use clap::{Parser, Subcommand};
 const EXIT_FOUND: u8 = 1;
 /// Exit code for errors.
 const EXIT_ERROR: u8 = 2;
+/// Exit code for a scan through the service that read no file, because
+/// all that it came to is left out there: not a clean result, and not
+/// a finding.
+const EXIT_NOTHING_SCANNED: u8 = 3;
 
 #[derive(Debug, Parser)]
 #[command(

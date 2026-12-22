@@ -59,20 +59,22 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use warden_engine::text::printable;
 use warden_engine::{
-    Detection, ENGINE_VERSION, Finding, PartialScan, Progress, Recorded, Rights, ScanError,
-    ScanObserver, ScanReport, Scanner, Skipped,
+    Detection, ENGINE_VERSION, Finding, LeaveOut, LeftOut, PartialScan, Progress, Recorded, Rights,
+    ScanError, ScanObserver, ScanReport, Scanner, Skipped,
 };
 use warden_ipc::{
-    Asked, By, Change, ClientMessage, Connection, Error, ErrorCode, Found, MAX_ENTRY, PART_BYTES,
-    PROTOCOL, ReadAs, Record, ReportList, ScanEnd, ScanStart, ServerMessage, Setting, Settings,
-    Status, Timeouts,
+    Asked, By, Change, ClientMessage, Connection, Error, ErrorCode, Exclusions, Found, MAX_ENTRY,
+    PART_BYTES, PROTOCOL, ReadAs, Record, ReportList, ScanEnd, ScanStart, ServerMessage, Setting,
+    Settings, Status, Timeouts,
 };
 
+use crate::exclusions::{self, NotAdded};
 use crate::history::{self, History, How};
 use crate::jobs::{Jobs, Refusal};
 use crate::log::{CUT, Entered, FileLog, MAX_DATA_LINE, MAX_LINE};
+use crate::places::{self, Place, Places, System};
 use crate::request;
-use crate::state::{self, Cleared, NotChanged, Part, Standing, Vetting};
+use crate::state::{self, Cleared, Done, NotChanged, Part, Standing, Stored, Vetting};
 use crate::who::{BelowOrdinary, Identity, Known, Withheld};
 
 /// The service's version, as it names it in `hello` and `status`.
@@ -184,6 +186,10 @@ pub struct Config {
     /// How large one file of the history of scans gets before it is
     /// cut, in bytes.
     pub history_bytes: u64,
+    /// How many folders below a folder are looked at, when it is named
+    /// as one that scans leave out, for one that somebody other than an
+    /// administrator can write into.
+    pub look_below: u64,
 }
 
 impl Default for Config {
@@ -198,6 +204,7 @@ impl Default for Config {
             changes_need_administrator: false,
             patience: Patience::default(),
             history_bytes: history::HISTORY_BYTES,
+            look_below: exclusions::LOOK_BELOW,
         }
     }
 }
@@ -226,6 +233,7 @@ impl Config {
             changes_need_administrator: true,
             patience: Patience::default(),
             history_bytes: history::HISTORY_BYTES,
+            look_below: exclusions::LOOK_BELOW,
         }
     }
 }
@@ -334,6 +342,9 @@ pub struct Server {
     /// How many callers are being answered out of the history at this
     /// moment.
     reading_history: Mutex<Vec<Option<String>>>,
+    /// What is asked where a file really is, and about the folders
+    /// that scans leave out.
+    system: Arc<dyn System>,
     started: Instant,
     log: Box<Log>,
 }
@@ -342,6 +353,8 @@ pub struct Server {
 /// [`state`](crate::state).
 struct Kept {
     settings: Part<Settings>,
+    /// The folders that scans leave out.
+    exclusions: Part<exclusions::List>,
     /// Who changed what. None at a service that keeps nothing, and if
     /// the file could not be opened.
     record: Option<FileLog>,
@@ -552,11 +565,13 @@ fn by_the_service(what: &str, to: Value, reason: String) -> Change {
 pub const RECORD_FILE: &str = "changes.jsonl";
 
 /// Every file that a service which keeps its state in `folder` may
-/// have left there, for whoever removes it: the settings, what was put
-/// aside of them, and the record of changes.
+/// have left there, for whoever removes it: the settings and the
+/// exclusions, what was put aside of them, the record of changes and
+/// the history of scans.
 #[must_use]
 pub fn kept_files(folder: &Path) -> Vec<std::path::PathBuf> {
     let mut files = state::files_of::<Settings>(folder);
+    files.extend(state::files_of::<exclusions::List>(folder));
     files.extend(state::with_those_put_aside(folder, RECORD_FILE));
     files.extend(state::with_those_put_aside(
         folder,
@@ -585,6 +600,35 @@ const HISTORY_READERS_OF_ONE_USER: usize = 2;
 const MAX_CHANGES: usize = 256;
 
 const _: () = assert!(MAX_CHANGES * MAX_LINE * 2 <= warden_ipc::MAX_FRAME);
+
+/// What a part of the state is called where a change of it is written
+/// down.
+struct Called {
+    /// In the record of changes: the first word of what a line is
+    /// about.
+    part: &'static str,
+    /// In a sentence.
+    called: &'static str,
+    /// What is done to it, in a sentence about who did it.
+    done: &'static str,
+    /// What held while its file could not be used, in a sentence about
+    /// that time.
+    held: &'static str,
+}
+
+const SETTINGS: Called = Called {
+    part: "settings",
+    called: "the settings",
+    done: "set",
+    held: "the defaults were in use",
+};
+
+const EXCLUSIONS: Called = Called {
+    part: "exclusions",
+    called: "the exclusions",
+    done: "changed",
+    held: "no folder was left out",
+};
 
 impl std::fmt::Debug for Server {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -636,6 +680,7 @@ impl Server {
             unnamed: AtomicU64::new(0),
             kept: Mutex::new(Kept {
                 settings: Part::not_kept(),
+                exclusions: Part::not_kept(),
                 record: None,
                 record_closed: None,
                 unrecorded: 0,
@@ -643,9 +688,20 @@ impl Server {
             }),
             history: History::not_kept(),
             reading_history: Mutex::new(Vec::new()),
+            system: places::of_this_computer(),
             started: Instant::now(),
             log,
         }
+    }
+
+    /// The same service, asking `system` where files are and about the
+    /// folders that scans leave out, in place of the computer's own
+    /// answers: for a test that has to say what no real folder says on
+    /// demand.
+    #[must_use]
+    pub fn asking(mut self, system: Arc<dyn System>) -> Self {
+        self.system = system;
+        self
     }
 
     /// The same service, keeping its state in `folder`: what was set
@@ -679,6 +735,7 @@ impl Server {
 
     fn keeping(mut self, folder: &Path, vet: Option<&Vetting<'_>>) -> Self {
         let settings = Part::<Settings>::load_with(folder, state::PAUSE, vet);
+        let exclusions = Part::<exclusions::List>::load_with(folder, state::PAUSE, vet);
 
         // The record of changes, and the one before it. Neither is
         // added to or read back if a caller could have written it: it
@@ -704,6 +761,7 @@ impl Server {
         };
         let mut kept = Kept {
             settings,
+            exclusions,
             record,
             record_closed,
             unrecorded: 0,
@@ -712,6 +770,7 @@ impl Server {
         for note in self
             .notes_for_all(&kept)
             .into_iter()
+            .chain(kept.exclusions.notes())
             .chain(kept.record_notes())
         {
             (self.log)(&printable(&note, SAID_CHARS));
@@ -771,12 +830,40 @@ impl Server {
             kept.write(&line, &self.log);
         }
 
+        // The same for a file of the exclusions that could not be
+        // used: from here on no folder is left out, and the record says
+        // since when.
+        let lost = kept
+            .exclusions
+            .just_put_aside()
+            .map(|(name, what)| (name.to_owned(), what.to_owned()));
+        if let Some((name, what)) = lost {
+            (self.log)(&printable(
+                &format!("the exclusions that were found could not be used: {what}"),
+                SAID_CHARS,
+            ));
+            let line = by_the_service(
+                EXCLUSIONS.part,
+                json!(0),
+                format!("the file could not be used ({what}); it was put aside as {name}"),
+            );
+            kept.write(&line, &self.log);
+        }
+
         // What is not the default is said at the start: whoever reads
         // the log of a service that found nothing in an archive sees
         // why.
         let settings = *kept.settings.get();
         if settings != Settings::default() {
             (self.log)(&format!("settings: {}", as_a_line(settings)));
+        }
+        // And so is how many folders its scans leave out.
+        let left_out = kept.exclusions.get().folders().len();
+        if left_out > 0 {
+            (self.log)(&format!(
+                "exclusions: the list has {left_out} {}",
+                if left_out == 1 { "folder" } else { "folders" }
+            ));
         }
         self.kept = Mutex::new(kept);
 
@@ -1155,14 +1242,29 @@ impl Server {
             Ok(ClientMessage::Set { id, setting }) => self.set(caller, id, setting, who),
             Ok(ClientMessage::Changes { id, limit }) => self.changes(caller, id, limit, who),
             Ok(ClientMessage::History { id, limit }) => self.history(caller, id, limit, who),
+            Ok(ClientMessage::Exclude { id, path }) => {
+                self.exclude(caller, id, &path, who, reading)
+            }
+            Ok(ClientMessage::Include { id, exclusion }) => {
+                self.include(caller, id, exclusion, who)
+            }
+            Ok(ClientMessage::Exclusions { id }) => self.exclusions(caller, id, who),
             Ok(ClientMessage::Status { id }) => {
-                let (settings, mut notes) = {
+                let (settings, left_out, mut notes) = {
                     let kept = self.kept();
                     let mut notes = self.notes_for_all(&kept);
+                    // How the list of exclusions is kept is everybody's
+                    // to know, as how many folders it has is: it says
+                    // whether a scan leaves anything out.
+                    notes.extend(kept.exclusions.notes());
                     if self.may_change(who) {
                         notes.extend(kept.record_notes());
                     }
-                    (*kept.settings.get(), notes)
+                    (
+                        *kept.settings.get(),
+                        kept.exclusions.get().folders().len() as u64,
+                        notes,
+                    )
                 };
                 // After the lock above is let go: the history has its
                 // own.
@@ -1180,6 +1282,7 @@ impl Server {
                             "trust_check": self.scanner.trust_check(),
                         })),
                         settings: Some(settings),
+                        exclusions: Some(left_out),
                         notes,
                         caller: Some(who.clone()),
                     },
@@ -1248,6 +1351,99 @@ impl Server {
         })
     }
 
+    /// What every change of a part of the state brings with it, before
+    /// the line about the change itself is written: a word in the log
+    /// if the change may not outlast the power going now, and a line in
+    /// the record if the new file took the place of one that was in the
+    /// way. What that file held is gone, and the record says who made
+    /// it go, what was the matter with it, and with `as_it_is` what the
+    /// part is from here on.
+    fn before_the_change(
+        &self,
+        kept: &mut Kept,
+        done: &Done,
+        who: &Identity,
+        part: &Called,
+        as_it_is: Value,
+    ) {
+        if let Some(why) = &done.not_through {
+            (self.log)(&printable(
+                &format!(
+                    "{} were changed, and the folder could not be written through to the \
+                     disk ({why}): the change holds, and may not outlast the power going at \
+                     this moment",
+                    part.called
+                ),
+                SAID_CHARS,
+            ));
+        }
+        if let Some(why) = &done.replaced {
+            let replaced = Change {
+                at: now(),
+                by: By::User,
+                who: who.user.clone(),
+                what: format!("{}.replaced", part.part),
+                from: Value::Null,
+                to: as_it_is,
+                reason: Some(printable(
+                    &format!(
+                        "the file of {} was one that the service could not use ({why}), and \
+                         {} while it was there; a new file was put in its place, and what \
+                         the old one held is gone",
+                        part.called, part.held
+                    ),
+                    SAID_CHARS,
+                )),
+            };
+            (self.log)(&printable(
+                &format!(
+                    "{} were {} by {}, and the new file took the place of one that the \
+                     service could not use: {why}",
+                    part.called, part.done, replaced.who
+                ),
+                SAID_CHARS,
+            ));
+            kept.write(&replaced, &self.log);
+        }
+    }
+
+    /// And after it: whoever changed a part has seen to the files of it
+    /// that were put aside. The note about those is gone from here on,
+    /// and the record says who made it go. The newest few by name, and
+    /// the older ones counted: the line has to fit a line, and the
+    /// newest are the ones that are kept.
+    fn after_the_change(&self, kept: &mut Kept, done: &Done, who: &Identity, part: &Called) {
+        if done.seen_to.is_empty() {
+            return;
+        }
+        let (named, older) = state::newest(&done.seen_to);
+        let seen = Change {
+            at: now(),
+            by: By::User,
+            who: who.user.clone(),
+            what: format!("{}.seen_to", part.part),
+            from: json!(named),
+            to: Value::Null,
+            reason: (older > 0).then(|| {
+                format!(
+                    "and {older} older {}",
+                    if older == 1 { "one" } else { "ones" }
+                )
+            }),
+        };
+        (self.log)(&printable(
+            &format!(
+                "{} were {} by {}, which sees to what was put aside of them: {}",
+                part.called,
+                part.done,
+                seen.who,
+                done.seen_to.join(", ")
+            ),
+            LOGGED_CHARS,
+        ));
+        kept.write(&seen, &self.log);
+    }
+
     /// Changes one setting, for a caller that may.
     fn set<S: Read + Write + Timeouts>(
         &self,
@@ -1282,56 +1478,18 @@ impl Server {
             // should be, after a file of them was put aside.
             match kept.settings.set(after) {
                 Ok(done) => {
-                    if let Some(why) = &done.not_through {
-                        (self.log)(&printable(
-                            &format!(
-                                "the settings were changed, and the folder could not be \
-                                 written through to the disk ({why}): the change holds, and \
-                                 may not outlast the power going at this moment"
-                            ),
-                            SAID_CHARS,
-                        ));
-                    }
                     // The setting is on the disk by now, and the record
                     // follows it: a line in the record says what
                     // happened, never what was only tried.
                     //
                     // First, a file that was in the way, and that this
-                    // change has put a new file in the place of. What
-                    // it held is gone, and the record says who made it
-                    // go and what was the matter with it. It also says
-                    // all the settings as they are from here on: what
-                    // the old file said about each of them is not
-                    // known, so every one that this change did not
-                    // name has just become its default for good.
-                    if let Some(why) = &done.replaced {
-                        let replaced = Change {
-                            at: now(),
-                            by: By::User,
-                            who: who.user.clone(),
-                            what: "settings.replaced".to_owned(),
-                            from: Value::Null,
-                            to: json!(after),
-                            reason: Some(printable(
-                                &format!(
-                                    "the file of the settings was one that the service could \
-                                     not use ({why}), and the defaults were in use while it \
-                                     was there; a new file was put in its place, and what \
-                                     the old one held is gone"
-                                ),
-                                SAID_CHARS,
-                            )),
-                        };
-                        (self.log)(&printable(
-                            &format!(
-                                "the settings were set by {}, and the new file took the place \
-                                 of one that the service could not use: {why}",
-                                replaced.who
-                            ),
-                            SAID_CHARS,
-                        ));
-                        kept.write(&replaced, &self.log);
-                    }
+                    // change has put a new file in the place of. The
+                    // record says all the settings as they are from
+                    // here on: what the old file said about each of
+                    // them is not known, so every one that this change
+                    // did not name has just become its default for
+                    // good.
+                    self.before_the_change(&mut kept, &done, who, &SETTINGS, json!(after));
                     if after != before {
                         let change = Change {
                             at: now(),
@@ -1351,39 +1509,7 @@ impl Server {
                         ));
                         kept.write(&change, &self.log);
                     }
-                    // Whoever set the settings has seen to the files of
-                    // them that were put aside: the note about those is
-                    // gone from here on, and the record says who made
-                    // it go. The newest few by name, and the older ones
-                    // counted: the line has to fit a line, and the
-                    // newest are the ones that are kept.
-                    if !done.seen_to.is_empty() {
-                        let (named, older) = state::newest(&done.seen_to);
-                        let seen = Change {
-                            at: now(),
-                            by: By::User,
-                            who: who.user.clone(),
-                            what: "settings.seen_to".to_owned(),
-                            from: json!(named),
-                            to: Value::Null,
-                            reason: (older > 0).then(|| {
-                                format!(
-                                    "and {older} older {}",
-                                    if older == 1 { "one" } else { "ones" }
-                                )
-                            }),
-                        };
-                        (self.log)(&printable(
-                            &format!(
-                                "the settings were set by {}, which sees to what was put \
-                                 aside of them: {}",
-                                seen.who,
-                                done.seen_to.join(", ")
-                            ),
-                            LOGGED_CHARS,
-                        ));
-                        kept.write(&seen, &self.log);
-                    }
+                    self.after_the_change(&mut kept, &done, who, &SETTINGS);
                     Ok(ServerMessage::Settings {
                         id,
                         settings: after,
@@ -1492,6 +1618,348 @@ impl Server {
         })
     }
 
+    /// Whether `who` is told which folders scans leave out.
+    ///
+    /// The one place that decides it. As built, whoever may change the
+    /// list may read it, and nobody else: a list of what is not scanned
+    /// is where a program goes that does not want to be found. The
+    /// phase's table gives the list to every user, and which of the two
+    /// it is to be is the author's to say. Until that is said, this is
+    /// the side on which nothing is given away. How many folders there
+    /// are is told to everybody either way, by `status`.
+    fn may_read_exclusions(&self, who: &Identity) -> bool {
+        self.may_change(who)
+    }
+
+    /// The list of exclusions as an answer: every folder with how it
+    /// stands at this moment. The folders are looked at here, which
+    /// opens each of them: never while the lock on the state is held.
+    fn exclusions_answer(
+        &self,
+        id: u64,
+        folders: &[exclusions::Folder],
+        added: Option<u64>,
+        removed: Option<&exclusions::Folder>,
+        notes: Vec<String>,
+    ) -> ServerMessage {
+        ServerMessage::Exclusions {
+            id,
+            exclusions: Exclusions {
+                folders: exclusions::listed(&*self.system, folders),
+                added,
+                removed: removed.map(|folder| exclusions::one(&*self.system, folder)),
+                notes,
+            },
+        }
+    }
+
+    /// Says which folders scans leave out, to a caller that may know.
+    fn exclusions<S: Read + Write + Timeouts>(
+        &self,
+        caller: &mut Line<S>,
+        id: u64,
+        who: &Identity,
+    ) -> Result<(), Gone> {
+        if !self.may_read_exclusions(who) {
+            return caller.refuse(
+                id,
+                ErrorCode::NeedsAdministrator,
+                "which folders scans leave out is told to callers with an administrator's \
+                 rights, and this caller has none; `status` says how many there are",
+            );
+        }
+        let (folders, notes) = {
+            let kept = self.kept();
+            (
+                kept.exclusions.get().folders().to_vec(),
+                kept.exclusions.notes(),
+            )
+        };
+        let answer = self.exclusions_answer(id, &folders, None, None, notes);
+        caller.say(&answer)
+    }
+
+    /// Refuses a change of the list of exclusions that could not be
+    /// written, as a change of the settings is refused.
+    fn exclusions_not_changed<S: Read + Write + Timeouts>(
+        &self,
+        caller: &mut Line<S>,
+        id: u64,
+        error: &NotChanged,
+    ) -> Result<(), Gone> {
+        match error {
+            NotChanged::Write { .. } => {
+                (self.log)(&printable(&error.to_string(), LOGGED_CHARS));
+                caller.refuse(id, ErrorCode::Internal, &error.to_string())
+            }
+            NotChanged::InTheWay { .. } => {
+                let said = printable(&error.to_string(), SAID_CHARS);
+                (self.log)(&said);
+                caller.refuse(id, ErrorCode::Unavailable, &said)
+            }
+            _ => caller.refuse(id, ErrorCode::Unavailable, &error.to_string()),
+        }
+    }
+
+    /// Names a folder that scans leave out from now on, for a caller
+    /// that may.
+    fn exclude<S: Read + Write + Timeouts>(
+        &self,
+        caller: &mut Line<S>,
+        id: u64,
+        path: &str,
+        who: &Identity,
+        reading: &Reading,
+    ) -> Result<(), Gone> {
+        if !self.may_change(who) {
+            return caller.refuse(
+                id,
+                ErrorCode::NeedsAdministrator,
+                "naming a folder that scans leave out takes an administrator's rights, and \
+                 this caller has none; nothing was changed",
+            );
+        }
+        // A service that keeps nothing says so before it opens anything.
+        if matches!(self.kept().exclusions.standing(), Standing::NotKept) {
+            return caller.refuse(
+                id,
+                ErrorCode::Unavailable,
+                &NotChanged::NotKept(exclusions::List::CALLED).to_string(),
+            );
+        }
+        // The path is the caller's, and is opened as the caller: a
+        // drive letter means what it means to that user, and nothing is
+        // opened that the caller could not open.
+        let rights: Option<&dyn Rights> = match reading {
+            Reading::AsItself => None,
+            Reading::As(rights) => Some(&**rights),
+            Reading::Refused(code, _) => {
+                return caller.refuse(
+                    id,
+                    *code,
+                    "the service opens the folder with the caller's own rights, and this \
+                     caller's are not to be had; nothing was opened with the service's \
+                     rights instead",
+                );
+            }
+        };
+        let folder = match request::folder(path) {
+            Ok(folder) => folder,
+            Err(why) => return caller.refuse(id, ErrorCode::BadRequest, &why),
+        };
+        let cannot = |why: &str| {
+            format!(
+                "\"{}\" cannot be left out: {why}",
+                printable(path, LOGGED_CHARS)
+            )
+        };
+        // In the form in which every name is taken as it is written, as
+        // a scan opens what it is given.
+        let exact = match warden_path::exact(&folder) {
+            Ok(exact) => exact,
+            Err(error) => {
+                return caller.refuse(id, ErrorCode::BadRequest, &cannot(&error.to_string()));
+            }
+        };
+        let asked = match warden_engine::rights::with(rights, || places::open_to_ask(&exact)) {
+            Ok(Ok(asked)) => asked,
+            Ok(Err(error)) => {
+                // As for a path to scan: one that is not there, or that
+                // the caller may not open, is "not found".
+                let code = match error.kind() {
+                    io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied => {
+                        ErrorCode::NotFound
+                    }
+                    _ => ErrorCode::BadRequest,
+                };
+                return caller.refuse(
+                    id,
+                    code,
+                    &cannot(&format!("it could not be opened as this caller: {error}")),
+                );
+            }
+            Err(error) => {
+                return caller.refuse(
+                    id,
+                    ErrorCode::Internal,
+                    &cannot(&format!(
+                        "the caller's rights could not be taken on ({error}), and nothing is \
+                         opened with the service's own instead"
+                    )),
+                );
+            }
+        };
+        // Everything that takes time, before the lock: the system is
+        // asked about the folder, and the folders below it are looked
+        // at.
+        let found = match exclusions::find(&*self.system, &asked, self.config.look_below) {
+            Ok(found) => found,
+            Err(why) => return caller.refuse(id, ErrorCode::BadRequest, &cannot(&why)),
+        };
+        let place = exclusions::in_the_record(&self.system.written(&found.place));
+        let outcome = {
+            let mut kept = self.kept();
+            // Looked at again now that nobody else can change the list:
+            // whether the folder is in it, and whether there is room.
+            match kept.exclusions.get().with(found, path, &now(), &who.user) {
+                Err(NotAdded::Twice(number)) => Err(Ok(cannot(&format!(
+                    "it is left out already, as number {number}"
+                )))),
+                Err(NotAdded::Full) => Err(Ok(cannot(&format!(
+                    "the list has {} folders, which is as many as it takes: take one back \
+                     first, or name a folder that holds several of them",
+                    exclusions::MAX_FOLDERS
+                )))),
+                Ok((after, number)) => {
+                    let count = after.folders().len();
+                    match kept.exclusions.set(after) {
+                        Ok(done) => {
+                            self.before_the_change(
+                                &mut kept,
+                                &done,
+                                who,
+                                &EXCLUSIONS,
+                                json!(count),
+                            );
+                            let change = Change {
+                                at: now(),
+                                by: By::User,
+                                who: who.user.clone(),
+                                what: "exclusions.added".to_owned(),
+                                from: Value::Null,
+                                to: json!({
+                                    "id": number,
+                                    "as": exclusions::in_the_record(path),
+                                    "place": place,
+                                }),
+                                reason: None,
+                            };
+                            (self.log)(&printable(
+                                &format!(
+                                    "exclusions: number {number} added by {}: {place}",
+                                    change.who
+                                ),
+                                SAID_CHARS,
+                            ));
+                            kept.write(&change, &self.log);
+                            self.after_the_change(&mut kept, &done, who, &EXCLUSIONS);
+                            Ok((
+                                number,
+                                kept.exclusions.get().folders().to_vec(),
+                                kept.exclusions.notes(),
+                            ))
+                        }
+                        Err(error) => Err(Err(error)),
+                    }
+                }
+            }
+        };
+        match outcome {
+            Ok((number, folders, notes)) => {
+                let answer = self.exclusions_answer(id, &folders, Some(number), None, notes);
+                caller.say(&answer)
+            }
+            Err(Ok(why)) => caller.refuse(id, ErrorCode::BadRequest, &why),
+            Err(Err(error)) => self.exclusions_not_changed(caller, id, &error),
+        }
+    }
+
+    /// Takes a folder back that scans leave out, for a caller that may.
+    fn include<S: Read + Write + Timeouts>(
+        &self,
+        caller: &mut Line<S>,
+        id: u64,
+        number: u64,
+        who: &Identity,
+    ) -> Result<(), Gone> {
+        if !self.may_change(who) {
+            return caller.refuse(
+                id,
+                ErrorCode::NeedsAdministrator,
+                "taking back a folder that scans leave out takes an administrator's rights, \
+                 and this caller has none; nothing was changed",
+            );
+        }
+        let outcome = {
+            let mut kept = self.kept();
+            match kept.exclusions.get().without(number) {
+                None => Err(None),
+                Some((after, folder)) => {
+                    let count = after.folders().len();
+                    match kept.exclusions.set(after) {
+                        Ok(done) => {
+                            self.before_the_change(
+                                &mut kept,
+                                &done,
+                                who,
+                                &EXCLUSIONS,
+                                json!(count),
+                            );
+                            let place =
+                                exclusions::in_the_record(&self.system.written(&folder.place()));
+                            let change = Change {
+                                at: now(),
+                                by: By::User,
+                                who: who.user.clone(),
+                                what: "exclusions.removed".to_owned(),
+                                from: json!({
+                                    "id": number,
+                                    "as": exclusions::in_the_record(&folder.written),
+                                    "place": place,
+                                }),
+                                to: Value::Null,
+                                reason: None,
+                            };
+                            (self.log)(&printable(
+                                &format!(
+                                    "exclusions: number {number} taken back by {}: {place}",
+                                    change.who
+                                ),
+                                SAID_CHARS,
+                            ));
+                            kept.write(&change, &self.log);
+                            self.after_the_change(&mut kept, &done, who, &EXCLUSIONS);
+                            Ok((
+                                folder,
+                                kept.exclusions.get().folders().to_vec(),
+                                kept.exclusions.notes(),
+                            ))
+                        }
+                        Err(error) => Err(Some(error)),
+                    }
+                }
+            }
+        };
+        match outcome {
+            Ok((folder, folders, notes)) => {
+                let answer = self.exclusions_answer(id, &folders, None, Some(&folder), notes);
+                caller.say(&answer)
+            }
+            Err(None) => caller.refuse(
+                id,
+                ErrorCode::NotFound,
+                &format!(
+                    "the list of folders that scans leave out has no number {number}; nothing \
+                     was changed"
+                ),
+            ),
+            Err(Some(error)) => self.exclusions_not_changed(caller, id, &error),
+        }
+    }
+
+    /// The places that a scan which starts now leaves out, and how many
+    /// folders of the list are not among them because they are not
+    /// there, or are not the folders that were named.
+    fn left_out_now(&self) -> (Vec<Place>, usize) {
+        // The list as it is now, and the lock let go: looking at the
+        // folders opens each of them.
+        let folders = self.kept().exclusions.get().folders().to_vec();
+        if folders.is_empty() {
+            return (Vec::new(), 0);
+        }
+        exclusions::held(&*self.system, &folders)
+    }
+
     /// Runs one scan for a caller: the request is checked, the scan gets
     /// its number, runs, and its report goes back in parts.
     fn scan<S: Read + Write + Send + Timeouts>(
@@ -1545,6 +2013,11 @@ impl Server {
             self.scanner.with_options(options)
         });
         let scanner = own.as_ref().unwrap_or(&self.scanner);
+        // And the folders that scans leave out, as they are now: each
+        // is looked at once, and only one that is there and is the
+        // folder that was named counts. One that is named or taken back
+        // while this scan runs is for the next.
+        let (leave_out, resting) = self.left_out_now();
         // The line about its start is in the history, and on the disk,
         // before the scan begins: one that the end of the service cuts
         // off is then there as one that did not finish. If the line
@@ -1591,7 +2064,7 @@ impl Server {
             return Err(gone);
         }
         (self.log)(&format!(
-            "scan {number}: started, {} {}{}{}",
+            "scan {number}: started, {} {}{}{}{}{}",
             roots.len(),
             if roots.len() == 1 { "path" } else { "paths" },
             if rights.is_some() {
@@ -1603,6 +2076,21 @@ impl Server {
                 ""
             } else {
                 ", archives not unpacked"
+            },
+            match leave_out.len() {
+                0 => String::new(),
+                1 => ", leaving out 1 folder".to_owned(),
+                more => format!(", leaving out {more} folders"),
+            },
+            match resting {
+                0 => String::new(),
+                1 => ", 1 folder of the list not: it is not there, or is not the folder \
+                      that was named"
+                    .to_owned(),
+                more => format!(
+                    ", {more} folders of the list not: they are not there, or are not the \
+                     folders that were named"
+                ),
             }
         ));
 
@@ -1628,9 +2116,25 @@ impl Server {
                 events: &events,
                 queued: &queued,
             };
-            let outcome = match rights {
-                Some(rights) => scanner.scan_as(&roots, &mut forward, job.cancel_token(), rights),
-                None => scanner.scan(&roots, &mut forward, job.cancel_token()),
+            let outcome = if leave_out.is_empty() {
+                match rights {
+                    Some(rights) => {
+                        scanner.scan_as(&roots, &mut forward, job.cancel_token(), rights)
+                    }
+                    None => scanner.scan(&roots, &mut forward, job.cancel_token()),
+                }
+            } else {
+                let places: &dyn Places = &*self.system;
+                scanner.scan_leaving_out(
+                    &roots,
+                    &mut forward,
+                    job.cancel_token(),
+                    rights,
+                    LeaveOut {
+                        folders: &leave_out,
+                        places,
+                    },
+                )
             };
             // The line about its end, while the scan still has its
             // place. A scan that the status counts as ended is then in
@@ -1663,7 +2167,7 @@ impl Server {
         match outcome {
             Ok(report) => {
                 (self.log)(&format!(
-                    "scan {number}: {}, {} files, {} detected, {:.2} s{}",
+                    "scan {number}: {}, {} files, {} detected, {:.2} s{}{}",
                     if report.cancelled {
                         "stopped"
                     } else {
@@ -1672,12 +2176,36 @@ impl Server {
                     report.stats.files_scanned,
                     report.stats.detections,
                     report.duration.as_secs_f64(),
+                    left_out_in_words(&report),
                     if caller_is_there {
                         ""
                     } else {
                         ", and its caller is gone"
                     }
                 ));
+                // If the system did not say where files are, folders
+                // that were to be left out were scanned, and whoever
+                // set them finds out here: once for a scan, however
+                // many files it was.
+                if report.stats.places_not_told > 0 {
+                    (self.log)(&printable(
+                        &format!(
+                            "scan {number}: the system did not say where {} {}, and nothing \
+                             of that was left out; the first time: {}",
+                            report.stats.places_not_told,
+                            if report.stats.places_not_told == 1 {
+                                "file or folder is"
+                            } else {
+                                "files or folders are"
+                            },
+                            report
+                                .place_not_told_because
+                                .as_deref()
+                                .unwrap_or("no reason was given")
+                        ),
+                        SAID_CHARS,
+                    ));
+                }
                 if !caller_is_there {
                     return Err(Gone);
                 }
@@ -1746,6 +2274,36 @@ impl Drop for Asking<'_> {
     }
 }
 
+/// What a line of the log says about what a scan left out: nothing, if
+/// it left nothing out. A folder that was passed over is never given a
+/// number of files: nobody counted what is in it.
+fn left_out_in_words(report: &ScanReport) -> String {
+    let (folders, files) = (report.stats.folders_left_out, report.stats.files_left_out);
+    if folders + files == 0 {
+        return String::new();
+    }
+    let counted = |count: u64, one: &str, more: &str| {
+        format!("{count} {}", if count == 1 { one } else { more })
+    };
+    let what = match (folders, files) {
+        (folders, 0) => counted(folders, "folder", "folders"),
+        (0, files) => counted(files, "file", "files"),
+        (folders, files) => format!(
+            "{} and {}",
+            counted(folders, "folder", "folders"),
+            counted(files, "file", "files")
+        ),
+    };
+    format!(
+        ", left out: {what}{}",
+        if report.nothing_was_scanned() {
+            ", so nothing was scanned"
+        } else {
+            ""
+        }
+    )
+}
+
 /// What the history has about the end of a scan that came to a report:
 /// its counts, and a few of the files that it reported.
 fn as_an_end(report: &ScanReport) -> ScanEnd {
@@ -1756,6 +2314,8 @@ fn as_an_end(report: &ScanReport) -> ScanEnd {
         milliseconds: u64::try_from(report.duration.as_millis()).unwrap_or(u64::MAX),
         found,
         found_more,
+        folders_left_out: report.stats.folders_left_out,
+        files_left_out: report.stats.files_left_out,
         why: None,
     }
 }
@@ -1799,6 +2359,8 @@ fn nothing_ran(why: &str) -> ScanEnd {
         milliseconds: 0,
         found: Vec::new(),
         found_more: 0,
+        folders_left_out: 0,
+        files_left_out: 0,
         why: Some(why.to_owned()),
     }
 }
@@ -2046,6 +2608,12 @@ impl Entry for PartialScan {
     }
 }
 
+impl Entry for LeftOut {
+    fn shrink(&mut self) -> bool {
+        false
+    }
+}
+
 /// Drops the weaker half of a file's findings and counts them as left
 /// out, the way the engine counts the ones it does not list. The verdict
 /// rests on the strongest, so those stay.
@@ -2141,18 +2709,20 @@ impl<S: Read + Write + Timeouts> Line<S> {
         Ok(omitted)
     }
 
-    /// Sends a report: its four lists in parts, then the rest.
+    /// Sends a report: its five lists in parts, then the rest.
     fn send_report(&mut self, id: u64, mut report: ScanReport) -> Result<(), Gone> {
         let detections = std::mem::take(&mut report.detections);
         let recorded = std::mem::take(&mut report.recorded);
         let skipped = std::mem::take(&mut report.skipped);
         let partially_scanned = std::mem::take(&mut report.partially_scanned);
+        let left_out = std::mem::take(&mut report.left_out);
 
         let mut omitted = 0;
         omitted += self.send_list(id, ReportList::Detections, detections)?;
         omitted += self.send_list(id, ReportList::Recorded, recorded)?;
         omitted += self.send_list(id, ReportList::Skipped, skipped)?;
         omitted += self.send_list(id, ReportList::PartiallyScanned, partially_scanned)?;
+        omitted += self.send_list(id, ReportList::LeftOut, left_out)?;
 
         match serde_json::to_value(&report) {
             Ok(report) => self.say(&ServerMessage::Finished {

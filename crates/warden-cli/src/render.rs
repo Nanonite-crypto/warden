@@ -309,6 +309,24 @@ pub fn report_text(report: &ScanReport, show_skipped: bool) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "Warden {}", shown(&report.engine_version));
     let _ = writeln!(out);
+    // A path that somebody asked for by name and that was not scanned
+    // comes before everything else: the numbers below are not about it.
+    let mut asked_for = report
+        .left_out
+        .iter()
+        .filter(|left_out| left_out.root)
+        .peekable();
+    if asked_for.peek().is_some() {
+        for left_out in asked_for {
+            let _ = writeln!(out, "Left out    {}", shown_path(&left_out.path));
+        }
+        let _ = writeln!(
+            out,
+            "            Asked for, and not scanned: an administrator has set that scans \
+             through the service leave it out."
+        );
+        let _ = writeln!(out);
+    }
     let _ = writeln!(
         out,
         "Scanned     {} {}, {} in {}",
@@ -412,13 +430,81 @@ pub fn report_text(report: &ScanReport, show_skipped: bool) -> String {
     if stats.excluded > 0 {
         let _ = writeln!(out, "Excluded    {}", group_digits(stats.excluded));
     }
+    if stats.folders_left_out > 0 || stats.files_left_out > 0 {
+        let mut kinds = Vec::new();
+        if stats.folders_left_out > 0 {
+            kinds.push(format!(
+                "{} {}",
+                group_digits(stats.folders_left_out),
+                plural(stats.folders_left_out, "folder", "folders")
+            ));
+        }
+        if stats.files_left_out > 0 {
+            kinds.push(format!(
+                "{} {}",
+                group_digits(stats.files_left_out),
+                plural(stats.files_left_out, "file", "files")
+            ));
+        }
+        let _ = writeln!(
+            out,
+            "Left out    {}, for where {}: an administrator has set that scans leave that out",
+            kinds.join(" and "),
+            if stats.folders_left_out + stats.files_left_out == 1 {
+                "it is"
+            } else {
+                "they are"
+            }
+        );
+        if stats.folders_left_out > 0 {
+            // Never a number of files next to a folder: nobody counted.
+            let _ = writeln!(
+                out,
+                "            What is in a folder that was left out was not scanned, and not \
+                 counted."
+            );
+        }
+    }
+    if stats.scanned_with_more_names > 0 {
+        let _ = writeln!(
+            out,
+            "            {} {} in a folder that is left out {} scanned: a file with more than \
+             one name is never left out.",
+            group_digits(stats.scanned_with_more_names),
+            plural(stats.scanned_with_more_names, "file", "files"),
+            plural(stats.scanned_with_more_names, "was", "were"),
+        );
+    }
+    if stats.places_not_told > 0 {
+        let _ = writeln!(
+            out,
+            "            The system did not say where {} {}, so nothing of that was left out{}.",
+            group_digits(stats.places_not_told),
+            plural(
+                stats.places_not_told,
+                "file or folder is",
+                "files or folders are"
+            ),
+            match &report.place_not_told_because {
+                Some(because) => format!(" (the first time: {})", shown(because)),
+                None => String::new(),
+            }
+        );
+    }
     if report.cancelled {
         let _ = writeln!(out);
         let _ = writeln!(out, "The scan was cancelled. These results are partial.");
     }
 
     let _ = writeln!(out);
-    if report.detections.is_empty() {
+    if report.nothing_was_scanned() {
+        // Not "no threats found": nobody looked.
+        let _ = writeln!(
+            out,
+            "Nothing was scanned: all that this scan came to is left out. That is not a clean \
+             result."
+        );
+    } else if report.detections.is_empty() {
         let _ = writeln!(out, "No threats found.");
     } else {
         let _ = writeln!(
@@ -484,9 +570,30 @@ pub fn report_text(report: &ScanReport, show_skipped: bool) -> String {
         }
     }
 
-    let anything_to_list =
-        stats.files_skipped > 0 || stats.folders_skipped > 0 || stats.files_partially_scanned > 0;
+    // What was found on the way and left out. A path that was asked for
+    // by name is at the top of the report already.
+    let found_and_left_out = || report.left_out.iter().filter(|left_out| !left_out.root);
+    let anything_to_list = stats.files_skipped > 0
+        || stats.folders_skipped > 0
+        || stats.files_partially_scanned > 0
+        || found_and_left_out().next().is_some()
+        || report.left_out_truncated;
     if show_skipped {
+        if found_and_left_out().next().is_some() || report.left_out_truncated {
+            let _ = writeln!(out);
+            let _ = writeln!(out, "Left out for where they are");
+            for left_out in found_and_left_out() {
+                let _ = writeln!(
+                    out,
+                    "  {}  {}",
+                    if left_out.folder { "folder" } else { "file  " },
+                    shown_path(&left_out.path)
+                );
+            }
+            if report.left_out_truncated {
+                let _ = writeln!(out, "  ... and more; the list was cut short.");
+            }
+        }
         // The folders first: one of them can hide more than all the files
         // that follow.
         for (folders, title) in [
@@ -536,7 +643,8 @@ pub fn report_text(report: &ScanReport, show_skipped: bool) -> String {
         let _ = writeln!(out);
         let _ = writeln!(
             out,
-            "Run again with --show-skipped to list what was skipped or not checked in full."
+            "Run again with --show-skipped to list what was skipped, left out or not checked \
+             in full."
         );
     }
     out

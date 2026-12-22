@@ -38,6 +38,10 @@ pub const MAX_ROOTS: usize = 64;
 /// frame however the text is escaped.
 pub const MAX_ROOT_BYTES: usize = 64 * 1024;
 
+/// Most bytes of the path of a folder that scans are to leave out. The
+/// path is kept, and shown to whoever reads the list.
+pub const MAX_FOLDER_BYTES: usize = crate::exclusions::WRITTEN_BYTES;
+
 /// How much of a path that is turned down is shown in the answer.
 const SHOWN_CHARS: usize = 200;
 
@@ -62,17 +66,33 @@ pub fn roots(roots: &[String]) -> Result<Vec<PathBuf>, String> {
             "the paths of the request are {bytes} bytes long together, and one request takes {MAX_ROOT_BYTES}"
         ));
     }
-    roots.iter().map(|root| path(root)).collect()
+    roots
+        .iter()
+        .map(|root| path(root, "cannot be scanned through the service"))
+        .collect()
 }
 
-/// Checks one path.
-fn path(text: &str) -> Result<PathBuf, String> {
-    let refuse = |why: &str| {
-        Err(format!(
-            "{} cannot be scanned through the service: {why}",
-            shown(text)
-        ))
-    };
+/// Checks the path of a folder that scans are to leave out, by the
+/// rules for a path to scan, and returns it as a path.
+///
+/// # Errors
+///
+/// What is wrong with it, as a sentence for the caller.
+pub fn folder(text: &str) -> Result<PathBuf, String> {
+    if text.len() > MAX_FOLDER_BYTES {
+        return Err(format!(
+            "the path is {} bytes long, and a folder that scans leave out is named in at most \
+             {MAX_FOLDER_BYTES}",
+            text.len()
+        ));
+    }
+    path(text, "cannot be left out")
+}
+
+/// Checks one path. `cannot` is what is said of one that is turned
+/// down, before why.
+fn path(text: &str, cannot: &str) -> Result<PathBuf, String> {
+    let refuse = |why: &str| Err(format!("{} {cannot}: {why}", shown(text)));
     if text.is_empty() {
         return Err("a path of the request is empty".to_owned());
     }

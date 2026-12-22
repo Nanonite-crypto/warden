@@ -20,6 +20,12 @@
 //!   and how it gets onto a computer and off it again.
 //! - [`log`] is the file that an installed service writes what it does
 //!   to.
+//! - [`state`] is what the service keeps from one run to the next, and
+//!   what it does with a file of its own that it cannot use: the
+//!   settings, and the record of who changed what.
+//! - [`history`] is the scans that it ran, as it keeps them.
+//! - [`exclusions`] is the folders that its scans leave out, and
+//!   [`places`] is what the system is asked about a folder for that.
 //!
 //! # What there is so far
 //!
@@ -28,8 +34,9 @@
 //! **In a terminal**, started by a user, with that user's rights and for
 //! callers that have them: `warden-service run --console`. That is the
 //! user, or, if the service was started with an administrator's rights
-//! switched on, the administrators. Nothing is installed and nothing is
-//! kept between two runs.
+//! switched on, the administrators. Nothing is installed, and nothing
+//! is kept between two runs unless the service is given a folder for
+//! that.
 //!
 //! **Installed**, on Windows: `warden service install` registers it, and
 //! Windows starts it with the computer, with the system's rights, for
@@ -42,8 +49,9 @@
 //! every user ([`Config::installed`]).
 //!
 //! Either way it scans, reports progress while it does, and can be told
-//! to stop a scan. It keeps nothing between two runs but its log; what
-//! outlasts a restart is the next piece.
+//! to stop a scan. With a folder for its state, which the installed
+//! service always has, it keeps its settings, who changed them, which
+//! scans it ran, and which folders its scans leave out.
 //!
 //! # Every caller is a stranger
 //!
@@ -66,10 +74,12 @@
 //! - a service that has more rights than a caller reads with the
 //!   caller's, or not at all.
 
+pub mod exclusions;
 pub mod history;
 pub mod installed;
 pub mod jobs;
 pub mod log;
+pub mod places;
 pub mod request;
 pub mod state;
 
