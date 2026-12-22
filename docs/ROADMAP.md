@@ -587,21 +587,42 @@ something that runs.
   identity off a pipe is Windows' own.
 - **A place for every user.** The step closes what the waits of
   2026-12-22 left open: a caller that keeps asking keeps its place, so
-  one user gets a share of the places and no more.
+  one user gets a share of the places and no more. The share is counted
+  by the user and not by the program or the session, and a place or two
+  are kept for administrators, so that a service that is full can still
+  be asked how it is and told to cancel.
 - **The pipe lets users in and nothing else.** For the installed service
   the pipe's access rights name the system and the administrators in
   full, and users who are logged on at this computer for reading and
   writing. Writing must not take in the right to add an instance of the
   pipe, which Windows keeps in the same bits as appending to a file; the
   rights are therefore written out bit by bit and not by their usual
-  short names, and a test tries to add an instance as a user.
+  short names, and a test tries to add an instance as a user. The bits
+  take in the right to read who owns the pipe, which the caller's look
+  below needs, and the pipe's owner is written into its access rights
+  as the system and not left to what Windows makes it: what a program
+  of an administrator creates can belong to the administrators as a
+  group.
 - **As the caller means on every thread of the scan.** The engine gets
   one more thing that it asks of whoever runs it, as it asks who signed
   a file: something to take on at the start of each thread of a scan,
   the walker's included, and to lay down at its end. The service hands
   it the caller's identity. If it cannot be taken on, the scan does not
   run: going on with the service's own rights is the mistake this is
-  there to prevent.
+  there to prevent. It is laid down again on every way out of the
+  thread, a panic included, and a service that cannot lay it down ends
+  itself: a thread that keeps a stranger's identity must not do
+  anything else.
+- **As the caller, and for no longer than it takes to open.** While a
+  thread acts as a caller, a drive letter means what the caller's
+  session says it means, and a user can say that for himself. So the
+  identity is taken on for listing a folder and for opening a file, and
+  for nothing that loads a library or a rule: those are loaded before.
+  And what is done with a file after it is open goes by the open file
+  and by the path that Windows gives for it, not by the text that it
+  was opened with: an exclusion, a trusted place, the check of its
+  signature. A test with a drive letter that the caller made up is to
+  show it.
 - **The caller looks first.** For the service to act as a caller, the
   caller has to allow it when it connects, and a program that is not the
   service must not get that. Before it says a word, the command line
