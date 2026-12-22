@@ -612,8 +612,8 @@ impl Rights for AsCaller {
 
 impl Caller {
     /// Who the caller is: the user, and whether with an administrator's
-    /// rights. The pipe has to have been read from, or Windows does not
-    /// say.
+    /// rights. For a caller whose identity comes with its messages, the
+    /// pipe has to have been read from, or Windows does not say.
     pub(super) fn who(&mut self) -> io::Result<Identity> {
         let token = self.token()?.token;
         Ok(Identity {

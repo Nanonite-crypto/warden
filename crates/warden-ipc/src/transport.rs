@@ -33,9 +33,28 @@
 //!    the other end act as the caller, and asks once more who owns it,
 //!    on the connection that it is about to use and before a word is
 //!    said on it. Only the system's pipe gets a word. A pipe that changed
-//!    hands between the two looks gets none: Windows lets a program act
-//!    as a caller only after it has read something from the pipe, so a
-//!    caller that leaves without writing has given nothing away.
+//!    hands between the two looks gets none.
+//!
+//! # Why leaving without a word is enough
+//!
+//! It is not enough by itself. A pipe that is opened the plain way hands
+//! the other end the caller's identity at the opening: a program that
+//! serves the pipe can act as the caller from that moment, whether the
+//! caller ever writes or not. The first version of the second look
+//! opened the pipe that way, on the strength of a sentence in Windows'
+//! documentation, and a test on Windows showed the service's own
+//! listener acting for a caller that had said nothing.
+//!
+//! Windows has a second way, and the sentence was about that one. A
+//! caller can ask that its identity be taken along with each message it
+//! writes, and not at the opening. A program at the other end then has
+//! an identity to act with once it has read a message, and none before:
+//! Windows refuses it, with its error 1368. The second look opens the
+//! pipe that way. So between the opening and the first word there is
+//! nothing for the other end to take, and a caller that reads the wrong
+//! owner and leaves has given nothing away. The same test now shows
+//! both: the refusal for a caller that connects as the second look
+//! does, and what the plain way would have handed over.
 
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -317,6 +336,12 @@ mod windows {
     /// "The other end may act as the caller, on this computer":
     /// `SECURITY_IMPERSONATION` of the Windows API.
     const SECURITY_IMPERSONATION: u32 = 0x0002_0000;
+    /// "Take who the caller is along with each message, and not once at
+    /// the opening": `SECURITY_CONTEXT_TRACKING` of the Windows API.
+    /// With it, the other end has nobody to act as until it has read a
+    /// message. Without it, it has the caller from the moment the pipe
+    /// is opened.
+    const SECURITY_CONTEXT_TRACKING: u32 = 0x0004_0000;
     /// Windows' error number for "all instances of the pipe are busy".
     const ERROR_PIPE_BUSY: i32 = 231;
     /// How long a caller waits for a pipe whose instances are all taken.
@@ -376,11 +401,14 @@ mod windows {
         // The first connection is given up before the second is made: a
         // service has only so many places.
         drop(looked_at);
-        let lent = open(pipe, SECURITY_IMPERSONATION)?;
+        // With each message, and not at the opening: until this caller
+        // has written and the other end has read, the other end has
+        // nothing to act with.
+        let lent = open(pipe, SECURITY_IMPERSONATION | SECURITY_CONTEXT_TRACKING)?;
         match crate::pipe::owner(&lent) {
             Ok(owner) if owner == trusted => Ok(lent),
-            // Closed without a word, which is what keeps the other end
-            // from making anything of it.
+            // Closed without a word. Nothing was written, so nothing
+            // was handed over.
             Ok(owner) => Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 format!(

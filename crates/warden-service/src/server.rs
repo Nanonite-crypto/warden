@@ -421,7 +421,8 @@ impl Server {
                 protocol: PROTOCOL, ..
             }) => {
                 // Asked of the connection, now that the caller has
-                // spoken: a pipe does not say before.
+                // spoken: for a caller whose identity comes with its
+                // messages, a pipe has nothing to say before.
                 let who = match caller.connection.stream_mut().who() {
                     Ok(who) => who,
                     Err(error) => {

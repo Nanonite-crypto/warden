@@ -37,8 +37,9 @@ pub trait Known {
     /// Who is at the other end.
     ///
     /// The service asks once for every caller, after the caller's first
-    /// message. On Windows a pipe does not say before something was read
-    /// from it.
+    /// message. On Windows a caller can have its identity taken along
+    /// with each message, and the pipe then has nothing to say before
+    /// one was read.
     ///
     /// # Errors
     ///
