@@ -492,10 +492,10 @@ impl LoggedOn {
         what()
     }
 
-    /// The same user at the low level: see [`at_the_low_level`].
+    /// The same user at the low level: see [`a_copy`].
     pub fn at_the_low_level(&self) -> AtTheLowLevel {
         AtTheLowLevel(LoggedOn(
-            at_the_low_level(self.0.as_raw_handle()).expect("a copy at the low level"),
+            a_copy(self.0.as_raw_handle(), true).expect("a copy at the low level"),
         ))
     }
 }
@@ -514,6 +514,19 @@ impl AtTheLowLevel {
 /// the machine and takes no rights: it is a copy for one thread to take
 /// on, and a program may always lower the level of what it does.
 pub fn itself_at_the_low_level() -> AtTheLowLevel {
+    AtTheLowLevel(LoggedOn(
+        a_copy_of_itself(true).expect("a copy at the low level"),
+    ))
+}
+
+/// The same copy with the level left as it is. What this is let do and
+/// the copy at the low level is not, the level has decided: nothing
+/// else differs between the two.
+pub fn itself_copied() -> LoggedOn {
+    LoggedOn(a_copy_of_itself(false).expect("a copy of this program's identity"))
+}
+
+fn a_copy_of_itself(low: bool) -> io::Result<OwnedHandle> {
     let mut token: HANDLE = ptr::null_mut();
     // SAFETY: the handle of this process is always valid, and `token`
     // is a place for one handle.
@@ -524,20 +537,21 @@ pub fn itself_at_the_low_level() -> AtTheLowLevel {
             &raw mut token,
         )
     };
-    assert_ne!(opened, 0, "{}", io::Error::last_os_error());
+    if opened == 0 {
+        return Err(io::Error::last_os_error());
+    }
     // SAFETY: the function succeeded, so this is an open handle that
     // nothing else owns.
     let token = unsafe { OwnedHandle::from_raw_handle(token) };
-    AtTheLowLevel(LoggedOn(
-        at_the_low_level(token.as_raw_handle()).expect("a copy at the low level"),
-    ))
+    a_copy(token.as_raw_handle(), low)
 }
 
 /// In what describes a program to Windows, the mark of the entry that
 /// says its level: `SE_GROUP_INTEGRITY` in Windows' headers.
 const THE_ENTRY_IS_A_LEVEL: u32 = 0x20;
 
-/// A copy of an identity at the low level.
+/// A copy of an identity for a thread to take on, at the low level if
+/// `low` says so and at its own otherwise.
 ///
 /// Windows gives every program a level and lets none write to what is
 /// above its own, whatever the access rights say. Ordinary programs
@@ -546,7 +560,7 @@ const THE_ENTRY_IS_A_LEVEL: u32 = 0x20;
 /// the part of a browser that reads web pages runs there. What says
 /// nothing about its own level, as the service's pipe does, counts as
 /// medium.
-fn at_the_low_level(identity: HANDLE) -> io::Result<OwnedHandle> {
+fn a_copy(identity: HANDLE, low: bool) -> io::Result<OwnedHandle> {
     let mut copy: HANDLE = ptr::null_mut();
     // SAFETY: `identity` is an open handle that may be copied, no
     // access rights of its own are given, and `copy` is a place for
@@ -567,16 +581,19 @@ fn at_the_low_level(identity: HANDLE) -> io::Result<OwnedHandle> {
     // SAFETY: the function succeeded, so this is an open handle that
     // nothing else owns.
     let copy = unsafe { OwnedHandle::from_raw_handle(copy) };
+    if !low {
+        return Ok(copy);
+    }
 
-    let mut low = [0_u32; 17];
-    let mut size = size_of_val(&low) as u32;
-    // SAFETY: `low` is writable for `size` bytes, which is as many as
+    let mut name = [0_u32; 17];
+    let mut size = size_of_val(&name) as u32;
+    // SAFETY: `name` is writable for `size` bytes, which is as many as
     // any such name takes, and `size` is a place for one number.
     let made = unsafe {
         CreateWellKnownSid(
             WinLowLabelSid,
             ptr::null_mut(),
-            low.as_mut_ptr().cast::<c_void>(),
+            name.as_mut_ptr().cast::<c_void>(),
             &raw mut size,
         )
     };
@@ -585,12 +602,12 @@ fn at_the_low_level(identity: HANDLE) -> io::Result<OwnedHandle> {
     }
     let level = TOKEN_MANDATORY_LABEL {
         Label: SID_AND_ATTRIBUTES {
-            Sid: low.as_mut_ptr().cast::<c_void>(),
+            Sid: name.as_mut_ptr().cast::<c_void>(),
             Attributes: THE_ENTRY_IS_A_LEVEL,
         },
     };
     // SAFETY: `copy` is an open handle with the right to change it.
-    // `level` points at `low`, which holds the name that was just
+    // `level` points at `name`, which holds the name that was just
     // written into it and lives through the call, and the length is
     // that of the two together, as Windows asks for it.
     let set = unsafe {

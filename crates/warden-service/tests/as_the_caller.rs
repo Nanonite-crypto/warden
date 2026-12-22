@@ -419,8 +419,19 @@ fn a_program_at_the_low_level_is_turned_away_at_the_opening() {
     const ERROR_ACCESS_DENIED: i32 = 5;
     for callers in [Callers::Users, Callers::Owner] {
         let mut service = run_for(endpoint(), callers);
-        // As it is, this program gets in.
+        // As it is, this program gets in. So does a thread of it that
+        // has taken on a copy of its identity as it is: what the copy
+        // at the low level is refused below, the level has decided.
         drop(service.caller());
+        let copied = second::itself_copied();
+        let opened =
+            copied.act(|| try_to_open_by_hand(&service.at.endpoint, SECURITY_IDENTIFICATION));
+        assert!(
+            opened.is_ok(),
+            "a copy of this program's identity, at its own level, at a pipe for {callers:?}: {:?}",
+            opened.err()
+        );
+        drop(opened);
 
         let low = second::itself_at_the_low_level();
         let by_hand =
