@@ -221,7 +221,8 @@ fn json_output_is_the_full_report() {
             .arg(&report_file),
     );
     let json: serde_json::Value = serde_json::from_str(&output).unwrap();
-    assert_eq!(json["schema"], 5);
+    assert_eq!(json["schema"], 6);
+    assert_eq!(json["archives"], true);
     assert_eq!(json["stats"]["files_scanned"], 3);
     assert_eq!(json["stats"]["detections"], 1);
     // The scan says what it would have asked who signed a file. A hash
@@ -1162,6 +1163,8 @@ fn threats_inside_zip_archives_are_found_and_shown_with_their_place() {
         );
 
     // With archives switched off the zip is only a file, and it is clean.
+    // The report says that nobody looked inside: a scan that does not
+    // unpack archives says nothing about what is in them.
     warden()
         .arg("scan")
         .arg(dir.path())
@@ -1170,7 +1173,10 @@ fn threats_inside_zip_archives_are_found_and_shown_with_their_place() {
         .arg("--no-archives")
         .assert()
         .success()
-        .stdout(predicate::str::contains("Archives ").not());
+        .stdout(predicate::str::contains(
+            "Archives    not unpacked: that was switched off for this scan",
+        ))
+        .stdout(predicate::str::contains(" unpacked, ").not());
 }
 
 #[test]

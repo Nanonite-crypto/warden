@@ -127,7 +127,11 @@ pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// (`trust_checks`, `files_trusted`), and `trust_check` names the list of
 /// publishers. A file that an older report lists as a detection can be
 /// among the recorded files of a newer one for that reason.
-pub const REPORT_SCHEMA: u32 = 5;
+///
+/// Version 6 says whether archives were unpacked at all (`archives`). A
+/// scan that was told not to look inside them used to say nothing about
+/// it, and its report read like that of a scan that had looked.
+pub const REPORT_SCHEMA: u32 = 6;
 
 /// Computes the SHA-256 of a byte slice.
 #[must_use]

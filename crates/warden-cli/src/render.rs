@@ -338,7 +338,13 @@ pub fn report_text(report: &ScanReport, show_skipped: bool) -> String {
     ) {
         let _ = writeln!(out, "Trust       {trust}");
     }
-    if stats.archives_unpacked > 0 {
+    if !report.archives {
+        // Said even when the scan met no archive: nobody looked.
+        let _ = writeln!(
+            out,
+            "Archives    not unpacked: that was switched off for this scan"
+        );
+    } else if stats.archives_unpacked > 0 {
         let _ = writeln!(
             out,
             "Archives    {} unpacked, {} {} inside ({})",

@@ -261,6 +261,14 @@ pub struct ScanReport {
     pub detectors: Vec<DetectorInfo>,
     /// What was asked who signed a file, if the scan had such a check.
     pub trust_check: Option<TrustCheckInfo>,
+    /// Whether archives were unpacked and their members checked. False
+    /// for a scan that was told not to look inside archives: such a scan
+    /// says nothing about what is in them, and a report that kept quiet
+    /// about that would read like one that had looked. A report from
+    /// before this field says nothing here and is read as one of a scan
+    /// that did unpack them, which was the only kind that said so.
+    #[serde(default = "as_before_the_field")]
+    pub archives: bool,
     /// Counters.
     pub stats: ScanStats,
     /// Every file whose verdict is not clean, sorted by path.
@@ -288,6 +296,12 @@ impl ScanReport {
     pub fn is_clean(&self) -> bool {
         self.detections.is_empty()
     }
+}
+
+/// What `archives` is for a report that was written before it had the
+/// field.
+fn as_before_the_field() -> bool {
+    true
 }
 
 // Serde hands the field over by reference.

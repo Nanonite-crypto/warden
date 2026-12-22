@@ -354,7 +354,7 @@ Two kinds of content are never asked about:
 
 ### In a report
 
-A scan report (schema 5) and a false-positive result (schema 4) carry:
+A scan report (from schema 5 on) and a false-positive result (schema 4) carry:
 
 - `trust_check`: whether signatures could be checked, the SHA-256 of the
   trust list, and how many publishers are on it;

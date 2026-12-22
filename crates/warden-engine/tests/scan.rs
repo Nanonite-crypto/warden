@@ -912,7 +912,8 @@ fn the_report_serialises_to_the_documented_json_shape() {
     let report = scan(&scanner, dir.path());
     let json = serde_json::to_value(&report).unwrap();
 
-    assert_eq!(json["schema"], 5);
+    assert_eq!(json["schema"], 6);
+    assert_eq!(json["archives"], true);
     assert_eq!(json["engine_version"], env!("CARGO_PKG_VERSION"));
     assert!(json["started_at"].as_str().unwrap().contains('T'));
     assert!(json["finished_at"].is_string());
@@ -1017,11 +1018,12 @@ fn a_report_with_everything_in_it_survives_the_trip() {
     // finding that leans on another, omitted findings, a folder that could
     // not be opened, a file that was scanned in part.
     let text = r#"{
-        "schema": 5, "engine_version": "9.9.9",
+        "schema": 6, "engine_version": "9.9.9",
         "started_at": "2026-12-17T10:00:00Z", "finished_at": "2026-12-17T10:00:02.5Z",
         "duration_ms": 2500, "cancelled": true, "roots": ["C:\\Users\\a"], "threads": 4,
         "detectors": [{"id": "hash", "details": {"builtin_signatures": 1, "database_digest": "ab"}}],
         "trust_check": {"available": true, "trust_list": "builtin", "publishers": 12},
+        "archives": false,
         "stats": {
             "files_scanned": 10, "bytes_scanned": 2048, "detections": 1, "files_recorded": 1,
             "trust_checks": 2, "files_trusted": 1, "files_skipped": 1, "folders_skipped": 1,

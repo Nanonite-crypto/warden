@@ -199,6 +199,62 @@ fn switching_archives_off_leaves_them_unopened() {
 }
 
 #[test]
+fn a_report_says_whether_archives_were_unpacked_at_all() {
+    // A scan that does not look inside archives says nothing about what
+    // is in them, and its report must not read like that of one that
+    // looked. The same scanner is given other options for it, which is
+    // how a program that keeps one scanner gives one scan its own
+    // settings: the detectors are shared, and the first scanner is as it
+    // was.
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("packed.zip"),
+        zip_of(&[("payload.bin", &threat())]),
+    )
+    .unwrap();
+    let scan = |scanner: &Scanner| {
+        scanner
+            .scan(
+                &[dir.path().to_path_buf()],
+                &mut NoObserver,
+                &CancelToken::new(),
+            )
+            .unwrap()
+    };
+
+    let unpacking = scanner();
+    let found = scan(&unpacking);
+    assert_eq!(found.stats.detections, 1);
+    assert!(found.archives);
+
+    for archives in [
+        ArchiveOptions {
+            enabled: false,
+            ..ArchiveOptions::default()
+        },
+        ArchiveOptions {
+            max_depth: 0,
+            ..ArchiveOptions::default()
+        },
+    ] {
+        let not_unpacking = unpacking.with_options(ScanOptions {
+            archives,
+            ..unpacking.options().clone()
+        });
+        let missed = scan(&not_unpacking);
+        assert_eq!(missed.stats.files_scanned, 1);
+        assert_eq!(missed.stats.detections, 0);
+        assert!(!missed.archives);
+        // The same detector with the same signatures.
+        assert_eq!(missed.detectors, found.detectors);
+    }
+
+    // And the first scanner still unpacks.
+    assert!(unpacking.options().archives.unpacks());
+    assert_eq!(scan(&unpacking).stats.detections, 1);
+}
+
+#[test]
 fn the_member_limit_counts_every_entry_at_every_level() {
     let names: Vec<String> = (0..20)
         .map(|index| format!("file-{index:02}.bin"))

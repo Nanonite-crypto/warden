@@ -61,6 +61,16 @@ pub struct ArchiveOptions {
     pub max_ratio: u64,
 }
 
+impl ArchiveOptions {
+    /// Whether a scan with these options looks inside archives at all:
+    /// not if that is switched off, and not if it may go no archive
+    /// deep.
+    #[must_use]
+    pub fn unpacks(&self) -> bool {
+        self.enabled && self.max_depth > 0
+    }
+}
+
 impl Default for ArchiveOptions {
     fn default() -> Self {
         Self {

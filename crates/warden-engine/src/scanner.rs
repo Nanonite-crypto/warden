@@ -155,6 +155,31 @@ impl Scanner {
         &self.options
     }
 
+    /// The same scanner with other options.
+    ///
+    /// The detectors, the check of who signed a file and the verdict
+    /// policy are shared with this scanner, so the new one costs nothing
+    /// of what building those cost. It is how a program that keeps one
+    /// scanner for a long time gives a single scan settings of its own.
+    #[must_use]
+    pub fn with_options(&self, options: ScanOptions) -> Self {
+        // As in `build`: unpacking an archive needs its bytes just as a
+        // content detector does.
+        let needs_content = options.archives.enabled
+            || self
+                .detectors
+                .iter()
+                .any(|detector| detector.needs_content());
+        Self {
+            detectors: self.detectors.clone(),
+            trust: self.trust.clone(),
+            trust_info: self.trust_info.clone(),
+            policy: self.policy,
+            options,
+            needs_content,
+        }
+    }
+
     /// Sets up one thread's working state: a session for every detector and
     /// buffers that are reused from file to file.
     ///
@@ -316,6 +341,7 @@ impl Scanner {
                 .map(|detector| detector.describe())
                 .collect(),
             trust_check: self.trust_info.clone(),
+            archives: self.options.archives.unpacks(),
         }))
     }
 
@@ -588,6 +614,7 @@ struct ReportContext {
     threads: usize,
     detectors: Vec<crate::detector::DetectorInfo>,
     trust_check: Option<TrustCheckInfo>,
+    archives: bool,
 }
 
 impl Tally {
@@ -742,6 +769,7 @@ impl Tally {
             threads: context.threads,
             detectors: context.detectors,
             trust_check: context.trust_check,
+            archives: context.archives,
             stats: self.stats,
             detections: self.detections,
             recorded: self.recorded,
