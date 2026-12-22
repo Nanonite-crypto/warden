@@ -203,7 +203,6 @@ impl Config {
     }
 }
 
-/// A time as a message to a caller says it: "10 s", "10 min".
 /// Whether `count` is 1, 10, 100 and so on: the counts at which
 /// something that can happen very often is still written down.
 fn is_a_power_of_ten(mut count: u64) -> bool {
@@ -216,6 +215,7 @@ fn is_a_power_of_ten(mut count: u64) -> bool {
     count == 1
 }
 
+/// A time as a message to a caller says it: "10 s", "10 min".
 fn in_words(time: Duration) -> String {
     let seconds = time.as_secs();
     if seconds >= 120 && seconds.is_multiple_of(60) {

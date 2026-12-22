@@ -205,15 +205,15 @@ internet.
   program at the low level, such as the part of a browser that reads
   web pages, cannot open the pipe as every caller has to that wants
   something: Windows turns it away at the opening. That rule is about
-  writing, though, and a program that opens the pipe only to read asks
-  for nothing and would still hold a place, as an administrator if it
-  has the group. So the service asks every caller for its level as
-  well, and lets one from below medium go at once: before it has a
-  name or a place, and without the wait for its first word. The log
-  gets a line for the first such caller, the tenth, the hundredth and
-  so on, not for each, because a program can send them without end.
-  Tests hold both halves, with a user's program and with one that has
-  the administrators' group.
+  writing, though. Windows lets the same program open the pipe only to
+  read, which asks for nothing and would still hold a place, as an
+  administrator if it has the group. So the service asks every caller
+  for its level as well, and lets one from below medium go at once:
+  before it has a name or a place, and without the wait for its first
+  word. The log gets a line for the first such caller, the tenth, the
+  hundredth and so on, not for each, because a program can send them
+  without end. Tests hold both halves, with a user's program and with
+  one that has the administrators' group.
 - **A share of the places, and of the scans.** One user can be held to
   so many of the places for callers and to so many of the scans that run
   at a time, and places can be kept for administrators, so that a

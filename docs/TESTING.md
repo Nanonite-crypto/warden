@@ -975,22 +975,24 @@ with the middle of each user's number and the start of one sentence
 left out:
 
 ```
-installed: the programs in C:\Program Files\Warden, the state in C:\ProgramData\Warden; the service is Running, process 2812
+installed: the programs in C:\Program Files\Warden, the state in C:\ProgramData\Warden; the service is Running, process 4712
 the service manager's record: Record { command: "\"C:\\Program Files\\Warden\\warden-service.exe\" service", account: "LocalSystem", starts_with_windows: true, privileges: ["SeChangeNotifyPrivilege", "SeImpersonatePrivilege"] }
 the installed service's pipe, \\.\pipe\ProtectedPrefix\Administrators\Warden\service, belongs to S-1-5-18
 it takes the test for S-1-5-21-...-500, with administrator rights: true
 the test at the low level, at the installed service's pipe: Access is denied. (os error 5)
+the same, opening to read only: Windows let it in, and the service let it go after 304.9µs
 its log after the start:
-2026-12-22T13:04:58Z Warden's service 0.1.0 starts as S-1-5-18, with the privileges SeChangeNotifyPrivilege, SeImpersonatePrivilege
-2026-12-22T13:04:58Z signatures from C:\Program Files\Warden\signatures.wdb
-2026-12-22T13:04:58Z listening at \\.\pipe\ProtectedPrefix\Administrators\Warden\service
+2026-12-22T13:44:14Z Warden's service 0.1.0 starts as S-1-5-18, with the privileges SeChangeNotifyPrivilege, SeImpersonatePrivilege
+2026-12-22T13:44:14Z signatures from C:\Program Files\Warden\signatures.wdb
+2026-12-22T13:44:14Z listening at \\.\pipe\ProtectedPrefix\Administrators\Warden\service
+2026-12-22T13:44:14Z a caller was let go: it runs below the level of an ordinary program; that makes 1 since the service started
 
 a scan for the test: 8 files, 2 detected, 0 folders skipped
 the second user is S-1-5-21-...-1004
 the service takes this caller for S-1-5-21-...-1004, with administrator rights: false
 the second user at the low level, at the pipe: Access is denied. (os error 5)
-its scan: 7 files, 1 detected, 1 folders skipped: [Skipped { path: "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\.tmpD0rROm\\closed", folder: true, reason: AccessDenied, detail: "... Access is denied. (os error 5)" }]
-asked for the file in the closed folder: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\.tmpD0rROm\closed\kept-from-users.bin: Access is denied. (os error 5)
+its scan: 7 files, 1 detected, 1 folders skipped: [Skipped { path: "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\.tmpuDWVLk\\closed", folder: true, reason: AccessDenied, detail: "... Access is denied. (os error 5)" }]
+asked for the file in the closed folder: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\.tmpuDWVLk\closed\kept-from-users.bin: Access is denied. (os error 5)
 the second user tried to list the folder of the state: Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." }); and to read the log: Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." })
 the second user tried to put a rule bundle next to the service: Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." }); and to write over its program: Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." })
 the second user tried to stop the service: Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." })
@@ -1022,19 +1024,19 @@ These are the scans that this user asked for without administrator rights. Other
 
 `warden service scan` of the folder, started by the second user: exit code 1;
 its report: 7 files, 1 detected, 1 folders skipped
-`warden service scan` of the file in the closed folder: exit code 2; error: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\.tmpD0rROm\closed\kept-from-users.bin: Access is denied. (os error 5)
+`warden service scan` of the file in the closed folder: exit code 2; error: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\.tmpuDWVLk\closed\kept-from-users.bin: Access is denied. (os error 5)
 stopped through the service manager: Registered { state: Stopped, stopped_with: None, windows_error: 0, process: 0 }
 a caller while it is stopped: The system cannot find the file specified. (os error 2)
-started again through the service manager: Registered { state: Running, stopped_with: None, windows_error: 0, process: 8256 }
-round 1: stopped the moment it ran, and it had stopped after 675.2µs
-round 2: stopped the moment it ran, and it had stopped after 795.8µs
-round 3: stopped the moment it ran, and it had stopped after 727.1µs
+started again through the service manager: Registered { state: Running, stopped_with: None, windows_error: 0, process: 5844 }
+round 1: stopped the moment it ran, and it had stopped after 603.9µs
+round 2: stopped the moment it ran, and it had stopped after 631.3µs
+round 3: stopped the moment it ran, and it had stopped after 875.1µs
 started with a signature database that users may change: Registered { state: Stopped, stopped_with: Some(2), windows_error: 0, process: 0 }
 which means: the rule bundle or the signature database in the folder of its programs cannot be used: it is not what it should be, or a user could have written it
-the last line of its log: 2026-12-22T13:05:00Z cannot start: C:\Program Files\Warden\signatures.wdb is not closed to the users of this computer (its access rights give S-1-5-32-545 the rights 0x1301bf), and the service reads no rules and no signatures that a user could have written
+the last line of its log: 2026-12-22T13:44:16Z cannot start: C:\Program Files\Warden\signatures.wdb is not closed to the users of this computer (its access rights give S-1-5-32-545 the rights 0x1301bf), and the service reads no rules and no signatures that a user could have written
 started while another program has the name of its pipe: Registered { state: Stopped, stopped_with: Some(3), windows_error: 0, process: 0 }
 which means: the name of its pipe was taken by another program
-the last line of its log: 2026-12-22T13:05:01Z cannot listen at \\.\pipe\ProtectedPrefix\Administrators\Warden\service: a pipe named \\.\pipe\ProtectedPrefix\Administrators\Warden\service is there already: another service runs, or another program has taken the name
+the last line of its log: 2026-12-22T13:44:16Z cannot listen at \\.\pipe\ProtectedPrefix\Administrators\Warden\service: a pipe named \\.\pipe\ProtectedPrefix\Administrators\Warden\service is there already: another service runs, or another program has taken the name
 a caller of the program that has the name: the pipe \\.\pipe\ProtectedPrefix\Administrators\Warden\service belongs to S-1-5-32-544 and not to S-1-5-18, so whatever answers there is not the service that was asked for; nothing was said to it
 `warden service status`, started by the second user meanwhile: exit code 2; error: cannot connect to the service at \\.\pipe\ProtectedPrefix\Administrators\Warden\service: the pipe \\.\pipe\ProtectedPrefix\Administrators\Warden\service belongs to S-1-5-32-544 and not to S-1-5-18, so whatever answers there is not the service that was asked for; nothing was said to it
 uninstalled: Removed { was_registered: true, layout: Layout { programs: "C:\\Program Files\\Warden", state: "C:\\ProgramData\\Warden" }, left: [], state_kept: true }
@@ -1054,12 +1056,15 @@ What that shows, in its order:
   lets none write to what is above its own. The pipe counts as
   medium, the level of an ordinary program. So a program at the low
   level, where the part of a browser runs that reads web pages, is
-  turned away when it opens the pipe, with Windows' "Access is
-  denied". The test tries it twice, with copies of an identity that a
-  thread takes on: its own, which has the administrators' group, and
-  the second user's. The first is the one that matters most. The
-  service takes a caller for an administrator by that group and not
-  by the level, so such a caller must not get as far as being asked.
+  turned away when it opens the pipe as a caller does, with Windows'
+  "Access is denied". The test tries it twice, with copies of an
+  identity that a thread takes on: its own, which has the
+  administrators' group, and the second user's. The first is the one
+  that matters most. The service takes a caller for an administrator
+  by that group and not by the level, so such a caller must not get as
+  far as being asked. Opened only to read, Windows lets it in, and the
+  service lets it go at once:
+  [more below](#a-caller-from-the-low-level-that-only-reads).
 - **What the service says of itself.** It runs as the system and holds
   the two privileges and no others. The test looks for six by name
   that must not be there: the ones that read and write any file, take
@@ -1180,7 +1185,8 @@ Warden's service was stopped and is not installed any more.
 | Every system | The log: a line has its time and stays one line, whatever line breaks and control characters are in the text; the file and the one put aside never pass the limit, over two hundred lines into a file that has room for ten; a log that was full is put aside by the next run; a line that is too long is cut between two characters. The limits of the installed service, and what they do in a conversation: a user is turned away at the ninth connection while another is taken, and a caller that lends no rights gets no scan. `warden-service service` started by hand says that only Windows' service manager starts it so, and ends |
 | Every system, behind a real endpoint | A service that was told to stop before it waited for its first caller stops. Sixty callers that come and go without a word, more than the failures in a row that the service takes, do it no harm. With the variable `WARDEN_ENDPOINT` set and no service installed, the command line goes where the variable says |
 | Every system, reading only | The kit's script for the virtual machine names what the installer makes by the installer's own names, and is plain ASCII with Windows' line endings. No command line that it hands to `cmd.exe` has a parenthesis that `cmd.exe` would take for its own: the fault that stopped [the kit's first rehearsal](#the-kit-for-the-virtual-machine-rehearsed), and which shows only on Windows and only when the line runs |
-| Windows, on every machine | A program at the low level is turned away at the opening of a pipe of either kind, for the users and for the owner alone. The caller is the test itself, on a thread that takes on a copy of its own identity at that level, which changes nothing on the machine. As it is, it gets in before and after |
+| Every system | A caller that the connection says runs below the level of an ordinary program is refused before it is heard and has no place. Two hundred and fifty of them leave three lines in the log, for the first, the tenth and the hundredth, and the service's two places are still there for others afterwards |
+| Windows, on every machine | A program at the low level cannot open a pipe of either kind, for the users or for the owner alone, the way a caller does that wants something: Windows says "Access is denied". The caller is the test itself, on a thread that takes on a copy of its own identity at that level, which changes nothing on the machine. A copy at the test's own level gets in, so the level is the only difference. Opened only to read, Windows lets the program at the low level in, and then the service lets it go: [see below](#a-caller-from-the-low-level-that-only-reads) |
 | Windows | The access rights of the two folders are ones that Windows can read, and the users' entry has no bit that changes anything. A folder that was made the ordinary way, in the user's temporary folder, is not taken for the service's, and neither is a file; with an administrator's rights the test also makes both kinds of folder there and has them taken. Windows says where its two folders are. The test's own program holds the privilege that every program holds |
 | Windows, with an administrator's rights | A file in the folder of the programs that the users may change, as one is that was moved there: the look at the folder finds nothing wrong, the look at the file does. The installer does not write over it. It removes it and makes the file new, from a file in a user's own folder, and the new file has the folder's rights |
 
@@ -1320,6 +1326,47 @@ These are the scans that this user asked for without administrator rights. Other
 ```
 
 The run in the virtual machine has not been made.
+
+#### A caller from the low level that only reads
+
+The tests of a caller at the low level first opened the pipe as the
+command line does, to read and to write, and Windows refused. The
+architecture document then said that such a program is turned away at
+the opening. A review pointed out what those tests could not see:
+Windows' rule for a pipe that says nothing about its level is about
+writing. So a test opens the pipe only to read, prints what Windows
+says to that, and asks of the service what the document had promised
+of Windows. With a pipe of each kind, on CI:
+
+```
+at a pipe for Users, a caller at this program's own level that opened it to read only was let go after 3.0005046s
+at a pipe for Users, this program at the low level opened it to read only, and the service let it go after 322.3µs
+after 120 more such openings the log has 3 lines about them
+at a pipe for Owner, a caller at this program's own level that opened it to read only was let go after 3.0002186s
+at a pipe for Owner, this program at the low level opened it to read only, and the service let it go after 427.5µs
+after 120 more such openings the log has 3 lines about them
+```
+
+Windows lets the program in. A caller that opens the pipe this way
+cannot ask for anything. But nothing in the service asked for a
+caller's level, so by its code it would have been a caller like any
+other, with a place for as long as a caller has for its first word,
+and an administrator's place if it has that group. That was not tried
+before the fix. Now the service asks every caller for its level, and
+one from below the medium level is let go before it has a place or a
+name.
+
+The first line of each three is the same opening by a copy of the
+test's identity at its own level: that caller is taken, and let go
+when it has said nothing for the three seconds that this test gives a
+caller. The level is the only difference between the two. The
+installed service does the same in its own test, where a caller has
+ten seconds for its first word:
+
+```
+the test at the low level, at the installed service's pipe: Access is denied. (os error 5)
+the same, opening to read only: Windows let it in, and the service let it go after 304.9µs
+```
 
 #### A request to stop that was lost
 
