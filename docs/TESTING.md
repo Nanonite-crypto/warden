@@ -686,6 +686,24 @@ The Windows half was written where it cannot run, and type-checked
 there. Its first run was this one on CI, and every test of the service
 passed in it, those from before over the changed pipe included.
 
+**Who is calling.** The rules that follow from who a caller is are
+plain code, and their tests hand the service identities that they make
+up: the service's end of a connection in memory answers the question
+"who is at the other end" with what the test told it. Ann scans; Bob is
+not told of it, and when he asks to stop it by its number he gets the
+answer for a scan that is not there, and the scan goes on; Ann's second
+connection stops it, which is how Ctrl-C works; an administrator sees
+and stops anybody's. A third connection of a user who may have two is
+told why not while another user is taken, and two users fill what is
+anybody's while an administrator still gets one of the places that are
+kept.
+
+What only the system can answer is tried behind a real endpoint: the
+service takes its caller for the user that the tests run as, which on
+Windows is read off the pipe and compared with what `whoami` says. A
+second test on Windows asks the other way round, as a caller will before
+it trusts the program at the other end: who owns the pipe.
+
 **The other end as a stranger.** `warden service scan` is run against a
 stand-in that has the endpoint and is not the service. It answers with a
 report that has terminal escape sequences in every place that takes text,
@@ -704,9 +722,14 @@ turned down by its number.
   systems, and on Windows it is tried by hand.
 - **A caller that is another user.** Every caller in these tests is the
   user who runs them. The pipe is created with access for its owner
-  only, and the tests connect as the owner; that another user is turned
-  away is not shown, for want of a second user on the machines. That is
-  for the next piece, which needs one anyway.
+  only, and the tests connect as the owner, or on CI's Windows as a
+  member of the group that owns it: there the tests run with an
+  administrator's rights switched on, and what such a program makes
+  belongs to the administrators. That another user is turned away is
+  not shown, for want of a second user on the machines, and neither is
+  that a service started with those rights turns away its own user's
+  programs without them. Both are for the step that makes a second user
+  anyway.
 - **A caller on another computer**, which the pipe is created to turn
   away.
 - **A caller that keeps asking.** Every wait for a caller has an end,

@@ -1,8 +1,9 @@
 //! `warden-service`: Warden's service as a program.
 //!
 //! For now it runs in a terminal only: `warden-service run --console`
-//! listens for callers until Ctrl-C, as the user who started it and for
-//! that user. See the library's documentation for what that includes.
+//! listens for callers until Ctrl-C, with the rights of the user who
+//! started it and for callers that have them. See the library's
+//! documentation for what that includes.
 //!
 //! Exit codes: `0` after it was stopped, `2` if it could not run.
 
@@ -136,7 +137,9 @@ fn run(args: &RunArgs) -> anyhow::Result<()> {
         let _ = writeln!(out, "listening at {endpoint}");
         let _ = out.flush();
     }
-    say("Warden's service runs in this terminal, for the user who started it. Ctrl-C stops it.");
+    say(
+        "Warden's service runs in this terminal, with the rights of the user who started it. Ctrl-C stops it.",
+    );
 
     serve(&server, &listener).context("the service stopped taking callers")?;
     say("Stopped.");

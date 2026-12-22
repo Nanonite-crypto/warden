@@ -492,9 +492,11 @@ outlast a restart, and a quarantine that can take the file of a program
 that runs. Its first piece is built: the service as a program in a
 terminal, a scan through it with progress while it runs, and a cancel
 that reaches it. It is not installed yet and serves only the user who
-started it. The service gives up on a caller that stops talking or stops
-listening, and [the second piece](docs/ROADMAP.md#the-second-piece-as-planned)
-is planned.
+started it, or, started with administrator rights, the administrators.
+The service gives up on a caller that stops talking or stops listening.
+[The second piece](docs/ROADMAP.md#the-second-piece-as-planned) is
+planned in four steps, and the first is built: the service knows who is
+calling, and a scan belongs to the user who asked for it.
 
 ## How this project is built
 

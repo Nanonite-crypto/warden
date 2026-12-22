@@ -19,7 +19,9 @@
 //! # What there is so far
 //!
 //! The service runs in a terminal, started by a user, with that user's
-//! rights and for that user alone: `warden-service run --console`. It
+//! rights and for callers that have them: `warden-service run --console`.
+//! That is the user, or, if the service was started with an
+//! administrator's rights switched on, the administrators. It
 //! scans, reports progress while it does, and can be told to stop a scan.
 //! Nothing is installed and nothing is kept between two runs. Running as a
 //! Windows service for every user of a machine, and what that takes to be

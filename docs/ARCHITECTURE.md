@@ -142,6 +142,33 @@ internet.
   made to log on to a computer of the caller's choosing.
 - **Limits.** Two scans at a time and 32 callers by default, and 64 paths
   in a request. One more is told that the service is busy.
+- **Who a caller is, is asked of the connection.** Never of the caller.
+  On Windows the pipe knows with whose rights its caller connected. The
+  service's thread takes that identity on, keeps a handle to what
+  describes it, and lays it down again in the next statement: it reads
+  the user from the handle, and whether the administrators' group is in
+  it in a way that counts, which it is not for an administrator's
+  program that was started without those rights. A caller that opens
+  the pipe as the command line does lets itself be looked at and no
+  more, and this needs no more. Windows does not say who a caller is
+  before something was read from the pipe, so the question is asked
+  after `hello`. If the identity cannot be laid down, the service ends
+  itself, because a thread that is somebody else must not go on. On
+  other systems the socket is a file that only its owner may open, so a
+  caller is the owner.
+- **A scan belongs to whoever asked for it.** That user may stop it and
+  is told that it runs, and so is a caller with an administrator's
+  rights. Anybody else who asks to stop it, by a number that is easy to
+  guess, gets the answer for a scan that is not there, and the scan goes
+  on. `status` says the caller's own scans and who the service takes the
+  caller for.
+- **A share of the places.** One user can be held to so many of the
+  places for callers, and places can be kept for administrators, so that
+  a service that is full of others can still be asked how it is and told
+  to stop a scan. The service in a terminal has one user and uses
+  neither. A caller is counted once it has said `hello`; counting from
+  the moment it connects, by the program that connected, is for the
+  installed service.
 - **A scan does not wait for its caller.** What a scan says while it runs
   goes into a queue, and a second thread writes the queue to the caller.
   If the caller reads slowly, what does not fit is dropped: progress is
@@ -195,6 +222,14 @@ a program that took the name first is not joined: the service does not
 start. The pipe turns callers from other computers away. For the service
 in a terminal its access rights name the owner and nobody else; without
 that, Windows lets every user of the computer open a pipe for reading.
+The owner is the user who started the service, with one exception that
+is Windows' own: what a program makes that runs with an administrator's
+rights switched on belongs to the administrators as a group. On CI's
+Windows, where the tests run that way, a caller that asks who owns the
+pipe is told the group. A service that was started with those rights is
+therefore for callers that have them switched on, and turns away the
+same user's programs without them, which is the right way round: such a
+service scans with those rights.
 The listener keeps an instance of the pipe at all times, because a pipe
 whose last instance is closed has given up its name. On other systems the
 socket is a file with access for its owner only, and a socket that an
@@ -202,12 +237,12 @@ earlier service left behind is replaced only if nobody answers at it.
 
 ### What is not there yet
 
-- **Who is calling.** In a terminal every caller is the user who started
-  the service, or somebody with more rights. The installed service will
-  look at each caller's Windows token, scan a user's files as that user,
-  and keep what weakens protection for administrators:
-  [the plan](ROADMAP.md#phase-6-a-service-and-scans-on-a-schedule). With
-  that comes a limit on the places that one user may take.
+- **Acting as the caller.** The service knows who is calling, and a scan
+  still runs with the service's own rights. In a terminal those are the
+  rights of the user who started it, which are the caller's as well. The
+  installed service will open a user's files as that user, and keep what
+  weakens protection for administrators:
+  [the plan](ROADMAP.md#the-second-piece-as-planned).
 - **State.** Nothing is kept between two runs: no history, no settings,
   no schedule.
 

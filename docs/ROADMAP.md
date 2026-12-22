@@ -329,7 +329,7 @@ follows is about that.
 | Piece | Ends with | Status |
 |---|---|---|
 | 1. A scan through the pipe | The service runs in a terminal, as whoever started it. `warden service scan <folder>` in a second terminal shows the scan's progress as it happens, and Ctrl+C cancels it in the service. On every system; nothing is installed | [Built](#the-first-piece-as-built) on 2026-12-17 |
-| 2. Installed, for a user without administrator rights | `warden service install` registers it with Windows. It runs as the system, and a terminal without administrator rights drives a scan. That scan sees what its user may see and nothing more | [Planned](#the-second-piece-as-planned) on 2026-12-22, in four steps. Not begun |
+| 2. Installed, for a user without administrator rights | `warden service install` registers it with Windows. It runs as the system, and a terminal without administrator rights drives a scan. That scan sees what its user may see and nothing more | [Planned](#the-second-piece-as-planned) on 2026-12-22, in four steps. The first, who is calling, is built |
 | 3. What outlasts a restart | History, settings, exclusions and schedules. A scan runs at its time with nobody logged on, and all of it is still there after a restart | Not begun |
 | 4. A quarantine for the machine | The quarantine moves into the service, closed to ordinary users, with what starts a file as in phase 5. The file of a program that runs can be taken, because the service stops the program first | Not begun |
 
@@ -480,7 +480,10 @@ the day that the log below has:
   on another computer, no device, none of the `\\?\` forms. `warden
   scan` takes those as before.
 - **The service in a terminal is for the user who started it.** Its pipe
-  names its owner and nobody else.
+  names its owner and nobody else. Corrected on 2026-12-22: started with
+  an administrator's rights switched on, its pipe belongs to the
+  administrators as a group, and it is then for callers with those
+  rights and not for the same user's programs without them.
 - **What a caller prints is made safe first**, the engine's own names
   included, because a caller cannot know that the program that answers is
   the service.
@@ -569,7 +572,7 @@ something that runs.
 
 | Step | Ends with | Where it runs |
 |---|---|---|
-| 1. Who is calling | The service knows each caller: which user, and whether with administrator rights. A scan belongs to its caller: another user can neither cancel it nor see it in the status. One user gets only so many of the service's places | Every system, in memory and behind a real endpoint. On Windows the caller's token is read through the pipe; elsewhere the socket says who is at its other end |
+| 1. Who is calling. **Built on 2026-12-22** | The service knows each caller: which user, and whether with administrator rights. A scan belongs to its caller: another user can neither cancel it nor see it in the status. One user gets only so many of the service's places | Every system, in memory and behind a real endpoint. On Windows the caller's token is read through the pipe; elsewhere the socket says who is at its other end |
 | 2. As the caller | A scan for a caller without administrator rights walks and opens as that caller. A folder that is closed to the caller is reported as closed, and nothing in it is read or named. The command line makes sure who serves the pipe before it lets that program act as its user | Windows. In CI with the service in a terminal as an administrator and a caller that is the test's own second user |
 | 3. Under Windows' service manager | `warden service install` and `uninstall`, with administrator rights. The service runs as the system, is started and stopped by Windows, and writes what it does to a file of its own | CI's Windows and the virtual machine. Never the desktop |
 | 4. The criterion, whole | The second criterion clause by clause, with the installed service, in CI and from a kit in the virtual machine. The result is in the repository | CI's Windows and the virtual machine |
@@ -649,6 +652,26 @@ something that runs.
   to start the caller, and removed again, also when the test fails. On
   CI's runner and in the virtual machine, behind the variable that says
   that the machine may be changed.
+
+**The first step, as built.** `warden service status` says who the
+service takes its caller for, and the scans it lists are the caller's
+own unless the caller has an administrator's rights. Three things about
+it are not what the table makes one expect, and the first two wait for
+the step that needs them:
+
+- **The share of places is there and switched off.** The service in a
+  terminal has one user, so a share for each user would only make it
+  smaller. The installed service switches it on, with places kept for
+  administrators.
+- **A caller is counted once it has said `hello`.** Before that the pipe
+  does not say who it is, so a caller that connects again and again
+  without a word is held only by the ten seconds it is waited for. To
+  count it from the moment it connects, the service will ask Windows
+  which program connected and whose that is. That comes with the third
+  step, where callers are other users for the first time.
+- On systems other than Windows a caller is taken for the owner of the
+  socket, which only its owner can open. Root can open it too, and is
+  then taken for the owner and gets no more than the owner.
 
 **Not in this piece.** State of any kind, and a scan on a schedule: the
 third piece. The quarantine through the service, and with it a caller
@@ -774,6 +797,10 @@ administrator.
 | 2026-12-22 | Of the paths that begin with `\\?\`, Warden takes those on a drive or a share, and it takes no device. A file that can be named through a volume's or an object's name can be named in more ways than an exclusion or a guard can compare. |
 | 2026-12-22 | The service waits for a caller for so long and no longer: 10 seconds for `hello`, 10 seconds for a message from its first byte, 10 minutes for the next request, and 30 seconds for the caller to take a message. A caller that it gives up on is told so and can connect again. The times are the agent's, and open to the author's word; the app of phase 7 is the first caller that may want the ten minutes changed. |
 | 2026-12-22 | On Windows the service's end of the pipe is opened for overlapped work, so that a read or a write can be cancelled when its time is up. Windows has no time limit for either on a pipe. |
+| 2026-12-22 | The decision of 2026-12-17 that the service in a terminal serves the user who started it holds as it was meant, and was not exact as it was written. The pipe is for its owner, and Windows makes the administrators as a group the owner of what a program creates with their rights switched on. So a service that was started that way serves callers with those rights, and not that user's programs without them. Left so on purpose: such a service scans with those rights. Asked in a review, and answered by CI's Windows, where the pipe's owner is the group. |
+| 2026-12-22 | Who a caller is, the service asks of the connection and never of the caller: on Windows the pipe says with whose rights the caller connected. A service that cannot lay a caller's identity down again ends itself. |
+| 2026-12-22 | A scan belongs to the user who asked for it. Another user who asks to stop it is answered as for a scan that is not there, so the service does not say whose scans run. A caller with an administrator's rights sees and stops everybody's. |
+| 2026-12-22 | The command line reads what the service says on one thread and writes to the terminal on another. A terminal that stops taking output must not make the service think that its caller has stopped listening. |
 
 ## Open decisions
 

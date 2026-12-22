@@ -15,10 +15,16 @@
 //!   connect.
 //! - **Only from this computer.** The pipe is created so that Windows
 //!   turns away callers from other computers.
-//! - **Only for whoever runs the service.** The pipe's access rights name
-//!   its owner and nobody else. Without that, Windows lets every user of
-//!   the computer open a pipe for reading, which is enough to take up one
-//!   of its instances.
+//! - **Only for the pipe's owner.** The pipe's access rights name its
+//!   owner and nobody else. Without that, Windows lets every user of the
+//!   computer open a pipe for reading, which is enough to take up one of
+//!   its instances. The owner is the user who runs the service, with one
+//!   exception that Windows makes: what a program creates that runs with
+//!   an administrator's rights switched on belongs to the administrators
+//!   as a group. A service that was started that way is then for callers
+//!   that have those rights switched on, of whichever administrator, and
+//!   not for the same user's programs without them. That is the right
+//!   way round: such a service scans with those rights.
 //!
 //! And one thing keeps it that way: the listener never lets go of its
 //! last instance. A pipe is gone when its last instance is closed, and
@@ -94,7 +100,8 @@ use windows_sys::Win32::System::Threading::{
 /// Access rights for the pipe, in the notation Windows has for them: a
 /// list that is not added to from anywhere (`D:P`), with one entry that
 /// allows (`A`) everything (`GA`) to the owner of the pipe (`OW`). The
-/// owner is whoever runs the service.
+/// owner is whoever runs the service, or the administrators as a group
+/// if it runs with their rights switched on: see the top of this file.
 const OWNER_ONLY: &str = "D:P(A;;GA;;;OW)";
 
 /// Bytes that Windows keeps for each direction of an instance. Windows
