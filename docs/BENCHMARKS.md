@@ -70,7 +70,10 @@ See [TESTING.md](TESTING.md).
   lists from Windows' own logs when Microsoft Defender updated itself or
   ran a scan of its own, when Windows Update worked, and when the machine
   was started, put to sleep or woken. It prints times and the numbers of
-  the events, and nothing that names a file or a program. It was written
+  the events, and nothing that names a file or a program. Of what
+  Defender found on the machine it says when, and whether that was
+  inside this repository; more than that only of the EICAR test file,
+  which Warden's own tests write. It was written
   after one scan of the desktop took four times as long as the scans
   before it, with nothing on record that could say why. The list showed
   that Defender was running a full scan of its own at the time: see

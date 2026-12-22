@@ -614,6 +614,9 @@ neither of them before the second piece:
 | 2026-12-17 | A scan in the service does not wait for its caller. Progress and the detections sent while it runs can be dropped for a caller that reads slowly; the report is complete. |
 | 2026-12-17 | Through the service, Windows scans paths on a drive of the computer only: no shares, no devices, none of the `\\?\` forms, no names that Windows reads as something else. Made by the agent, and open to the author's word. |
 | 2026-12-17 | The service in a terminal serves the user who started it and nobody else. |
+| 2026-12-22 | The list of a machine's own events says one thing more about what Microsoft Defender found there that is not the test file: whether it was inside this repository, yes or no. It still says neither what was found nor where. A project that builds programs and writes test files has to be able to tell whether Defender took one of its own. |
+| 2026-12-22 | For the second piece of phase 6, a test may make a local user of Windows and remove it again: on CI's runner and in the virtual machine, and nowhere else. A caller without administrator rights who is somebody else than the service's user cannot be tried without one. |
+| 2026-12-22 | Before the restart runs of the third piece of phase 6, the virtual machine is tried with one processor. Its restarts hung with and without Warden in the study of phase 5. |
 
 ## Open decisions
 

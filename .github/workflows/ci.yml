@@ -361,9 +361,22 @@ jobs:
       # everybody, and its count of the starts and shutdowns is made again
       # with a query for each number. The step also shows what a query for
       # many numbers at once says on this Windows.
+      #
+      # Before that, the script tries on made-up places what decides how
+      # much of a place it shows. Of what Defender found that is not the
+      # test file it says whether that was inside the repository, yes or
+      # no, and a folder whose name only begins like the repository's
+      # must not count as inside. In both PowerShells.
       - name: List what the machine's logs say, and count again
         shell: powershell
         run: |
+          foreach ($shell in 'powershell', 'pwsh') {
+            Write-Host "::group::What is shown of a place, in $shell"
+            & $shell -NoProfile -ExecutionPolicy Bypass -File scripts\win\machine-events.ps1 -SelfTest
+            $code = $LASTEXITCODE
+            Write-Host '::endgroup::'
+            if ($code -ne 0) { Write-Host "::error::In $shell, the list shows more or less of a place than it should."; exit 1 }
+          }
           $out = Join-Path $env:RUNNER_TEMP 'machine-events.txt'
           Write-Host '::group::The list'
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts\win\machine-events.ps1 -Days 400 -Out $out
