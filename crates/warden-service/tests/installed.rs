@@ -35,13 +35,13 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use warden_engine::{ScanReport, SkipReason};
 use warden_ipc::transport::nobody_listens;
-use warden_ipc::{Client, Endpoint, ErrorCode, Stream};
+use warden_ipc::{Client, Endpoint, ErrorCode, ScanEvent, Stream};
 use warden_service::installed::{self, InstallError, Source, State, exit};
 use warden_service::{Callers, Config, Listener, Stopper, serve};
 
@@ -85,6 +85,32 @@ impl Drop for Uninstalls {
 fn report_of(client: &mut Client<Stream>, root: &Path) -> ScanReport {
     let result = client.scan(vec![text(root)], &mut |_| {}).unwrap();
     serde_json::from_value(result.report).unwrap()
+}
+
+/// Asks for a scan over a connection of its own, on a thread, and comes
+/// back when the service has taken it: with the number of its job, and
+/// with the thread, which ends when the scan does.
+fn lasting_scan(
+    stream: Stream,
+    root: &str,
+) -> (
+    u64,
+    thread::JoinHandle<Result<warden_ipc::ScanResult, warden_ipc::ClientError>>,
+) {
+    let (job_known, job) = mpsc::channel();
+    let root = root.to_owned();
+    let scan = thread::spawn(move || {
+        let mut client = Client::connect(stream, "test").unwrap();
+        client.scan(vec![root], &mut |event| {
+            if let ScanEvent::Accepted { job } = event {
+                job_known.send(job).unwrap();
+            }
+        })
+    });
+    let job = job
+        .recv_timeout(PATIENCE)
+        .expect("the service did not take the scan that lasts");
+    (job, scan)
 }
 
 /// What the service has written into its log so far.
@@ -332,7 +358,89 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
             installed::registered().unwrap().unwrap().state,
             State::Running
         );
-        drop(second_user);
+
+        // Whose scans a caller is told of, and whose it can stop. A
+        // scan is its caller's, and an administrator's to see and to
+        // stop. That is the one thing so far that the service does for
+        // a caller with an administrator's rights and not for one
+        // without, so it is gone through here with the two real users.
+        // Everything else of that kind comes with later pieces: the
+        // history, the settings, the quarantine.
+        //
+        // The test, with an administrator's rights, asks for a scan
+        // that lasts: of the folder in which Windows keeps its own
+        // programs. The second user is not told that it runs. Asked to
+        // stop it by its number, which the user could have guessed
+        // because the numbers count up, the service answers as for a
+        // scan that is not there, and the scan goes on.
+        let lasting = text(&PathBuf::from(std::env::var("SystemRoot").unwrap()).join("System32"));
+        let mut administrator_again = Client::connect(endpoint.connect().unwrap(), "test").unwrap();
+        let (job, scan) = lasting_scan(endpoint.connect().unwrap(), &lasting);
+        let told = second_user.status().unwrap().jobs;
+        let told_as_administrator = administrator_again.status().unwrap().jobs;
+        println!(
+            "the test asked for a scan that lasts, scan {job}; of scans that run, the second \
+             user is told {told:?} and an administrator {told_as_administrator:?}"
+        );
+        assert!(told.is_empty());
+        assert_eq!(told_as_administrator, [job]);
+        let stopped = second_user.cancel(job).unwrap();
+        thread::sleep(Duration::from_millis(300));
+        let still = administrator_again.status().unwrap().jobs;
+        println!(
+            "the second user asked to stop scan {job}: the answer says stopped: {stopped}; \
+             after it, of scans that run an administrator is told {still:?}"
+        );
+        assert!(!stopped);
+        assert_eq!(still, [job], "the scan did not go on");
+        // The service's log has the request of nobody who may not make
+        // it, and has the test's own a moment later.
+        let asked = format!("scan {job}: asked to stop");
+        assert!(!log_of(&layout).contains(&asked));
+        assert!(administrator_again.cancel(job).unwrap());
+        assert!(log_of(&layout).contains(&asked));
+        let report: ScanReport =
+            serde_json::from_value(scan.join().unwrap().unwrap().report).unwrap();
+        println!(
+            "the test stopped it itself, from a second connection: its report says cancelled: {}",
+            report.cancelled
+        );
+        assert!(report.cancelled);
+
+        // The other way round. The second user asks for the scan that
+        // lasts and is told of it, as its own. So is the test, because
+        // it asks with an administrator's rights, and it can stop it.
+        let stream = logged_on.act(|| endpoint.connect()).unwrap();
+        let (job, scan) = lasting_scan(stream, &lasting);
+        let told = second_user.status().unwrap().jobs;
+        let told_as_administrator = administrator_again.status().unwrap().jobs;
+        assert_eq!(told, [job]);
+        assert_eq!(told_as_administrator, [job]);
+        assert!(administrator_again.cancel(job).unwrap());
+        let report: ScanReport =
+            serde_json::from_value(scan.join().unwrap().unwrap().report).unwrap();
+        println!(
+            "the second user asked for a scan that lasts, scan {job}: the user and an \
+             administrator are told of it, and the test stopped it: its report says \
+             cancelled: {}",
+            report.cancelled
+        );
+        assert!(report.cancelled);
+
+        // What has ended is counted the same way: for the user the
+        // user's own scans, for an administrator everybody's.
+        let own = second_user.status().unwrap().scans_finished;
+        let everybodys = administrator_again.status().unwrap().scans_finished;
+        println!(
+            "of scans that have ended, the second user is told {own} and an administrator \
+             {everybodys}"
+        );
+        assert!(own >= 2, "the user's own scans are not counted");
+        assert!(
+            everybodys >= own + 2,
+            "an administrator is not told of everybody's"
+        );
+        drop((second_user, administrator_again));
 
         // The same from a program that the second user starts. Until
         // here the second user was a thread of this test that acted as
