@@ -329,7 +329,7 @@ follows is about that.
 | Piece | Ends with | Status |
 |---|---|---|
 | 1. A scan through the pipe | The service runs in a terminal, as whoever started it. `warden service scan <folder>` in a second terminal shows the scan's progress as it happens, and Ctrl+C cancels it in the service. On every system; nothing is installed | [Built](#the-first-piece-as-built) on 2026-12-17 |
-| 2. Installed, for a user without administrator rights | `warden service install` registers it with Windows. It runs as the system, and a terminal without administrator rights drives a scan. That scan sees what its user may see and nothing more | Not begun |
+| 2. Installed, for a user without administrator rights | `warden service install` registers it with Windows. It runs as the system, and a terminal without administrator rights drives a scan. That scan sees what its user may see and nothing more | [Planned](#the-second-piece-as-planned) on 2026-12-22, in four steps. Not begun |
 | 3. What outlasts a restart | History, settings, exclusions and schedules. A scan runs at its time with nobody logged on, and all of it is still there after a restart | Not begun |
 | 4. A quarantine for the machine | The quarantine moves into the service, closed to ordinary users, with what starts a file as in phase 5. The file of a program that runs can be taken, because the service stops the program first | Not begun |
 
@@ -558,6 +558,87 @@ or a file to take. Through the service a caller still cannot name such a
 file as the place to scan, as decided on 2026-12-17; what a scan through
 the service finds under the place it was given is read as it is written
 like everything else.
+
+### The second piece, as planned
+
+Written on 2026-12-22, before any of it is built. The piece ends with the
+second criterion: the installed service runs as the system, and a caller
+without administrator rights gets a scan of its own files and nothing
+that is closed to it. It is built in four steps, and each ends with
+something that runs.
+
+| Step | Ends with | Where it runs |
+|---|---|---|
+| 1. Who is calling | The service knows each caller: which user, and whether with administrator rights. A scan belongs to its caller: another user can neither cancel it nor see it in the status. One user gets only so many of the service's places | Every system, in memory and behind a real endpoint. On Windows the caller's token is read through the pipe; elsewhere the socket says who is at its other end |
+| 2. As the caller | A scan for a caller without administrator rights walks and opens as that caller. A folder that is closed to the caller is reported as closed, and nothing in it is read or named. The command line makes sure who serves the pipe before it lets that program act as its user | Windows. In CI with the service in a terminal as an administrator and a caller that is the test's own second user |
+| 3. Under Windows' service manager | `warden service install` and `uninstall`, with administrator rights. The service runs as the system, is started and stopped by Windows, and writes what it does to a file of its own | CI's Windows and the virtual machine. Never the desktop |
+| 4. The criterion, whole | The second criterion clause by clause, with the installed service, in CI and from a kit in the virtual machine. The result is in the repository | CI's Windows and the virtual machine |
+
+**What it takes, step by step.**
+
+- **A caller's identity is asked of the connection, not of the caller.**
+  On Windows the service takes on the caller's identity for a moment, at
+  the level that only lets it look, reads the user and whether the token
+  has administrator rights switched on, and lays it down again. A caller
+  that says who it is in a message is not believed.
+- **The rules are plain code, and tested on every system.** Who may
+  cancel what and see what is decided from an identity, and the tests
+  hand the service identities that they make up. Only reading the
+  identity off a pipe is Windows' own.
+- **A place for every user.** The step closes what the waits of
+  2026-12-22 left open: a caller that keeps asking keeps its place, so
+  one user gets a share of the places and no more.
+- **The pipe lets users in and nothing else.** For the installed service
+  the pipe's access rights name the system and the administrators in
+  full, and users who are logged on at this computer for reading and
+  writing. Writing must not take in the right to add an instance of the
+  pipe, which Windows keeps in the same bits as appending to a file; the
+  rights are therefore written out bit by bit and not by their usual
+  short names, and a test tries to add an instance as a user.
+- **As the caller means on every thread of the scan.** The engine gets
+  one more thing that it asks of whoever runs it, as it asks who signed
+  a file: something to take on at the start of each thread of a scan,
+  the walker's included, and to lay down at its end. The service hands
+  it the caller's identity. If it cannot be taken on, the scan does not
+  run: going on with the service's own rights is the mistake this is
+  there to prevent.
+- **The caller looks first.** For the service to act as a caller, the
+  caller has to allow it when it connects, and a program that is not the
+  service must not get that. Before it says a word, the command line
+  asks Windows who owns the pipe, and goes on only if that is the
+  system. A user cannot make a pipe that the system owns. Windows lets
+  a program act as a caller only after it has read from the pipe, so a
+  caller that looks before it writes has given nothing away. Microsoft
+  documents both: its error 1368 is the refusal to act as a caller of a
+  pipe that nothing was read from, and its guidance for calls between
+  programs over a pipe has the caller check who owns the pipe. A test
+  with a stand-in that tries is to show it.
+- **A service like any other of Windows.** The program that runs in a
+  terminal today gets a second way to be started: by the service
+  manager, which it answers when asked to stop. That is a handful of
+  calls to Windows, in a module of their own, without a crate for it.
+- **Installed where only an administrator can write.** As the plan for
+  the phase has it: the programs under the folder for programs, the
+  service registered with a quoted path, the state in a folder that is
+  closed to ordinary users and that is not used if somebody else made it
+  first. Uninstalling stops the service, removes it and the programs,
+  and leaves the state unless it is asked to take that too.
+- **The second user.** Made by the test with a name of its own and a
+  password that the test makes up at that moment and shows nowhere, used
+  to start the caller, and removed again, also when the test fails. On
+  CI's runner and in the virtual machine, behind the variable that says
+  that the machine may be changed.
+
+**Not in this piece.** State of any kind, and a scan on a schedule: the
+third piece. The quarantine through the service, and with it a caller
+that names a file whose name Windows reads as something else: the
+fourth. An installer, and starting the service with Windows: phase 8.
+
+**What it cannot show.** That a caller on another computer is turned
+away: there is no second computer. And that the rules hold against a
+program with the right to act as others that sits on the same machine,
+a service of another vendor for one: the tests have a user and an
+administrator.
 
 ## Decisions
 

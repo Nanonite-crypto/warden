@@ -662,10 +662,14 @@ Behind a real endpoint the service has one place, and the test is
 whether the next caller gets it. On Windows this is where a read and a
 write on a pipe are cancelled, which nothing else in the tests does:
 
-| A caller that | Patience | Let go after, in the development container, five runs | On CI's Windows |
+| A caller that | Patience | Let go after, in the development container, five runs | On CI's Windows, one run |
 |---|---|---|---|
-| Connects and says nothing | 0.5 s for `hello` | 511 ms to 536 ms | To be measured |
-| Asks for a scan with 1,500 detections and reads nothing | 0.5 s for each message | 537 ms to 549 ms | To be measured |
+| Connects and says nothing | 0.5 s for `hello` | 511 ms to 536 ms | 500 ms |
+| Asks for a scan with 1,500 detections and reads nothing | 0.5 s for each message | 537 ms to 549 ms | 536 ms |
+
+The Windows half was written where it cannot run, and type-checked
+there. Its first run was this one on CI, and every test of the service
+passed in it, those from before over the changed pipe included.
 
 **The other end as a stranger.** `warden service scan` is run against a
 stand-in that has the endpoint and is not the service. It answers with a
