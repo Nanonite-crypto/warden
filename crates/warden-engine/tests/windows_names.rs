@@ -8,7 +8,9 @@
 //! or the device.
 //!
 //! These tests make such files, with harmless bytes that a throwaway
-//! database names, and say what a scan of their folder sees.
+//! database names, and say what a scan of their folder sees. The last one
+//! scans the folder by its path in the `\\?\` form, which is what a fix
+//! would do for every scan: it says whether that is enough.
 
 #![cfg(windows)]
 #![allow(clippy::unwrap_used)]
@@ -142,4 +144,57 @@ fn a_file_next_to_its_namesake_without_the_dot_is_not_taken_for_it() {
     fs::remove_file(&dotted).unwrap();
     assert_eq!(report.stats.files_scanned, 2);
     assert_eq!(report.detections.len(), 1);
+}
+
+#[test]
+fn scanned_by_its_literal_path_a_folder_shows_every_one_of_them() {
+    // All of the names above in one folder, and the folder given to the
+    // scan in the form that Windows takes as it is written.
+    let dir = tempfile::tempdir().unwrap();
+    let root = literal(dir.path());
+    fs::write(root.join("setup.exe"), b"a clean file").unwrap();
+    let threats = [
+        "COM1",
+        "NUL",
+        "aux.exe",
+        "invoice.exe ",
+        "invoice.exe.",
+        "ordinary.bin",
+        "setup.exe.",
+    ];
+    for name in threats {
+        fs::write(root.join(name), THREAT).unwrap();
+    }
+    let folder = root.join("folder.");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("inside.bin"), THREAT).unwrap();
+
+    let report = scan(&root);
+    let mut found: Vec<String> = report
+        .detections
+        .iter()
+        .map(|detection| {
+            detection
+                .path
+                .strip_prefix(&root)
+                .unwrap_or(&detection.path)
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    found.sort();
+    println!("found as threats: {found:?}");
+
+    fs::remove_file(folder.join("inside.bin")).unwrap();
+    fs::remove_dir(&folder).unwrap();
+    for name in threats {
+        fs::remove_file(root.join(name)).unwrap();
+    }
+
+    let mut expected: Vec<String> = threats.iter().map(|&name| name.to_owned()).collect();
+    expected.push(r"folder.\inside.bin".to_owned());
+    expected.sort();
+    assert_eq!(found, expected);
+    assert_eq!(report.stats.files_scanned, 9);
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
 }
