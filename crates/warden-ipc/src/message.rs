@@ -285,6 +285,10 @@ pub enum ErrorCode {
     NotFound,
     /// The service has too much to do. Asking again later can work.
     Busy,
+    /// The caller took too long: to say `hello`, to end a message that
+    /// it had begun, to ask for anything, or to take an answer. The
+    /// service ends the connection. A new one can be made at once.
+    Timeout,
     /// A mistake in the service.
     Internal,
 }
@@ -298,6 +302,7 @@ impl ErrorCode {
             Self::BadRequest => "bad_request",
             Self::NotFound => "not_found",
             Self::Busy => "busy",
+            Self::Timeout => "timeout",
             Self::Internal => "internal",
         }
     }

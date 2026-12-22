@@ -8,8 +8,8 @@
 
 mod common;
 
-use std::io::{self, Read, Write};
-use std::sync::{Arc, Condvar, Mutex};
+use std::io::Write;
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -20,7 +20,7 @@ use warden_ipc::{
     ClientError, ClientMessage, Connection, ErrorCode, MAX_FRAME, PROTOCOL, ReportList, ScanEvent,
     ServerMessage, memory,
 };
-use warden_service::{Config, SERVICE_VERSION};
+use warden_service::{Config, Patience, SERVICE_VERSION};
 
 use common::{
     caller, connection, folder, scanner, server, server_with_log, slow_scanner, text, tree,
@@ -554,81 +554,19 @@ fn a_scan_whose_caller_leaves_is_stopped() {
     );
 }
 
-/// The service's end of a connection whose caller has stopped reading:
-/// it takes so many bytes, and then a write waits until the test lets go.
-struct Stalled {
-    inner: memory::Stream,
-    gate: Arc<Gate>,
-}
-
-struct Gate {
-    state: Mutex<(usize, bool)>,
-    changed: Condvar,
-}
-
-impl Gate {
-    fn new(room: usize) -> Arc<Self> {
-        Arc::new(Self {
-            state: Mutex::new((room, false)),
-            changed: Condvar::new(),
-        })
-    }
-
-    /// From here on every write fails, as it does when a caller is gone.
-    fn hang_up(&self) {
-        self.state.lock().unwrap().1 = true;
-        self.changed.notify_all();
-    }
-}
-
-impl Read for Stalled {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.inner.read(buffer)
-    }
-}
-
-impl Write for Stalled {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        let mut state = self.gate.state.lock().unwrap();
-        loop {
-            if state.1 {
-                return Err(io::ErrorKind::BrokenPipe.into());
-            }
-            if state.0 >= buffer.len() {
-                state.0 -= buffer.len();
-                break;
-            }
-            // No room for it: the pipe is full, and the caller does not
-            // read.
-            state = self.gate.changed.wait(state).unwrap();
-        }
-        drop(state);
-        self.inner.write(buffer)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.inner.flush()
-    }
-}
-
-#[test]
-fn a_caller_that_stops_reading_does_not_hold_up_its_scan() {
-    // Enough detections that what the scan has to say is far more than
-    // the caller's end takes.
-    let (_keep, dir) = folder();
-    tree(&dir, 200, 600);
-    let server = server(scanner(), Config::default());
-    let (near, far) = memory::pair();
-    let gate = Gate::new(2_048);
+/// A caller that has said hello and asked for a scan of `dir`, over a
+/// connection that holds only so many bytes on their way, and that reads
+/// nothing from here on. Returns the caller's end, to be kept or dropped,
+/// and the service's thread.
+fn a_caller_that_stops_reading(
+    server: &Arc<warden_service::Server>,
+    dir: &std::path::Path,
+) -> (Connection<memory::Stream>, thread::JoinHandle<()>) {
+    let (near, far) = memory::pair_with_room(2_048);
     let service = {
-        let server = Arc::clone(&server);
-        let stalled = Stalled {
-            inner: far,
-            gate: Arc::clone(&gate),
-        };
-        thread::spawn(move || server.handle(stalled))
+        let server = Arc::clone(server);
+        thread::spawn(move || server.handle(far))
     };
-
     let mut connection = Connection::new(near);
     connection
         .send(&ClientMessage::Hello {
@@ -643,13 +581,24 @@ fn a_caller_that_stops_reading_does_not_hold_up_its_scan() {
     connection
         .send(&ClientMessage::Scan {
             id: 1,
-            roots: vec![text(&dir)],
+            roots: vec![text(dir)],
         })
         .unwrap();
     assert!(matches!(
         connection.receive::<ServerMessage>().unwrap(),
         ServerMessage::Accepted { id: 1, job: 1 }
     ));
+    (connection, service)
+}
+
+#[test]
+fn a_caller_that_stops_reading_does_not_hold_up_its_scan() {
+    // Enough detections that what the scan has to say is far more than
+    // the caller's end takes.
+    let (_keep, dir) = folder();
+    tree(&dir, 200, 600);
+    let server = server(scanner(), Config::default());
+    let (connection, service) = a_caller_that_stops_reading(&server, &dir);
     // And from here on the caller reads nothing.
 
     // The scan ends all the same, and gives its place back.
@@ -665,8 +614,151 @@ fn a_caller_that_stops_reading_does_not_hold_up_its_scan() {
     second.join().unwrap();
 
     // The caller hangs up, and the service lets go of it.
-    gate.hang_up();
+    drop(connection);
     service.join().unwrap();
+}
+
+/// A service that waits for its callers only as long as `patience` says.
+fn impatient(patience: Patience) -> Arc<warden_service::Server> {
+    server(
+        scanner(),
+        Config {
+            patience,
+            ..Config::default()
+        },
+    )
+}
+
+/// What the service says to a caller that it waited for too long, and
+/// then nothing more: the connection is at its end.
+fn told_that_time_ran_out(connection: &mut Connection<memory::Stream>) -> String {
+    let said = connection.receive::<ServerMessage>().unwrap();
+    let ServerMessage::Error {
+        id: 0,
+        code: ErrorCode::Timeout,
+        message,
+    } = said
+    else {
+        panic!("not told that the time ran out, but: {said:?}");
+    };
+    let after = connection.receive::<ServerMessage>().unwrap_err();
+    assert!(after.is_closed(), "{after}");
+    message
+}
+
+#[test]
+fn a_caller_that_stops_reading_is_let_go_when_its_time_is_up() {
+    // The same caller, and a service that gives a caller a third of a
+    // second to take what it is sent.
+    let (_keep, dir) = folder();
+    tree(&dir, 200, 600);
+    let server = impatient(Patience {
+        answer: Duration::from_millis(300),
+        ..Patience::default()
+    });
+    let started = Instant::now();
+    let (connection, service) = a_caller_that_stops_reading(&server, &dir);
+
+    // Nobody hangs up. The service ends the conversation by itself.
+    service.join().unwrap();
+    let took = started.elapsed();
+    println!("a caller that stopped reading was let go {took:?} after it connected");
+    assert!(took >= Duration::from_millis(300), "{took:?}");
+    assert!(took < SOON, "{took:?}");
+    // Its scan has given its place back, finished or stopped.
+    assert!(server.jobs().running().is_empty());
+    assert_eq!(server.jobs().finished(), 1);
+    drop(connection);
+}
+
+#[test]
+fn a_caller_that_says_nothing_is_let_go() {
+    let server = impatient(Patience {
+        hello: Duration::from_millis(200),
+        ..Patience::default()
+    });
+    let (near, far) = memory::pair();
+    let service = {
+        let server = Arc::clone(&server);
+        thread::spawn(move || server.handle(far))
+    };
+    let started = Instant::now();
+    let mut connection = Connection::new(near);
+    let message = told_that_time_ran_out(&mut connection);
+    let took = started.elapsed();
+    println!("a caller that said nothing was let go after {took:?}: {message}");
+    assert!(message.contains("no hello within 0.2 s"), "{message}");
+    assert!(took >= Duration::from_millis(200), "{took:?}");
+    assert!(took < SOON, "{took:?}");
+    service.join().unwrap();
+}
+
+#[test]
+fn a_caller_that_begins_a_message_and_does_not_end_it_is_let_go() {
+    // Two of the four bytes that say how long a message is, and then
+    // nothing. The wait for hello is long; the wait for the rest of a
+    // message that has begun is not.
+    let server = impatient(Patience {
+        hello: SOON,
+        message: Duration::from_millis(200),
+        ..Patience::default()
+    });
+    let (mut near, far) = memory::pair();
+    let service = {
+        let server = Arc::clone(&server);
+        thread::spawn(move || server.handle(far))
+    };
+    let started = Instant::now();
+    near.write_all(&[40, 0]).unwrap();
+    let mut connection = Connection::new(near);
+    let message = told_that_time_ran_out(&mut connection);
+    let took = started.elapsed();
+    println!("a caller that began a message and stopped was let go after {took:?}");
+    assert!(message.contains("not ended within 0.2 s"), "{message}");
+    assert!(took >= Duration::from_millis(200), "{took:?}");
+    assert!(took < SOON / 2, "{took:?}");
+    service.join().unwrap();
+}
+
+#[test]
+fn a_caller_that_asks_for_nothing_is_let_go_and_one_that_asks_is_not() {
+    let server = impatient(Patience {
+        idle: Duration::from_millis(400),
+        ..Patience::default()
+    });
+    let (mut asking, first) = caller(&server);
+    let (near, far) = memory::pair();
+    let second = {
+        let server = Arc::clone(&server);
+        thread::spawn(move || server.handle(far))
+    };
+    let mut silent = Connection::new(near);
+    silent
+        .send(&ClientMessage::Hello {
+            protocol: PROTOCOL,
+            client: "test".to_owned(),
+        })
+        .unwrap();
+    assert!(matches!(
+        silent.receive::<ServerMessage>().unwrap(),
+        ServerMessage::Hello { .. }
+    ));
+
+    // One asks how things are, again and again, for three times as long
+    // as the service waits. The other says nothing more.
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_millis(1_200) {
+        assert!(asking.status().unwrap().jobs.is_empty());
+        thread::sleep(Duration::from_millis(100));
+    }
+    let message = told_that_time_ran_out(&mut silent);
+    assert!(message.contains("nothing was asked for 0.4 s"), "{message}");
+    assert!(message.contains("a new one can be made"), "{message}");
+    second.join().unwrap();
+    // The one that kept asking is still served.
+    assert!(asking.status().unwrap().jobs.is_empty());
+    drop(asking);
+    first.join().unwrap();
 }
 
 #[test]

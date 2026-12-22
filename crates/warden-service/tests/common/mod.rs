@@ -41,8 +41,12 @@ pub fn threat(number: u32) -> Vec<u8> {
 pub const THREATS: u32 = 4_000;
 
 /// A signature database that names every [`threat`], as bytes.
+///
+/// It says that it was made at one fixed moment. A database says when it
+/// was made, a scan's report passes that on, and two that were made a
+/// second apart would make two reports differ that a test compares.
 pub fn database_bytes() -> Vec<u8> {
-    let mut builder = SigDbBuilder::new();
+    let mut builder = SigDbBuilder::new().with_created_unix_secs(1_700_000_000);
     for number in 0..THREATS {
         builder
             .add(

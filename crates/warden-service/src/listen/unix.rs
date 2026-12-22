@@ -7,17 +7,44 @@
 //! an earlier service left behind, and is replaced.
 
 use std::fs;
-use std::io;
+use std::io::{self, Read, Write};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use warden_ipc::{Endpoint, Stream};
+use warden_ipc::Endpoint;
 
-/// How long a write to a caller may take before the caller counts as
-/// gone. A caller that has stopped reading is not waited for forever.
-const WRITE_PATIENCE: Duration = Duration::from_secs(30);
+/// The service's end of a connection: a socket, which takes its limits
+/// from the system.
+#[derive(Debug)]
+pub(super) struct Caller(UnixStream);
+
+impl Caller {
+    pub(super) fn set_read_timeout(&mut self, limit: Option<Duration>) -> io::Result<()> {
+        self.0.set_read_timeout(limit)
+    }
+
+    pub(super) fn set_write_timeout(&mut self, limit: Option<Duration>) -> io::Result<()> {
+        self.0.set_write_timeout(limit)
+    }
+}
+
+impl Read for Caller {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buffer)
+    }
+}
+
+impl Write for Caller {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
 
 #[derive(Debug)]
 pub(super) struct Listener {
@@ -55,10 +82,9 @@ impl Listener {
         Ok(Self { inner, path })
     }
 
-    pub(super) fn accept(&self) -> io::Result<Stream> {
+    pub(super) fn accept(&self) -> io::Result<Caller> {
         let (stream, _) = self.inner.accept()?;
-        stream.set_write_timeout(Some(WRITE_PATIENCE))?;
-        Ok(Stream::from(stream))
+        Ok(Caller(stream))
     }
 }
 

@@ -49,5 +49,5 @@ mod listen;
 mod server;
 
 pub use jobs::{Job, Jobs, Refusal};
-pub use listen::{Listener, Stopper, serve};
-pub use server::{Config, Log, SERVICE_VERSION, Server};
+pub use listen::{Caller, Listener, Stopper, serve};
+pub use server::{Config, Log, Patience, SERVICE_VERSION, Server};

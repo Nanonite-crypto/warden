@@ -5,13 +5,18 @@
 //! a named pipe, elsewhere of a Unix socket. [`serve`] is the loop around
 //! it: every caller gets a thread of its own until there are as many as
 //! the service takes, and the loop ends when the service is stopped.
+//!
+//! The connection is a [`Caller`], and not the stream that a caller has
+//! of it: the service's end can be told how long a read or a write may
+//! take, which is what lets the service give up on a caller that has
+//! stopped talking or stopped listening.
 
-use std::io;
+use std::io::{self, Read, Write};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use warden_ipc::{Endpoint, Stream};
+use warden_ipc::{Endpoint, Timeouts};
 
 use crate::server::Server;
 
@@ -65,8 +70,42 @@ impl Listener {
     /// # Errors
     ///
     /// If the system fails to hand a caller over.
-    pub fn accept(&self) -> io::Result<Stream> {
-        self.inner.accept()
+    pub fn accept(&self) -> io::Result<Caller> {
+        self.inner.accept().map(Caller)
+    }
+}
+
+/// The service's end of the connection to one caller.
+///
+/// It reads and writes as any stream does. Unlike the caller's end it
+/// takes a limit for either, through [`Timeouts`]: a read or a write that
+/// is not done in its time fails, and the connection is of no more use.
+#[derive(Debug)]
+pub struct Caller(system::Caller);
+
+impl Read for Caller {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buffer)
+    }
+}
+
+impl Write for Caller {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl Timeouts for Caller {
+    fn set_read_timeout(&mut self, limit: Option<Duration>) -> io::Result<()> {
+        self.0.set_read_timeout(limit)
+    }
+
+    fn set_write_timeout(&mut self, limit: Option<Duration>) -> io::Result<()> {
+        self.0.set_write_timeout(limit)
     }
 }
 

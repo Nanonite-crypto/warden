@@ -14,9 +14,23 @@
 //! for. Either way the scan itself never waits for its caller, so it can
 //! always be cancelled, and it frees its place when it ends.
 //!
-//! The report at the end is another matter: it is written to the caller
-//! however long the caller takes to read it. By then the scan has ended
-//! and has given back its place.
+//! The report at the end is written when the scan has ended and has given
+//! back its place. The caller has a time to take each part of it in.
+//!
+//! # A caller cannot hold on to the service either
+//!
+//! Every caller takes one of a limited number of places, and a thread. A
+//! caller that connects and says nothing, that begins a message and does
+//! not end it, or that asks for a report and does not read it, would keep
+//! both for as long as it liked, and enough of them would keep everybody
+//! else out. So every wait for a caller has an end, [`Patience`] says
+//! which, and a caller that is not heard from or does not listen in that
+//! time is told so, if it still listens, and let go. A new connection
+//! can be made at once.
+//!
+//! What this does not stop is a caller that keeps asking. How many places
+//! one user may take is a question for the installed service, which
+//! knows who its callers are.
 
 use std::io::{self, Read, Write};
 use std::sync::Arc;
@@ -34,7 +48,7 @@ use warden_engine::{
 };
 use warden_ipc::{
     ClientMessage, Connection, Error, ErrorCode, MAX_ENTRY, PART_BYTES, PROTOCOL, ReportList,
-    ServerMessage, Status,
+    ServerMessage, Status, Timeouts,
 };
 
 use crate::jobs::{Jobs, Refusal};
@@ -59,6 +73,34 @@ const PROGRESS_BYTES: usize = 128;
 /// log.
 const LOGGED_CHARS: usize = 300;
 
+/// How long the service waits for a caller, at each point where it does.
+///
+/// When one of these times runs out, the caller is told, with the error
+/// code `timeout`, and its connection is ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Patience {
+    /// For `hello`, from the moment a caller has connected.
+    pub hello: Duration,
+    /// For the next request of a caller that has said `hello` and has
+    /// nothing under way.
+    pub idle: Duration,
+    /// For the whole of a message, from its first byte.
+    pub message: Duration,
+    /// For the caller to take one message of the service's.
+    pub answer: Duration,
+}
+
+impl Default for Patience {
+    fn default() -> Self {
+        Self {
+            hello: Duration::from_secs(10),
+            idle: Duration::from_secs(10 * 60),
+            message: Duration::from_secs(10),
+            answer: Duration::from_secs(30),
+        }
+    }
+}
+
 /// The limits of a service.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Config {
@@ -67,6 +109,8 @@ pub struct Config {
     /// How many callers are connected at a time. One more is told "busy"
     /// and let go.
     pub max_connections: usize,
+    /// How long a caller is waited for.
+    pub patience: Patience,
 }
 
 impl Default for Config {
@@ -74,7 +118,20 @@ impl Default for Config {
         Self {
             max_scans: 2,
             max_connections: 32,
+            patience: Patience::default(),
         }
+    }
+}
+
+/// A time as a message to a caller says it: "10 s", "10 min".
+fn in_words(time: Duration) -> String {
+    let seconds = time.as_secs();
+    if seconds >= 120 && seconds.is_multiple_of(60) {
+        format!("{} min", seconds / 60)
+    } else if time.subsec_millis() == 0 {
+        format!("{seconds} s")
+    } else {
+        format!("{:.1} s", time.as_secs_f64())
     }
 }
 
@@ -167,10 +224,10 @@ impl Server {
     /// Tells a caller for whom there is no room that the service is busy.
     /// The caller's `hello` is not waited for: a caller that says nothing
     /// would keep everybody behind it waiting.
-    pub(crate) fn turn_away<S: Read + Write>(&self, stream: S) {
-        let mut connection = Connection::new(stream);
+    pub(crate) fn turn_away<S: Read + Write + Timeouts>(&self, stream: S) {
+        let mut caller = Line::new(stream, self.config.patience.answer);
         // Whether it arrives is the caller's business.
-        let _ = connection.send(&ServerMessage::Error {
+        let _ = caller.say(&ServerMessage::Error {
             id: 0,
             code: ErrorCode::Busy,
             message: format!(
@@ -180,33 +237,32 @@ impl Server {
         });
     }
 
-    /// Talks to one caller until the caller leaves or says something that
-    /// ends the conversation.
-    pub fn handle<S: Read + Write + Send>(&self, stream: S) {
-        let mut connection = Connection::new(stream);
-        if self.greet(&mut connection).is_err() {
+    /// Talks to one caller until the caller leaves, says something that
+    /// ends the conversation, or is not heard from for longer than the
+    /// service waits.
+    pub fn handle<S: Read + Write + Send + Timeouts>(&self, stream: S) {
+        let mut caller = Line::new(stream, self.config.patience.answer);
+        if self.greet(&mut caller).is_err() {
             return;
         }
         // Every way out of this loop is the end of the conversation.
-        while self.answer_one(&mut connection).is_ok() {}
+        while self.answer_one(&mut caller).is_ok() {}
     }
 
     /// The first exchange: the caller names its protocol, and the service
     /// agrees or says which it speaks.
-    fn greet<S: Read + Write>(&self, connection: &mut Connection<S>) -> Result<(), Gone> {
-        match connection.receive::<ClientMessage>() {
+    fn greet<S: Read + Write + Timeouts>(&self, caller: &mut Line<S>) -> Result<(), Gone> {
+        let patience = self.config.patience;
+        match caller.hear(patience.hello, patience.message) {
             Ok(ClientMessage::Hello {
                 protocol: PROTOCOL, ..
-            }) => {
-                connection.send(&ServerMessage::Hello {
-                    protocol: PROTOCOL,
-                    service: SERVICE_VERSION.to_owned(),
-                    engine: ENGINE_VERSION.to_owned(),
-                })?;
-                Ok(())
-            }
+            }) => caller.say(&ServerMessage::Hello {
+                protocol: PROTOCOL,
+                service: SERVICE_VERSION.to_owned(),
+                engine: ENGINE_VERSION.to_owned(),
+            }),
             Ok(ClientMessage::Hello { protocol, .. }) => {
-                let _ = connection.send(&ServerMessage::Refused {
+                let _ = caller.say(&ServerMessage::Refused {
                     message: format!(
                         "this service speaks protocol {PROTOCOL}, and the caller speaks {protocol}"
                     ),
@@ -215,66 +271,81 @@ impl Server {
                 Err(Gone)
             }
             Ok(_) | Err(Error::Unknown(_)) => {
-                let _ = refuse(
-                    connection,
+                let _ = caller.refuse(0, ErrorCode::Protocol, "the first message is hello");
+                Err(Gone)
+            }
+            Err(error) if error.is_timeout() => {
+                let _ = caller.refuse(
                     0,
-                    ErrorCode::Protocol,
-                    "the first message is hello",
+                    ErrorCode::Timeout,
+                    &format!(
+                        "no hello within {}, or one that was begun and not ended within {}",
+                        in_words(patience.hello),
+                        in_words(patience.message)
+                    ),
                 );
                 Err(Gone)
             }
             Err(error) => {
-                say_why_it_ends(connection, &error);
+                caller.say_why_it_ends(&error);
                 Err(Gone)
             }
         }
     }
 
     /// Reads one request and answers it.
-    fn answer_one<S: Read + Write + Send>(
+    fn answer_one<S: Read + Write + Send + Timeouts>(
         &self,
-        connection: &mut Connection<S>,
+        caller: &mut Line<S>,
     ) -> Result<(), Gone> {
-        match connection.receive::<ClientMessage>() {
+        let patience = self.config.patience;
+        match caller.hear(patience.idle, patience.message) {
             Ok(ClientMessage::Hello { .. }) => {
-                refuse(connection, 0, ErrorCode::Protocol, "hello was said already")
+                caller.refuse(0, ErrorCode::Protocol, "hello was said already")
             }
-            Ok(ClientMessage::Scan { id, roots }) => self.scan(connection, id, &roots),
+            Ok(ClientMessage::Scan { id, roots }) => self.scan(caller, id, &roots),
             Ok(ClientMessage::Cancel { id, job }) => {
                 let was_running = self.jobs.cancel(job);
                 if was_running {
                     (self.log)(&format!("scan {job}: asked to stop"));
                 }
-                connection.send(&ServerMessage::Cancelled {
+                caller.say(&ServerMessage::Cancelled {
                     id,
                     job,
                     was_running,
-                })?;
-                Ok(())
+                })
             }
-            Ok(ClientMessage::Status { id }) => {
-                connection.send(&ServerMessage::Status {
-                    id,
-                    status: Status {
-                        service: SERVICE_VERSION.to_owned(),
-                        engine: ENGINE_VERSION.to_owned(),
-                        uptime_seconds: self.started.elapsed().as_secs(),
-                        jobs: self.jobs.running(),
-                        scans_finished: self.jobs.finished(),
-                    },
-                })?;
-                Ok(())
-            }
+            Ok(ClientMessage::Status { id }) => caller.say(&ServerMessage::Status {
+                id,
+                status: Status {
+                    service: SERVICE_VERSION.to_owned(),
+                    engine: ENGINE_VERSION.to_owned(),
+                    uptime_seconds: self.started.elapsed().as_secs(),
+                    jobs: self.jobs.running(),
+                    scans_finished: self.jobs.finished(),
+                },
+            }),
             // A whole frame that is no request: one of a later version,
             // perhaps. The caller is told, and may go on.
-            Err(Error::Unknown(_)) => refuse(
-                connection,
+            Err(Error::Unknown(_)) => caller.refuse(
                 0,
                 ErrorCode::Protocol,
                 "not a request that this service knows",
             ),
+            Err(error) if error.is_timeout() => {
+                let _ = caller.refuse(
+                    0,
+                    ErrorCode::Timeout,
+                    &format!(
+                        "nothing was asked for {}, or a message was begun and not ended within {}; the connection is ended, and a new one can be made",
+                        in_words(patience.idle),
+                        in_words(patience.message)
+                    ),
+                );
+                Err(Gone)
+            }
             Err(error) => {
-                say_why_it_ends(connection, &error);
+                caller.say_why_it_ends(&error);
                 Err(Gone)
             }
         }
@@ -282,15 +353,15 @@ impl Server {
 
     /// Runs one scan for a caller: the request is checked, the scan gets
     /// its number, runs, and its report goes back in parts.
-    fn scan<S: Read + Write + Send>(
+    fn scan<S: Read + Write + Send + Timeouts>(
         &self,
-        connection: &mut Connection<S>,
+        caller: &mut Line<S>,
         id: u64,
         roots: &[String],
     ) -> Result<(), Gone> {
         let roots = match request::roots(roots) {
             Ok(roots) => roots,
-            Err(why) => return refuse(connection, id, ErrorCode::BadRequest, &why),
+            Err(why) => return caller.refuse(id, ErrorCode::BadRequest, &why),
         };
         let job = match self.jobs.start() {
             Ok(job) => job,
@@ -299,14 +370,14 @@ impl Server {
                     "the service runs {limit} {} already, which is as many as it runs at a time",
                     if limit == 1 { "scan" } else { "scans" }
                 );
-                return refuse(connection, id, ErrorCode::Busy, &why);
+                return caller.refuse(id, ErrorCode::Busy, &why);
             }
             Err(Refusal::Closing) => {
-                return refuse(connection, id, ErrorCode::Busy, "the service is stopping");
+                return caller.refuse(id, ErrorCode::Busy, "the service is stopping");
             }
         };
         let number = job.number();
-        connection.send(&ServerMessage::Accepted { id, job: number })?;
+        caller.say(&ServerMessage::Accepted { id, job: number })?;
         (self.log)(&format!(
             "scan {number}: started, {} {}",
             roots.len(),
@@ -320,7 +391,7 @@ impl Server {
             // Writes what the scan says while it runs.
             let writer = scope.spawn(|| {
                 for (message, size) in queue {
-                    let sent = connection.send(&message);
+                    let sent = caller.say(&message);
                     queued.fetch_sub(size, Ordering::SeqCst);
                     if sent.is_err() {
                         // Nobody is left to scan for.
@@ -367,7 +438,7 @@ impl Server {
                 if !caller_is_there {
                     return Err(Gone);
                 }
-                send_report(connection, id, report)
+                caller.send_report(id, report)
             }
             Err(error) => {
                 let why = chain(&error);
@@ -378,7 +449,7 @@ impl Server {
                 if !caller_is_there {
                     return Err(Gone);
                 }
-                refuse(connection, id, code_of(&error), &why)
+                caller.refuse(id, code_of(&error), &why)
             }
         }
     }
@@ -451,30 +522,53 @@ fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
-/// Answers a request with an error. The conversation goes on.
-fn refuse<S: Read + Write>(
-    connection: &mut Connection<S>,
-    id: u64,
-    code: ErrorCode,
-    message: &str,
-) -> Result<(), Gone> {
-    connection.send(&ServerMessage::Error {
-        id,
-        code,
-        message: message.to_owned(),
-    })?;
-    Ok(())
+/// The connection to one caller, and how long the caller is given to take
+/// a message.
+struct Line<S> {
+    connection: Connection<S>,
+    answer: Duration,
 }
 
-/// Before a connection is given up for what arrived on it, the caller is
-/// told why, if there still is a caller.
-fn say_why_it_ends<S: Read + Write>(connection: &mut Connection<S>, error: &Error) {
-    if error.is_closed() {
-        return;
+impl<S: Read + Write + Timeouts> Line<S> {
+    fn new(stream: S, answer: Duration) -> Self {
+        Self {
+            connection: Connection::new(stream),
+            answer,
+        }
     }
-    // The texts of these errors are the service's own, with numbers in
-    // them and nothing of what the caller sent.
-    let _ = refuse(connection, 0, ErrorCode::Protocol, &error.to_string());
+
+    /// Waits for the caller's next message: `wait` for it to begin, and
+    /// `whole` from there for all of it.
+    fn hear(&mut self, wait: Duration, whole: Duration) -> Result<ClientMessage, Error> {
+        self.connection.receive_within(wait, whole)
+    }
+
+    /// Sends one message. A caller that does not take it in its time
+    /// counts as gone.
+    fn say(&mut self, message: &ServerMessage) -> Result<(), Gone> {
+        self.connection.send_within(message, self.answer)?;
+        Ok(())
+    }
+
+    /// Answers a request with an error. The conversation goes on.
+    fn refuse(&mut self, id: u64, code: ErrorCode, message: &str) -> Result<(), Gone> {
+        self.say(&ServerMessage::Error {
+            id,
+            code,
+            message: message.to_owned(),
+        })
+    }
+
+    /// Before a connection is given up for what arrived on it, the caller
+    /// is told why, if there still is a caller.
+    fn say_why_it_ends(&mut self, error: &Error) {
+        if error.is_closed() {
+            return;
+        }
+        // The texts of these errors are the service's own, with numbers
+        // in them and nothing of what the caller sent.
+        let _ = self.refuse(0, ErrorCode::Protocol, &error.to_string());
+    }
 }
 
 /// An error and what caused it, in one line.
@@ -588,81 +682,66 @@ fn fit<T: Entry>(entry: &T) -> Option<(Value, usize)> {
     None
 }
 
-/// Sends one list of a report, in as many parts as it takes. Returns how
-/// many entries could not be sent.
-fn send_list<S: Read + Write, T: Entry>(
-    connection: &mut Connection<S>,
-    id: u64,
-    list: ReportList,
-    entries: Vec<T>,
-) -> Result<u64, Gone> {
-    let mut omitted = 0;
-    let mut items = Vec::new();
-    let mut bytes = 0;
-    for entry in entries {
-        let Some((value, size)) = fit(&entry) else {
-            omitted += 1;
-            continue;
-        };
-        // Free the entry before the next is turned into JSON: a list can
-        // be long.
-        drop(entry);
-        if !items.is_empty() && bytes + size > PART_BYTES {
-            let part = std::mem::take(&mut items);
-            connection.send(&ServerMessage::ReportPart {
-                id,
-                list,
-                items: part,
-            })?;
-            bytes = 0;
+impl<S: Read + Write + Timeouts> Line<S> {
+    /// Sends one list of a report, in as many parts as it takes. Returns
+    /// how many entries could not be sent.
+    fn send_list<T: Entry>(
+        &mut self,
+        id: u64,
+        list: ReportList,
+        entries: Vec<T>,
+    ) -> Result<u64, Gone> {
+        let mut omitted = 0;
+        let mut items = Vec::new();
+        let mut bytes = 0;
+        for entry in entries {
+            let Some((value, size)) = fit(&entry) else {
+                omitted += 1;
+                continue;
+            };
+            // Free the entry before the next is turned into JSON: a list
+            // can be long.
+            drop(entry);
+            if !items.is_empty() && bytes + size > PART_BYTES {
+                let part = std::mem::take(&mut items);
+                self.say(&ServerMessage::ReportPart {
+                    id,
+                    list,
+                    items: part,
+                })?;
+                bytes = 0;
+            }
+            // One more for the comma between two entries.
+            bytes += size + 1;
+            items.push(value);
         }
-        // One more for the comma between two entries.
-        bytes += size + 1;
-        items.push(value);
+        if !items.is_empty() {
+            self.say(&ServerMessage::ReportPart { id, list, items })?;
+        }
+        Ok(omitted)
     }
-    if !items.is_empty() {
-        connection.send(&ServerMessage::ReportPart { id, list, items })?;
-    }
-    Ok(omitted)
-}
 
-/// Sends a report: its four lists in parts, then the rest.
-fn send_report<S: Read + Write>(
-    connection: &mut Connection<S>,
-    id: u64,
-    mut report: ScanReport,
-) -> Result<(), Gone> {
-    let detections = std::mem::take(&mut report.detections);
-    let recorded = std::mem::take(&mut report.recorded);
-    let skipped = std::mem::take(&mut report.skipped);
-    let partially_scanned = std::mem::take(&mut report.partially_scanned);
+    /// Sends a report: its four lists in parts, then the rest.
+    fn send_report(&mut self, id: u64, mut report: ScanReport) -> Result<(), Gone> {
+        let detections = std::mem::take(&mut report.detections);
+        let recorded = std::mem::take(&mut report.recorded);
+        let skipped = std::mem::take(&mut report.skipped);
+        let partially_scanned = std::mem::take(&mut report.partially_scanned);
 
-    let mut omitted = 0;
-    omitted += send_list(connection, id, ReportList::Detections, detections)?;
-    omitted += send_list(connection, id, ReportList::Recorded, recorded)?;
-    omitted += send_list(connection, id, ReportList::Skipped, skipped)?;
-    omitted += send_list(
-        connection,
-        id,
-        ReportList::PartiallyScanned,
-        partially_scanned,
-    )?;
+        let mut omitted = 0;
+        omitted += self.send_list(id, ReportList::Detections, detections)?;
+        omitted += self.send_list(id, ReportList::Recorded, recorded)?;
+        omitted += self.send_list(id, ReportList::Skipped, skipped)?;
+        omitted += self.send_list(id, ReportList::PartiallyScanned, partially_scanned)?;
 
-    match serde_json::to_value(&report) {
-        Ok(report) => {
-            connection.send(&ServerMessage::Finished {
+        match serde_json::to_value(&report) {
+            Ok(report) => self.say(&ServerMessage::Finished {
                 id,
                 report,
                 omitted,
-            })?;
-            Ok(())
+            }),
+            Err(_) => self.refuse(id, ErrorCode::Internal, "the report could not be written"),
         }
-        Err(_) => refuse(
-            connection,
-            id,
-            ErrorCode::Internal,
-            "the report could not be written",
-        ),
     }
 }
 
@@ -707,9 +786,9 @@ mod tests {
     }
 
     /// Everything that `send` puts on a connection, read back.
-    fn sent(send: impl FnOnce(&mut Connection<memory::Stream>)) -> Vec<ServerMessage> {
+    fn sent(send: impl FnOnce(&mut Line<memory::Stream>)) -> Vec<ServerMessage> {
         let (near, far) = memory::pair();
-        let mut service = Connection::new(far);
+        let mut service = Line::new(far, Duration::from_secs(5));
         send(&mut service);
         drop(service);
         let mut caller = Connection::new(near);
@@ -773,8 +852,8 @@ mod tests {
         assert!(fit(&entries[1]).is_none());
 
         let mut omitted = None;
-        let messages = sent(|connection| {
-            omitted = send_list(connection, 4, ReportList::Skipped, entries).ok();
+        let messages = sent(|caller| {
+            omitted = caller.send_list(4, ReportList::Skipped, entries).ok();
         });
         assert_eq!(omitted, Some(1));
         let [ServerMessage::ReportPart { id: 4, list, items }] = messages.as_slice() else {
@@ -795,8 +874,12 @@ mod tests {
         let entries: Vec<Skipped> = (0..10)
             .map(|index| skipped(&format!("/{index}"), 100_000))
             .collect();
-        let messages = sent(|connection| {
-            assert!(send_list(connection, 1, ReportList::Skipped, entries).is_ok_and(|n| n == 0));
+        let messages = sent(|caller| {
+            assert!(
+                caller
+                    .send_list(1, ReportList::Skipped, entries)
+                    .is_ok_and(|n| n == 0)
+            );
         });
         assert_eq!(messages.len(), 5);
         let mut order = Vec::new();
@@ -819,12 +902,23 @@ mod tests {
 
     #[test]
     fn an_empty_list_is_no_message() {
-        let messages = sent(|connection| {
+        let messages = sent(|caller| {
             assert!(
-                send_list::<_, Skipped>(connection, 1, ReportList::Skipped, Vec::new()).is_ok()
+                caller
+                    .send_list::<Skipped>(1, ReportList::Skipped, Vec::new())
+                    .is_ok()
             );
         });
         assert!(messages.is_empty());
+    }
+
+    #[test]
+    fn a_time_is_said_the_way_a_person_would() {
+        assert_eq!(in_words(Duration::from_secs(10)), "10 s");
+        assert_eq!(in_words(Duration::from_secs(90)), "90 s");
+        assert_eq!(in_words(Duration::from_secs(600)), "10 min");
+        assert_eq!(in_words(Duration::from_millis(1500)), "1.5 s");
+        assert_eq!(in_words(Duration::from_millis(200)), "0.2 s");
     }
 
     #[test]

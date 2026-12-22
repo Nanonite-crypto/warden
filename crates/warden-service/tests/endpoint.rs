@@ -15,8 +15,11 @@ use std::time::{Duration, Instant};
 
 use warden_engine::{ScanReport, Scanner};
 use warden_ipc::transport::nobody_listens;
-use warden_ipc::{Client, ClientError, Endpoint, ErrorCode, ScanEvent, Stream};
-use warden_service::{Config, Listener, Server, Stopper, serve};
+use warden_ipc::{
+    Client, ClientError, ClientMessage, Connection, Endpoint, ErrorCode, PROTOCOL, ScanEvent,
+    ServerMessage, Stream,
+};
+use warden_service::{Config, Listener, Patience, Server, Stopper, serve};
 
 use common::{TestEndpoint, endpoint, folder, scanner, slow_scanner, text, tree};
 
@@ -223,6 +226,107 @@ fn more_callers_than_the_service_takes_are_told_that_it_is_busy() {
 
     drop(second);
     drop(admitted);
+    service.stop();
+}
+
+#[test]
+fn a_caller_that_says_nothing_does_not_keep_its_place() {
+    // One place for a caller, and half a second to say hello in.
+    let config = Config {
+        max_connections: 1,
+        patience: Patience {
+            hello: Duration::from_millis(500),
+            ..Patience::default()
+        },
+        ..Config::default()
+    };
+    let mut service = run(scanner(), config);
+    let started = Instant::now();
+    let silent = service.at.endpoint.connect().unwrap();
+
+    // It is told that its time ran out, and then its connection ends.
+    let mut connection = Connection::new(silent);
+    let said = connection.receive::<ServerMessage>().unwrap();
+    let took = started.elapsed();
+    println!("a caller that said nothing was let go after {took:?}: {said:?}");
+    assert!(
+        matches!(
+            said,
+            ServerMessage::Error {
+                id: 0,
+                code: ErrorCode::Timeout,
+                ..
+            }
+        ),
+        "{said:?}"
+    );
+    assert!(
+        connection
+            .receive::<ServerMessage>()
+            .unwrap_err()
+            .is_closed()
+    );
+    assert!(took >= Duration::from_millis(500), "{took:?}");
+    assert!(took < SOON, "{took:?}");
+
+    // And the one place is there for the next caller.
+    let mut next = caller_when_there_is_room(&service.at.endpoint);
+    assert!(next.status().unwrap().jobs.is_empty());
+    drop(next);
+    service.stop();
+}
+
+#[test]
+fn a_caller_that_stops_reading_does_not_keep_its_place() {
+    // A report of some hundred thousand bytes, which is more than a pipe
+    // or a socket holds for a caller that does not read.
+    let (_keep, dir) = folder();
+    tree(&dir, 0, 1_500);
+    let config = Config {
+        max_connections: 1,
+        patience: Patience {
+            answer: Duration::from_millis(500),
+            ..Patience::default()
+        },
+        ..Config::default()
+    };
+    let mut service = run(scanner(), config);
+    let mut connection = Connection::new(service.at.endpoint.connect().unwrap());
+    connection
+        .send(&ClientMessage::Hello {
+            protocol: PROTOCOL,
+            client: "test".to_owned(),
+        })
+        .unwrap();
+    assert!(matches!(
+        connection.receive::<ServerMessage>().unwrap(),
+        ServerMessage::Hello { .. }
+    ));
+    connection
+        .send(&ClientMessage::Scan {
+            id: 1,
+            roots: vec![text(&dir)],
+        })
+        .unwrap();
+    assert!(matches!(
+        connection.receive::<ServerMessage>().unwrap(),
+        ServerMessage::Accepted { id: 1, .. }
+    ));
+    // From here on it reads nothing, and it does not hang up either.
+    let started = Instant::now();
+
+    // The service gives it half a second for each message, and then lets
+    // go: the one place is there for the next caller.
+    let mut next = caller_when_there_is_room(&service.at.endpoint);
+    let took = started.elapsed();
+    println!("a caller that stopped reading was let go after {took:?}");
+    assert!(took >= Duration::from_millis(500), "{took:?}");
+    let status = next.status().unwrap();
+    assert!(status.jobs.is_empty(), "{status:?}");
+    assert_eq!(status.scans_finished, 1);
+
+    drop(next);
+    drop(connection);
     service.stop();
 }
 
