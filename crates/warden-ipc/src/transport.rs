@@ -18,8 +18,9 @@
 //! unless the caller forbids it when it connects. A caller cannot see the
 //! program at the other end: whoever takes the pipe's name first serves
 //! it. It can see who owns the pipe, and one owner says enough: a pipe
-//! that the system owns was made with the system's rights, and a program
-//! that has those needs nobody's leave for anything.
+//! that the system owns was made with the system's rights or an
+//! administrator's, and a program that has those needs nobody's leave
+//! for anything.
 //!
 //! The installed service runs as the system and scans with its callers'
 //! rights, so it has to be let. [`Endpoint::connect`] therefore connects

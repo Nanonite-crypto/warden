@@ -4,8 +4,8 @@
 //! the program at the other end: who owns the pipe. Whoever takes a
 //! pipe's name first serves it, and a caller cannot see the program. It
 //! can see the owner. A pipe that the system owns was made by a program
-//! with the system's rights, because nobody else can make one that
-//! belongs to it.
+//! with the system's rights or an administrator's, because a user
+//! without those cannot make anything that belongs to the system.
 //!
 //! This is the one module of the crate with `unsafe` code. Each block is
 //! one call of a Windows function, with what makes it sound written next

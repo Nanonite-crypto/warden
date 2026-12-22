@@ -3,13 +3,16 @@
 This document describes the design Warden is being built towards and marks
 what exists today. The phases are in [ROADMAP.md](ROADMAP.md).
 
-**Implemented so far (phases 1 to 5, and the first piece of phase 6):** the
+**Implemented so far (phases 1 to 5, and part of phase 6):** the
 engine library, the signature database, hash matching, YARA rules, zip
 scanning, the heuristic layer, a verdict policy in which a finding can
 depend on a second sign and can yield to a trusted signature, the
 quarantine with the entries that start a file, the check of who signed a
 file, the command-line tool, and the service as a program in a terminal
-that the command line can ask for a scan.
+that the command line can ask for a scan. Of the service that Windows
+runs for every user, what makes it safe is built and tested, and
+installing it is not: it knows who is calling, and it scans with the
+caller's rights.
 
 ## Scope
 
@@ -85,13 +88,16 @@ elevated caller.
 
 ## The service and its callers
 
-**What exists (phase 6, first piece):** the service as a program that a
-user starts in a terminal, `warden-service run --console`, and the command
-line as its first caller, `warden service scan` and `warden service
-status`. It runs with the rights of whoever started it, for that user
-alone, and nothing is installed. The service that Windows starts, for every
-user of a machine, is the next piece. What is said here about callers being
-strangers is written for that one, and holds for this one already.
+**What exists (phase 6, the first piece and half of the second):** the
+service as a program that a user starts in a terminal, `warden-service
+run --console`, and the command line as its first caller, `warden service
+scan` and `warden service status`. It runs with the rights of whoever
+started it, for callers that have those rights, and nothing is installed.
+The service that Windows starts, for every user of a machine, is not
+there yet. What it needs in order to be safe is: it knows its callers,
+and it reads [with the caller's rights](#with-the-callers-rights) and not
+with its own. Tests switch that on. The program does not, until it can
+be installed.
 
 ### The conversation
 
@@ -149,10 +155,11 @@ internet.
   the user from the handle, and whether the administrators' group is in
   it in a way that counts, which it is not for an administrator's
   program that was started without those rights. A caller that opens
-  the pipe as the command line does lets itself be looked at and no
-  more, and this needs no more. Windows does not say who a caller is
-  before something was read from the pipe, so the question is asked
-  after `hello`. If the identity cannot be laid down, the service ends
+  the pipe as the command line opens a pipe that is not the system's
+  lets itself be looked at and no more, and this needs no more. The
+  question is asked after `hello`: a caller can have its identity taken
+  along with each message, and Windows then has nothing to say before
+  one was read. If the identity cannot be laid down, the service ends
   itself, because a thread that is somebody else must not go on. On
   other systems the socket is a file that only its owner may open, so a
   caller is the owner.
@@ -202,9 +209,8 @@ internet.
   On Windows a read from a pipe or a write to one has no time limit of
   its own. The service's end of the pipe is opened for overlapped work:
   an operation is started, waited for, and cancelled when its time is up.
-  What this does not stop is a caller that keeps asking. How many places
-  one user may take is for the installed service, which knows who its
-  callers are.
+  What this does not stop is a caller that keeps asking. That is what
+  the shares above are for, of the places and of the scans.
 
   The thirty seconds are why the command line reads what the service
   says on one thread and writes to the terminal on another. A terminal
@@ -215,12 +221,148 @@ internet.
   mouse that was left on a word.
 
 The other direction gets the same care. Whoever has the endpoint's name
-first serves it, and a caller cannot know that this is the service. On
-Windows the command line opens the pipe so that the program at the other
-end can see who is calling and cannot act as the caller. What comes back
-is printed only after it was made safe to print, the names that the
-engine itself writes included, and a report of another layout than the
-caller reads is turned down by its number.
+first serves it, and a caller cannot see the program at the other end.
+What comes back is printed only after it was made safe to print, the
+names that the engine itself writes included, and a report of another
+layout than the caller reads is turned down by its number.
+
+On Windows there is more at stake than what is printed: a program that
+serves a pipe can ask Windows to let it act as its caller. A caller
+decides how far that goes when it opens the pipe, and it cannot take
+the decision back. The installed service has to be let, because acting
+as the caller is how it scans. So the command line looks before it
+speaks, twice:
+
+1. It opens the pipe in the way that lets the other end see who is
+   calling and nothing more, and reads who owns the pipe. If that is
+   anybody but the system, this is the connection it uses. The service
+   in a terminal is such a pipe: somebody's own program, which is told
+   who calls and no more.
+2. If the owner is the system, it opens the pipe a second time, now
+   letting the other end act for it, and reads the owner again, on the
+   connection that it is about to use and before a word is said on it.
+   Only the system's pipe gets a word.
+
+The owner is worth looking at because a user cannot make something
+that the system owns. That takes the system's rights or an
+administrator's, and a program that has those does not need a pipe to
+do as it likes. Whether looking is enough depends on how the pipe is
+opened for the second look, and the first version got that wrong.
+
+A pipe that is opened the plain way hands the other end the caller's
+identity at the opening. A program that serves the pipe can then act as
+the caller whether the caller ever writes or not, so a caller that read
+the wrong owner and left would have left too late. Windows has a second
+way: the caller can ask that its identity be taken along with each
+message it writes. Then there is nothing for the other end to act with
+until it has read a message, and Windows refuses it until then, with
+its error 1368. The second look opens the pipe that way. A pipe that
+changed hands between the two looks is left without a word, and has
+been given nothing.
+
+The first version opened the pipe the plain way and relied on the
+refusal, on the strength of a sentence in Windows' documentation that
+is about the second way. The test that was written to show the refusal
+showed the opposite on its first run: the service's own listener, asked
+who a caller was that had said nothing, answered. Both are tests now,
+side by side: a caller that connects as the second look does is not
+known before it speaks, and one that opens the pipe the plain way is.
+
+### With the caller's rights
+
+A service that runs as the system can open every file on the computer.
+A caller without administrator rights cannot, and a scan for that
+caller must not either: its report would say what is in files that are
+closed to the caller, by name, by hash, and by whether a rule matches.
+So a service that has more rights than its callers does not scan with
+its own. The service in a terminal has its callers' rights and no
+more, and scans with them as before.
+
+**The engine's part** is one more seam of the kind it has for
+signatures. A client hands a scan the rights to read with, as something
+that can be taken on and laid down again, and the engine has them on
+where it does something by a name, and nowhere else:
+
+| Where | For how long |
+|---|---|
+| The question whether a path to scan is there | That one question |
+| The thread that lists the folders | For as long as it lists. It does nothing else |
+| The opening of each file | The opening. What is open is read without them: Windows asks who is asking when a file is opened, and not again when it is read |
+| The check of who signed a file | Each time that check finds or opens something by a name: the file once more, and for a file in a package's folder the search for that folder and the two files that describe the package |
+
+Everything else runs with the service's own rights: the detectors,
+unpacking, and every question that the signature check puts to Windows.
+That is the narrower of two ways to build it, and it was chosen for
+that. The other is to let the threads of a scan take the caller's
+rights on once and keep them to the end. But while a thread acts for
+somebody else, a name can mean what that somebody made it mean. On
+Windows every user gives drive letters meanings of their own, and a
+thread that opened one of the service's own files in that state, or
+loaded a library, could be handed the caller's in its place. So the
+state lasts for a listing or for one opening, and nothing is done in it
+that goes by a name the service chose.
+
+If the rights cannot be taken on, what was to be done with them is not
+done. A scan that has not started does not start. Later, a file is
+reported as skipped and a listing as broken off, and the report says
+which. Nothing is ever done with the service's own rights instead:
+that is the one mistake all of this is there to prevent.
+
+**The service's part.** When a caller says `hello`, the service asks
+its connection twice: who is calling, and for the caller's rights. On
+Windows both answers are read off one thing, which Windows calls the
+caller's token and which the pipe hands over. It is taken once, when
+the caller's first message has been read, and kept for as long as the
+conversation lasts. So the user that a scan belongs to and the user
+that it reads as cannot come apart, and nothing depends on what the
+pipe would say if it were asked again later. Three checks keep it
+honest:
+
+- **Looked at, or acted for.** The token says how far the caller let
+  the other end go. A caller that only let itself be looked at gets no
+  scan from a service that scans as its callers. It is told why, with
+  the error `not_allowed`, before anything is done with what it named;
+  not even whether a path is there is asked. It is still a caller, and
+  gets everything that needs no rights of its own.
+- **Less than was asked for.** Windows hands a program that may not act
+  for others a token that only lets it look, and reports success. Every
+  open would then fail, and the scan would end with nothing found
+  because nothing was looked at. So the first time a thread has a token
+  on, the thread is asked what it now has, and less than acting for the
+  caller is a failure.
+- **A thread that cannot become itself again** ends the service. What
+  it did next, it would do as the caller.
+
+**The signature check** used to open the file a second time by its
+path. In a service that was the service opening, with its own rights,
+a path that the caller chose, which can lead to another computer. Now
+it opens with the scan's rights whatever it opens, and what one
+caller's rights opened of a package is not remembered for the next
+caller. Windows is asked as before, with the service's own rights,
+about the file that is open and about bytes that were read. It is
+handed the file's path as well, because its interface takes one, and
+it must not open that path itself. A test on Windows asks it about
+files of its own with a path that is not there, and with the path of
+another file, and gets the answers that the right path got: the path
+is a name to it.
+
+**Three things a scan as the caller does not do yet, or cannot.**
+
+- *Exclusions.* The service has none so far. When it gets them, with
+  its settings, they have to be compared with where an open file really
+  is, and not with the text it was opened by: a caller's drive letter
+  can stand for any folder.
+- *A file whose opening is held up.* A user can make the opening of a
+  file of its own wait for as long as it likes. A thread of the scan
+  then waits with it, where a request to stop does not reach it. With
+  a share of the scans for each user, that costs the user its own share
+  and nobody else's, and a service that is stopped waits ten seconds
+  for its scans and then ends.
+- *What Windows fetches.* To learn whether a certificate was revoked,
+  Windows may ask a server that the certificate names, and for a
+  service it does so as the computer. The command line has a switch for
+  checks that stay on the machine; whether the installed service uses
+  it is decided with its settings.
 
 ### The endpoint
 
@@ -237,19 +379,47 @@ pipe is told the group. A service that was started with those rights is
 therefore for callers that have them switched on, and turns away the
 same user's programs without them, which is the right way round: such a
 service scans with those rights.
+
+A service for every user of the computer needs a pipe that every user
+may call at, and that is a second set of access rights: everything for
+the pipe's owner, for the system and for the administrators, and for
+the users who are logged on at this computer the rights that calling
+takes, written out one by one.
+
+| A user may | And may not |
+|---|---|
+| Read what the service sends and write to it | Add an instance of the pipe |
+| Read and write the attributes of its end of the pipe | Change who may do what, or who the owner is |
+| Read who owns the pipe, which is the look it takes before it speaks | |
+| Wait for a read or a write to end, as every read and write does | |
+
+They are written out because the short way of writing "read and write"
+would be wrong here. For a pipe, Windows keeps the right to add an
+instance in the bit that for a file is the right to append, and "write"
+includes it. A user who could add an instance could answer the
+service's callers in the service's place. The command line asks for
+its rights one by one for the same reason: asking for "write" would be
+asking for the bit that it is not given. When the program is the
+system, it writes itself in as the pipe's owner. Left to itself,
+Windows makes the administrators the owner of what the system creates,
+and the look above looks for the system.
+
 The listener keeps an instance of the pipe at all times, because a pipe
 whose last instance is closed has given up its name. On other systems the
 socket is a file with access for its owner only, and a socket that an
 earlier service left behind is replaced only if nobody answers at it.
+There a service is for its own user, and the pipe for everybody has no
+counterpart.
 
 ### What is not there yet
 
-- **Acting as the caller.** The service knows who is calling, and a scan
-  still runs with the service's own rights. In a terminal those are the
-  rights of the user who started it, which are the caller's as well. The
-  installed service will open a user's files as that user, and keep what
-  weakens protection for administrators:
-  [the plan](ROADMAP.md#the-second-piece-as-planned).
+- **Installed.** The pipe for every user and the scan with the caller's
+  rights are built, and nothing but tests switches them on. What uses
+  them is the service under Windows' service manager, running as the
+  system, with `warden service install`:
+  [the plan](ROADMAP.md#the-second-piece-as-planned). Until then the
+  second user in the tests calls a service that an administrator runs,
+  and trusts the owner that the test tells it to trust.
 - **State.** Nothing is kept between two runs: no history, no settings,
   no schedule.
 
@@ -258,8 +428,9 @@ earlier service left behind is replaced only if nobody answers at it.
 1. **The engine is a plain library.** No user interface, no service code and
    no Windows-only APIs beyond a few file-opening hints. It can be tested,
    benchmarked and fuzzed in isolation, on any platform. Where it needs
-   something only Windows can answer, such as who signed a file, it says
-   what it needs as a trait and a client hands it the answer.
+   something that only Windows can answer or do, it says what it needs as
+   a trait and a client hands it over: who signed a file, and reading
+   with the rights of somebody else.
 2. **Detectors report, a policy decides.** A detector returns findings, each
    with a confidence and human-readable reasons. A separate verdict policy
    turns the findings for a file into clean, suspicious or malicious. Every
@@ -302,7 +473,9 @@ crates/
                     names Windows reads as something else
   warden-sigdb/     signature database: format, builder, reader, importers
   warden-engine/    detector interface, verdict policy, the parallel scan
-                    pipeline, zip unpacking, the hash detector
+                    pipeline, zip unpacking, the hash detector, and the
+                    two things it asks a client for: who signed a file,
+                    and rights to read with
   warden-yara/      YARA layer: rule bundles and the detector that runs them
   warden-pe/        heuristic layer: a reader for Windows executables, the
                     indicators with their weights, the score, the detector,
@@ -322,10 +495,13 @@ crates/
                     program that scans
   warden-ipc/       what the service and its callers say to each other:
                     the messages, how they are framed, the caller's half
-                    of a conversation, and where the service is reached
+                    of a conversation, where the service is reached, and
+                    the look a caller takes at a pipe before it speaks
   warden-service/   the service: the scans that run, a conversation with
-                    one caller, the checks on what a caller asks, and the
-                    one module that asks Windows for a pipe
+                    one caller, the checks on what a caller asks, who a
+                    caller is and with whose rights its scans read, and
+                    the one module that asks Windows for a pipe and for a
+                    caller's token
   warden-cli/       the `warden` command-line tool
   warden-calibrate/ development tool: measures the indicators on a public
                     dataset and fits their weights; not part of the scanner
@@ -416,6 +592,12 @@ flowchart LR
 Both queues are bounded, which gives back-pressure: the walker cannot run
 far ahead of the workers and fill memory with paths. A scan can be cancelled
 at any time and still returns a report of what it covered.
+
+**With other rights than the program's.** A scan can be handed rights to
+read with. The walker then has them on while it lists, and a worker
+while it opens a file, and steps 3 to 6 run without them. A program
+that scans for somebody with fewer rights than its own needs that:
+[with the caller's rights](#with-the-callers-rights).
 
 **What cancelling leaves.** A cancelled scan starts no further file, and it
 does not finish the ones it is reading either: a file of many gigabytes
@@ -632,6 +814,11 @@ Implemented in `warden-trust`, behind the engine's `TrustCheck` trait.
   Windows.
 - **It is asked rarely.** Only about a file with a rule match that would
   otherwise be reported, never about a file inside an archive.
+- **For somebody else, with their rights.** A scan that reads with
+  rights it was handed hands them on to the check. The check then finds
+  and opens with them what it finds and opens by a name, and asks
+  Windows about the open file with the program's own. What it learned
+  of a package that way it does not keep for the next check.
 
 Everything but the module that calls Windows runs and is tested on any
 system, with a stand-in that answers for Windows.

@@ -711,6 +711,138 @@ Windows is read off the pipe and compared with what `whoami` says. A
 second test on Windows asks the other way round, as a caller will before
 it trusts the program at the other end: who owns the pipe.
 
+**With the caller's rights.** A service that has more rights than its
+callers scans with the caller's, or not at all:
+[ARCHITECTURE.md](ARCHITECTURE.md#with-the-callers-rights) has the
+design. It is tested in four layers, from what every system can show to
+what takes a second user of the computer.
+
+*The engine's seam, on every system.* The rights here are a stand-in
+that changes nothing about what a thread may open and keeps count. A
+scan of thirteen files under two paths has them on sixteen times: twice
+on the thread that asked for the scan, once for each path, to ask
+whether it is there; once on the thread that lists; and once for the
+opening of each file. Each time is followed by laying them down on the
+same thread, and never is one time inside another. No detector is set
+up or run with them on, which the stand-in detector checks itself.
+Rights that refuse from the first moment end the scan before it has
+started, and what comes back for a path that is not there is that
+refusal and not "no such path": the question was never asked. Rights
+that last for the path and no longer leave a report with nothing
+scanned and one entry that says no folder was listed. Rights that last
+for three files leave three scanned and nine in the report as not
+opened. The check of a signature is handed the rights of the scan, is
+not called with them on, and takes them on for its own opening.
+
+*The signature check, on every system and on Windows.* With the same
+kind of stand-in: for somebody else the file is opened with their
+rights, and so are the search for a package's folder and the package's
+two files, four times in all for a file in a package, while the
+stand-in for Windows checks that it is never asked with them on. What
+was read of a package that way is read again for the next check, and
+nothing of it is left for a check with the program's own rights. Rights
+that give out before the file, before the search, or before the
+package's files leave the file untrusted, each with its own sentence,
+and nothing is opened in their place. One test runs on Windows only and
+asks Windows itself: about a file that is open and signed, three ways,
+with the file's own path, with a path that is not there, and with the
+path of another file that nobody signed. The answers have to be the
+same, in the file and in a catalogue. That is what lets the service
+hand Windows a path that its caller chose.
+
+*The service, in memory, on every system.* The service's end of a
+connection hands over what the test tells it to. With rights that
+count, a scan of 23 files has them on 25 times, and a second scan of
+the same conversation uses the same. A caller whose connection lends
+nothing is refused its scan with `not_allowed`, also for a path that is
+not there, and still gets its status and may ask to stop a scan. If the
+system does not hand the rights over, the caller is told that and the
+log says why. Rights that cannot be taken on end the scan before it
+looks at anything, and its place is free again. And the service as it
+is started today, in a terminal, scans with its own rights whatever a
+connection would lend.
+
+*The real thing on Windows, with the user of the tests as the caller.*
+These run wherever the tests run. The service listens at a pipe for
+the users of the computer, in the test's own process, and scans as its
+callers. A caller that connects as the command line connects to the
+system's pipe gets its scan, 34 files and 4 detections, and the
+service's log says `scan 1: started, 1 path, with the caller's rights`.
+Every thread of that scan had the caller's token handed to it, and the
+first was asked what Windows had really given it. A caller that
+connects as the command line connects to anybody else's pipe is known
+to the service and gets no scan:
+
+```
+this service scans with the rights of whoever asks, and this caller connected in a way that lets the service see who it is and not act for it; nothing was scanned
+```
+
+Two tests ask the service's own listener about a caller that has
+connected and has not written anything. They exist because the first
+version of the command line's second look was built on a wrong reading
+of Windows' documentation, and the first of them found it. On CI's
+Windows, with a caller that opened the pipe as the second look does
+now, and with one that opened it the plain way (the middle of the
+user's number is left out):
+
+```
+asked who a caller is that has not written: Unable to impersonate using a named pipe until data has been read from that pipe. (os error 1368)
+asked again after its first message: Identity { user: "S-1-5-21-...-500", administrator: true }
+
+a caller that opened the pipe the plain way and has not written is known: Identity { user: "S-1-5-21-...-500", administrator: true }
+```
+
+*A second user, where the machine may be changed.* While the caller is
+the user that the service runs as, "the caller's rights" and "the
+service's rights" are the same rights, and nothing shows which were
+used. So one test makes a user of the computer that has fewer: an
+ordinary account, with a password that the test makes up from the
+system's random numbers at that moment and that is shown, stored and
+logged nowhere. It logs the account on, and a thread of the test
+connects and says `hello` as that user. The account is removed when the
+test ends, also if it fails, and an account of that name which a run
+left behind is removed by the next, if it says of itself that these
+tests made it. All of that runs only where the environment says so:
+
+```
+WARDEN_SECOND_USER_TESTS=this-machine-may-be-changed
+```
+
+CI sets that on the hosted Windows runner. `scripts\win\check.cmd`
+takes the variable away before it runs the tests. Do not set it on a
+machine you use.
+
+The service in that test runs as an administrator, which is as near to
+the system as a test gets without installing anything. The folder that
+is scanned is open to the users of the computer, with one folder in it
+that only administrators and the system may read, and a file in each
+that the test's database names. What CI's Windows printed, with the
+middle of each user's number and the start of one sentence left out:
+
+```
+the second user is S-1-5-21-...-1003
+the service's pipe belongs to S-1-5-32-544
+the service takes this caller for S-1-5-21-...-1003, with administrator rights: false
+its scan: 7 files, 1 detected, 1 folders skipped: [Skipped { path: "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\.tmpeqkfGR\\closed", folder: true, reason: AccessDenied, detail: "... Access is denied. (os error 5)" }]
+asked for the file in the closed folder: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\.tmpeqkfGR\closed\kept-from-users.bin: Access is denied. (os error 5)
+the second user tried to add an instance of the pipe: Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." })
+the user of the service tried the same: Ok(())
+Z:\ for the second user: 7 files, 1 detected; for the user of the service: 1 files, 0 detected
+```
+
+Line by line: the service knows the second user for who it is. Its scan
+finds what is open to it, reports the closed folder as closed, and the
+name of the file in there is nowhere in its report; the test searches
+the whole report for it. Asked for that file by its full path, the
+service says what Windows would say to the user. The same scan for the
+user of the service, who may read the closed folder, finds both files,
+so it is the caller's rights that decide. The second user may call at
+the pipe and may not serve it, while the user of the service, asking in
+the very same way, may: the access rights make the difference, not the
+question. And a drive letter means what each user made it mean: both
+give `Z:` to a folder, and each one's scan of `Z:\` is a scan of its
+own.
+
 **The other end as a stranger.** `warden service scan` is run against a
 stand-in that has the endpoint and is not the service. It answers with a
 report that has terminal escape sequences in every place that takes text,
@@ -727,22 +859,40 @@ turned down by its number.
   signals, and a console's Ctrl-C cannot be sent to one program from a
   test without reaching the test as well. It is the same handler on both
   systems, and on Windows it is tried by hand.
-- **A caller that is another user.** Every caller in these tests is the
-  user who runs them. The pipe is created with access for its owner
-  only, and the tests connect as the owner, or on CI's Windows as a
-  member of the group that owns it: there the tests run with an
-  administrator's rights switched on, and what such a program makes
-  belongs to the administrators. That another user is turned away is
-  not shown, for want of a second user on the machines, and neither is
-  that a service started with those rights turns away its own user's
-  programs without them. Both are for the step that makes a second user
-  anyway.
+- **The service as the system.** Scanning as the caller is tried with a
+  service that an administrator runs, and its callers are told by the
+  test which owner of a pipe to trust. The installed service is the
+  system: it writes itself in as the owner of its pipe, and the command
+  line trusts that owner and no other. Neither has run. They come with
+  the step that installs the service.
+- **A second user's own program.** The second user's calls come from
+  the test's own process, from a thread that acts as that user while it
+  connects and says `hello`. `warden.exe` started by the second user is
+  for the same step.
+- **The service in a terminal and another user.** Its pipe is for its
+  owner only. That another user is turned away there is not shown, and
+  neither are two cases between a user's programs with an
+  administrator's rights and without: a service that was started with
+  them is to turn away the same user's programs without them, and what
+  a service without them makes of a caller with them is not known.
+  Windows keeps what describes a program closed to others, and the
+  machines of the tests run everything with those rights switched on.
+  Both are for the virtual machine.
+- **A drive on another computer.** A scan as the caller of a letter
+  that the caller gave to a share is not tried.
+- **A service that Windows does not let act for others.** Windows then
+  hands it less than it asked for and reports success, by Microsoft's
+  own account. The service asks what a thread was really given the
+  first time, and takes less than was asked for as a failure. No
+  machine of the tests has such a service, so that check has only ever
+  said yes.
+- **A file whose opening is held up** by its owner, which stalls the
+  thread that opens it.
 - **A caller on another computer**, which the pipe is created to turn
   away.
-- **A caller that keeps asking.** Every wait for a caller has an end,
-  and a caller that asks for something in time is served for as long as
-  it asks. How many places one user may take is for the piece that knows
-  who a caller is.
+- **A caller that keeps asking, against a service that is switched on
+  for it.** The shares of the places and of the scans are tried in
+  memory. No service uses them yet: the one in a terminal has one user.
 
 ## Signatures
 

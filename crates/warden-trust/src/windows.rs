@@ -792,6 +792,7 @@ mod tests {
         std::fs::write(&another, b"not a program, and not signed").expect("a file");
 
         let mut held = 0;
+        let mut said = Vec::new();
         for path in candidates {
             let Some(file) = open(&path) else {
                 continue;
@@ -806,6 +807,10 @@ mod tests {
                     continue;
                 }
                 held += 1;
+                said.push(format!(
+                    "{} {route}",
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                ));
                 for (what, named) in [
                     ("a path that is not there", &nowhere),
                     ("another file's path", &another),
@@ -819,6 +824,10 @@ mod tests {
                 }
             }
         }
+        println!(
+            "{held} signatures, each asked about three ways with the same answer: {}",
+            said.join(", ")
+        );
         // Windows has files of its own that are signed one way or the
         // other on every installation.
         assert!(held >= 2, "only {held} signatures were found to ask about");

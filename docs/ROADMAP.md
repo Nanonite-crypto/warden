@@ -329,7 +329,7 @@ follows is about that.
 | Piece | Ends with | Status |
 |---|---|---|
 | 1. A scan through the pipe | The service runs in a terminal, as whoever started it. `warden service scan <folder>` in a second terminal shows the scan's progress as it happens, and Ctrl+C cancels it in the service. On every system; nothing is installed | [Built](#the-first-piece-as-built) on 2026-12-17 |
-| 2. Installed, for a user without administrator rights | `warden service install` registers it with Windows. It runs as the system, and a terminal without administrator rights drives a scan. That scan sees what its user may see and nothing more | [Planned](#the-second-piece-as-planned) on 2026-12-22, in four steps. The first, who is calling, is built |
+| 2. Installed, for a user without administrator rights | `warden service install` registers it with Windows. It runs as the system, and a terminal without administrator rights drives a scan. That scan sees what its user may see and nothing more | [Planned](#the-second-piece-as-planned) on 2026-12-22, in four steps. The first two are built: the service knows who is calling, and it scans with the caller's rights. Installing it is the third |
 | 3. What outlasts a restart | History, settings, exclusions and schedules. A scan runs at its time with nobody logged on, and all of it is still there after a restart | Not begun |
 | 4. A quarantine for the machine | The quarantine moves into the service, closed to ordinary users, with what starts a file as in phase 5. The file of a program that runs can be taken, because the service stops the program first | Not begun |
 
@@ -573,7 +573,7 @@ something that runs.
 | Step | Ends with | Where it runs |
 |---|---|---|
 | 1. Who is calling. **Built on 2026-12-22** | The service knows each caller: which user, and whether with administrator rights. A scan belongs to its caller: another user can neither cancel it nor see it in the status. One user gets only so many of the service's places | Every system, in memory and behind a real endpoint. On Windows the caller's token is read through the pipe; elsewhere the socket says who is at its other end |
-| 2. As the caller | A scan for a caller without administrator rights walks and opens as that caller. A folder that is closed to the caller is reported as closed, and nothing in it is read or named. The command line makes sure who serves the pipe before it lets that program act as its user | Windows. In CI with the service in a terminal as an administrator and a caller that is the test's own second user |
+| 2. As the caller. **Built on 2026-12-22** | A scan for a caller without administrator rights walks and opens as that caller. A folder that is closed to the caller is reported as closed, and nothing in it is read or named. The command line makes sure who serves the pipe before it lets that program act as its user | Windows. In CI with the service in a terminal as an administrator and a caller that is the test's own second user |
 | 3. Under Windows' service manager | `warden service install` and `uninstall`, with administrator rights. The service runs as the system, is started and stopped by Windows, and writes what it does to a file of its own | CI's Windows and the virtual machine. Never the desktop |
 | 4. The criterion, whole | The second criterion clause by clause, with the installed service, in CI and from a kit in the virtual machine. The result is in the repository | CI's Windows and the virtual machine |
 
@@ -636,7 +636,9 @@ something that runs.
   documents both: its error 1368 is the refusal to act as a caller of a
   pipe that nothing was read from, and its guidance for calls between
   programs over a pipe has the caller check who owns the pipe. A test
-  with a stand-in that tries is to show it.
+  with a stand-in that tries is to show it. (The third sentence of this
+  is wrong as it stands, and the test showed it: see
+  [the second step, as built](#the-second-step-as-built).)
 - **A service like any other of Windows.** The program that runs in a
   terminal today gets a second way to be started: by the service
   manager, which it answers when asked to stop. That is a handful of
@@ -653,11 +655,12 @@ something that runs.
   CI's runner and in the virtual machine, behind the variable that says
   that the machine may be changed.
 
-**The first step, as built.** `warden service status` says who the
-service takes its caller for, and the scans it lists are the caller's
-own unless the caller has an administrator's rights. Three things about
-it are not what the table makes one expect, and the first two wait for
-the step that needs them:
+#### The first step, as built
+
+`warden service status` says who the service takes its caller for, and
+the scans it lists are the caller's own unless the caller has an
+administrator's rights. Four things about it are not what the table
+makes one expect:
 
 - **The share of places is there and switched off.** The service in a
   terminal has one user, so a share for each user would only make it
@@ -673,15 +676,94 @@ the step that needs them:
   for it. A review found it; no test had, because the administrator in
   the tests was always somebody else. Now such a caller is held only to
   what the service takes in all, and its scans likewise.
-- **A caller is counted once it has said `hello`.** Before that the pipe
-  does not say who it is, so a caller that connects again and again
-  without a word is held only by the ten seconds it is waited for. To
-  count it from the moment it connects, the service will ask Windows
-  which program connected and whose that is. That comes with the third
-  step, where callers are other users for the first time.
+- **A caller is counted once it has said `hello`.** Before that a pipe
+  need not say who its caller is: the caller decides whether Windows
+  takes its identity at the opening or along with its messages, and
+  one that chose the second has none before its first. So a caller that
+  connects again and again without a word is held only by the ten
+  seconds it is waited for. To count it from the moment it connects,
+  the service will ask Windows which program connected and whose that
+  is. That comes with the third step, where callers are other users for
+  the first time.
 - On systems other than Windows a caller is taken for the owner of the
   socket, which only its owner can open. Root can open it too, and is
   then taken for the owner and gets no more than the owner.
+
+#### The second step, as built
+
+A service that is told to scans with its callers' rights, behind a pipe
+that every user of the computer may call at. Nothing in the program
+tells it to yet: the service in a terminal has its callers' rights and
+goes on scanning with its own. The tests switch both on, and on CI's
+Windows a second user with fewer rights than the service asked it for a
+scan. Of a folder that was open to that user, with one folder inside
+that was not, the scan read 7 files, found the one it was to find, and
+reported the closed folder as closed. The file in there, which the
+same scan found for the user of the service, is not named anywhere in
+the second user's report. Asked for by its full path, it got the
+answer that Windows gives that user: access is denied.
+[TESTING.md](TESTING.md#the-service) has what the machine printed. CI
+ran 716 tests on Linux and 776 on Windows on the commit that has all of
+this.
+
+It is not what the plan said in seven places.
+
+- **The caller's look rested on a wrong reading of Windows.** The plan
+  says that Windows lets a program act as a caller only after it has
+  read from the pipe, and names Microsoft's error 1368 for it. That is
+  true of one of two ways to open a pipe. Opened the plain way, a pipe
+  hands the other end the caller at the opening, written or not, and
+  the first version of the second look opened it the plain way. The
+  test that was to show the refusal showed the service's own listener
+  naming a caller that had said nothing. A caller can ask instead that
+  its identity be taken along with each message; then there is nobody
+  to act as before a message was read, and that is the case the error
+  is for. The second look opens the pipe that way now, and two tests
+  stand side by side: one for the refusal, one for what the plain way
+  hands over. The mistake was in the plan, in a review of the plan,
+  and in one commit. It reached no program that anybody runs: the
+  second look came into being in that commit.
+- **Narrower than planned.** The plan had every thread of a scan take
+  the caller's identity on at its start and lay it down at its end. As
+  the review asked, only the thread that lists does that. A thread that
+  reads files has it on for each opening and for nothing else, and
+  detectors never run with it.
+- **"By the open file" came out in three different ways.** The plan
+  names three things that have to go by the open file and not by the
+  text it was opened with. The check of a signature opens the file with
+  the caller's rights and holds it open; Windows is asked about that
+  open file, and a test shows that it takes the path it is also given
+  for a name. No file is trusted for where it is, so there was nothing
+  to change for "a trusted place": a package vouches for a file by the
+  file's content. And exclusions the service does not have. They come
+  with its settings in the third piece, and there they have to be
+  compared with where an open file really is.
+- **The second user is a thread, not a program.** The plan has the test
+  start the caller as the second user. The test logs that user on, and
+  one of its own threads connects and says `hello` as that user, which
+  is who the service then takes the caller for. A program that the
+  second user starts is for the fourth step, with the installed
+  service.
+- **The system as the pipe's owner has not run.** The service writes
+  itself in as the owner when it is the system, and the command line
+  trusts that owner and no other. In the tests the service is an
+  administrator's program, its pipe belongs to the administrators, and
+  the callers are told in code to trust that. No option, file or
+  variable can tell a program of Warden's the same.
+- **What describes a caller is closed to an administrator.** Windows
+  opens it to the caller's own user and to the system. A service that
+  is neither can still get it as the caller, if the caller let the
+  service act for it, and that is how the service in the tests gets the
+  second user's. The installed service is the system and does not need
+  the detour. It leaves one thing unknown that the virtual machine has
+  to answer: what a service in a terminal, started without an
+  administrator's rights, makes of the same user's program with them.
+- **A user can hold up its own scan.** A review pointed at it: the
+  opening of a file can be made to wait by whoever owns the file, and a
+  thread that waits inside an opening hears no request to stop. With a
+  share of the scans for each user that costs the user its own share,
+  and a service that is stopped waits ten seconds for its scans and
+  then ends. It is not solved beyond that.
 
 **Not in this piece.** State of any kind, and a scan on a schedule: the
 third piece. The quarantine through the service, and with it a caller
@@ -811,6 +893,12 @@ administrator.
 | 2026-12-22 | Who a caller is, the service asks of the connection and never of the caller: on Windows the pipe says with whose rights the caller connected. A service that cannot lay a caller's identity down again ends itself. |
 | 2026-12-22 | A caller with an administrator's rights is in no user's share of the places or of the scans, and is held only to what the service takes in all. Counted by user alone, an administrator's programs without those rights could take the places kept for the ones with them: both are the same user to Windows. Whoever has those rights can stop any scan and the service itself, so a share for them guards nothing. Found in a review of the first step, before the share was switched on anywhere. |
 | 2026-12-22 | One user gets a share of the scans that run at a time, as of the places. Switched off in a terminal, where there is one user; for the installed service the values are set with the third step. |
+| 2026-12-22 | A service that has more rights than its callers scans with the caller's rights, and has them on only where it finds or opens something by a name: for a listing, and for one opening. Everything else it does as itself. While a thread acts for somebody else a name can mean what that somebody made it mean, so nothing that goes by a name of the service's choosing is done in that state. A review asked for the narrow way, against a plan that had every thread of a scan keep the caller's identity for as long as it ran. |
+| 2026-12-22 | A caller whose rights the service cannot have gets no scan, and is told why (`not_allowed`). It does not get a scan with the service's rights, and it does not get a report that says "nothing found" because nothing could be opened. Windows can hand a program less than it asked for and report success, so the service asks what it was given. |
+| 2026-12-22 | What describes a caller is taken from the pipe once, after the caller's first message, and kept for the connection. The user a scan belongs to and the user it reads as are read off the same thing. |
+| 2026-12-22 | The command line lets the other end of a pipe act for it only if the system owns the pipe, read twice: once on a connection that gives nothing away, and once on the connection that it then uses, which is opened so that Windows takes the caller's identity along with each message and not at the opening. Corrects the plan of the same day, which relied on Windows refusing in a case where it does not. Which owner a caller trusts is not something an option, a file or the environment can say. |
+| 2026-12-22 | On the pipe for all users, a user's rights are written out bit by bit and do not include adding an instance, and the command line asks for its rights bit by bit. "Read and write" would take in the right to serve the pipe, as Microsoft's documentation warns. |
+| 2026-12-22 | The check of who signed a file opens what it opens with the rights of the scan, and remembers nothing of a package from one caller's check to the next. It used to open the file by its path with the program's own rights, which in a service is an opening of the caller's choosing with the service's rights. |
 | 2026-12-22 | A scan belongs to the user who asked for it. Another user who asks to stop it is answered as for a scan that is not there, so the service does not say whose scans run. A caller with an administrator's rights sees and stops everybody's. |
 | 2026-12-22 | The command line reads what the service says on one thread and writes to the terminal on another. A terminal that stops taking output must not make the service think that its caller has stopped listening. |
 

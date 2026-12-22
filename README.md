@@ -495,8 +495,12 @@ that reaches it. It is not installed yet and serves only the user who
 started it, or, started with administrator rights, the administrators.
 The service gives up on a caller that stops talking or stops listening.
 [The second piece](docs/ROADMAP.md#the-second-piece-as-planned) is
-planned in four steps, and the first is built: the service knows who is
-calling, and a scan belongs to the user who asked for it.
+planned in four steps, and two are built. The service knows who is
+calling, and a scan belongs to the user who asked for it. And a service
+that has more rights than its caller scans with the caller's: on CI's
+Windows a second user got a scan of what was open to it, and of nothing
+else. The program does not use that yet. It will when the service can
+be installed, which is the third step.
 
 ## How this project is built
 

@@ -511,6 +511,10 @@ if ($SkipTests) {
     # They run only where this variable allows it in as many words, which
     # is on a machine made for the purpose. This script never allows it.
     Remove-Item Env:WARDEN_AUTOSTART_TESTS -ErrorAction SilentlyContinue
+    # One test makes a second user of the computer and removes it again.
+    # The same goes for it: only where its variable allows it, and never
+    # from this script.
+    Remove-Item Env:WARDEN_SECOND_USER_TESTS -ErrorAction SilentlyContinue
     # Every test file runs, also after one of them has failed: one failure
     # should not hide what the rest would have said. And what a test prints
     # is kept for the ones that pass as well, because a test that was not
