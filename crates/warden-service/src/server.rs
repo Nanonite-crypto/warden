@@ -257,6 +257,9 @@ pub struct Server {
     /// How many callers were let go because they run below the level
     /// of an ordinary program.
     below_ordinary: AtomicU64,
+    /// How many callers were let go because the connection did not
+    /// say who they are.
+    unnamed: AtomicU64,
     started: Instant,
     log: Box<Log>,
 }
@@ -308,6 +311,7 @@ impl Server {
                 u64::try_from(STOP_PATIENCE.as_millis()).unwrap_or(u64::MAX),
             ),
             below_ordinary: AtomicU64::new(0),
+            unnamed: AtomicU64::new(0),
             started: Instant::now(),
             log,
         }
@@ -508,6 +512,10 @@ impl Server {
                 // may be one of very many, from a program that does
                 // nothing else, so the log gets a line for the first,
                 // the tenth, the hundredth and so on, and not for each.
+                // Whoever is not taken as a caller must not be able to
+                // push everything else out of the log. Each reason
+                // counts for itself, so that many of one kind do not
+                // hide the first of the other.
                 let count = self.below_ordinary.fetch_add(1, Ordering::Relaxed) + 1;
                 if is_a_power_of_ten(count) {
                     (self.log)(&format!(
@@ -524,10 +532,14 @@ impl Server {
                 return Err(Gone);
             }
             Err(error) => {
-                (self.log)(&format!(
-                    "a caller was let go: who it is could not be found out: {}",
-                    printable(&error.to_string(), LOGGED_CHARS)
-                ));
+                let count = self.unnamed.fetch_add(1, Ordering::Relaxed) + 1;
+                if is_a_power_of_ten(count) {
+                    (self.log)(&format!(
+                        "a caller was let go: who it is could not be found out: {}; that \
+                         makes {count} since the service started",
+                        printable(&error.to_string(), LOGGED_CHARS)
+                    ));
+                }
                 let _ = caller.refuse(
                     0,
                     ErrorCode::NotAllowed,

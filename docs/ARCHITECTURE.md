@@ -630,10 +630,16 @@ mebibyte. A full file is put aside in place of the one before it, so
 the two are never more than twice that, however long the service runs
 and whatever its callers do to make it write; what is lost that way is
 the oldest of it. So a user who makes the service write a great deal
-can push old lines out. The log is a diary for whoever looks after the
-computer, and not evidence. A line is one line: control characters are
-taken out of what is written, so the text of an error, or of a path,
-cannot make a line that the service did not write.
+can push old lines out. What is not taken as a caller cannot: a caller
+that is let go before it has a name, because the connection does not
+say who it is or because it runs below the level of an ordinary
+program, leaves a line for the first of its kind, the tenth, the
+hundredth and so on, with the count. Each of the two reasons is counted
+by itself, and the counts start again with the service. The log is a
+diary for whoever looks after the computer, and not evidence. A line
+is one line: control characters are taken out of what is written, so
+the text of an error, or of a path, cannot make a line that the
+service did not write.
 
 **When it cannot run, it says why.** The service manager is told a
 number, which `sc query WardenService` shows as `SERVICE_EXIT_CODE`

@@ -1024,7 +1024,34 @@ fn a_caller_that_the_connection_does_not_name_is_turned_away_before_it_is_heard(
     let lines = log.lock().unwrap().clone();
     assert_eq!(
         lines,
-        ["a caller was let go: who it is could not be found out: the stand-in does not say"]
+        [
+            "a caller was let go: who it is could not be found out: the stand-in does not say; \
+             that makes 1 since the service started"
+        ]
+    );
+
+    // A program can send such callers without end, and the service
+    // does not write a line for each: the next is for the tenth. The
+    // count is of its own kind. A caller from below the level of an
+    // ordinary program, which is let go for another reason, is the
+    // first of its kind after all of these and gets its line.
+    for _ in 1..40 {
+        let (near, service) = common::connection_of_nobody(&server);
+        service.join().unwrap();
+        drop(near);
+    }
+    let (near, service) = common::connection_from_below(&server);
+    service.join().unwrap();
+    drop(near);
+    let lines = log.lock().unwrap().clone();
+    assert_eq!(
+        lines[1..],
+        [
+            "a caller was let go: who it is could not be found out: the stand-in does not say; \
+             that makes 10 since the service started",
+            "a caller was let go: it runs below the level of an ordinary program; that makes 1 \
+             since the service started",
+        ]
     );
 }
 
