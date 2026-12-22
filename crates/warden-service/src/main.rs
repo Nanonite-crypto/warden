@@ -1,9 +1,13 @@
 //! `warden-service`: Warden's service as a program.
 //!
-//! For now it runs in a terminal only: `warden-service run --console`
-//! listens for callers until Ctrl-C, with the rights of the user who
-//! started it and for callers that have them. See the library's
-//! documentation for what that includes.
+//! It is started in one of two ways. In a terminal, by a user:
+//! `warden-service run --console` listens for callers until Ctrl-C,
+//! with the rights of the user who started it and for callers that have
+//! them. And by Windows' service manager, once it is installed, as
+//! `warden-service service`: with the system's rights, for every user
+//! of the computer, and with nothing on its command line or in its
+//! environment that changes what it does. See the library's
+//! documentation for both.
 //!
 //! Exit codes: `0` after it was stopped, `2` if it could not run.
 
@@ -28,9 +32,11 @@ const EXIT_ERROR: u8 = 2;
     version,
     about = "Warden's service: keeps the scan engine and answers the programs that ask it",
     long_about = "Warden's service: keeps the scan engine and answers the programs that ask it.\n\n\
-        For now it runs in a terminal only, as the user who starts it and for that user: \
+        In a terminal it runs as the user who starts it and for that user: \
         `warden-service run --console`. Then, in a second terminal, `warden service scan <folder>`. \
-        Nothing is installed, and nothing is kept when it ends."
+        Nothing is installed that way, and nothing is kept when it ends.\n\n\
+        On Windows, `warden service install` installs it for all users of the computer. Windows \
+        then starts it by itself."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -41,6 +47,14 @@ struct Cli {
 enum Command {
     /// Run the service until it is stopped
     Run(RunArgs),
+
+    /// Run as the installed service. Only Windows' service manager can
+    /// start the program this way; in a terminal it ends at once
+    ///
+    /// It takes no options and reads none from the environment: where
+    /// it listens, what it reads and what it lets its callers do are
+    /// fixed.
+    Service,
 }
 
 #[derive(Debug, Args)]
@@ -71,6 +85,7 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let outcome = match cli.command {
         Command::Run(args) => run(&args),
+        Command::Service => under_the_service_manager(),
     };
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
@@ -87,11 +102,39 @@ fn say(line: &str) {
     let _ = writeln!(std::io::stderr().lock(), "{line}");
 }
 
+/// The service as Windows' service manager runs it.
+#[cfg(windows)]
+fn under_the_service_manager() -> anyhow::Result<()> {
+    /// What Windows says to a program that asks for the service manager
+    /// and was not started by it.
+    const NOT_STARTED_BY_THE_MANAGER: i32 = 1063;
+    warden_service::installed::run().map_err(|error| {
+        if error.raw_os_error() == Some(NOT_STARTED_BY_THE_MANAGER) {
+            anyhow::anyhow!(
+                "this is how Windows' service manager starts the installed service, and it was \
+                 not the manager that started this program. To run the service in a terminal: \
+                 warden-service run --console. To install it: warden service install"
+            )
+        } else {
+            anyhow::Error::new(error).context("cannot run under Windows' service manager")
+        }
+    })
+}
+
+/// There is a service manager of this kind on Windows only.
+#[cfg(not(windows))]
+fn under_the_service_manager() -> anyhow::Result<()> {
+    bail!(
+        "only Windows has the service manager that starts the program this way. Here the \
+         service runs in a terminal: warden-service run --console"
+    )
+}
+
 fn run(args: &RunArgs) -> anyhow::Result<()> {
     if !args.console {
         bail!(
-            "this version runs in a terminal only: add --console. \
-             Running as a Windows service comes with a later version"
+            "in a terminal the service runs with --console. Without it, it is Windows' service \
+             manager that runs it, once it is installed: warden service install"
         );
     }
     if args.max_scans == 0 {

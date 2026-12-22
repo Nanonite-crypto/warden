@@ -27,20 +27,29 @@ clap = { workspace = true, features = ["env"] }
 ctrlc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+thiserror.workspace = true
+# The time in front of each line of the installed service's log.
+time.workspace = true
 
 # The listening end of a named pipe: creating it, waiting for a caller,
 # and the access rights it is created with. The Rust standard library can
-# open a pipe that is there and cannot make one. Microsoft's own bindings,
-# and already part of the build.
+# open a pipe that is there and cannot make one. And the installed
+# service: Windows' service manager ("Services"), and the two folders
+# that Windows has for programs and for their data ("Shell", and "Com"
+# for giving back the memory that the answer comes in). Microsoft's own
+# bindings, and already part of the build.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
+    "Win32_System_Com",
     "Win32_System_IO",
     "Win32_System_Pipes",
+    "Win32_System_Services",
     "Win32_System_Threading",
+    "Win32_UI_Shell",
 ] }
 
 [dev-dependencies]

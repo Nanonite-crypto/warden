@@ -131,6 +131,12 @@ jobs:
           # only where this variable says that the machine may be
           # changed, and it only exists on Windows.
           WARDEN_SECOND_USER_TESTS: this-machine-may-be-changed
+          # And the test that installs the service: it copies the program
+          # into the folder that Windows has for programs, registers the
+          # service, has Windows start and stop it, lets the second user
+          # of the test above call it, and takes everything off again.
+          # Under the same condition, and it only exists on Windows.
+          WARDEN_SERVICE_INSTALL_TESTS: this-machine-may-be-changed
       # What the tests assert, for a person to read: what Warden says about
       # each of the files made above and about a few files of Windows, route
       # by route, next to what Windows itself said when they were made.
@@ -259,6 +265,52 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             Write-Host '::endgroup::'
           }
+      # The installed service, by the commands a person would type, with
+      # the programs as they are built for handing out: `warden service
+      # install`, a look at what Windows has on record and at how the
+      # service is, a scan of a folder of Windows' own and one of the
+      # EICAR test files in their three forms, the service's log, and
+      # `warden service uninstall`. The test job has gone through the
+      # same in detail, with a second user and with its own build of the
+      # programs. This is here and not in the script above because that
+      # script is also what a developer runs on their own machine, where
+      # nothing is ever installed. The machine here is deleted when the
+      # job ends. The EICAR files are written where the script above
+      # wrote them, by the same command.
+      - name: Install the service, ask it, and take it off again
+        shell: pwsh
+        run: |
+          $warden = 'target\release\warden.exe'
+          $zone = 'testdata\eicar-zone'
+          $name = 'WardenService'
+          & $warden service install
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host '::group::What Windows has on record'
+          sc.exe qc $name
+          sc.exe qprivs $name
+          sc.exe query $name
+          Write-Host '::endgroup::'
+          & $warden service status
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $warden service scan "$env:SystemRoot\System32\drivers\etc" --no-progress
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::The scan of a folder of Windows' own ended with exit code $LASTEXITCODE."; exit 1 }
+          & $warden eicar write $zone --kind all | Out-Null
+          & $warden service scan $zone --no-progress --report 'target\check\service-eicar.json'
+          if ($LASTEXITCODE -ne 1) { Write-Host "::error::The scan of the EICAR test files ended with exit code $LASTEXITCODE. 1 is the one that says something was found."; exit 1 }
+          $report = Get-Content -LiteralPath 'target\check\service-eicar.json' -Raw | ConvertFrom-Json
+          if ($report.stats.detections -ne 3) { Write-Host "::error::$($report.stats.detections) of the 3 EICAR test files were detected through the installed service."; exit 1 }
+          Write-Host '::group::The log of the service'
+          Get-Content -LiteralPath (Join-Path $env:ProgramData 'Warden\service.log')
+          Write-Host '::endgroup::'
+          & $warden service uninstall --remove-state
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          sc.exe query $name | Out-Null
+          if ($LASTEXITCODE -eq 0) { Write-Host '::error::Windows still has the service on its list.'; exit 1 }
+          foreach ($folder in (Join-Path $env:ProgramFiles 'Warden'), (Join-Path $env:ProgramData 'Warden')) {
+            if (Test-Path -LiteralPath $folder) { Write-Host "::error::$folder is still there."; exit 1 }
+          }
+          Write-Host 'Installed, asked, and taken off again.'
+          exit 0
       # The run in the virtual machine is done by hand: three runs of a
       # script, with a restart of Windows after the first and the second.
       # A slip in that script costs a person an afternoon, so the script is

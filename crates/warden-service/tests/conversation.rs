@@ -1087,6 +1087,59 @@ fn one_user_gets_only_a_share_of_the_scans() {
 }
 
 #[test]
+fn the_installed_service_holds_every_user_to_a_share_and_reads_with_the_callers_rights() {
+    // The limits that the service runs with when Windows starts it. A
+    // service for a whole computer in which one user can take every
+    // place, or every scan, is one that any user can switch off for the
+    // others.
+    let config = Config::installed();
+    assert_eq!(config.scans_as, warden_service::ScansAs::Caller);
+    assert!(config.max_scans_per_user < config.max_scans);
+    assert!(config.kept_for_administrators > 0);
+    assert!(
+        config.max_connections_per_user < config.max_connections - config.kept_for_administrators
+    );
+
+    // And what they do. One user takes as many places as one user gets,
+    // and is turned away at the next; another user is taken.
+    let server = server(scanner(), config);
+    let mut of_ann = Vec::new();
+    for _ in 0..config.max_connections_per_user {
+        of_ann.push(caller_from(&server, user("ann")));
+    }
+    let why = turned_away(&server, user("ann"));
+    assert!(
+        why.contains(&format!(
+            "this user has {} connections",
+            config.max_connections_per_user
+        )),
+        "{why}"
+    );
+    let (mut bob, service_of_bob) = caller_from(&server, user("bob"));
+    assert!(bob.status().unwrap().jobs.is_empty());
+
+    // A caller that did not let the service act for it gets no scan:
+    // the installed service reads with the caller's rights or not at
+    // all.
+    let (_keep, dir) = folder();
+    tree(&dir, 3, 1);
+    let (mut carol, service_of_carol) = caller_lending(&server, user("carol"), Lends::Nothing);
+    let refused = carol.scan(vec![text(&dir)], &mut |_| {}).unwrap_err();
+    assert_eq!(refused.code(), Some(ErrorCode::NotAllowed));
+    // One that did gets its scan.
+    let result = bob.scan(vec![text(&dir)], &mut |_| {}).unwrap();
+    assert_eq!(result.report["stats"]["detections"], 1);
+
+    drop((bob, carol));
+    service_of_bob.join().unwrap();
+    service_of_carol.join().unwrap();
+    for (caller, service) in of_ann {
+        drop(caller);
+        service.join().unwrap();
+    }
+}
+
+#[test]
 fn places_that_are_kept_for_administrators_are_not_taken_by_others() {
     // Three places, one of them kept: two users fill what is anybody's,
     // and an administrator still gets in.

@@ -16,22 +16,34 @@
 //!   with it, for a scan on that caller's behalf.
 //! - [`Listener`] and [`serve`] are where callers arrive: a named pipe on
 //!   Windows, a Unix socket elsewhere.
+//! - [`installed`] is the service as Windows' service manager runs it,
+//!   and how it gets onto a computer and off it again.
+//! - [`log`] is the file that an installed service writes what it does
+//!   to.
 //!
 //! # What there is so far
 //!
-//! The service runs in a terminal, started by a user, with that user's
-//! rights and for callers that have them: `warden-service run --console`.
-//! That is the user, or, if the service was started with an
-//! administrator's rights switched on, the administrators. It
-//! scans, reports progress while it does, and can be told to stop a scan.
-//! Nothing is installed and nothing is kept between two runs.
+//! The service runs in one of two ways.
 //!
-//! What a service for every user of a machine takes to be safe is here,
-//! and is not switched on by the program: a pipe that all users may call
-//! at and none of them may serve ([`Callers::Users`]), and scans that
-//! list and open with the caller's rights and never with the service's
-//! ([`ScansAs::Caller`]). Running under Windows' service manager, which
-//! is what makes use of the two, is the next step.
+//! **In a terminal**, started by a user, with that user's rights and for
+//! callers that have them: `warden-service run --console`. That is the
+//! user, or, if the service was started with an administrator's rights
+//! switched on, the administrators. Nothing is installed and nothing is
+//! kept between two runs.
+//!
+//! **Installed**, on Windows: `warden service install` registers it, and
+//! Windows starts it with the computer, with the system's rights, for
+//! every user who is logged on. What makes that safe is switched on by
+//! the installed service and by nothing else: a pipe that all users may
+//! call at and none of them may serve ([`Callers::Users`]), in a part
+//! of the pipe names where no user can listen; scans that list and open
+//! with the caller's rights and never with the service's
+//! ([`ScansAs::Caller`]); and a share of the places and the scans for
+//! every user ([`Config::installed`]).
+//!
+//! Either way it scans, reports progress while it does, and can be told
+//! to stop a scan. It keeps nothing between two runs but its log; what
+//! outlasts a restart is the next piece.
 //!
 //! # Every caller is a stranger
 //!
@@ -54,12 +66,16 @@
 //! - a service that has more rights than a caller reads with the
 //!   caller's, or not at all.
 
+pub mod installed;
 pub mod jobs;
+pub mod log;
 pub mod request;
 
 mod listen;
 mod server;
 mod who;
+#[cfg(windows)]
+mod win;
 
 pub use jobs::{Job, Jobs, Refusal};
 pub use listen::{Caller, Callers, Listener, Stopper, serve};

@@ -215,6 +215,25 @@ fn without_a_service_it_says_how_to_start_one() {
     }
 }
 
+// `warden service install` and `uninstall` change the computer, so no
+// test here runs them on Windows: the tests of the command line run on a
+// developer's machine too. They are run on the machines of the
+// continuous integration, by a step of the workflow that says what it
+// does, and what is behind them is tested in `warden-service`, behind a
+// variable.
+#[cfg(not(windows))]
+#[test]
+fn installing_is_for_windows_and_says_so_elsewhere() {
+    for command in ["install", "uninstall"] {
+        let output = warden().args(["service", command]).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{command}");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(said.contains("on Windows only"), "{said}");
+        assert!(said.contains("warden-service run --console"), "{said}");
+        assert!(output.stdout.is_empty());
+    }
+}
+
 #[test]
 fn a_scan_through_the_service_prints_what_warden_scan_prints() {
     let fixture = fixture();

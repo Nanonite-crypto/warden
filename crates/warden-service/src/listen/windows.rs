@@ -101,7 +101,6 @@
 
 use std::ffi::c_void;
 use std::io;
-use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -115,14 +114,11 @@ use windows_sys::Win32::Foundation::{
     ERROR_OPERATION_ABORTED, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
     WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
-use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-};
+use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::{
-    CheckTokenMembership, CreateWellKnownSid, GetTokenInformation, PSECURITY_DESCRIPTOR, PSID,
-    RevertToSelf, SECURITY_ATTRIBUTES, SECURITY_IMPERSONATION_LEVEL, SecurityImpersonation,
-    TOKEN_IMPERSONATE, TOKEN_QUERY, TOKEN_USER, TokenImpersonationLevel, TokenUser,
-    WinBuiltinAdministratorsSid,
+    CheckTokenMembership, CreateWellKnownSid, GetTokenInformation, PSID, RevertToSelf,
+    SECURITY_ATTRIBUTES, SECURITY_IMPERSONATION_LEVEL, SecurityImpersonation, TOKEN_IMPERSONATE,
+    TOKEN_QUERY, TOKEN_USER, TokenImpersonationLevel, TokenUser, WinBuiltinAdministratorsSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
@@ -140,6 +136,7 @@ use windows_sys::Win32::System::Threading::{
 
 use super::Callers;
 use crate::who::Withheld;
+use crate::win::{Descriptor, wide};
 
 /// Access rights for the pipe, in the notation Windows has for them: a
 /// list that is not added to from anywhere (`D:P`), with one entry that
@@ -184,60 +181,6 @@ const OWNED_BY_THE_SYSTEM: &str = "O:SY";
 /// Bytes that Windows keeps for each direction of an instance. Windows
 /// takes more when a write needs it; this is what it sets aside.
 const BUFFER_BYTES: u32 = 64 * 1024;
-
-/// A security descriptor that Windows made from text, and the memory it
-/// is in.
-struct Descriptor(PSECURITY_DESCRIPTOR);
-
-// SAFETY: the descriptor is memory that this value alone owns and that is
-// only read after it was made, so it may be used from whichever thread
-// holds the value.
-unsafe impl Send for Descriptor {}
-// SAFETY: as above: it is never written to, so any number of threads may
-// read it.
-unsafe impl Sync for Descriptor {}
-
-impl Descriptor {
-    fn from_text(text: &str) -> io::Result<Self> {
-        let text = wide(text);
-        let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
-        // SAFETY: `text` is a string of 16-bit units that ends in a zero
-        // and lives through the call. `descriptor` is a place for one
-        // pointer, which the function fills in on success. The last
-        // argument may be null: the size is not asked for.
-        let made = unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                text.as_ptr(),
-                SDDL_REVISION_1,
-                &raw mut descriptor,
-                ptr::null_mut(),
-            )
-        };
-        if made == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(Self(descriptor))
-    }
-}
-
-impl Drop for Descriptor {
-    fn drop(&mut self) {
-        // SAFETY: the pointer came from the function above, which hands
-        // out memory that is given back with `LocalFree`, and it is given
-        // back once: here.
-        unsafe {
-            LocalFree(self.0);
-        }
-    }
-}
-
-/// Text as Windows takes it: 16-bit units, with a zero at the end.
-fn wide(text: &str) -> Vec<u16> {
-    std::ffi::OsStr::new(text)
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect()
-}
 
 /// An event that Windows sets when an operation on a pipe has ended.
 ///
@@ -441,7 +384,7 @@ fn is_administrator(token: &OwnedHandle) -> io::Result<bool> {
 /// has none is left to Windows to look up. Left to Windows while a
 /// test's thread acted as a user without those rights, the question
 /// did not come back with that user's answer.
-fn asks_as_an_administrator() -> io::Result<bool> {
+pub(crate) fn asks_as_an_administrator() -> io::Result<bool> {
     match thread_token(TOKEN_QUERY, true) {
         Ok(taken_on) => is_administrator(&taken_on),
         // The thread acts as nobody but the program.
@@ -822,8 +765,9 @@ impl std::fmt::Debug for Listener {
     }
 }
 
-/// Whether this program runs as the system.
-fn runs_as_the_system() -> io::Result<bool> {
+/// The user that this program runs as, in the form that Windows writes
+/// one in.
+pub(crate) fn own_user() -> io::Result<String> {
     let mut token: HANDLE = ptr::null_mut();
     // SAFETY: the first argument stands for this program. `token` is a
     // place for one handle, which the function fills in on success.
@@ -834,7 +778,12 @@ fn runs_as_the_system() -> io::Result<bool> {
     // SAFETY: the function succeeded, so `token` is an open handle that
     // nothing else owns.
     let token = unsafe { OwnedHandle::from_raw_handle(token) };
-    Ok(user_of(&token)? == warden_ipc::SYSTEM)
+    user_of(&token)
+}
+
+/// Whether this program runs as the system.
+fn runs_as_the_system() -> io::Result<bool> {
+    Ok(own_user()? == warden_ipc::SYSTEM)
 }
 
 /// The access rights of a pipe for `callers`, as text.
@@ -904,7 +853,7 @@ impl Listener {
         let attributes = SECURITY_ATTRIBUTES {
             // The size of the structure, which is a few bytes.
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: self.access.0,
+            lpSecurityDescriptor: self.access.as_ptr(),
             // A program that the service starts does not get the pipe.
             bInheritHandle: 0,
         };

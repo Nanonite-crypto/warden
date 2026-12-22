@@ -1,12 +1,23 @@
-//! `warden service`: the command line as a caller of Warden's service.
+//! `warden service`: the command line as a caller of Warden's service,
+//! and as what installs it.
 //!
 //! `warden scan` scans in its own process. `warden service scan` asks the
 //! service to, shows how the scan goes while it runs, and prints the same
 //! report at its end. Ctrl-C cancels the scan in the service.
 //!
+//! Which service: the one that is installed on the computer, if one is,
+//! and otherwise one that runs in a terminal. Windows' service manager
+//! says whether one is installed, and no user can make it say otherwise.
+//! If the installed one does not run, that is an error, and the command
+//! does not go looking for another: where the service in a terminal
+//! listens, any program can.
+//!
 //! The program at the other end is taken for a stranger, as the service
-//! takes its callers: whoever has the endpoint's name first serves it.
-//! What it sends is printed only after it was made safe to print.
+//! takes its callers. What it sends is printed only after it was made
+//! safe to print. The installed service is the one exception to "a
+//! stranger": its pipe is where only the system and administrators can
+//! listen, and the command makes sure that the system owns it before it
+//! says a word.
 
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
@@ -38,16 +49,50 @@ pub enum ServiceCommand {
 
     /// Show how the service is doing
     Status(StatusArgs),
+
+    /// Install the service for all users of this computer (Windows,
+    /// with an administrator's rights)
+    ///
+    /// Copies the programs into the folder that Windows has for
+    /// programs, registers the service with Windows and starts it. It
+    /// runs with the system's rights, starts with Windows, and scans for
+    /// each user with that user's own rights.
+    Install(InstallArgs),
+
+    /// Stop the installed service and remove it (Windows, with an
+    /// administrator's rights)
+    Uninstall(UninstallArgs),
 }
 
 /// Where the service is.
 #[derive(Debug, Args)]
 struct Reach {
-    /// Where the service listens: the name of a pipe on Windows, the path
-    /// of a socket elsewhere. Without it, where a service listens that
+    /// Where a service in a terminal listens: the name of a pipe on
+    /// Windows, the path of a socket elsewhere. Without it, the service
+    /// that is installed on this computer, or, if none is, the one that
     /// was started in a terminal with `warden-service run --console`
     #[arg(long, value_name = "NAME", env = "WARDEN_ENDPOINT")]
     endpoint: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct InstallArgs {
+    /// Rule bundle for the service to use instead of only the built-in
+    /// YARA rules. It is copied next to the service's program
+    #[arg(long, value_name = "FILE")]
+    rules: Option<PathBuf>,
+
+    /// Signature database for the service to use on top of the built-in
+    /// signatures. It is copied next to the service's program
+    #[arg(long, value_name = "FILE")]
+    sigdb: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct UninstallArgs {
+    /// Also remove what the service kept: its log
+    #[arg(long)]
+    remove_state: bool,
 }
 
 #[derive(Debug, Args)]
@@ -91,29 +136,97 @@ pub fn run(command: &ServiceCommand) -> anyhow::Result<ExitCode> {
     match command {
         ServiceCommand::Scan(args) => scan(args),
         ServiceCommand::Status(args) => status(args),
+        ServiceCommand::Install(args) => install(args),
+        ServiceCommand::Uninstall(args) => uninstall(args),
     }
 }
 
+/// The service that a command talks to.
+struct Reached {
+    endpoint: Endpoint,
+    /// Whether it is the one that is installed on this computer.
+    installed: bool,
+}
+
 impl Reach {
-    fn endpoint(&self) -> anyhow::Result<Endpoint> {
-        Ok(match &self.endpoint {
-            Some(name) => Endpoint::new(name)?,
-            None => Endpoint::console()?,
+    fn reached(&self) -> anyhow::Result<Reached> {
+        if let Some(name) = &self.endpoint {
+            return Ok(Reached {
+                endpoint: Endpoint::new(name)?,
+                installed: false,
+            });
+        }
+        #[cfg(windows)]
+        if warden_service::installed::registered()
+            .context("cannot ask Windows whether Warden's service is installed")?
+            .is_some()
+        {
+            return Ok(Reached {
+                endpoint: Endpoint::installed(),
+                installed: true,
+            });
+        }
+        Ok(Reached {
+            endpoint: Endpoint::console()?,
+            installed: false,
         })
     }
 }
 
+/// Why the installed service does not answer, as Windows' service
+/// manager has it.
+#[cfg(windows)]
+fn why_it_does_not_run() -> String {
+    use warden_service::installed::{SERVICE_NAME, State, exit, registered};
+    let how = match registered() {
+        Ok(Some(service)) => match (service.state, service.stopped_with) {
+            (State::Stopped, Some(number)) if number != 0 => format!(
+                "it stopped with its number {number}: {}",
+                exit::meaning(number)
+            ),
+            (State::Stopped, _) => "it is stopped".to_owned(),
+            (State::Starting, _) => "it is starting; try again in a moment".to_owned(),
+            (State::Stopping, _) => "it is stopping".to_owned(),
+            (State::Running | State::Unknown, _) => {
+                "Windows has it as running, and it does not listen".to_owned()
+            }
+        },
+        Ok(None) => "it is not installed any more".to_owned(),
+        Err(error) => format!("Windows' service manager cannot be asked ({error})"),
+    };
+    format!(
+        "Warden's service is installed on this computer and does not answer: {how}. An \
+         administrator starts it with: sc start {SERVICE_NAME}"
+    )
+}
+
 /// Connects to the service and says `hello`.
-fn call(endpoint: &Endpoint) -> anyhow::Result<Client<Stream>> {
+fn call(reached: &Reached) -> anyhow::Result<Client<Stream>> {
+    let endpoint = &reached.endpoint;
     let stream = endpoint.connect().map_err(|error| {
         if nobody_listens(&error) {
+            #[cfg(windows)]
+            if reached.installed {
+                return anyhow!(why_it_does_not_run());
+            }
             anyhow!(
                 "no service listens at {endpoint}. Start one in another terminal: warden-service run --console"
             )
-        } else if error.kind() == std::io::ErrorKind::PermissionDenied {
-            anyhow!(
-                "the service at {endpoint} does not take this caller: it runs as another user, or with an administrator's rights that this terminal does not have"
-            )
+        } else if error.kind() == std::io::ErrorKind::PermissionDenied
+            && error.raw_os_error().is_some()
+        {
+            // Windows' own refusal at the opening. A refusal of this
+            // program's own, which has no number of Windows', says what
+            // it is about itself and is passed on below.
+            if reached.installed {
+                anyhow!(
+                    "the service at {endpoint} does not take this caller: it takes users who are logged on at this computer, and administrators"
+                )
+            } else {
+                anyhow!(
+                    "the service at {endpoint} does not take this caller: it runs as another user, or with an administrator's rights that this terminal does not have"
+                )
+            }
         } else {
             anyhow!(error).context(format!("cannot connect to the service at {endpoint}"))
         }
@@ -148,13 +261,13 @@ fn for_the_service(path: &Path) -> anyhow::Result<String> {
 }
 
 fn scan(args: &ScanArgs) -> anyhow::Result<ExitCode> {
-    let endpoint = args.reach.endpoint()?;
+    let reached = args.reach.reached()?;
     let roots = args
         .paths
         .iter()
         .map(|path| for_the_service(path))
         .collect::<anyhow::Result<Vec<_>>>()?;
-    let mut client = call(&endpoint)?;
+    let mut client = call(&reached)?;
     let ctrl_c = cancel_on_ctrl_c();
 
     let mut progress = ProgressLine::new(!args.json && !args.no_progress);
@@ -192,7 +305,7 @@ fn scan(args: &ScanArgs) -> anyhow::Result<ExitCode> {
                     && let Some(job) = job
                 {
                     asked_to_stop = true;
-                    let stopped = call(&endpoint).and_then(|mut second| {
+                    let stopped = call(&reached).and_then(|mut second| {
                         second.cancel(job).map_err(|error| from_service(&error))
                     });
                     if let Err(error) = stopped {
@@ -296,8 +409,9 @@ fn with_a_voice<T>(mut show: impl FnMut(Say) + Send, read: impl FnOnce(&Sender<S
 }
 
 fn status(args: &StatusArgs) -> anyhow::Result<ExitCode> {
-    let endpoint = args.reach.endpoint()?;
-    let mut client = call(&endpoint)?;
+    let reached = args.reach.reached()?;
+    let endpoint = &reached.endpoint;
+    let mut client = call(&reached)?;
     let status = client.status().map_err(|error| from_service(&error))?;
     if args.json {
         outln!("{}", serde_json::to_string_pretty(&status)?)?;
@@ -308,6 +422,9 @@ fn status(args: &StatusArgs) -> anyhow::Result<ExitCode> {
         shown(&status.service),
         shown(&status.engine)
     )?;
+    if reached.installed {
+        outln!("Installed       for all users of this computer; it runs as the system")?;
+    }
     outln!(
         "Running for     {}",
         render::human_uptime(status.uptime_seconds)
@@ -344,6 +461,72 @@ fn status(args: &StatusArgs) -> anyhow::Result<ExitCode> {
         .is_some_and(|caller| !caller.administrator)
     {
         outln!("The scans are this user's own. Those of others are shown to administrators.")?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// What is not on Windows: a service manager to install into.
+#[cfg(not(windows))]
+const ONLY_ON_WINDOWS: &str = "the service is installed on Windows only, where the service manager starts it. Here it runs in a terminal: warden-service run --console";
+
+#[cfg(not(windows))]
+fn install(_args: &InstallArgs) -> anyhow::Result<ExitCode> {
+    bail!(ONLY_ON_WINDOWS)
+}
+
+#[cfg(not(windows))]
+fn uninstall(_args: &UninstallArgs) -> anyhow::Result<ExitCode> {
+    bail!(ONLY_ON_WINDOWS)
+}
+
+#[cfg(windows)]
+fn install(args: &InstallArgs) -> anyhow::Result<ExitCode> {
+    use warden_service::installed::{SERVICE_NAME, SERVICE_PROGRAM, Source};
+
+    // The service's program is the one that came with this one: it is
+    // looked for next to it and nowhere else.
+    let itself = std::env::current_exe().context("cannot find out where this program is")?;
+    let service = itself.with_file_name(SERVICE_PROGRAM);
+    if !service.is_file() {
+        bail!(
+            "{SERVICE_PROGRAM} is not next to this program, in {}: the two are installed together",
+            itself.parent().unwrap_or(&itself).display()
+        );
+    }
+    let installed = warden_service::installed::install(&Source {
+        service,
+        command_line: Some(itself),
+        rules: args.rules.clone(),
+        sigdb: args.sigdb.clone(),
+    })?;
+    outln!("Warden's service is installed and runs.")?;
+    outln!("Programs        {}", installed.layout.programs.display())?;
+    outln!("Its log         {}", installed.layout.log().display())?;
+    outln!(
+        "Windows         starts it with the computer, as the system; its name there is {SERVICE_NAME}"
+    )?;
+    outln!("Every user who is logged on at this computer can now ask it:")?;
+    outln!("  warden service status")?;
+    outln!("  warden service scan <folder>")?;
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(windows)]
+fn uninstall(args: &UninstallArgs) -> anyhow::Result<ExitCode> {
+    let removed = warden_service::installed::uninstall(args.remove_state)?;
+    if removed.was_registered {
+        outln!("Warden's service was stopped and is not installed any more.")?;
+    } else {
+        outln!("Warden's service was not installed. What was left of an installation is removed.")?;
+    }
+    if removed.state_kept {
+        outln!(
+            "Kept            {} (its log). To remove that too: warden service uninstall --remove-state",
+            removed.layout.state.display()
+        )?;
+    }
+    for (path, why) in &removed.left {
+        outln!("Still there     {}: {why}", path.display())?;
     }
     Ok(ExitCode::SUCCESS)
 }

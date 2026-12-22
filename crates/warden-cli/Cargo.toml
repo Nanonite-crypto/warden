@@ -24,6 +24,9 @@ warden-layers = { workspace = true, features = ["clap"] }
 warden-path.workspace = true
 warden-pe.workspace = true
 warden-quarantine.workspace = true
+# Where the installed service is and how it is put on a computer, for
+# `warden service install` and `uninstall`.
+warden-service.workspace = true
 warden-sigdb.workspace = true
 warden-trust.workspace = true
 warden-yara.workspace = true
@@ -38,8 +41,6 @@ walkdir.workspace = true
 zip.workspace = true
 
 [dev-dependencies]
-warden-service.workspace = true
-
 assert_cmd.workspace = true
 predicates.workspace = true
 tempfile.workspace = true

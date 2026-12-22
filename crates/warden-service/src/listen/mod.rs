@@ -31,6 +31,8 @@ mod windows;
 use unix as system;
 #[cfg(windows)]
 use windows as system;
+#[cfg(windows)]
+pub(crate) use windows::{asks_as_an_administrator, own_user};
 
 /// How long a service that was stopped waits for its scans to end.
 const STOP_PATIENCE: Duration = Duration::from_secs(10);

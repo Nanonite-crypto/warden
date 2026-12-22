@@ -174,6 +174,32 @@ impl Default for Config {
     }
 }
 
+impl Config {
+    /// The limits of a service that is installed for a whole computer
+    /// and runs with more rights than its callers.
+    ///
+    /// It reads with each caller's rights and never with its own. And
+    /// every user is held to a share, of the places for callers and of
+    /// the scans that run at a time, so that one user cannot keep the
+    /// others out by asking often enough; some places are kept for
+    /// administrators, who have to get through to a service that is
+    /// full. The numbers are a judgment: four scans, each with a worker
+    /// for every processor, are as much as a computer does well at a
+    /// time, and half of them is the most that one user gets.
+    #[must_use]
+    pub fn installed() -> Self {
+        Self {
+            max_scans: 4,
+            max_scans_per_user: 2,
+            max_connections: 32,
+            max_connections_per_user: 8,
+            kept_for_administrators: 2,
+            scans_as: ScansAs::Caller,
+            patience: Patience::default(),
+        }
+    }
+}
+
 /// A time as a message to a caller says it: "10 s", "10 min".
 fn in_words(time: Duration) -> String {
     let seconds = time.as_secs();

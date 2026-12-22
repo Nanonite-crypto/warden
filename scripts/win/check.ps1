@@ -515,6 +515,9 @@ if ($SkipTests) {
     # The same goes for it: only where its variable allows it, and never
     # from this script.
     Remove-Item Env:WARDEN_SECOND_USER_TESTS -ErrorAction SilentlyContinue
+    # And one test installs Warden's service on the computer, starts it,
+    # stops it and takes it off again. Never from this script either.
+    Remove-Item Env:WARDEN_SERVICE_INSTALL_TESTS -ErrorAction SilentlyContinue
     # Every test file runs, also after one of them has failed: one failure
     # should not hide what the rest would have said. And what a test prints
     # is kept for the ones that pass as well, because a test that was not

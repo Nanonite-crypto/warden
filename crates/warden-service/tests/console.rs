@@ -140,6 +140,20 @@ fn without_console_it_says_how_it_can_be_run() {
 }
 
 #[test]
+fn started_by_hand_the_way_windows_starts_it_it_says_so_and_ends() {
+    // `warden-service service` is how Windows' service manager starts
+    // the installed service. Started by anybody else it has no manager
+    // to answer to: it says what it is for and ends, having listened
+    // nowhere.
+    let output = program().arg("service").output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("service manager"), "{said}");
+    assert!(said.contains("--console"), "{said}");
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
 fn an_endpoint_that_is_no_endpoint_is_an_error() {
     #[cfg(windows)]
     let bad = r"\\elsewhere\pipe\warden";

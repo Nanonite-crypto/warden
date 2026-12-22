@@ -109,6 +109,10 @@ pub const SYSTEM: &str = "S-1-5-18";
 #[cfg(windows)]
 const PROTECTED: &str = r"\\.\pipe\ProtectedPrefix\Administrators\Warden\";
 
+/// The name of the installed service's pipe, inside that folder.
+#[cfg(windows)]
+const INSTALLED_PIPE: &str = "service";
+
 /// The file name of the socket when the service runs in a terminal and
 /// none is given, inside the folder that the system keeps for the user's
 /// running programs.
@@ -207,6 +211,18 @@ impl Endpoint {
             Ok(Self {
                 socket: folder.join(CONSOLE_SOCKET),
             })
+        }
+    }
+
+    /// Where the service listens that is installed for all users of a
+    /// computer: a fixed name in the part of the pipe names that
+    /// Windows keeps for administrators and the system. Only Windows
+    /// has an installed service.
+    #[cfg(windows)]
+    #[must_use]
+    pub fn installed() -> Self {
+        Self {
+            pipe: format!("{PROTECTED}{INSTALLED_PIPE}"),
         }
     }
 

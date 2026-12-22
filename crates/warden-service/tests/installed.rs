@@ -1,0 +1,377 @@
+//! The service as it is installed: registered with Windows, started by
+//! Windows' service manager, with the system's rights, for every user
+//! of the computer.
+//!
+//! This test changes the machine that it runs on. It copies the
+//! service's program into the folder that Windows has for programs,
+//! registers a service with Windows, starts and stops it, and takes all
+//! of it off again, also when it fails on the way. So it runs only
+//! where the variable `WARDEN_SERVICE_INSTALL_TESTS` says
+//! `this-machine-may-be-changed`: on the machines of the continuous
+//! integration, which are thrown away after each run, and in a virtual
+//! machine. Never on a developer's own machine: `scripts\win\check.ps1`
+//! takes the variable away before it runs the tests.
+//!
+//! It is one test and not several. There is one service of this name on
+//! a computer, and the tests of a file run side by side.
+//!
+//! Nothing here is malware. A "threat" is a few harmless bytes whose hash
+//! a throwaway signature database names. The test installs that database
+//! next to the service's program, which is also how it sees that the
+//! service reads its signatures from its own folder.
+
+#![cfg(windows)]
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use warden_engine::{ScanReport, SkipReason};
+use warden_ipc::transport::nobody_listens;
+use warden_ipc::{Client, Endpoint, ErrorCode, Stream};
+use warden_service::installed::{self, InstallError, Source, State, exit};
+use warden_service::{Callers, Listener};
+
+use common::second::{self, ADMINISTRATORS, THE_SYSTEM, USERS, icacls};
+use common::{folder, text, threat, tree};
+
+/// How long the service is given to say that it runs or has stopped.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// Privileges of the system's that a service which scans files for
+/// users has no use for, and that make a fault in it worse: to read
+/// and write any file whatever its access rights say, to take any file
+/// for its own, to look into and change any program that runs, to load
+/// a driver, and to act as part of Windows itself.
+const NOT_KEPT: [&str; 6] = [
+    "SeBackupPrivilege",
+    "SeRestorePrivilege",
+    "SeTakeOwnershipPrivilege",
+    "SeDebugPrivilege",
+    "SeLoadDriverPrivilege",
+    "SeTcbPrivilege",
+];
+
+/// Whether a service may be installed on this machine for a test.
+fn the_service_may_be_installed() -> bool {
+    std::env::var("WARDEN_SERVICE_INSTALL_TESTS").is_ok_and(|value| value == second::MAY_BE_CHANGED)
+}
+
+/// Takes the service off the machine when it goes, with what it kept:
+/// also when the test has failed.
+struct Uninstalls;
+
+impl Drop for Uninstalls {
+    fn drop(&mut self) {
+        if let Err(error) = installed::uninstall(true) {
+            println!("the service could not be uninstalled at the end: {error}");
+        }
+    }
+}
+
+fn report_of(client: &mut Client<Stream>, root: &Path) -> ScanReport {
+    let result = client.scan(vec![text(root)], &mut |_| {}).unwrap();
+    serde_json::from_value(result.report).unwrap()
+}
+
+/// What the service has written into its log so far.
+fn log_of(layout: &installed::Layout) -> String {
+    fs::read_to_string(layout.log()).unwrap()
+}
+
+#[test]
+fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights() {
+    if !the_service_may_be_installed() {
+        println!(
+            "not run: this test installs a service on the computer, and does so only where \
+             WARDEN_SERVICE_INSTALL_TESTS says {}",
+            second::MAY_BE_CHANGED
+        );
+        return;
+    }
+    // A machine that has the service is not a machine for this test,
+    // which takes it off at its end.
+    assert_eq!(
+        installed::registered().unwrap(),
+        None,
+        "Warden's service is installed on this machine already. This test installs it and \
+         removes it again, and is not for such a machine"
+    );
+    let _uninstalls = Uninstalls;
+
+    // Installed with a database of its own, so that there is something
+    // harmless to find.
+    let (_keep, from) = folder();
+    let database = from.join("throwaway.wdb");
+    fs::write(&database, common::database_bytes()).unwrap();
+    let source = Source {
+        service: PathBuf::from(env!("CARGO_BIN_EXE_warden-service")),
+        command_line: None,
+        rules: None,
+        sigdb: Some(database),
+    };
+    let made = installed::install(&source).unwrap();
+    let layout = made.layout.clone();
+    println!(
+        "installed: the programs in {}, the state in {}; the service is {:?}, process {}",
+        layout.programs.display(),
+        layout.state.display(),
+        made.service.state,
+        made.service.process
+    );
+    assert_eq!(made.service.state, State::Running);
+    assert_ne!(made.service.process, 0);
+
+    // What Windows has on record: the path in quotes, the system as the
+    // account, a start with the computer, and the two privileges.
+    let record = installed::record().unwrap().unwrap();
+    println!("the service manager's record: {record:?}");
+    assert_eq!(
+        record.command,
+        format!("\"{}\" service", layout.service_program().display())
+    );
+    assert_eq!(record.account, "LocalSystem");
+    assert!(record.starts_with_windows);
+    assert_eq!(record.privileges, installed::PRIVILEGES);
+
+    // A second installation on top of the first is refused.
+    assert!(matches!(
+        installed::install(&source),
+        Err(InstallError::AlreadyInstalled)
+    ));
+
+    // The caller's side, as the command line does it: two looks at the
+    // pipe, and the second only because the system owns it. This is the
+    // first pipe in these tests that the system owns: every other
+    // service of the tests is an administrator's program.
+    let endpoint = Endpoint::installed();
+    let stream = endpoint.connect().unwrap();
+    let owner = stream.owner().unwrap();
+    println!("the installed service's pipe, {endpoint}, belongs to {owner}");
+    assert_eq!(owner, warden_ipc::SYSTEM);
+    let mut administrator = Client::connect(stream, "test").unwrap();
+    let caller = administrator.status().unwrap().caller.unwrap();
+    println!(
+        "it takes the test for {}, with administrator rights: {}",
+        caller.user, caller.administrator
+    );
+    assert!(caller.administrator);
+
+    // What it writes about itself when it starts: who it runs as, and
+    // what it holds of the system's privileges.
+    let log = log_of(&layout);
+    println!("its log after the start:\n{log}");
+    let start = log
+        .lines()
+        .find(|line| line.contains(" starts as "))
+        .expect("a line about the start");
+    assert!(start.contains(" starts as S-1-5-18, with the privileges "));
+    for kept in installed::PRIVILEGES {
+        assert!(start.contains(kept), "{start}");
+    }
+    for taken_off in NOT_KEPT {
+        assert!(!start.contains(taken_off), "{start}");
+    }
+    assert!(log.contains(&format!("signatures from {}", layout.sigdb().display())));
+    assert!(log.contains(&format!("listening at {endpoint}")));
+
+    // A folder that the users of the computer may read, with one folder
+    // in it that only administrators and the system may. A threat in
+    // each.
+    let (_keep_scanned, dir) = folder();
+    icacls(&dir, &["/grant", &format!("{USERS}:(OI)(CI)RX")]);
+    tree(&dir.join("open"), 6, 1);
+    let closed = dir.join("closed");
+    fs::create_dir(&closed).unwrap();
+    icacls(
+        &closed,
+        &[
+            "/inheritance:r",
+            "/grant",
+            &format!("{ADMINISTRATORS}:(OI)(CI)F"),
+            "/grant",
+            &format!("{THE_SYSTEM}:(OI)(CI)F"),
+        ],
+    );
+    fs::write(closed.join("kept-from-users.bin"), threat(7)).unwrap();
+
+    // The test itself is an administrator, and may read both.
+    let report = report_of(&mut administrator, &dir);
+    println!(
+        "a scan for the test: {} files, {} detected, {} folders skipped",
+        report.stats.files_scanned, report.stats.detections, report.stats.folders_skipped
+    );
+    assert_eq!(report.stats.files_scanned, 8);
+    assert_eq!(report.stats.detections, 2);
+    assert_eq!(report.stats.folders_skipped, 0);
+
+    // A user without an administrator's rights. Its scan stops at the
+    // closed folder, although the service itself is the system and may
+    // read everything.
+    if second::may_be_made() {
+        let user = second::User::make();
+        let logged_on = user.log_on();
+        println!("the second user is {}", user.sid);
+
+        let stream = logged_on.act(|| endpoint.connect()).unwrap();
+        let mut second_user = Client::connect(stream, "test").unwrap();
+        let caller = second_user.status().unwrap().caller.unwrap();
+        println!(
+            "the service takes this caller for {}, with administrator rights: {}",
+            caller.user, caller.administrator
+        );
+        assert_eq!(caller.user, user.sid);
+        assert!(!caller.administrator);
+
+        let report = report_of(&mut second_user, &dir);
+        println!(
+            "its scan: {} files, {} detected, {} folders skipped: {:?}",
+            report.stats.files_scanned,
+            report.stats.detections,
+            report.stats.folders_skipped,
+            report.skipped
+        );
+        assert_eq!(report.stats.files_scanned, 7);
+        assert_eq!(report.stats.detections, 1);
+        assert_eq!(report.stats.folders_skipped, 1);
+        assert_eq!(report.skipped.len(), 1);
+        assert!(report.skipped[0].folder);
+        assert_eq!(report.skipped[0].reason, SkipReason::AccessDenied);
+        assert_eq!(report.skipped[0].path, closed);
+        let told = serde_json::to_string(&report).unwrap();
+        assert!(!told.contains("kept-from-users"), "{told}");
+
+        let refused = second_user
+            .scan(vec![text(&closed.join("kept-from-users.bin"))], &mut |_| {})
+            .unwrap_err();
+        println!("asked for the file in the closed folder: {refused}");
+        assert_eq!(refused.code(), Some(ErrorCode::NotFound));
+
+        // What the service keeps is closed to the user, and its
+        // programs can be read and not changed. A user who could put a
+        // file next to the service's program would have the system
+        // read it.
+        let listed = logged_on.act(|| fs::read_dir(&layout.state).map(drop));
+        let read = logged_on.act(|| fs::read(layout.log()).map(drop));
+        println!(
+            "the second user tried to list the folder of the state: {listed:?}; and to read \
+             the log: {read:?}"
+        );
+        assert_eq!(
+            listed.unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            read.unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        logged_on
+            .act(|| fs::metadata(layout.service_program()))
+            .unwrap();
+        let planted = logged_on.act(|| fs::write(layout.rules(), b"not rules"));
+        let replaced = logged_on.act(|| fs::write(layout.service_program(), b"not a program"));
+        println!(
+            "the second user tried to put a rule bundle next to the service: {planted:?}; and \
+             to write over its program: {replaced:?}"
+        );
+        assert_eq!(
+            planted.unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert!(replaced.is_err());
+        assert!(!layout.rules().exists());
+
+        // And the user cannot stop the service.
+        let stopped = logged_on.act(|| installed::stop(Duration::from_secs(1)));
+        println!("the second user tried to stop the service: {stopped:?}");
+        assert_eq!(
+            stopped.unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            installed::registered().unwrap().unwrap().state,
+            State::Running
+        );
+        drop(second_user);
+    } else {
+        println!(
+            "the part with a second user was not run: WARDEN_SECOND_USER_TESTS does not say {}",
+            second::MAY_BE_CHANGED
+        );
+    }
+    drop(administrator);
+
+    // Windows stops it, and it says that it stopped because it was
+    // asked to.
+    let first_process = made.service.process;
+    let stopped = installed::stop(PATIENCE).unwrap();
+    println!("stopped through the service manager: {stopped:?}");
+    assert_eq!(stopped.state, State::Stopped);
+    assert_eq!(stopped.stopped_with, None);
+    assert_eq!(stopped.windows_error, 0);
+    let log = log_of(&layout);
+    assert!(log.contains("Windows asks the service to stop"), "{log}");
+    assert!(log.trim_end().ends_with(" stopped"), "{log}");
+    let nobody = endpoint.connect().unwrap_err();
+    println!("a caller while it is stopped: {nobody}");
+    assert!(nobody_listens(&nobody));
+
+    // And starts it again, as it does when the computer starts. The log
+    // goes on where it was.
+    let again = installed::start(PATIENCE).unwrap();
+    println!("started again through the service manager: {again:?}");
+    assert_eq!(again.state, State::Running);
+    assert_ne!(again.process, first_process);
+    assert_eq!(
+        log_of(&layout)
+            .lines()
+            .filter(|line| line.contains(" starts as "))
+            .count(),
+        2
+    );
+    let mut caller = Client::connect(endpoint.connect().unwrap(), "test").unwrap();
+    assert!(caller.status().unwrap().jobs.is_empty());
+    drop(caller);
+    assert_eq!(installed::stop(PATIENCE).unwrap().state, State::Stopped);
+
+    // A program that has the name of the pipe first keeps the service
+    // from starting. In this part of the pipe names that takes an
+    // administrator's rights, which the test has. The service says with
+    // its number why it stopped, and a caller does not take the other
+    // program for the service: its pipe is not the system's.
+    let held = Listener::bind_for(&endpoint, Callers::Users).unwrap();
+    let kept_out = installed::start(PATIENCE).unwrap();
+    println!("started while another program has the name of its pipe: {kept_out:?}");
+    assert_eq!(kept_out.state, State::Stopped);
+    assert_eq!(kept_out.stopped_with, Some(exit::ENDPOINT));
+    println!("which means: {}", exit::meaning(exit::ENDPOINT));
+    let log = log_of(&layout);
+    let last = log.lines().last().unwrap();
+    println!("the last line of its log: {last}");
+    assert!(last.contains("cannot listen at"), "{log}");
+    let stranger = endpoint.connect().unwrap_err();
+    println!("a caller of the program that has the name: {stranger}");
+    assert_eq!(stranger.kind(), std::io::ErrorKind::PermissionDenied);
+    assert!(stranger.to_string().contains("nothing was said to it"));
+    drop(held);
+
+    // Uninstalled: nothing is registered and the programs are gone.
+    // What the service kept is left, and goes when that is asked for.
+    let removed = installed::uninstall(false).unwrap();
+    println!("uninstalled: {removed:?}");
+    assert!(removed.was_registered);
+    assert!(removed.left.is_empty(), "{:?}", removed.left);
+    assert!(removed.state_kept);
+    assert_eq!(installed::registered().unwrap(), None);
+    assert!(!layout.programs.exists());
+    assert!(layout.log().is_file());
+    let removed = installed::uninstall(true).unwrap();
+    println!("and with what it kept: {removed:?}");
+    assert!(!removed.was_registered);
+    assert!(removed.left.is_empty(), "{:?}", removed.left);
+    assert!(!removed.state_kept);
+    assert!(!layout.state.exists());
+}
