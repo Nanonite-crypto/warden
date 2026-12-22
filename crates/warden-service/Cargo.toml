@@ -60,10 +60,11 @@ warden-ipc = { workspace = true, features = ["test-trust"] }
 
 tempfile.workspace = true
 
-# One test needs a second user of the computer: it makes one, logs it on,
-# lets it call the service, and removes it again. That takes Windows' own
-# functions, as does a random password for it. The test runs only where a
-# variable says in as many words that the machine may be changed.
+# Two tests need a second user of the computer: they make one, log it on,
+# let it call the service, start a program as that user, and remove it
+# again. That takes Windows' own functions, as does a random password for
+# it. They run only where a variable says in as many words that the
+# machine may be changed.
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
@@ -72,4 +73,5 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_System_Pipes",
+    "Win32_System_Threading",
 ] }

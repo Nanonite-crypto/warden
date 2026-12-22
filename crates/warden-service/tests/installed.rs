@@ -15,6 +15,14 @@
 //! It is one test and not several. There is one service of this name on
 //! a computer, and the tests of a file run side by side.
 //!
+//! This is also where the phase's second criterion is gone through
+//! clause by clause, as far as it can be on one computer and without a
+//! restart. Where a second user of the computer may be made, the
+//! caller without an administrator's rights is that user, twice: as a
+//! thread of this test that acts as the user while it connects, and as
+//! a program that Windows starts for the user, which is the command
+//! line as it was installed.
+//!
 //! Nothing here is malware. A "threat" is a few harmless bytes whose hash
 //! a throwaway signature database names. The test installs that database
 //! next to the service's program, which is also how it sees that the
@@ -107,9 +115,29 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
     let (_keep, from) = folder();
     let database = from.join("throwaway.wdb");
     fs::write(&database, common::database_bytes()).unwrap();
+    // The command line is installed with it. It is another package's
+    // program and is next to the service's when the tests of the whole
+    // workspace were built, which is how this test is run. A kit that
+    // carries this test to a machine without a build, the virtual
+    // machine, names the folder that it has the two programs in.
+    let service = match std::env::var_os("WARDEN_KIT_PROGRAMS").filter(|folder| !folder.is_empty())
+    {
+        Some(folder) => PathBuf::from(folder).join(installed::SERVICE_PROGRAM),
+        None => PathBuf::from(env!("CARGO_BIN_EXE_warden-service")),
+    };
+    let command_line = service.with_file_name(installed::COMMAND_LINE_PROGRAM);
+    for program in [&service, &command_line] {
+        assert!(
+            program.is_file(),
+            "{} is not there: this test installs both programs. It is run with the tests of \
+             the whole workspace (cargo test --workspace), or from a kit that says in \
+             WARDEN_KIT_PROGRAMS where it has them",
+            program.display()
+        );
+    }
     let source = Source {
-        service: PathBuf::from(env!("CARGO_BIN_EXE_warden-service")),
-        command_line: None,
+        service,
+        command_line: Some(command_line),
         rules: None,
         sigdb: Some(database),
     };
@@ -210,10 +238,17 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
 
     // A user without an administrator's rights. Its scan stops at the
     // closed folder, although the service itself is the system and may
-    // read everything.
-    if second::may_be_made() {
+    // read everything. The user is there to the end of the test, and so
+    // is a folder that it can write to, for what its programs print.
+    let second = second::may_be_made().then(|| {
         let user = second::User::make();
         let logged_on = user.log_on();
+        (user, logged_on)
+    });
+    let (_keep_printed, printed) = folder();
+    icacls(&printed, &["/grant", &format!("{USERS}:(OI)(CI)M")]);
+    let installed_command_line = layout.command_line();
+    if let Some((user, logged_on)) = &second {
         println!("the second user is {}", user.sid);
 
         let stream = logged_on.act(|| endpoint.connect()).unwrap();
@@ -296,6 +331,111 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
             State::Running
         );
         drop(second_user);
+
+        // The same from a program that the second user starts. Until
+        // here the second user was a thread of this test that acted as
+        // the user while it connected. Now Windows starts a program
+        // for the user, with the user's own logon, environment and
+        // rights, and that program is the command line as it was
+        // installed.
+        //
+        // First what such a program is, asked of Windows' own tool from
+        // inside one: logged on as somebody at the keyboard is, which is
+        // what lets it in at the service's pipe; of medium integrity,
+        // which is a program without an administrator's rights; and not
+        // in the administrators' group at all.
+        let windows = PathBuf::from(std::env::var("SystemRoot").unwrap());
+        let groups = user
+            .run(
+                &windows.join("System32").join("whoami.exe"),
+                &["/groups", "/fo", "csv", "/nh"],
+                &printed,
+            )
+            .unwrap();
+        println!(
+            "the groups of a program that the second user started:\n{}",
+            groups.stdout
+        );
+        assert_eq!(groups.code, 0, "{}", groups.stderr);
+        assert!(
+            groups.stdout.contains("\"S-1-5-4\""),
+            "not logged on interactively"
+        );
+        assert!(
+            groups.stdout.contains("\"S-1-16-8192\""),
+            "not of medium integrity"
+        );
+        assert!(
+            !groups.stdout.contains("\"S-1-5-32-544\""),
+            "an administrator"
+        );
+
+        let status = user
+            .run(&installed_command_line, &["service", "status"], &printed)
+            .unwrap();
+        println!(
+            "`warden service status`, started by the second user (exit code {}):\n{}{}",
+            status.code, status.stdout, status.stderr
+        );
+        assert_eq!(status.code, 0);
+        assert!(
+            status
+                .stdout
+                .contains(&format!("Calling as      {}\n", user.sid)),
+            "{}",
+            status.stdout
+        );
+        assert!(status.stdout.contains("Installed       for all users"));
+
+        let scan = user
+            .run(
+                &installed_command_line,
+                &["service", "scan", &text(&dir), "--json", "--no-progress"],
+                &printed,
+            )
+            .unwrap();
+        println!(
+            "`warden service scan` of the folder, started by the second user: exit code {}; {}",
+            scan.code,
+            scan.stderr.trim()
+        );
+        // 1 is the exit code that says something was found.
+        assert_eq!(scan.code, 1, "{}", scan.stderr);
+        let report: ScanReport = serde_json::from_str(&scan.stdout).unwrap();
+        println!(
+            "its report: {} files, {} detected, {} folders skipped",
+            report.stats.files_scanned, report.stats.detections, report.stats.folders_skipped
+        );
+        assert_eq!(report.stats.files_scanned, 7);
+        assert_eq!(report.stats.detections, 1);
+        assert_eq!(report.stats.folders_skipped, 1);
+        assert_eq!(report.skipped[0].path, closed);
+        assert!(!scan.stdout.contains("kept-from-users"), "{}", scan.stdout);
+
+        let refused = user
+            .run(
+                &installed_command_line,
+                &[
+                    "service",
+                    "scan",
+                    &text(&closed.join("kept-from-users.bin")),
+                    "--no-progress",
+                ],
+                &printed,
+            )
+            .unwrap();
+        println!(
+            "`warden service scan` of the file in the closed folder: exit code {}; {}",
+            refused.code,
+            refused.stderr.trim()
+        );
+        assert_eq!(refused.code, 2);
+        assert!(refused.stdout.is_empty(), "{}", refused.stdout);
+        assert!(
+            refused.stderr.contains("Access is denied"),
+            "{}",
+            refused.stderr
+        );
     } else {
         println!(
             "the part with a second user was not run: WARDEN_SECOND_USER_TESTS does not say {}",
@@ -396,7 +536,27 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
     println!("a caller of the program that has the name: {stranger}");
     assert_eq!(stranger.kind(), std::io::ErrorKind::PermissionDenied);
     assert!(stranger.to_string().contains("nothing was said to it"));
+    // And the command line that the second user starts says the same,
+    // and has asked nothing of the program that is not the service.
+    if let Some((user, _)) = &second {
+        let asked = user
+            .run(&installed_command_line, &["service", "status"], &printed)
+            .unwrap();
+        println!(
+            "`warden service status`, started by the second user meanwhile: exit code {}; {}",
+            asked.code,
+            asked.stderr.trim()
+        );
+        assert_eq!(asked.code, 2);
+        assert!(asked.stdout.is_empty(), "{}", asked.stdout);
+        assert!(
+            asked.stderr.contains("nothing was said to it"),
+            "{}",
+            asked.stderr
+        );
+    }
     drop(held);
+    drop(second);
 
     // Uninstalled: nothing is registered and the programs are gone.
     // What the service kept is left, and goes when that is asked for.

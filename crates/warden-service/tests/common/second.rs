@@ -20,7 +20,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr;
 
-use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
 use windows_sys::Win32::NetworkManagement::NetManagement::{
     LOCALGROUP_MEMBERS_INFO_3, NERR_Success, NERR_UserNotFound, NetApiBufferFree,
     NetLocalGroupAddMembers, NetUserAdd, NetUserDel, NetUserGetInfo, UF_DONT_EXPIRE_PASSWD,
@@ -39,6 +39,10 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::Pipes::{
     CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
     PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+};
+use windows_sys::Win32::System::Threading::{
+    CREATE_NO_WINDOW, CreateProcessWithLogonW, GetExitCodeProcess, PROCESS_INFORMATION,
+    STARTUPINFOW, WaitForSingleObject,
 };
 
 /// What the variable has to say for this module to be used at all.
@@ -278,6 +282,151 @@ impl User {
         // SAFETY: the function succeeded, so `token` is an open
         // handle that nothing else owns.
         LoggedOn(unsafe { OwnedHandle::from_raw_handle(token) })
+    }
+}
+
+/// What a program did that the second user ran.
+#[derive(Debug)]
+pub struct Ran {
+    /// The number it ended with.
+    pub code: u32,
+    /// What it wrote to its standard output.
+    pub stdout: String,
+    /// What it wrote to its standard error.
+    pub stderr: String,
+}
+
+/// How long a program of the second user's is waited for.
+const RUN_MILLIS: u32 = 120_000;
+
+/// How often a program of the second user's has run, for the names of
+/// the files that its output goes to.
+static RUNS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+impl User {
+    /// Runs `program` with `arguments` as this user, as a program of
+    /// its own that Windows starts for the user, and waits for it to
+    /// end.
+    ///
+    /// The program runs in `folder` and its two outputs go to files
+    /// there, so the user has to be able to write to it. It gets the
+    /// environment that Windows makes for the user, and nothing of
+    /// this program's. It goes through the command interpreter, which
+    /// is what sends the outputs to the files, so no argument may have
+    /// a character that the interpreter reads as something else.
+    pub fn run(&self, program: &Path, arguments: &[&str], folder: &Path) -> io::Result<Ran> {
+        let run = RUNS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let stdout = folder.join(format!("out-{run}.txt"));
+        let stderr = folder.join(format!("err-{run}.txt"));
+        let quoted = |text: &str| {
+            assert!(
+                !text.contains(['"', '^', '&', '|', '<', '>', '%', '!']),
+                "{text:?} has a character that the command interpreter reads as something else"
+            );
+            format!("\"{text}\"")
+        };
+        let mut line = quoted(program.to_str().expect("a path that is text"));
+        for argument in arguments {
+            line.push(' ');
+            line.push_str(&quoted(argument));
+        }
+        line.push_str(&format!(
+            " > {} 2> {}",
+            quoted(stdout.to_str().expect("a path that is text")),
+            quoted(stderr.to_str().expect("a path that is text"))
+        ));
+        // With /s the interpreter takes off the first and the last
+        // quote of what follows /c, and runs the rest as it is.
+        let interpreter = Path::new(&std::env::var("SystemRoot").expect("where Windows is"))
+            .join("System32")
+            .join("cmd.exe");
+        let mut command = wide(&format!("cmd.exe /d /s /c \"{line}\""));
+
+        let startup = STARTUPINFOW {
+            // The size of the structure, which is a hundred bytes or so.
+            cb: size_of::<STARTUPINFOW>() as u32,
+            lpReserved: ptr::null_mut(),
+            lpDesktop: ptr::null_mut(),
+            lpTitle: ptr::null_mut(),
+            dwX: 0,
+            dwY: 0,
+            dwXSize: 0,
+            dwYSize: 0,
+            dwXCountChars: 0,
+            dwYCountChars: 0,
+            dwFillAttribute: 0,
+            dwFlags: 0,
+            wShowWindow: 0,
+            cbReserved2: 0,
+            lpReserved2: ptr::null_mut(),
+            hStdInput: ptr::null_mut(),
+            hStdOutput: ptr::null_mut(),
+            hStdError: ptr::null_mut(),
+        };
+        let mut started = PROCESS_INFORMATION {
+            hProcess: ptr::null_mut(),
+            hThread: ptr::null_mut(),
+            dwProcessId: 0,
+            dwThreadId: 0,
+        };
+        // SAFETY: every text ends in a zero and lives through the call,
+        // and the command line is in memory that the function may
+        // write to. No flags for the logon: the user's profile is not
+        // loaded, which would leave a folder behind. No environment is
+        // given, so Windows makes the user's own. `startup` says its
+        // own size and asks for nothing, and `started` is a place for
+        // what the function fills in on success.
+        let created = unsafe {
+            CreateProcessWithLogonW(
+                wide(NAME).as_ptr(),
+                wide(".").as_ptr(),
+                self.password.as_ptr(),
+                0,
+                wide_path(&interpreter).as_ptr(),
+                command.as_mut_ptr(),
+                CREATE_NO_WINDOW,
+                ptr::null(),
+                wide_path(folder).as_ptr(),
+                &raw const startup,
+                &raw mut started,
+            )
+        };
+        if created == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the function succeeded, so both are open handles
+        // that nothing else owns.
+        let (process, _thread) = unsafe {
+            (
+                OwnedHandle::from_raw_handle(started.hProcess),
+                OwnedHandle::from_raw_handle(started.hThread),
+            )
+        };
+        // SAFETY: the handle is open, and is one that can be waited
+        // for.
+        let waited = unsafe { WaitForSingleObject(process.as_raw_handle(), RUN_MILLIS) };
+        if waited != WAIT_OBJECT_0 {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("the program did not end in {} s", RUN_MILLIS / 1000),
+            ));
+        }
+        let mut code = 0_u32;
+        // SAFETY: the handle is open, and `code` is a place for one
+        // number.
+        if unsafe { GetExitCodeProcess(process.as_raw_handle(), &raw mut code) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let read = |file: &Path| {
+            std::fs::read(file)
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                .unwrap_or_default()
+        };
+        Ok(Ran {
+            code,
+            stdout: read(&stdout),
+            stderr: read(&stderr),
+        })
     }
 }
 
