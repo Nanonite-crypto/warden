@@ -35,13 +35,15 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use warden_engine::{ScanReport, SkipReason};
 use warden_ipc::transport::nobody_listens;
 use warden_ipc::{Client, Endpoint, ErrorCode, Stream};
 use warden_service::installed::{self, InstallError, Source, State, exit};
-use warden_service::{Callers, Listener};
+use warden_service::{Callers, Config, Listener, Stopper, serve};
 
 use common::second::{self, ADMINISTRATORS, THE_SYSTEM, USERS, icacls};
 use common::{folder, text, threat, tree};
@@ -522,7 +524,20 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
     // administrator's rights, which the test has. The service says with
     // its number why it stopped, and a caller does not take the other
     // program for the service: its pipe is not the system's.
+    //
+    // The other program is a service of the test's own, which takes
+    // callers as a service does. One that only held the name and took
+    // nobody would be found out by that alone: its one place would be
+    // taken by the first caller that looked at it, and the next would
+    // be told that the pipe is busy, which is what the first version of
+    // this test saw.
+    let pretender = common::server(common::scanner(), Config::default());
     let held = Listener::bind_for(&endpoint, Callers::Users).unwrap();
+    let stopper = Stopper::new(&pretender, &endpoint);
+    let pretending = {
+        let pretender = Arc::clone(&pretender);
+        thread::spawn(move || serve(&pretender, &held))
+    };
     let kept_out = installed::start(PATIENCE).unwrap();
     println!("started while another program has the name of its pipe: {kept_out:?}");
     assert_eq!(kept_out.state, State::Stopped);
@@ -555,7 +570,8 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
             asked.stderr
         );
     }
-    drop(held);
+    stopper.stop();
+    pretending.join().unwrap().unwrap();
     drop(second);
 
     // Uninstalled: nothing is registered and the programs are gone.
