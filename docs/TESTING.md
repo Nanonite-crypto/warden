@@ -713,6 +713,17 @@ that may run, one may be one user's: Ann's second is told that one of
 this user's runs already, Bob's starts, and with two running the next
 caller is told that the service is full.
 
+On Windows one user has programs with an administrator's rights and
+programs without them at a time, and the same tests have Ann twice for
+it. She asks for a scan from a program that has the rights. Her
+program without them is not told of it, gets the answer for a scan
+that is not there when it asks to stop it, and does not have it
+counted among hers when it has ended. Another administrator is told
+of it and stops it. The first of these tests fails with the rule as
+it was until 2026-12-22, when a scan was its user's whatever it was
+asked with: [the rehearsal of the kit](#the-kit-for-the-virtual-machine-rehearsed)
+is where that showed.
+
 What only the system can answer is tried behind a real endpoint: the
 service takes its caller for the user that the tests run as, which on
 Windows is read off the pipe and compared with what `whoami` says. A
@@ -956,36 +967,76 @@ The test installs the service with a signature database of its own,
 the throwaway one that names harmless bytes, next to the service's
 program. That is how there is something to find without the EICAR
 file, and it is also how the test sees that the service reads its
-signatures from its own folder. The first run of all of this was the
-run on CI, on Windows Server 2025, and it went through as it stands.
-What it printed, with the middle of each user's number and the start
-of one sentence left out:
+signatures from its own folder. The first run of the test was the run
+on CI, on Windows Server 2025, and what it then held of this went
+through as it stood. It has grown since, by what a review asked for
+and by the second user's own program. What a later run printed, whole,
+with the middle of each user's number and the start of one sentence
+left out:
 
 ```
-installed: the programs in C:\Program Files\Warden, the state in C:\ProgramData\Warden; the service is Running, process 5236
+installed: the programs in C:\Program Files\Warden, the state in C:\ProgramData\Warden; the service is Running, process 2812
 the service manager's record: Record { command: "\"C:\\Program Files\\Warden\\warden-service.exe\" service", account: "LocalSystem", starts_with_windows: true, privileges: ["SeChangeNotifyPrivilege", "SeImpersonatePrivilege"] }
 the installed service's pipe, \\.\pipe\ProtectedPrefix\Administrators\Warden\service, belongs to S-1-5-18
 it takes the test for S-1-5-21-...-500, with administrator rights: true
+the test at the low level, at the installed service's pipe: Access is denied. (os error 5)
 its log after the start:
-2026-12-22T11:00:58Z Warden's service 0.1.0 starts as S-1-5-18, with the privileges SeChangeNotifyPrivilege, SeImpersonatePrivilege
-2026-12-22T11:00:58Z signatures from C:\Program Files\Warden\signatures.wdb
-2026-12-22T11:00:59Z listening at \\.\pipe\ProtectedPrefix\Administrators\Warden\service
+2026-12-22T13:04:58Z Warden's service 0.1.0 starts as S-1-5-18, with the privileges SeChangeNotifyPrivilege, SeImpersonatePrivilege
+2026-12-22T13:04:58Z signatures from C:\Program Files\Warden\signatures.wdb
+2026-12-22T13:04:58Z listening at \\.\pipe\ProtectedPrefix\Administrators\Warden\service
 
 a scan for the test: 8 files, 2 detected, 0 folders skipped
 the second user is S-1-5-21-...-1004
 the service takes this caller for S-1-5-21-...-1004, with administrator rights: false
-its scan: 7 files, 1 detected, 1 folders skipped: [Skipped { path: "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\.tmpNFYZC8\\closed", folder: true, reason: AccessDenied, detail: "... Access is denied. (os error 5)" }]
-asked for the file in the closed folder: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\.tmpNFYZC8\closed\kept-from-users.bin: Access is denied. (os error 5)
+the second user at the low level, at the pipe: Access is denied. (os error 5)
+its scan: 7 files, 1 detected, 1 folders skipped: [Skipped { path: "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\.tmpD0rROm\\closed", folder: true, reason: AccessDenied, detail: "... Access is denied. (os error 5)" }]
+asked for the file in the closed folder: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\.tmpD0rROm\closed\kept-from-users.bin: Access is denied. (os error 5)
 the second user tried to list the folder of the state: Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." }); and to read the log: Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." })
 the second user tried to put a rule bundle next to the service: Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." }); and to write over its program: Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." })
 the second user tried to stop the service: Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." })
+the test asked for a scan that lasts, scan 4; of scans that run, the second user is told [] and an administrator [4]
+the second user asked to stop scan 4: the answer says stopped: false; after it, of scans that run an administrator is told [4]
+the test stopped it itself, from a second connection: its report says cancelled: true
+the second user asked for a scan that lasts, scan 5: the user and an administrator are told of it, and the test stopped it: its report says cancelled: true
+of scans that have ended, the second user is told 3 and an administrator 5
+the groups of a program that the second user started:
+"Everyone","Well-known group","S-1-1-0","Mandatory group, Enabled by default, Enabled group"
+"BUILTIN\Users","Alias","S-1-5-32-545","Mandatory group, Enabled by default, Enabled group"
+"NT AUTHORITY\INTERACTIVE","Well-known group","S-1-5-4","Mandatory group, Enabled by default, Enabled group"
+"CONSOLE LOGON","Well-known group","S-1-2-1","Mandatory group, Enabled by default, Enabled group"
+"NT AUTHORITY\Authenticated Users","Well-known group","S-1-5-11","Mandatory group, Enabled by default, Enabled group"
+"NT AUTHORITY\This Organization","Well-known group","S-1-5-15","Mandatory group, Enabled by default, Enabled group"
+"NT AUTHORITY\Local account","Well-known group","S-1-5-113","Mandatory group, Enabled by default, Enabled group"
+"LOCAL","Well-known group","S-1-2-0","Mandatory group, Enabled by default, Enabled group"
+"NT AUTHORITY\NTLM Authentication","Well-known group","S-1-5-64-10","Mandatory group, Enabled by default, Enabled group"
+"Mandatory Label\Medium Mandatory Level","Label","S-1-16-8192",""
+
+`warden service status`, started by the second user (exit code 0):
+Warden service 0.1.0 (engine 0.1.0) at \\.\pipe\ProtectedPrefix\Administrators\Warden\service
+Installed       for all users of this computer; it runs as the system
+Running for     1 s
+Calling as      S-1-5-21-...-1004
+Scans running   none
+Scans finished  3
+These are the scans that this user asked for without administrator rights. Others are shown to administrators.
+
+`warden service scan` of the folder, started by the second user: exit code 1;
+its report: 7 files, 1 detected, 1 folders skipped
+`warden service scan` of the file in the closed folder: exit code 2; error: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\.tmpD0rROm\closed\kept-from-users.bin: Access is denied. (os error 5)
 stopped through the service manager: Registered { state: Stopped, stopped_with: None, windows_error: 0, process: 0 }
 a caller while it is stopped: The system cannot find the file specified. (os error 2)
-started again through the service manager: Registered { state: Running, stopped_with: None, windows_error: 0, process: 8492 }
+started again through the service manager: Registered { state: Running, stopped_with: None, windows_error: 0, process: 8256 }
+round 1: stopped the moment it ran, and it had stopped after 675.2µs
+round 2: stopped the moment it ran, and it had stopped after 795.8µs
+round 3: stopped the moment it ran, and it had stopped after 727.1µs
+started with a signature database that users may change: Registered { state: Stopped, stopped_with: Some(2), windows_error: 0, process: 0 }
+which means: the rule bundle or the signature database in the folder of its programs cannot be used: it is not what it should be, or a user could have written it
+the last line of its log: 2026-12-22T13:05:00Z cannot start: C:\Program Files\Warden\signatures.wdb is not closed to the users of this computer (its access rights give S-1-5-32-545 the rights 0x1301bf), and the service reads no rules and no signatures that a user could have written
 started while another program has the name of its pipe: Registered { state: Stopped, stopped_with: Some(3), windows_error: 0, process: 0 }
 which means: the name of its pipe was taken by another program
-the last line of its log: 2026-12-22T11:00:59Z cannot listen at \\.\pipe\ProtectedPrefix\Administrators\Warden\service: a pipe named \\.\pipe\ProtectedPrefix\Administrators\Warden\service is there already: another service runs, or another program has taken the name
+the last line of its log: 2026-12-22T13:05:01Z cannot listen at \\.\pipe\ProtectedPrefix\Administrators\Warden\service: a pipe named \\.\pipe\ProtectedPrefix\Administrators\Warden\service is there already: another service runs, or another program has taken the name
 a caller of the program that has the name: the pipe \\.\pipe\ProtectedPrefix\Administrators\Warden\service belongs to S-1-5-32-544 and not to S-1-5-18, so whatever answers there is not the service that was asked for; nothing was said to it
+`warden service status`, started by the second user meanwhile: exit code 2; error: cannot connect to the service at \\.\pipe\ProtectedPrefix\Administrators\Warden\service: the pipe \\.\pipe\ProtectedPrefix\Administrators\Warden\service belongs to S-1-5-32-544 and not to S-1-5-18, so whatever answers there is not the service that was asked for; nothing was said to it
 uninstalled: Removed { was_registered: true, layout: Layout { programs: "C:\\Program Files\\Warden", state: "C:\\ProgramData\\Warden" }, left: [], state_kept: true }
 and with what it kept: Removed { was_registered: false, layout: Layout { programs: "C:\\Program Files\\Warden", state: "C:\\ProgramData\\Warden" }, left: [], state_kept: false }
 ```
@@ -999,6 +1050,16 @@ What that shows, in its order:
   administrators. This is the first that the system owns, and the
   first time that a caller connects as the command line does, with its
   two looks and its trust in the system alone, and is answered.
+- **Not from the low level.** Windows gives every program a level, and
+  lets none write to what is above its own. The pipe counts as
+  medium, the level of an ordinary program. So a program at the low
+  level, where the part of a browser runs that reads web pages, is
+  turned away when it opens the pipe, with Windows' "Access is
+  denied". The test tries it twice, with copies of an identity that a
+  thread takes on: its own, which has the administrators' group, and
+  the second user's. The first is the one that matters most. The
+  service takes a caller for an administrator by that group and not
+  by the level, so such a caller must not get as far as being asked.
 - **What the service says of itself.** It runs as the system and holds
   the two privileges and no others. The test looks for six by name
   that must not be there: the ones that read and write any file, take
@@ -1013,15 +1074,54 @@ What that shows, in its order:
   state nor read the log, can read the service's program and not write
   over it, cannot put a rule bundle next to it, and cannot stop the
   service.
+- **Whose scans.** A scan is its caller's, and an administrator's to
+  see and to stop. The test asks for a scan that lasts, of the folder
+  in which Windows keeps its own programs. The second user is not
+  told that it runs. Asked to stop it by its number, the service
+  answers the user as for a scan that is not there; a moment later it
+  still runs, and the service's log has no request to stop it. Then
+  the test stops it. The other way round, the user asks for the scan
+  that lasts, and the test is told of it and stops it. Of the scans
+  that have ended, the user is told its own three and the test all
+  five. This is the one thing so far that the service does for a
+  caller with an administrator's rights and not for one without.
+- **A program of the second user's own.** Up to here the second user
+  is a thread of the test, which acts as the user while it connects.
+  Then Windows starts programs for the user, from a logon of that
+  user's own. First its own `whoami`, to see from inside such a
+  program what it is: logged on as somebody at the keyboard is
+  (`INTERACTIVE`), which is what lets it in at the service's pipe; at
+  the medium level, which is that of an ordinary program; and in no
+  administrators' group. A pass or a refusal after that is not for
+  some other reason. Then the command line as it was
+  installed. `warden service status` says who the service takes it
+  for. `warden service scan` of the folder ends with exit code 1, the
+  code for "something was found", and its report has the seven files,
+  the one finding and the closed folder. Asked for the file in the
+  closed folder it ends with exit code 2 and Windows' own words.
 - **Windows stops and starts it.** Stopped, it says that it stopped
   because it was asked; a caller then finds nothing at its name;
   started again it is another process, and its log goes on where it
   was.
+- **Stopped the moment it runs**, three times. In this run it had
+  stopped within a thousandth of a second each time. Before a fix it
+  could hang there for good:
+  [see below](#a-request-to-stop-that-was-lost).
+- **A signature database that a user could have written.** The test
+  gives the users of the computer the right to change the installed
+  database, as a file has it that was moved there from a user's
+  folder. The folder's own rights are as they were. The service does
+  not start, tells Windows its number 2, and its log names the file
+  and the entry that is wrong with it. With the rights that the folder
+  gives, it starts again.
 - **A program that has the pipe's name first.** In this part of the
   pipe names that takes an administrator's rights, which the test has.
-  The service does not start, tells Windows its number 3, and writes
-  the reason into its log. A caller does not take the other program
-  for the service, because its pipe is not the system's.
+  The other program is a service of the test's own that takes callers.
+  The installed service does not start, tells Windows its number 3,
+  and writes the reason into its log. A caller does not take the other
+  program for the service, because its pipe is not the system's, and
+  neither does the command line that the second user starts: exit
+  code 2, and nothing was said to the program that is not the service.
 - **Gone again.** After the uninstall nothing is registered and the
   folder of the programs is gone, with nothing left over. The log is
   kept, and goes when that is asked for.
@@ -1033,7 +1133,11 @@ about the registration, `warden service status`, a scan of a folder of
 Windows' own and one of the EICAR test files in their three forms, the
 service's log, and `warden service uninstall --remove-state`. The
 EICAR files are written where the acceptance script wrote them a few
-steps before, by the same command. From that run, shortened:
+steps before, by the same command. One more question is asked with the
+variable `WARDEN_ENDPOINT` set to somebody else's pipe: the command
+has to say that the variable is not used, and has to be answered by
+the installed service all the same. From the first such run,
+shortened:
 
 ```
 Warden's service is installed and runs.
@@ -1073,12 +1177,172 @@ Warden's service was stopped and is not installed any more.
 
 | Where | What |
 |---|---|
-| Every system | The log: a line has its time and stays one line, whatever line breaks and control characters are in the text; the file and the one put aside never pass the limit, over two hundred lines with a limit of ten; a log that was full is put aside by the next run; a line that is too long is cut between two characters. The limits of the installed service, and what they do in a conversation: a user is turned away at the ninth connection while another is taken, and a caller that lends no rights gets no scan. `warden-service service` started by hand says that only Windows' service manager starts it so, and ends |
+| Every system | The log: a line has its time and stays one line, whatever line breaks and control characters are in the text; the file and the one put aside never pass the limit, over two hundred lines into a file that has room for ten; a log that was full is put aside by the next run; a line that is too long is cut between two characters. The limits of the installed service, and what they do in a conversation: a user is turned away at the ninth connection while another is taken, and a caller that lends no rights gets no scan. `warden-service service` started by hand says that only Windows' service manager starts it so, and ends |
+| Every system, behind a real endpoint | A service that was told to stop before it waited for its first caller stops. Sixty callers that come and go without a word, more than the failures in a row that the service takes, do it no harm. With the variable `WARDEN_ENDPOINT` set and no service installed, the command line goes where the variable says |
+| Every system, reading only | The kit's script for the virtual machine names what the installer makes by the installer's own names, and is plain ASCII with Windows' line endings. No command line that it hands to `cmd.exe` has a parenthesis that `cmd.exe` would take for its own: the fault that stopped [the kit's first rehearsal](#the-kit-for-the-virtual-machine-rehearsed), and which shows only on Windows and only when the line runs |
+| Windows, on every machine | A program at the low level is turned away at the opening of a pipe of either kind, for the users and for the owner alone. The caller is the test itself, on a thread that takes on a copy of its own identity at that level, which changes nothing on the machine. As it is, it gets in before and after |
 | Windows | The access rights of the two folders are ones that Windows can read, and the users' entry has no bit that changes anything. A folder that was made the ordinary way, in the user's temporary folder, is not taken for the service's, and neither is a file; with an administrator's rights the test also makes both kinds of folder there and has them taken. Windows says where its two folders are. The test's own program holds the privilege that every program holds |
+| Windows, with an administrator's rights | A file in the folder of the programs that the users may change, as one is that was moved there: the look at the folder finds nothing wrong, the look at the file does. The installer does not write over it. It removes it and makes the file new, from a file in a user's own folder, and the new file has the folder's rights |
 
 On CI the folder that was made the ordinary way was turned down with
 `its access rights give S-1-5-21-...-500 the rights 0x1f01ff`: the
 user's own entry, which every folder in a user's temporary folder has.
+The file that the users may change was turned down with `its access
+rights give S-1-5-32-545 the rights 0x1301bf`.
+
+#### The kit for the virtual machine, rehearsed
+
+One thing a hosted runner cannot show is a restart: that Windows
+starts the service by itself with the computer. That is for the
+virtual machine, and `scripts\win\service-kit.cmd` is the kit for it.
+It takes two runs with a restart of Windows between them. The first
+runs the automated test above as a program, then installs the service
+by its command with a signature database that names two harmless
+files, one of them in a folder that is closed to users, and asks it
+how it is and for a scan, with administrator rights and from a program
+that Windows starts without them. The second, after the restart,
+checks that the service runs and was started after Windows was, asks
+the same again, and takes the service off.
+
+On CI a step goes through both runs one after the other, with the
+programs as they are built for handing out and no restart in between.
+There everything has to hold but the three checks that only a restart
+can make true, and exactly those three have to fail. The script had
+never run anywhere before that step, and the step found three things
+before the kit was taken to any machine.
+
+- **Its first rehearsal stopped at a parenthesis.** The script runs
+  Windows' tools through `cmd.exe`, between a pair of parentheses, and
+  the `(OI)(CI)F` of an `icacls` line ended that pair early:
+  `(CI)F was unexpected at this time.` The line is written with carets
+  now, and the test in the table above reads the script for the same
+  fault.
+- **What `runas /trustlevel` starts is not an ordinary program.** The
+  kit checked that its caller without administrator rights runs at
+  the level of an ordinary program. That check was written from what
+  was expected and not from anything seen, and it failed. Windows does
+  not count that program among the administrators, its administrators'
+  group is there for refusals only, and it runs at the high level all
+  the same. The check now asks for what the kit is about, that Windows
+  does not count the program among the administrators, and writes the
+  level down. The caller that is ordinary in every respect is the
+  second user of the automated test.
+- **A program without the rights was told of a scan that its user had
+  asked for with them.** The kit's two callers are one user. After
+  each had asked for one scan, the one without the rights was told
+  that two had ended. A scan belonged to its user, and to Windows the
+  two kinds of program are one user. Now a scan that was asked for
+  with an administrator's rights is the administrators' alone, and
+  the kit has a check for it: of the two scans, the caller with the
+  rights is told of both and the caller without them of its own only.
+
+What the two runs of the rehearsal printed:
+
+```
+== Warden: the installed service ==
+
+The automated test of the installed service
+  ok      the automated test of the installed service ran here, and passed
+  ok      it had a second user of the computer start the command line
+  ok      it left nothing behind: no service, no folder, no account
+
+Installing the service
+  ok      warden service install installs the service and it runs
+  ok      Windows has it registered with its path in quotes, as the system, to start with the computer
+  ok      Windows has two privileges on record for it and no other
+  ok      Windows says that it runs
+  ok      its log says that it runs as the system, with those two privileges and no other
+
+Asking the service, after the install
+  ok      after the install, asked with administrator rights: the installed service answers, and takes its caller for one with those rights
+  ok      after the install, the program that Windows starts without administrator rights has none: Windows does not count it among the administrators
+  ok      after the install, asked without administrator rights: the installed service answers, and takes its caller for one without them
+  ok      after the install, a scan with administrator rights finds both files, the one in the closed folder too
+  ok      after the install, a scan without administrator rights finds the file that is open to it, and reports the closed folder as closed
+  ok      after the install, that scan names the file in the closed folder nowhere
+  ok      after the install, of the two scans the caller with administrator rights is told of both, and the caller without them of its own only
+  ok      a program without administrator rights cannot read the service's log
+  ok      a program without administrator rights cannot stop the service
+  ok      a program without administrator rights cannot put a rule bundle next to the service
+
+Now restart Windows, and run this script again.
+
+Run 1 of 2 is done: 18 checks so far, all held.
+Results: C:\warden-out
+Run 1 ended with exit code 0.
+
+== Warden: the installed service ==
+
+After the restart
+  ok      the service runs when the script comes back
+  WRONG   after the restart: Windows was started after the first run ended
+          the first run ended 2026-12-22 13:17:23Z, Windows started 2026-12-22 12:57:20Z, the service's program started 2026-12-22 13:17:18Z
+  WRONG   after the restart: the service's program was started after that, by Windows and nobody else
+          the first run ended 2026-12-22 13:17:23Z, Windows started 2026-12-22 12:57:20Z, the service's program started 2026-12-22 13:17:18Z
+  WRONG   after the restart: its log has a second start, as the system and with the two privileges
+          1 such lines
+
+Asking the service, after the restart
+  ok      after the restart, asked with administrator rights: the installed service answers, and takes its caller for one with those rights
+  ok      after the restart, the program that Windows starts without administrator rights has none: Windows does not count it among the administrators
+  ok      after the restart, asked without administrator rights: the installed service answers, and takes its caller for one without them
+  ok      after the restart, a scan with administrator rights finds both files, the one in the closed folder too
+  ok      after the restart, a scan without administrator rights finds the file that is open to it, and reports the closed folder as closed
+  ok      after the restart, that scan names the file in the closed folder nowhere
+  ok      after the restart, of the two scans the caller with administrator rights is told of both, and the caller without them of its own only
+
+Taking the service off
+  ok      warden service uninstall takes the service off
+  ok      nothing of it is left: no service, no folder
+
+Run 2 of 2 is done: 3 of 31 checks so far did not hold.
+Results: C:\warden-out
+Run 2 ended with exit code 1.
+```
+
+From what the programs without administrator rights printed there:
+the groups of one, shortened to the three lines that say what it is,
+and the status that it was given after the two scans, with the middle
+of the user's number left out.
+
+```
+"BUILTIN\Administrators","Alias","S-1-5-32-544","Group used for deny only"
+"NT AUTHORITY\INTERACTIVE","Well-known group","S-1-5-4","Mandatory group, Enabled by default, Enabled group"
+"Mandatory Label\High Mandatory Level","Label","S-1-16-12288",""
+
+Warden service 0.1.0 (engine 0.1.0) at \\.\pipe\ProtectedPrefix\Administrators\Warden\service
+Installed       for all users of this computer; it runs as the system
+Running for     3 s
+Calling as      S-1-5-21-...-500
+Scans running   none
+Scans finished  1
+These are the scans that this user asked for without administrator rights. Others are shown to administrators.
+```
+
+The run in the virtual machine has not been made.
+
+#### A request to stop that was lost
+
+A review of the installed service read the code and said: a request to
+stop can be lost on Windows, and the service then hangs in "stopping"
+until somebody calls. A service is made to look at the flag that says
+"stop" by a caller of its own that connects and leaves at once, and
+the listener passed over a caller that had left again before it was
+taken. So the test for it went in alone first, without the fix, to see
+whether the reading was right: the service is told to stop before it
+serves at all, and has to come back from serving within twenty
+seconds. On Linux it passed, because a socket hands over a caller that
+has left like any other. On CI's Windows:
+
+```
+the service went on waiting for a caller after it was told to stop: Timeout
+```
+
+With the fix it passes there. The installed service is stopped the
+moment it says that it runs, three times in a run of its test. In
+nine such runs on CI, twenty-seven rounds, it had stopped within a
+thousandth of a second in twenty-three, and in four the test found it
+stopped at its second look, a tenth of a second later.
 
 ### What of the service is not tested
 
@@ -1090,11 +1354,21 @@ user's own entry, which every folder in a user's temporary folder has.
 - **The installed service anywhere but on CI.** It has run on the
   hosted Windows runner. It has not been through a restart: that
   Windows starts it by itself with the computer is in its registration
-  and has not been seen. The virtual machine is for that.
-- **A second user's own program.** The second user's calls come from
-  the test's own process, from a thread that acts as that user while it
-  connects. `warden.exe` started by the second user is the last step of
-  this piece.
+  and has not been seen. The kit for the virtual machine is written
+  for that and [rehearsed on CI](#the-kit-for-the-virtual-machine-rehearsed);
+  the run itself has not been made.
+- **An ordinary program of an administrator's.** The second user of
+  the tests has no administrator's rights at all. The kit's caller
+  without them is an administrator's program with the group switched
+  off, at the high level. What Windows starts for an administrator who
+  has not asked for the rights, at the medium level, has not called in
+  any test. For the service it is a caller without the rights like the
+  other two.
+- **What only an administrator may ask.** The criterion asks that a
+  caller without administrator rights is refused every request that
+  takes them. No such request exists yet: they come with the history,
+  the settings and the quarantine. So that clause is not shown, and is
+  not counted as met.
 - **A user who is not logged on at the computer.** The installed
   service's pipe lets in the users who are logged on at this computer,
   and administrators. A program that runs for a user who is not, a

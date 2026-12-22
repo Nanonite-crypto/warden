@@ -13,7 +13,7 @@ hardware and reviews it before the next one starts:
 
 > **Status: phases 1 to 5 of 11 are done. Phase 6, a service and scans
 > that run on a schedule, has begun: the first of its four pieces is
-> built, and three of the four steps of the second.** The scan
+> built, and the second but for its run in a virtual machine.** The scan
 > engine has three detection layers: hash matching, YARA rules, and
 > heuristics that judge a Windows executable by its structure. It looks
 > inside zip archives, and it reads a path as it is written, so a file
@@ -521,15 +521,20 @@ started it, or, started with administrator rights, the administrators.
 The service gives up on a caller that stops talking or stops listening.
 [The second piece](docs/ROADMAP.md#the-second-piece-as-planned) is
 planned in four steps, and three are built. The service knows who is
-calling, and a scan belongs to the user who asked for it. A service
-that has more rights than its caller scans with the caller's. And
-`warden service install` has Windows run it as the system: on CI's
-Windows a second user got a scan of what was open to it, and of nothing
-else, from a service that could have read all of it. The installed
-service keeps two of the system's privileges, listens where no user
-can, and reads its rules from a folder that no user can write to. The
-fourth step is the piece's criterion, clause by clause, with a program
-that the second user starts, and a run in the virtual machine.
+calling, and a scan belongs to the user who asked for it; one that was
+asked for with an administrator's rights is the administrators' alone.
+A service that has more rights than its caller scans with the
+caller's. And `warden service install` has Windows run it as the
+system: on CI's Windows a second user got a scan of what was open to
+it, and of nothing else, from a service that could have read all of
+it. The installed service keeps two of the system's privileges,
+listens where no user can, and reads its rules from a folder that no
+user can write to. The fourth step is the piece's criterion, clause by
+clause. On CI it is [gone through](docs/ROADMAP.md#the-fourth-step-so-far)
+with a program that Windows starts for the second user. One clause
+asks for requests that only the later pieces bring, and is not counted
+as met. The run in a virtual machine, through a restart, has not been
+made: its kit is written and has been rehearsed on CI.
 
 ## How this project is built
 

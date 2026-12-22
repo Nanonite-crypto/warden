@@ -329,7 +329,7 @@ follows is about that.
 | Piece | Ends with | Status |
 |---|---|---|
 | 1. A scan through the pipe | The service runs in a terminal, as whoever started it. `warden service scan <folder>` in a second terminal shows the scan's progress as it happens, and Ctrl+C cancels it in the service. On every system; nothing is installed | [Built](#the-first-piece-as-built) on 2026-12-17 |
-| 2. Installed, for a user without administrator rights | `warden service install` registers it with Windows. It runs as the system, and a terminal without administrator rights drives a scan. That scan sees what its user may see and nothing more | [Planned](#the-second-piece-as-planned) on 2026-12-22, in four steps. The first three are built: the service knows who is calling, it scans with the caller's rights, and `warden service install` has Windows run it as the system. The fourth is the criterion, clause by clause |
+| 2. Installed, for a user without administrator rights | `warden service install` registers it with Windows. It runs as the system, and a terminal without administrator rights drives a scan. That scan sees what its user may see and nothing more | [Planned](#the-second-piece-as-planned) on 2026-12-22, in four steps. The first three are built: the service knows who is calling, it scans with the caller's rights, and `warden service install` has Windows run it as the system. The fourth is the criterion, clause by clause: [shown on CI](#the-fourth-step-so-far) but for one clause that waits for later pieces, and not yet run in the virtual machine |
 | 3. What outlasts a restart | History, settings, exclusions and schedules. A scan runs at its time with nobody logged on, and all of it is still there after a restart | Not begun |
 | 4. A quarantine for the machine | The quarantine moves into the service, closed to ordinary users, with what starts a file as in phase 5. The file of a program that runs can be taken, because the service stops the program first | Not begun |
 
@@ -378,6 +378,13 @@ follows is about that.
   protection needs administrator rights, and the service never does for a
   user what the user could not have done. A scan that read files as the
   system would tell a user about files that are closed to that user.
+
+  One more rule was added while the second piece was built, on
+  2026-12-22: what was done with an administrator's rights, a scan, its
+  entry in the history, what it put into the quarantine, is in the
+  right-hand column for everybody, the same user's programs without the
+  rights included. [What it means for each piece](#what-the-rule-means-for-the-pieces-after-this-one)
+  is written down with the fourth step.
 - **As the user means as the user.** For a scan on a user's behalf the
   service takes on the caller's identity while it opens the files, and
   lays it down again after. If taking it on fails, the request fails:
@@ -575,7 +582,7 @@ something that runs.
 | 1. Who is calling. **Built on 2026-12-22** | The service knows each caller: which user, and whether with administrator rights. A scan belongs to its caller: another user can neither cancel it nor see it in the status. One user gets only so many of the service's places | Every system, in memory and behind a real endpoint. On Windows the caller's token is read through the pipe; elsewhere the socket says who is at its other end |
 | 2. As the caller. **Built on 2026-12-22** | A scan for a caller without administrator rights walks and opens as that caller. A folder that is closed to the caller is reported as closed, and nothing in it is read or named. The command line makes sure who serves the pipe before it lets that program act as its user | Windows. In CI with the service in a terminal as an administrator and a caller that is the test's own second user |
 | 3. Under Windows' service manager. **Built on 2026-12-22** | `warden service install` and `uninstall`, with administrator rights. The service runs as the system, is started and stopped by Windows, and writes what it does to a file of its own | CI's Windows and the virtual machine. Never the desktop. (So far CI's Windows: the virtual machine comes with the fourth step) |
-| 4. The criterion, whole | The second criterion clause by clause, with the installed service, in CI and from a kit in the virtual machine. The result is in the repository | CI's Windows and the virtual machine |
+| 4. The criterion, whole. **On CI on 2026-12-22; the virtual machine is open** | The second criterion clause by clause, with the installed service, in CI and from a kit in the virtual machine. The result is in the repository | CI's Windows and the virtual machine |
 
 **What it takes, step by step.**
 
@@ -857,6 +864,124 @@ It is more than the plan said in five places, and less in two.
 - **Less: the second user is a thread still.** As in the second step.
   A program that the second user starts is the fourth step.
 
+**A review of this step found ten things.** It read the code and ran
+nothing. Eight are fixed, and the worst three were faults that the
+tests of the step had passed over.
+
+- *A request to stop could be lost.* The service is made to look at
+  the flag that says "stop" by a caller of its own that connects and
+  leaves, and on Windows the listener passed over a caller that had
+  left again. Under the service manager that is a service that hangs
+  in "stopping". The test for it went in alone first, failed on CI's
+  Windows as the review had said it would, and passes with the fix.
+- *The folder was looked at, and the files in it were not.* A file
+  that is moved into a folder keeps the access rights it had, and so
+  does one that is written over. The installer wrote over. It now
+  removes and makes new, and looks at what it made; and the service
+  looks at a rule bundle and a signature database themselves, and
+  does not start with one that a user could have written. Until then
+  it went on without the file, which is a service that says "nothing
+  found" with fewer rules than its owner believes.
+- *A variable could send the command line to a stranger.* `warden
+  service scan` took its endpoint from `WARDEN_ENDPOINT` as from
+  `--endpoint`, and any program of a user's can set a variable for
+  that user for good. While a service is installed the variable is
+  not used now.
+- Five smaller ones: the installer said "nothing is left registered"
+  without asking; a report to the service manager could follow
+  "stopped"; the service waited ten seconds for its scans when the
+  computer shuts down, where Windows gives it about five; the
+  registration was made in two steps of which the first, alone, left
+  a service with all of the system's privileges; and one sentence
+  about the service manager said more than is known.
+- Two are written down and not done: `warden service status` does
+  not say whether the service has a rule bundle of its own, and
+  Windows is not told to start the service again after it failed.
+
+The review looked at the five choices of this step as well and would
+change none, with one addition that is built: the two privileges are a
+rule now and not only a line in the log. A service that holds more
+does not run.
+
+#### The fourth step, so far
+
+The criterion of the piece, clause by clause, with a caller that is a
+program of the second user's own. On CI that is done. For the virtual
+machine a kit is written and rehearsed on CI, where it went through
+both of its runs with everything holding but the three checks that
+need a restart. The run itself is not made yet: it takes a build of
+this branch on the author's machine. On `073ead7` CI ran 736 tests on
+Linux and 806 on Windows, and the rehearsal had 31 checks.
+
+| Clause of the criterion | Shown by | |
+|---|---|---|
+| The installed service runs as the system | Windows' record of the registration names the system as its account, and the service's log says `S-1-5-18` with two privileges | Shown on CI |
+| A caller without administrator rights gets a scan of its own files | The installed `warden.exe`, started by Windows for the second user: exit code 1, seven files, one finding | Shown on CI |
+| It is refused a file that is closed to it, and told so | The same program, asked for the file in the closed folder: exit code 2 and "Access is denied". In the scan of the folder above it, the closed folder is reported as closed and the file in it is named nowhere | Shown on CI |
+| It is refused every request of the table's right-hand column | **Not shown, and not counted as met.** No request of that column exists yet. Restoring from the quarantine and changing a setting come with the third and fourth piece, and each brings its refusal and the test of it | Open until those pieces |
+| A second program that holds the pipe's name first keeps the service from starting | A service of the test's own listens at the name, which there takes an administrator's rights. The installed service stops with its number 3 | Shown on CI |
+| A program that is not the service does not get to act as the caller | At the installed service's name, the second user's command line says nothing to a pipe that the system does not own. At any other name it lets the other end look at it and not act for it, which the second step showed | Shown on CI |
+
+One thing of the open clause's kind is there already, and is not in
+the table: a scan is its caller's, and an administrator's to see and
+to stop. A caller without administrator rights who asks to stop the
+scan of another user is answered as for a scan that is not there. On
+every system that is shown with stand-ins for the callers, and on
+CI's Windows with the installed service and the two real users: the
+second user is not told of a scan that the test asked for and cannot
+stop it, and the test, which has an administrator's rights, is told
+of the user's scan and stops it. That does not make the clause met.
+The table's own rows are still to come.
+
+The rehearsal of the kit made that rule one step stricter. Its two
+callers are one user, with an administrator's rights and without, and
+the one without was told of a scan that the same user had asked for
+with them. Since then a scan that was asked for with the rights is
+the administrators' alone: for the same user's programs without them
+it is a scan that is not there. With stand-ins that is tested on
+every system, and the kit checks it with its two callers, on CI so
+far. A review of the rule would keep it and added what follows from
+it for the pieces to come, which is written down [below](#what-the-rule-means-for-the-pieces-after-this-one).
+
+Two more things are near the clause and are not of its kind. A caller
+without administrator rights can neither stop the service nor read
+its log, but it is Windows that refuses there and not the service.
+And a request that the protocol does not know is answered with an
+error, whoever sends it.
+
+Before the second user's program is believed, it is asked what it is,
+from inside, by Windows' own `whoami`: logged on as somebody at the
+keyboard is, of medium integrity, in no administrators' group. A pass
+or a refusal after that is not for some other reason.
+[TESTING.md](TESTING.md#the-installed-service) has what was printed.
+
+##### What the rule means for the pieces after this one
+
+What was done with an administrator's rights is the administrators'
+alone. A scan is the first thing that the rule holds for. The review
+of the rule named the others, and this is the plan for them. None of
+it is built.
+
+- **The history** (third piece). Whether a scan was asked for with
+  the rights is written into its entry when the scan starts, and is
+  not worked out when the entry is read. An entry that does not say,
+  or that cannot be read, is the administrators'. The entries that a
+  caller may not see are left out before anything is counted, paged
+  or shown as "the last scan", or the totals tell what the list
+  hides.
+- **The quarantine** (fourth piece). What a scan with the rights put
+  there is not listed for the same user's programs without them, and
+  they can neither restore nor delete it. Restoring is the strongest
+  thing a caller will be able to ask for.
+- **Scans on a schedule** have no caller. As planned, only an
+  administrator sets one and it runs with the service's own rights, so
+  it and its results are the administrators'. If a user ever gets to
+  set one for itself, that one is the user's, runs with the user's
+  rights, and never counts as asked for with an administrator's.
+- **Two things show all the same**, and are left as they are: the
+  numbers of the scans count up for everybody, and a caller can be
+  told that the service is busy by scans that it is not told of.
+
 **Not in this piece.** State of any kind, and a scan on a schedule: the
 third piece. The quarantine through the service, and with it a caller
 that names a file whose name Windows reads as something else: the
@@ -1005,6 +1130,14 @@ administrator.
 | 2026-12-22 | The installed service's log is one file of at most a mebibyte and the one before it. It has no names of what was scanned, except that a scan which could not be started is logged with its reason, and the reason names the path. Made by the agent, and open to the author's word. |
 | 2026-12-22 | Uninstalling removes the files that the installer put there, by name, and a folder only when it is empty then. What the service kept stays unless `--remove-state` asks for it. |
 | 2026-12-22 | No test runs `warden service install` as a command, and the test that installs the service through the library runs only where `WARDEN_SERVICE_INSTALL_TESTS` says that the machine may be changed. On CI a step of the workflow runs the commands. The script that a developer runs takes the variable away. |
+| 2026-12-22 | A file that the installed service reads with the system's rights is looked at itself, as its folder is: a file has access rights of its own, and brings them along when it is moved. The installer does not write over a file that is in the way; it removes it and makes the file new. If a rule bundle or a signature database is there that a user could have written, the service does not start. It does not go on without the file: that would be a service with fewer rules than its owner believes it has. Found by a review of the third step. |
+| 2026-12-22 | While a service is installed, the variable `WARDEN_ENDPOINT` does not name the service that the command line talks to. Only an `--endpoint` typed on the command line does, and the command says so. Any program of a user's can set a variable for that user. Found by the same review. |
+| 2026-12-22 | The two privileges of the installed service are a rule: a service that finds more on itself does not run. This narrows what a fault can reach and is not a wall, because a program that runs as the system can get privileges back in other ways. |
+| 2026-12-22 | The listener hands a caller that has left again back to the loop that serves, which looks whether the service was told to stop. Passed over, such a caller could be the one that was sent to wake the service. When the computer shuts down, the service waits two seconds for its scans and not ten. |
+| 2026-12-22 | The service is registered switched off, then told which privileges it keeps, and only then set to start with the computer. |
+| 2026-12-22 | What was asked for with an administrator's rights is the administrators' alone. A scan that a user asked for with those rights is not shown to the same user's programs without them, and they cannot stop it: to Windows the two kinds of program are one user, and the ones without the rights are where a program runs that its user did not mean to start. Until then a scan was its user's, whatever it was asked with, which the rehearsal of the kit showed with its two callers. The price: such a scan is stopped from a terminal with the rights, or by Ctrl-C where it runs. The same will hold for the history and the quarantine. Made by the agent, kept by a review, and open to the author's word. |
+| 2026-12-22 | The service takes a caller for an administrator by the administrators' group in what describes it, and not by the level that Windows gives every program. A program with the group switched off is a caller without the rights at whatever level it runs. Below the medium level nobody calls: that is Windows' rule for a pipe that says nothing about its level, and a test holds it. The level is not written into the pipe's access rights, which would be one more thing for every pipe to be created with. |
+| 2026-12-22 | The second criterion of phase 6 has a clause that the second piece cannot show: that a caller without administrator rights is refused every request that takes them. No such request exists before the third and fourth piece. The clause stays open until then and is not counted as met. Made by the agent, and open to the author's word. |
 | 2026-12-22 | A scan belongs to the user who asked for it. Another user who asks to stop it is answered as for a scan that is not there, so the service does not say whose scans run. A caller with an administrator's rights sees and stops everybody's. |
 | 2026-12-22 | The command line reads what the service says on one thread and writes to the terminal on another. A terminal that stops taking output must not make the service think that its caller has stopped listening. |
 
