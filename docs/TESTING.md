@@ -839,8 +839,15 @@ what the service's log says:
 
 ```
 the service could not find out who is calling; it takes callers whose connection says who made it
-a caller was let go: who it is could not be found out: Unable to impersonate using a named pipe until data has been read from that pipe. (os error 1368)
+a caller was let go: who it is could not be found out: Unable to impersonate using a named pipe until data has been read from that pipe. (os error 1368); that makes 1 since the service started
 ```
+
+The count at the end is there because the log does not get a line for
+every such caller: for the first, the tenth, the hundredth and so on.
+A program can send them without end, and what is not taken as a
+caller must not be able to push everything else out of the log. On
+every system that is tested with a connection that does not say who
+is calling: forty of them leave two lines.
 
 *A second user, where the machine may be changed.* While the caller is
 the user that the service runs as, "the caller's rights" and "the
