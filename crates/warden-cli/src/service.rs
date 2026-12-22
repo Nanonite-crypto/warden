@@ -12,6 +12,15 @@
 //! does not go looking for another: where the service in a terminal
 //! listens, any program can.
 //!
+//! Nothing but an `--endpoint` that was typed on the command line
+//! names another service while one is installed. The variable
+//! `WARDEN_ENDPOINT` does not: any program of a user's can write a
+//! variable into that user's environment for good, the user's next
+//! terminal has it, also one that is started as administrator, and a
+//! scan would then be asked of a stranger and its "nothing found"
+//! printed. The variable is for a computer without an installed
+//! service, where a terminal's service is all there is.
+//!
 //! The program at the other end is taken for a stranger, as the service
 //! takes its callers. What it sends is printed only after it was made
 //! safe to print. The installed service is the one exception to "a
@@ -70,10 +79,16 @@ struct Reach {
     /// Where a service in a terminal listens: the name of a pipe on
     /// Windows, the path of a socket elsewhere. Without it, the service
     /// that is installed on this computer, or, if none is, the one that
-    /// was started in a terminal with `warden-service run --console`
-    #[arg(long, value_name = "NAME", env = "WARDEN_ENDPOINT")]
+    /// was started in a terminal with `warden-service run --console`,
+    /// where the variable WARDEN_ENDPOINT says if it is set
+    #[arg(long, value_name = "NAME")]
     endpoint: Option<String>,
 }
+
+/// The variable that names the endpoint of a service in a terminal,
+/// for both programs. The command line goes by it only on a computer
+/// that has no installed service.
+const ENDPOINT_VARIABLE: &str = "WARDEN_ENDPOINT";
 
 #[derive(Debug, Args)]
 pub struct InstallArgs {
@@ -148,26 +163,62 @@ struct Reached {
     installed: bool,
 }
 
+/// Whether Warden's service is installed on this computer, as Windows'
+/// service manager says. Other systems have no installed service.
+fn a_service_is_installed() -> anyhow::Result<bool> {
+    #[cfg(windows)]
+    {
+        Ok(warden_service::installed::registered()
+            .context("cannot ask Windows whether Warden's service is installed")?
+            .is_some())
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(false)
+    }
+}
+
 impl Reach {
     fn reached(&self) -> anyhow::Result<Reached> {
+        let installed = a_service_is_installed()?;
+        // Typed on the command line: whoever typed it meant it, and is
+        // told what that means on a computer with an installed service.
         if let Some(name) = &self.endpoint {
+            let endpoint = Endpoint::new(name)?;
+            if installed {
+                errln!(
+                    "note: asking the service at {endpoint}, as --endpoint says, and not the one that is installed on this computer"
+                );
+            }
             return Ok(Reached {
-                endpoint: Endpoint::new(name)?,
+                endpoint,
                 installed: false,
             });
         }
-        #[cfg(windows)]
-        if warden_service::installed::registered()
-            .context("cannot ask Windows whether Warden's service is installed")?
-            .is_some()
-        {
+        let variable = std::env::var_os(ENDPOINT_VARIABLE).filter(|name| !name.is_empty());
+        if installed {
+            if variable.is_some() {
+                errln!(
+                    "note: {ENDPOINT_VARIABLE} is set and is not used: Warden's service is installed on this computer, and only an --endpoint on the command line names another"
+                );
+            }
+            #[cfg(windows)]
             return Ok(Reached {
                 endpoint: Endpoint::installed(),
                 installed: true,
             });
         }
+        let endpoint = match variable {
+            Some(name) => {
+                let Some(name) = name.to_str() else {
+                    bail!("{ENDPOINT_VARIABLE} is not text that can name an endpoint");
+                };
+                Endpoint::new(name)?
+            }
+            None => Endpoint::console()?,
+        };
         Ok(Reached {
-            endpoint: Endpoint::console()?,
+            endpoint,
             installed: false,
         })
     }
@@ -184,7 +235,7 @@ fn why_it_does_not_run() -> String {
                 "it stopped with its number {number}: {}",
                 exit::meaning(number)
             ),
-            (State::Stopped, _) => "it is stopped".to_owned(),
+            (State::Stopped, _) => "it is stopped (if it was just uninstalled, Windows forgets it once every program has let go of it)".to_owned(),
             (State::Starting, _) => "it is starting; try again in a moment".to_owned(),
             (State::Stopping, _) => "it is stopping".to_owned(),
             (State::Running | State::Unknown, _) => {

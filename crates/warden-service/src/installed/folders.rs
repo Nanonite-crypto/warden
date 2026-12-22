@@ -259,6 +259,27 @@ pub(super) fn make_closed(path: &Path, kind: Kind) -> io::Result<()> {
 ///
 /// If the folder cannot be opened or asked.
 pub(super) fn examine(path: &Path, kind: Kind) -> io::Result<Result<(), String>> {
+    look_at(path, kind, true)
+}
+
+/// The same look at a file in such a folder.
+///
+/// The access rights of a folder say who may put a file into it, and
+/// not who may write to a file that is in it: a file has rights of its
+/// own. One that was moved into the folder brought them along from
+/// where it was, and one that was written over kept what it had. So a
+/// file that the service is to read with the system's rights is looked
+/// at as well, by the same rule: the system or the administrators own
+/// it, and nobody else can change it.
+///
+/// # Errors
+///
+/// If the file cannot be opened or asked.
+pub(super) fn examine_file(path: &Path, kind: Kind) -> io::Result<Result<(), String>> {
+    look_at(path, kind, false)
+}
+
+fn look_at(path: &Path, kind: Kind, a_folder: bool) -> io::Result<Result<(), String>> {
     // Opened as what it is: a link is not followed, and a folder can be
     // opened at all only when that is asked for.
     let folder = OpenOptions::new()
@@ -269,8 +290,12 @@ pub(super) fn examine(path: &Path, kind: Kind) -> io::Result<Result<(), String>>
     if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Ok(Err("it is a link to somewhere else".to_owned()));
     }
-    if attributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
+    let is_a_folder = attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
+    if a_folder && !is_a_folder {
         return Ok(Err("it is not a folder".to_owned()));
+    }
+    if !a_folder && is_a_folder {
+        return Ok(Err("it is a folder and not a file".to_owned()));
     }
 
     let mut owner: PSID = ptr::null_mut();

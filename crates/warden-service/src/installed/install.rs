@@ -90,14 +90,17 @@ pub enum InstallError {
     /// A file that was to be installed is not there.
     #[error("{} is not there", .0.display())]
     Missing(PathBuf),
-    /// The service was registered and did not come to run. The
-    /// registration was undone.
+    /// The service was registered and did not come to run. It was
+    /// taken off Windows' list again, if that could be done.
     #[error(
-        "the service was installed and did not start: {why}. Nothing is left registered; its log is {}", .log.display()
+        "the service was installed and did not start: {why}. {left} Its log is {}", .log.display()
     )]
     DidNotStart {
         /// What the manager said about it.
         why: String,
+        /// What is left of the registration, as the manager said when
+        /// it was asked afterwards.
+        left: String,
         /// Where the service wrote what it did.
         log: PathBuf,
     },
@@ -196,15 +199,42 @@ pub fn install(from: &Source) -> Result<Installed, InstallError> {
                 Ok(service) => how(&service),
                 Err(error) => error.to_string(),
             };
-            let _ = manager::stop(PATIENCE);
+            // A short patience here: a service that has not said in a
+            // minute that it runs is not waited for another minute.
+            let _ = manager::stop(RELEASE);
             let _ = manager::delete();
             return Err(InstallError::DidNotStart {
                 why,
+                left: what_is_left(),
                 log: layout.log(),
             });
         }
     };
     Ok(Installed { layout, service })
+}
+
+/// What Windows has of the service after it was to be taken off again:
+/// asked, and not assumed. A service that still starts cannot be told
+/// to stop, and one that is taken off the list while its program runs
+/// is only marked to go.
+fn what_is_left() -> String {
+    match manager::registered() {
+        Ok(None) => {
+            "It was taken off Windows' list again, and nothing is left registered.".to_owned()
+        }
+        Ok(Some(service)) if service.process != 0 => format!(
+            "It could not be taken off again: Windows still has it, and its program runs as \
+             process {}. `warden service uninstall` stops and removes it.",
+            service.process
+        ),
+        Ok(Some(_)) => "Windows still has it on its list, to go when the last program lets go \
+                        of it. `warden service uninstall` removes what is left."
+            .to_owned(),
+        Err(error) => format!(
+            "Whether Windows still has it on its list could not be asked ({error}): `warden \
+             service uninstall` removes what is left."
+        ),
+    }
 }
 
 /// How a service is that did not come to run, in words.
@@ -226,20 +256,44 @@ fn how(service: &Registered) -> String {
     }
 }
 
-/// Copies `from` to `to`, in place of what is there.
+/// Copies `from` to `to`, in place of what is there, into a folder of
+/// the installation's.
+///
+/// What is there is removed first, and not written over. A file that is
+/// written over keeps the access rights and the owner that it had, and
+/// a file can have got into the folder with rights of its own: moved
+/// there, it brought them along. Written over, such a file would be the
+/// service's program with a user's right to change it. A file that is
+/// made new takes its rights from the folder. And what was made is
+/// looked at before it counts.
 fn put(from: &Path, to: &Path) -> Result<(), InstallError> {
     // A program that is installed from where it is installed to: there
-    // is nothing to copy, and copying a file onto itself empties it.
-    if let (Ok(a), Ok(b)) = (fs::canonicalize(from), fs::canonicalize(to))
-        && a == b
-    {
-        return Ok(());
+    // is nothing to copy, and removing it first would leave nothing.
+    let in_place = matches!(
+        (fs::canonicalize(from), fs::canonicalize(to)),
+        (Ok(a), Ok(b)) if a == b
+    );
+    if !in_place {
+        remove_file(to).map_err(doing(format!(
+            "cannot remove {}, which is in the way of the new one",
+            to.display()
+        )))?;
+        fs::copy(from, to).map(drop).map_err(doing(format!(
+            "cannot copy {} to {}",
+            from.display(),
+            to.display()
+        )))?;
     }
-    fs::copy(from, to).map(drop).map_err(doing(format!(
-        "cannot copy {} to {}",
-        from.display(),
-        to.display()
-    )))
+    match folders::examine_file(to, Kind::Programs) {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(why)) => Err(doing(format!("cannot install {}", to.display()))(
+            io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("others than the system and the administrators could change it: {why}"),
+            ),
+        )),
+        Err(error) => Err(doing(format!("cannot look at {}", to.display()))(error)),
+    }
 }
 
 /// Removes a file. One that is not there is removed already.
@@ -372,4 +426,83 @@ pub fn uninstall(state_too: bool) -> Result<Removed, InstallError> {
         left,
         state_kept,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs `icacls` on `path`.
+    fn icacls(path: &Path, arguments: &[&str]) {
+        let output = std::process::Command::new("icacls")
+            .arg(path)
+            .args(arguments)
+            .output()
+            .expect("icacls, which every Windows has");
+        assert!(
+            output.status.success(),
+            "icacls {arguments:?}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
+
+    #[test]
+    fn a_file_that_is_in_the_way_is_replaced_and_not_written_over() {
+        // In a temporary folder: nothing of the computer's is touched.
+        // A folder that belongs to the administrators takes an
+        // administrator's rights to make, so without them there is
+        // nothing here to show.
+        if !crate::listen::asks_as_an_administrator().expect("this program's own rights") {
+            println!("not run: it takes an administrator's rights to make the folder");
+            return;
+        }
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let programs = dir.path().join("programs");
+        folders::make_closed(&programs, Kind::Programs).expect("a folder for programs");
+        let source = dir.path().join("new.bin");
+        fs::write(&source, b"new").expect("a file");
+
+        // A file in the folder with rights of its own, which let the
+        // users of the computer change it: as one has that was moved
+        // there from a user's folder. The folder's rights say nothing
+        // of it, and the look at the file does.
+        let in_the_way = programs.join("warden-service.exe");
+        fs::write(&in_the_way, b"old").expect("a file");
+        assert_eq!(
+            folders::examine_file(&in_the_way, Kind::Programs).expect("a look at it"),
+            Ok(())
+        );
+        icacls(&in_the_way, &["/grant", "*S-1-5-32-545:(M)"]);
+        assert_eq!(
+            folders::examine(&programs, Kind::Programs).expect("a look at the folder"),
+            Ok(())
+        );
+        let why = folders::examine_file(&in_the_way, Kind::Programs)
+            .expect("a look at it")
+            .expect_err("the users may change it");
+        println!("a file that users may change: {why}");
+        assert!(why.contains("S-1-5-32-545"), "{why}");
+
+        // Written over, it would keep those rights with the new
+        // content. It is removed and made new, from a file that is in a
+        // user's folder itself, and has the folder's rights after that.
+        put(&source, &in_the_way).expect("the new file in its place");
+        assert_eq!(fs::read(&in_the_way).expect("the file"), b"new");
+        assert_eq!(
+            folders::examine_file(&in_the_way, Kind::Programs).expect("a look at it"),
+            Ok(())
+        );
+
+        // A folder is not a file, and the other way round.
+        assert!(
+            folders::examine_file(&programs, Kind::Programs)
+                .expect("a look at it")
+                .is_err()
+        );
+        assert!(
+            folders::examine(&in_the_way, Kind::Programs)
+                .expect("a look at it")
+                .is_err()
+        );
+    }
 }

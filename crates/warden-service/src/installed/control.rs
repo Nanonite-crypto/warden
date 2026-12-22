@@ -14,9 +14,10 @@
 //!    hands over what is to be done when the manager asks the service
 //!    to stop. The manager asks through [`handler`], on another thread.
 //!
-//! A service that is slow to say any of this is ended by the manager
-//! after a wait, which is the manager's to decide. So each "starting"
-//! and "stopping" comes with how long it may take.
+//! With each "starting" and "stopping" the service says how long that
+//! may take. The manager takes a service that is not through by then
+//! for one that hangs, and tells whoever asked. When the computer
+//! shuts down, Windows waits a few seconds for a service and no longer.
 
 #![allow(unsafe_code)]
 
@@ -54,6 +55,10 @@ const STOPPING: Duration = Duration::from_secs(20);
 /// comes back with `Ok`, or with the number that says why not.
 type Main = Box<dyn FnOnce(&Running) -> Result<(), u32> + Send>;
 
+/// What the service's code wants done when the manager asks the service
+/// to stop.
+type OnStop = Box<dyn Fn(Why) + Send + Sync>;
+
 /// The service's code, from [`dispatch`] to [`service_main`]. Windows
 /// calls that function with nothing of the program's own, so this is
 /// where it finds what to run.
@@ -74,14 +79,34 @@ unsafe impl Sync for Status {}
 #[derive(Default)]
 struct Shared {
     status: OnceLock<Status>,
-    /// The number that goes up with every "starting" and "stopping", by
-    /// which the manager sees that the service is still at it. The lock
-    /// also keeps two reports from crossing.
-    step: Mutex<u32>,
+    /// What was reported so far. The lock also keeps two reports from
+    /// crossing.
+    reported: Mutex<Reported>,
     /// What is to be done when the manager asks the service to stop.
-    on_stop: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    on_stop: Mutex<Option<OnStop>>,
     /// Whether it has asked.
     stopping: AtomicBool,
+}
+
+#[derive(Default)]
+struct Reported {
+    /// The number that goes up with every "starting" and "stopping",
+    /// by which the manager sees that the service is still at it.
+    step: u32,
+    /// Whether "stopped" was said. Nothing is said after that: the
+    /// service's own code can end by itself while the manager asks it
+    /// to stop, and "stopping" after "stopped" would be a service that
+    /// came back.
+    stopped: bool,
+}
+
+/// Why the manager asks the service to stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Why {
+    /// Somebody asked for it.
+    Asked,
+    /// The computer shuts down, and there is little time.
+    ShuttingDown,
 }
 
 impl Shared {
@@ -90,9 +115,13 @@ impl Shared {
         let Some(status) = self.status.get() else {
             return;
         };
-        let mut step = self.step.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut reported = self.reported.lock().unwrap_or_else(PoisonError::into_inner);
+        if reported.stopped {
+            return;
+        }
+        reported.stopped = state == SERVICE_STOPPED;
         let on_the_way = state == SERVICE_START_PENDING || state == SERVICE_STOP_PENDING;
-        *step = if on_the_way { *step + 1 } else { 0 };
+        reported.step = if on_the_way { reported.step + 1 } else { 0 };
         let report = SERVICE_STATUS {
             dwServiceType: SERVICE_WIN32_OWN_PROCESS,
             dwCurrentState: state,
@@ -108,7 +137,7 @@ impl Shared {
                 ERROR_SERVICE_SPECIFIC_ERROR
             },
             dwServiceSpecificExitCode: number,
-            dwCheckPoint: *step,
+            dwCheckPoint: reported.step,
             dwWaitHint: u32::try_from(may_take.as_millis()).unwrap_or(u32::MAX),
         };
         // SAFETY: the handle is the one that the manager gave out for
@@ -120,14 +149,14 @@ impl Shared {
     }
 
     /// The manager has asked the service to stop.
-    fn stop(&self) {
+    fn stop(&self, why: Why) {
         if self.stopping.swap(true, Ordering::SeqCst) {
             return;
         }
         self.report(SERVICE_STOP_PENDING, 0, STOPPING);
         let on_stop = self.on_stop.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(stop) = on_stop.as_ref() {
-            stop();
+            stop(why);
         }
     }
 }
@@ -142,7 +171,7 @@ impl Running {
     /// now on the manager may ask it to stop, and `stop` is what is done
     /// then: it has to come back at once, and the service's code is to
     /// come back soon after.
-    pub(super) fn started(&self, stop: impl Fn() + Send + Sync + 'static) {
+    pub(super) fn started(&self, stop: impl Fn(Why) + Send + Sync + 'static) {
         *self
             .shared
             .on_stop
@@ -232,9 +261,16 @@ extern "system" fn handler(
     // registered with: to a `Shared` that is never freed and that is
     // only ever looked at through shared references.
     let shared = unsafe { &*context.cast::<Shared>() };
+    let why = match control {
+        SERVICE_CONTROL_STOP => Some(Why::Asked),
+        SERVICE_CONTROL_SHUTDOWN => Some(Why::ShuttingDown),
+        _ => None,
+    };
     match control {
         SERVICE_CONTROL_STOP | SERVICE_CONTROL_SHUTDOWN => {
-            let _ = panic::catch_unwind(AssertUnwindSafe(|| shared.stop()));
+            if let Some(why) = why {
+                let _ = panic::catch_unwind(AssertUnwindSafe(|| shared.stop(why)));
+            }
             NO_ERROR
         }
         // "How are you?" The answer is what was reported last.

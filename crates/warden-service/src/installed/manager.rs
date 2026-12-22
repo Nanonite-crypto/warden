@@ -19,15 +19,15 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Storage::FileSystem::DELETE;
 use windows_sys::Win32::System::Services::{
-    ChangeServiceConfig2W, CloseServiceHandle, ControlService, CreateServiceW, DeleteService,
-    OpenSCManagerW, OpenServiceW, QUERY_SERVICE_CONFIGW, QueryServiceConfig2W, QueryServiceConfigW,
-    QueryServiceStatusEx, SC_HANDLE, SC_MANAGER_CONNECT, SC_MANAGER_CREATE_SERVICE,
-    SC_STATUS_PROCESS_INFO, SERVICE_ALL_ACCESS, SERVICE_AUTO_START, SERVICE_CONFIG_DESCRIPTION,
-    SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO, SERVICE_CONTROL_STOP, SERVICE_DESCRIPTIONW,
-    SERVICE_ERROR_NORMAL, SERVICE_QUERY_CONFIG, SERVICE_QUERY_STATUS,
-    SERVICE_REQUIRED_PRIVILEGES_INFOW, SERVICE_RUNNING, SERVICE_START, SERVICE_START_PENDING,
-    SERVICE_STATUS, SERVICE_STATUS_PROCESS, SERVICE_STOP, SERVICE_STOP_PENDING, SERVICE_STOPPED,
-    SERVICE_WIN32_OWN_PROCESS, StartServiceW,
+    ChangeServiceConfig2W, ChangeServiceConfigW, CloseServiceHandle, ControlService,
+    CreateServiceW, DeleteService, OpenSCManagerW, OpenServiceW, QUERY_SERVICE_CONFIGW,
+    QueryServiceConfig2W, QueryServiceConfigW, QueryServiceStatusEx, SC_HANDLE, SC_MANAGER_CONNECT,
+    SC_MANAGER_CREATE_SERVICE, SC_STATUS_PROCESS_INFO, SERVICE_ALL_ACCESS, SERVICE_AUTO_START,
+    SERVICE_CONFIG_DESCRIPTION, SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO, SERVICE_CONTROL_STOP,
+    SERVICE_DESCRIPTIONW, SERVICE_DISABLED, SERVICE_ERROR_NORMAL, SERVICE_NO_CHANGE,
+    SERVICE_QUERY_CONFIG, SERVICE_QUERY_STATUS, SERVICE_REQUIRED_PRIVILEGES_INFOW, SERVICE_RUNNING,
+    SERVICE_START, SERVICE_START_PENDING, SERVICE_STATUS, SERVICE_STATUS_PROCESS, SERVICE_STOP,
+    SERVICE_STOP_PENDING, SERVICE_STOPPED, SERVICE_WIN32_OWN_PROCESS, StartServiceW,
 };
 
 use super::{DESCRIPTION, DISPLAY_NAME, PRIVILEGES, SERVICE_NAME};
@@ -304,6 +304,11 @@ pub fn record() -> io::Result<Option<Record>> {
 /// Registers the service: Windows starts `command` as the system when
 /// the computer starts, and takes every privilege off it but those in
 /// [`PRIVILEGES`]. It is not started by this.
+///
+/// In three steps, so that no step that is cut off leaves a service
+/// which Windows would start with everything that the system has: it
+/// is registered switched off, then told what it keeps, and only then
+/// set to start with the computer.
 pub(super) fn create(command: &str) -> io::Result<()> {
     let manager = manager(SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE)?;
     let name = wide(SERVICE_NAME);
@@ -320,7 +325,7 @@ pub(super) fn create(command: &str) -> io::Result<()> {
             shown.as_ptr(),
             SERVICE_ALL_ACCESS,
             SERVICE_WIN32_OWN_PROCESS,
-            SERVICE_AUTO_START,
+            SERVICE_DISABLED,
             SERVICE_ERROR_NORMAL,
             command.as_ptr(),
             ptr::null(),
@@ -335,7 +340,7 @@ pub(super) fn create(command: &str) -> io::Result<()> {
     }
     let service = Handle(handle);
 
-    let described = describe(&service);
+    let described = describe(&service).and_then(|()| switch_on(&service));
     if described.is_err() {
         // A service without the list of what it keeps would run with
         // everything that the system has. Better none.
@@ -345,6 +350,32 @@ pub(super) fn create(command: &str) -> io::Result<()> {
         }
     }
     described
+}
+
+/// Sets a service that was registered switched off to start with the
+/// computer. Everything else about it is left as it is.
+fn switch_on(service: &Handle) -> io::Result<()> {
+    // SAFETY: the handle is open and was opened for everything. Only
+    // the kind of start is named; "no change" and null leave the rest.
+    let changed = unsafe {
+        ChangeServiceConfigW(
+            service.0,
+            SERVICE_NO_CHANGE,
+            SERVICE_AUTO_START,
+            SERVICE_NO_CHANGE,
+            ptr::null(),
+            ptr::null(),
+            ptr::null_mut(),
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+        )
+    };
+    if changed == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Writes into the registration what the service keeps of the system's

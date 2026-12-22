@@ -31,12 +31,16 @@
 //!   pipe names that Windows keeps for administrators and the system,
 //!   and it writes itself in as the owner, which only the system can.
 //! - **It reads signatures and rules from its own folder only**, and
-//!   only if nobody but the system and the administrators can write
-//!   there. A rule bundle is a file that a parser with the system's
-//!   rights reads.
+//!   only if nobody but the system and the administrators can change
+//!   the folder or the file. A rule bundle is a file that a parser with
+//!   the system's rights reads. If one is there that a user could have
+//!   written, the service does not start.
 //! - **It keeps few of the system's privileges.** The manager is told
 //!   the two that the service needs, and takes the others off before
-//!   the program starts.
+//!   the program starts. A service that finds more on itself does not
+//!   run. That narrows what a fault in it can reach, and is no wall: a
+//!   program that runs as the system can get privileges back in other
+//!   ways.
 //!
 //! It asks nothing of the network either. The one thing a scan uses the
 //! network for is the question whether a certificate was revoked, and
@@ -101,6 +105,11 @@ pub const LOG_FILE: &str = "service.log";
 /// the most there is on the disk.
 pub const LOG_BYTES: u64 = 1024 * 1024;
 
+/// How long the installed service waits for its scans when the computer
+/// shuts down. Windows gives a service about five seconds then.
+#[cfg(windows)]
+const SHUTDOWN_PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// The privileges of the system that the installed service keeps: to
 /// pass through folders on the way to a file, which every program has,
 /// and to act as a caller that has let it. The service manager takes
@@ -116,7 +125,7 @@ pub mod exit {
     pub const STATE: u32 = 1;
     /// The scanner could not be put together: a rule bundle or a
     /// signature database in the folder of the programs is not what it
-    /// should be.
+    /// should be, or is one that a user could have written.
     pub const SCANNER: u32 = 2;
     /// It could not listen: the name of its pipe was taken.
     pub const ENDPOINT: u32 = 3;
@@ -124,6 +133,10 @@ pub mod exit {
     pub const SERVING: u32 = 4;
     /// A fault in the program.
     pub const FAULT: u32 = 5;
+    /// It holds more of the system's privileges than it is to have, or
+    /// cannot find out what it holds: it was not registered the way
+    /// `warden service install` registers it.
+    pub const PRIVILEGES: u32 = 6;
 
     /// What a number means, in words.
     #[must_use]
@@ -134,11 +147,14 @@ pub mod exit {
                 "the folder for its state is not closed to the users of this computer, or its log cannot be written"
             }
             SCANNER => {
-                "the rule bundle or the signature database in the folder of its programs cannot be used"
+                "the rule bundle or the signature database in the folder of its programs cannot be used: it is not what it should be, or a user could have written it"
             }
             ENDPOINT => "the name of its pipe was taken by another program",
             SERVING => "taking callers failed again and again",
             FAULT => "a fault in the program",
+            PRIVILEGES => {
+                "it holds more of the system's privileges than it is to have: it was not registered by `warden service install`"
+            }
             _ => "a number that this version does not give",
         }
     }
@@ -167,7 +183,6 @@ fn as_the_manager_runs_it(running: &control::Running) -> Result<(), u32> {
     use std::sync::Arc;
 
     use warden_ipc::Endpoint;
-    use warden_layers::Layers;
 
     use crate::log::FileLog;
     use crate::{Callers, Config, Listener, SERVICE_VERSION, Server, Stopper, serve};
@@ -182,47 +197,40 @@ fn as_the_manager_runs_it(running: &control::Running) -> Result<(), u32> {
         move |line: &str| log.line(line)
     };
 
+    let held = own::privileges();
     say(&format!(
         "Warden's service {SERVICE_VERSION} starts as {}, with the privileges {}",
         own::user().unwrap_or_else(|error| format!("a user that could not be read ({error})")),
-        match own::privileges() {
+        match &held {
             Ok(held) if held.is_empty() => "none".to_owned(),
             Ok(held) => held.join(", "),
             Err(error) => format!("that could not be read ({error})"),
         }
     ));
-
-    // Signatures and rules from the folder of the programs, and from
-    // nowhere else: if a file of the name is there and nobody but the
-    // system and the administrators can write to the folder.
-    let mut layers = Layers {
-        network: false,
-        ..Layers::default()
+    // The service manager was told which privileges the service keeps,
+    // and took the others off. A service that holds more was registered
+    // some other way, and does not run: what it holds is not left to
+    // how it happened to be registered.
+    let too_many: Vec<&str> = match &held {
+        Ok(held) => held
+            .iter()
+            .map(String::as_str)
+            .filter(|held| !PRIVILEGES.contains(held))
+            .collect(),
+        Err(_) => vec!["what could not be read"],
     };
-    match folders::examine(&layout.programs, folders::Kind::Programs) {
-        Ok(Ok(())) => {
-            let rules = layout.rules();
-            if rules.is_file() {
-                say(&format!("rules from {}", rules.display()));
-                layers.rules = Some(rules);
-            }
-            let sigdb = layout.sigdb();
-            if sigdb.is_file() {
-                say(&format!("signatures from {}", sigdb.display()));
-                layers.sigdb = Some(sigdb);
-            }
-        }
-        Ok(Err(why)) => say(&format!(
-            "the folder of the programs, {}, is not closed to the users of this computer ({why}): \
-             no rules and no signatures are read from it, and the service goes by what is built in",
-            layout.programs.display()
-        )),
-        Err(error) => say(&format!(
-            "the folder of the programs, {}, could not be looked at ({error}): no rules and no \
-             signatures are read from it, and the service goes by what is built in",
-            layout.programs.display()
-        )),
+    if !too_many.is_empty() {
+        say(&format!(
+            "cannot start: the service is to hold {} and nothing else of the system's \
+             privileges, and holds {} as well. `warden service install` registers it so that \
+             Windows takes the others off",
+            PRIVILEGES.join(" and "),
+            too_many.join(", ")
+        ));
+        return Err(exit::PRIVILEGES);
     }
+
+    let layers = own_layers(&layout, &say)?;
     let scanner = warden_layers::scanner(&layers, 0, Vec::new()).map_err(|error| {
         say(&format!("cannot start: {error}"));
         exit::SCANNER
@@ -241,9 +249,18 @@ fn as_the_manager_runs_it(running: &control::Running) -> Result<(), u32> {
 
     let stopper = Stopper::new(&server, &endpoint);
     let asked = say.clone();
-    running.started(move || {
-        asked("Windows asks the service to stop: scans that run are told to end");
-        stopper.stop();
+    running.started(move |why| match why {
+        control::Why::Asked => {
+            asked("Windows asks the service to stop: scans that run are told to end");
+            stopper.stop();
+        }
+        // Windows gives a service a few seconds when the computer shuts
+        // down, and ends it then. The scans are waited for no longer
+        // than that leaves room for the last line of the log.
+        control::Why::ShuttingDown => {
+            asked("the computer shuts down: scans that run are told to end");
+            stopper.stop_within(SHUTDOWN_PATIENCE);
+        }
     });
     say(&format!("listening at {endpoint}"));
 
@@ -260,6 +277,73 @@ fn as_the_manager_runs_it(running: &control::Running) -> Result<(), u32> {
     }
 }
 
+/// The layers of the installed service: what is built in, and a rule
+/// bundle and a signature database from the folder of its programs if
+/// they are there.
+///
+/// A file of that kind is read by a parser that has the system's
+/// rights, so it has to be one that no user can have written: nobody
+/// but the system and the administrators may be able to change the
+/// folder, or the file. If a file is there and is not like that, the
+/// service does not start. Going on without it would be a service that
+/// says "nothing found" with fewer rules than whoever installed it
+/// believes it has.
+#[cfg(windows)]
+fn own_layers(layout: &Layout, say: &dyn Fn(&str)) -> Result<warden_layers::Layers, u32> {
+    use folders::Kind;
+
+    let mut layers = warden_layers::Layers {
+        network: false,
+        ..warden_layers::Layers::default()
+    };
+    let named = [("rules", layout.rules()), ("signatures", layout.sigdb())];
+    let mut folder_looked_at = false;
+    for (what, file) in named {
+        if !file.exists() {
+            continue;
+        }
+        // The folder once, and before the first file in it.
+        if !folder_looked_at {
+            closed(
+                folders::examine(&layout.programs, Kind::Programs),
+                &layout.programs,
+                say,
+            )?;
+            folder_looked_at = true;
+        }
+        closed(folders::examine_file(&file, Kind::Programs), &file, say)?;
+        say(&format!("{what} from {}", file.display()));
+        if what == "rules" {
+            layers.rules = Some(file);
+        } else {
+            layers.sigdb = Some(file);
+        }
+    }
+    Ok(layers)
+}
+
+/// Whether a look at `path` found it closed to everybody but the system
+/// and the administrators. If not, the log says why and the service is
+/// to stop with the number for it.
+#[cfg(windows)]
+fn closed(
+    looked: std::io::Result<Result<(), String>>,
+    path: &std::path::Path,
+    say: &dyn Fn(&str),
+) -> Result<(), u32> {
+    let why = match looked {
+        Ok(Ok(())) => return Ok(()),
+        Ok(Err(why)) => why,
+        Err(error) => format!("it could not be looked at ({error})"),
+    };
+    say(&format!(
+        "cannot start: {} is not closed to the users of this computer ({why}), and the service \
+         reads no rules and no signatures that a user could have written",
+        path.display()
+    ));
+    Err(exit::SCANNER)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -273,6 +357,7 @@ mod tests {
             exit::ENDPOINT,
             exit::SERVING,
             exit::FAULT,
+            exit::PRIVILEGES,
         ];
         let meanings: std::collections::HashSet<&str> = numbers
             .iter()

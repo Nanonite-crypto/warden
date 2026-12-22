@@ -27,7 +27,7 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use warden_engine::{ScanReport, SkipReason};
 use warden_ipc::transport::nobody_listens;
@@ -335,6 +335,46 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
     let mut caller = Client::connect(endpoint.connect().unwrap(), "test").unwrap();
     assert!(caller.status().unwrap().jobs.is_empty());
     drop(caller);
+    assert_eq!(installed::stop(PATIENCE).unwrap().state, State::Stopped);
+
+    // Stopped the moment it says that it runs, a few times over. A
+    // request to stop that came before the service waited for its first
+    // caller used to be lost: the service then hung in "stopping" until
+    // somebody called, which here would be never.
+    for round in 1..=3 {
+        assert_eq!(installed::start(PATIENCE).unwrap().state, State::Running);
+        let asked = Instant::now();
+        let stopped = installed::stop(Duration::from_secs(20)).unwrap();
+        println!(
+            "round {round}: stopped the moment it ran, and it had stopped after {:.1?}",
+            asked.elapsed()
+        );
+        assert_eq!(stopped.state, State::Stopped);
+        assert_eq!(stopped.stopped_with, None);
+    }
+
+    // A signature database that a user could have written. The folder
+    // is closed, and that says nothing of a file in it: a file that an
+    // administrator moves there brings its access rights along. The
+    // service does not read such a file, and does not run without it
+    // either, as if nothing had been installed with it.
+    icacls(&layout.sigdb(), &["/grant", &format!("{USERS}:(M)")]);
+    let unread = installed::start(PATIENCE).unwrap();
+    println!("started with a signature database that users may change: {unread:?}");
+    assert_eq!(unread.state, State::Stopped);
+    assert_eq!(unread.stopped_with, Some(exit::SCANNER));
+    println!("which means: {}", exit::meaning(exit::SCANNER));
+    let log = log_of(&layout);
+    let last = log.lines().last().unwrap();
+    println!("the last line of its log: {last}");
+    assert!(
+        last.contains("is not closed to the users of this computer"),
+        "{log}"
+    );
+    assert!(last.contains("signatures.wdb"), "{log}");
+    // With the rights that the folder gives it, the file is read again.
+    icacls(&layout.sigdb(), &["/reset"]);
+    assert_eq!(installed::start(PATIENCE).unwrap().state, State::Running);
     assert_eq!(installed::stop(PATIENCE).unwrap().state, State::Stopped);
 
     // A program that has the name of the pipe first keeps the service

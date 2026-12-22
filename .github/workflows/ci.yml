@@ -292,6 +292,14 @@ jobs:
           Write-Host '::endgroup::'
           & $warden service status
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # A variable in the environment must not send the command to
+          # another service while one is installed: any program of a
+          # user's can set one for that user for good.
+          $env:WARDEN_ENDPOINT = 'somebody-elses-pipe'
+          $said = (cmd /c "$warden service status 2>&1") -join "`n"
+          Remove-Item Env:WARDEN_ENDPOINT
+          Write-Host $said
+          if ($said -notmatch 'WARDEN_ENDPOINT is set and is not used' -or $said -notmatch 'ProtectedPrefix') { Write-Host '::error::With WARDEN_ENDPOINT set, the command did not say that it goes to the installed service all the same.'; exit 1 }
           & $warden service scan "$env:SystemRoot\System32\drivers\etc" --no-progress
           if ($LASTEXITCODE -ne 0) { Write-Host "::error::The scan of a folder of Windows' own ended with exit code $LASTEXITCODE."; exit 1 }
           & $warden eicar write $zone --kind all | Out-Null

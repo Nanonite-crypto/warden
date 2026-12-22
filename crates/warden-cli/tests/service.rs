@@ -348,6 +348,45 @@ fn what_the_service_turns_down_is_an_error_with_its_reason() {
 }
 
 #[test]
+fn the_variable_names_a_service_in_a_terminal_and_never_takes_the_place_of_an_installed_one() {
+    let fixture = fixture();
+    let service = service(&fixture.database);
+    let output = warden()
+        .args(["service", "status"])
+        .env("WARDEN_ENDPOINT", &service.at.name)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stdout);
+    let noted = String::from_utf8_lossy(&output.stderr);
+
+    // Whether this computer has Warden's service installed. No machine
+    // that the tests are meant for has, and the test holds on one that
+    // does.
+    #[cfg(windows)]
+    let installed = warden_service::installed::registered().unwrap().is_some();
+    #[cfg(not(windows))]
+    let installed = false;
+
+    if installed {
+        // Any program of a user's can write a variable into that
+        // user's environment. With a service installed, the command
+        // goes to that one whatever the variable says, and says so.
+        assert!(
+            noted.contains("WARDEN_ENDPOINT is set and is not used"),
+            "{noted}"
+        );
+        assert!(!said.contains(&service.at.endpoint.to_string()), "{said}");
+    } else {
+        assert!(output.status.success(), "{noted}");
+        assert!(
+            said.contains(&format!(" at {}\n", service.at.endpoint)),
+            "{said}"
+        );
+        assert!(!noted.contains("WARDEN_ENDPOINT"), "{noted}");
+    }
+}
+
+#[test]
 fn status_says_how_the_service_is_doing() {
     let fixture = fixture();
     let service = service(&fixture.database);
