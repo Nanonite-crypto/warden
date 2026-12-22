@@ -151,6 +151,36 @@ fn nobody_listens_before_the_service_starts_and_after_it_has_stopped() {
 }
 
 #[test]
+fn a_service_that_was_told_to_stop_before_it_waits_for_a_caller_stops() {
+    // A service is told to stop by a flag, and is made to look at the
+    // flag by a caller that connects and leaves at once. Here that
+    // caller has come and gone before the service waits for its first
+    // one: Windows' service manager can ask a service to stop the moment
+    // it has said that it runs. A wait that passed over a caller which
+    // has left would go on to wait for the next, with the flag set and
+    // nobody looking. A review found that, by reading; on Windows the
+    // service hung in "stopping" until somebody called.
+    let at = endpoint();
+    let server = common::server(scanner(), Config::default());
+    let listener = Listener::bind(&at.endpoint).unwrap();
+    Stopper::new(&server, &at.endpoint).stop();
+
+    let (ended, has_ended) = std::sync::mpsc::channel();
+    let serving = {
+        let server = Arc::clone(&server);
+        thread::spawn(move || {
+            let outcome = serve(&server, &listener);
+            let _ = ended.send(());
+            outcome
+        })
+    };
+    has_ended
+        .recv_timeout(SOON)
+        .expect("the service went on waiting for a caller after it was told to stop");
+    serving.join().unwrap().unwrap();
+}
+
+#[test]
 fn a_second_service_does_not_start_where_one_listens() {
     let mut service = run(scanner(), Config::default());
     let error = Listener::bind(&service.at.endpoint).unwrap_err();
@@ -165,7 +195,10 @@ fn a_second_service_does_not_start_where_one_listens() {
 #[test]
 fn callers_that_come_and_go_without_a_word_do_no_harm() {
     let mut service = run(scanner(), Config::default());
-    for _ in 0..50 {
+    // More of them than the service takes failures in a row before it
+    // gives up listening: a caller that has left again, before the
+    // service got to it or after, is no failure of the service's.
+    for _ in 0..60 {
         drop(connect_when_possible(&service.at.endpoint).unwrap());
     }
     let mut client = caller_when_there_is_room(&service.at.endpoint);
