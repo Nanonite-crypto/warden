@@ -33,13 +33,14 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use warden_engine::{ScanReport, SkipReason};
 use warden_ipc::{
     Client, ClientMessage, Connection, Endpoint, ErrorCode, Identity, PROTOCOL, ServerMessage,
     Stream,
 };
-use warden_service::{Callers, Config, Known, Listener, ScansAs, Server, Stopper, serve};
+use warden_service::{Callers, Config, Known, Listener, Patience, ScansAs, Server, Stopper, serve};
 
 use common::second::{self, ADMINISTRATORS, THE_SYSTEM, USERS, icacls};
 use common::{TestEndpoint, endpoint, folder, scanner, text, threat, tree};
@@ -91,8 +92,14 @@ fn run_at(at: TestEndpoint) -> Running {
 /// The same, with a pipe for the users of the computer or for its
 /// owner alone.
 fn run_for(at: TestEndpoint, callers: Callers) -> Running {
+    run_with(at, callers, Patience::default())
+}
+
+/// The same, with a say in how long the service waits for a caller.
+fn run_with(at: TestEndpoint, callers: Callers, patience: Patience) -> Running {
     let config = Config {
         scans_as: ScansAs::Caller,
+        patience,
         ..Config::default()
     };
     let (server, log) = common::server_with_log(scanner(), config);
@@ -456,6 +463,110 @@ fn a_program_at_the_low_level_is_turned_away_at_the_opening() {
         );
         // And as it is, it still gets in: the pipe was not used up.
         drop(service.caller());
+        service.stop();
+    }
+}
+
+#[test]
+fn a_program_below_the_ordinary_level_that_opens_the_pipe_to_read_is_let_go_at_once() {
+    // The test before this one opens the pipe as every caller has to
+    // that wants something: to read and to write. Windows' rule is
+    // about writing only. What it says to a program at the low level
+    // that opens the pipe just to read is printed here, and if it lets
+    // the program in, the service has to let it go: at once, before it
+    // has a place, and not after the time that a caller has for its
+    // first word. Such a caller cannot ask for anything, but it would
+    // hold a place, and one with the administrators' group would hold
+    // it as an administrator.
+    //
+    // First the same opening by a copy of this program's identity at
+    // its own level. That caller is taken, gets a place, and is let go
+    // when it has said nothing for as long as anybody may. So the level
+    // is the only difference again.
+    const HELLO: Duration = Duration::from_secs(3);
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    for callers in [Callers::Users, Callers::Owner] {
+        let patience = Patience {
+            hello: HELLO,
+            ..Patience::default()
+        };
+        let mut service = run_with(endpoint(), callers, patience);
+
+        let copied = second::itself_copied();
+        let opened = copied
+            .act(|| common::open_to_read(&service.at.endpoint))
+            .unwrap();
+        let (said, took) = common::read_to_the_end(opened, HELLO * 4)
+            .expect("the service kept a caller that says nothing for longer than it says");
+        println!(
+            "at a pipe for {callers:?}, a caller at this program's own level that opened it \
+             to read only was let go after {took:?}"
+        );
+        assert!(said.contains("no hello within"), "{said:?}");
+        assert!(took + Duration::from_millis(500) >= HELLO, "{took:?}");
+        assert!(
+            !service
+                .log()
+                .iter()
+                .any(|line| line.contains("below the level")),
+            "{:?}",
+            service.log()
+        );
+
+        let low = second::itself_at_the_low_level();
+        let let_in = match low.act(|| common::open_to_read(&service.at.endpoint)) {
+            Err(error) => {
+                println!(
+                    "at a pipe for {callers:?}, this program at the low level, opening to \
+                     read only: Windows said {error}"
+                );
+                assert_eq!(error.raw_os_error(), Some(ERROR_ACCESS_DENIED));
+                false
+            }
+            Ok(opened) => {
+                let (said, took) = common::read_to_the_end(opened, HELLO / 2)
+                    .expect("the service kept a caller from below the ordinary level");
+                println!(
+                    "at a pipe for {callers:?}, this program at the low level opened it to \
+                     read only, and the service let it go after {took:?}"
+                );
+                assert!(
+                    said.contains("below the level of an ordinary program"),
+                    "{said:?}"
+                );
+                let log = service.log();
+                assert!(
+                    log.iter().any(|line| line
+                        == "a caller was let go: it runs below the level of an ordinary \
+                            program; that makes 1 since the service started"),
+                    "{log:?}"
+                );
+                true
+            }
+        };
+
+        // Very many of them, one after the other, as a program would
+        // send them that does nothing else. Each is let go before the
+        // next comes. After that this program gets in as before, and
+        // the log has a line for the first, the tenth and the hundredth
+        // of them, not for each.
+        if let_in {
+            for _ in 0..120 {
+                let opened = low
+                    .act(|| common::open_to_read(&service.at.endpoint))
+                    .unwrap();
+                common::read_to_the_end(opened, HELLO / 2)
+                    .expect("the service kept a caller from below the ordinary level");
+            }
+        }
+        drop(service.caller());
+        let lines = service
+            .log()
+            .iter()
+            .filter(|line| line.contains("below the level"))
+            .count();
+        println!("after 120 more such openings the log has {lines} lines about them");
+        assert_eq!(lines, if let_in { 3 } else { 0 }, "{:?}", service.log());
         service.stop();
     }
 }

@@ -80,4 +80,4 @@ mod win;
 pub use jobs::{Job, Jobs, Refusal};
 pub use listen::{Caller, Callers, Listener, Stopper, serve};
 pub use server::{Config, Log, Patience, SERVICE_VERSION, ScansAs, Server};
-pub use who::{Identity, Known, Own, Withheld, this_process};
+pub use who::{BelowOrdinary, Identity, Known, Own, Withheld, this_process};

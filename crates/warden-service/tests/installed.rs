@@ -236,6 +236,37 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
     );
     println!("the test at the low level, at the installed service's pipe: {low}");
     assert_eq!(low.raw_os_error(), Some(5));
+    // That was the opening of a caller that wants something: to read
+    // and to write. Windows' rule is about writing. Opened to read
+    // only, the pipe may let such a program in, and then it is the
+    // service that lets it go: at once, with no place and no name, and
+    // not after the ten seconds that a caller has for its first word.
+    match second::itself_at_the_low_level().act(|| common::open_to_read(&endpoint)) {
+        Err(error) => {
+            println!("the same, opening to read only: Windows said {error}");
+            assert_eq!(error.raw_os_error(), Some(5));
+        }
+        Ok(opened) => {
+            let (said, took) = common::read_to_the_end(opened, Duration::from_secs(5))
+                .expect("the installed service kept a caller from below the ordinary level");
+            println!(
+                "the same, opening to read only: Windows let it in, and the service let it \
+                 go after {took:?}"
+            );
+            assert!(
+                said.contains("below the level of an ordinary program"),
+                "{said:?}"
+            );
+            assert!(
+                log_of(&layout).contains(
+                    "a caller was let go: it runs below the level of an ordinary program; \
+                     that makes 1 since the service started"
+                ),
+                "{}",
+                log_of(&layout)
+            );
+        }
+    }
 
     // What it writes about itself when it starts: who it runs as, and
     // what it holds of the system's privileges.

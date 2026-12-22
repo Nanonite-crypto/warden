@@ -66,7 +66,7 @@ use warden_ipc::{
 
 use crate::jobs::{Jobs, Refusal};
 use crate::request;
-use crate::who::{Identity, Known, Withheld};
+use crate::who::{BelowOrdinary, Identity, Known, Withheld};
 
 /// The service's version, as it names it in `hello` and `status`.
 pub const SERVICE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -204,6 +204,18 @@ impl Config {
 }
 
 /// A time as a message to a caller says it: "10 s", "10 min".
+/// Whether `count` is 1, 10, 100 and so on: the counts at which
+/// something that can happen very often is still written down.
+fn is_a_power_of_ten(mut count: u64) -> bool {
+    if count == 0 {
+        return false;
+    }
+    while count.is_multiple_of(10) {
+        count /= 10;
+    }
+    count == 1
+}
+
 fn in_words(time: Duration) -> String {
     let seconds = time.as_secs();
     if seconds >= 120 && seconds.is_multiple_of(60) {
@@ -242,6 +254,9 @@ pub struct Server {
     /// How long whoever serves waits for the scans once the service
     /// was stopped, in thousandths of a second.
     stop_millis: AtomicU64,
+    /// How many callers were let go because they run below the level
+    /// of an ordinary program.
+    below_ordinary: AtomicU64,
     started: Instant,
     log: Box<Log>,
 }
@@ -292,6 +307,7 @@ impl Server {
             stop_millis: AtomicU64::new(
                 u64::try_from(STOP_PATIENCE.as_millis()).unwrap_or(u64::MAX),
             ),
+            below_ordinary: AtomicU64::new(0),
             started: Instant::now(),
             log,
         }
@@ -487,6 +503,26 @@ impl Server {
         // is still the other's call.
         let who = match caller.connection.stream_mut().who() {
             Ok(who) => who,
+            Err(error) if BelowOrdinary::is_said_by(&error) => {
+                // Let go before it has a place or a name. Such a caller
+                // may be one of very many, from a program that does
+                // nothing else, so the log gets a line for the first,
+                // the tenth, the hundredth and so on, and not for each.
+                let count = self.below_ordinary.fetch_add(1, Ordering::Relaxed) + 1;
+                if is_a_power_of_ten(count) {
+                    (self.log)(&format!(
+                        "a caller was let go: it runs below the level of an ordinary program; \
+                         that makes {count} since the service started"
+                    ));
+                }
+                let _ = caller.refuse(
+                    0,
+                    ErrorCode::NotAllowed,
+                    "the service takes no caller that runs below the level of an ordinary \
+                     program",
+                );
+                return Err(Gone);
+            }
             Err(error) => {
                 (self.log)(&format!(
                     "a caller was let go: who it is could not be found out: {}",
@@ -1246,6 +1282,16 @@ mod tests {
         assert_eq!(in_words(Duration::from_secs(600)), "10 min");
         assert_eq!(in_words(Duration::from_millis(1500)), "1.5 s");
         assert_eq!(in_words(Duration::from_millis(200)), "0.2 s");
+    }
+
+    #[test]
+    fn what_can_happen_very_often_is_written_down_for_the_first_the_tenth_the_hundredth() {
+        let written: Vec<u64> = (0..=1200)
+            .filter(|&count| is_a_power_of_ten(count))
+            .collect();
+        assert_eq!(written, [1, 10, 100, 1000]);
+        assert!(is_a_power_of_ten(10_000_000_000_000_000_000));
+        assert!(!is_a_power_of_ten(u64::MAX));
     }
 
     #[test]

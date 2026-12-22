@@ -1029,6 +1029,67 @@ fn a_caller_that_the_connection_does_not_name_is_turned_away_before_it_is_heard(
 }
 
 #[test]
+fn a_caller_from_below_the_level_of_an_ordinary_program_is_let_go_before_it_has_a_place() {
+    // On Windows a program below that level cannot write to the
+    // service, but it can open the pipe to read, and whether a caller
+    // has an administrator's rights is decided by a group and not by
+    // the level. So such a caller is nobody: it is let go before it
+    // has a place or a name, and without a wait for its first word.
+    // Here the connection is a stand-in that says so, and the rule is
+    // the service's own on every system.
+    let config = Config {
+        max_connections: 2,
+        max_connections_per_user: 1,
+        ..Config::default()
+    };
+    let (server, log) = server_with_log(scanner(), config);
+    let (near, service) = common::connection_from_below(&server);
+    // The service does not wait for a word of it.
+    service.join().unwrap();
+    let error = match warden_ipc::Client::connect(near, "test") {
+        Ok(_) => panic!("a caller from below the level of an ordinary program was taken"),
+        Err(error) => error,
+    };
+    assert_eq!(error.code(), Some(ErrorCode::NotAllowed));
+    assert!(
+        error
+            .to_string()
+            .contains("below the level of an ordinary program"),
+        "{error}"
+    );
+
+    // Very many of them, one after the other, as a program would send
+    // them that does nothing else. None takes a place, and the log has
+    // a line for the first, the tenth and the hundredth, not for each.
+    for _ in 1..250 {
+        let (near, service) = common::connection_from_below(&server);
+        service.join().unwrap();
+        drop(near);
+    }
+    let lines = log.lock().unwrap().clone();
+    assert_eq!(
+        lines,
+        [
+            "a caller was let go: it runs below the level of an ordinary program; that makes 1 \
+             since the service started",
+            "a caller was let go: it runs below the level of an ordinary program; that makes 10 \
+             since the service started",
+            "a caller was let go: it runs below the level of an ordinary program; that makes 100 \
+             since the service started",
+        ]
+    );
+
+    // And the two places are still there for those who may have them.
+    let (mut ann, first) = caller_from(&server, user("ann"));
+    let (mut bob, second) = caller_from(&server, user("bob"));
+    assert_eq!(ann.status().unwrap().caller, Some(user("ann")));
+    assert_eq!(bob.status().unwrap().caller, Some(user("bob")));
+    drop((ann, bob));
+    first.join().unwrap();
+    second.join().unwrap();
+}
+
+#[test]
 fn an_administrators_own_programs_do_not_take_the_place_kept_for_him() {
     // A review found this one. Ann is an administrator. Her programs
     // without those rights fill her share, which here is everything that

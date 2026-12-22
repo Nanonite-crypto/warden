@@ -116,9 +116,10 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::{
-    CheckTokenMembership, CreateWellKnownSid, GetTokenInformation, PSID, RevertToSelf,
-    SECURITY_ATTRIBUTES, SECURITY_IMPERSONATION_LEVEL, SecurityImpersonation, TOKEN_IMPERSONATE,
-    TOKEN_QUERY, TOKEN_USER, TokenImpersonationLevel, TokenUser, WinBuiltinAdministratorsSid,
+    CheckTokenMembership, CreateWellKnownSid, GetSidSubAuthority, GetSidSubAuthorityCount,
+    GetTokenInformation, PSID, RevertToSelf, SECURITY_ATTRIBUTES, SECURITY_IMPERSONATION_LEVEL,
+    SecurityImpersonation, TOKEN_IMPERSONATE, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER,
+    TokenImpersonationLevel, TokenIntegrityLevel, TokenUser, WinBuiltinAdministratorsSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
@@ -135,7 +136,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use super::Callers;
-use crate::who::Withheld;
+use crate::who::{BelowOrdinary, Withheld};
 use crate::win::{Descriptor, wide};
 
 /// Access rights for the pipe, in the notation Windows has for them: a
@@ -365,6 +366,55 @@ fn user_of(token: &OwnedHandle) -> io::Result<String> {
         LocalFree(text.cast::<c_void>());
     }
     Ok(user)
+}
+
+/// The level of an ordinary program, as the number at the end of the
+/// name that Windows has for that level: `S-1-16-8192`, the medium one.
+const ORDINARY_LEVEL: u32 = 0x2000;
+
+/// The level that Windows has given whoever a token describes, as the
+/// number at the end of the level's name. Windows compares these
+/// numbers when it decides whether one thing may write to another:
+/// 4096 for the low level, 8192 for the medium one, 12288 for the high
+/// one, and there are others between and around them.
+fn level_number_of(token: &OwnedHandle) -> io::Result<u32> {
+    // Room for the answer, which is a pointer and a number followed by
+    // what the pointer points to. In 64-bit pieces, so that the pointer
+    // lies where a pointer may lie.
+    let mut answer = [0_u64; 32];
+    let mut needed = 0_u32;
+    // SAFETY: the handle is open and may be asked what it describes.
+    // `answer` is writable for the size that is given with it, and
+    // `needed` is a place for one number.
+    let got = unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenIntegrityLevel,
+            answer.as_mut_ptr().cast::<c_void>(),
+            size_of_val(&answer) as u32,
+            &raw mut needed,
+        )
+    };
+    if got == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the call succeeded, so `answer` begins with the structure
+    // that was asked for, in memory that is aligned for it, and the name
+    // of the level in it is a pointer into `answer`, which lives to the
+    // end of this function.
+    let level: PSID = unsafe { (*answer.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid };
+    // SAFETY: `level` points to a name as Windows wrote it into
+    // `answer`, and the function returns a pointer to the byte in it
+    // that says how many numbers the name ends in.
+    let numbers = unsafe { *GetSidSubAuthorityCount(level) };
+    if numbers == 0 {
+        return Err(io::Error::other(
+            "Windows named a level that does not end in a number",
+        ));
+    }
+    // SAFETY: as above, and the name has a number at this place: it is
+    // the last of those that the name was just said to have.
+    Ok(unsafe { *GetSidSubAuthority(level, u32::from(numbers) - 1) })
 }
 
 /// Whether a token has the administrators' group of this computer in a
@@ -597,8 +647,19 @@ impl Caller {
     /// caller that has its identity taken along with its messages has
     /// none before the first one was read, and Windows says so with its
     /// error 1368.
+    ///
+    /// A caller that runs below the level of an ordinary program is not
+    /// named: the answer for it is [`BelowOrdinary`]. Windows keeps
+    /// such a program from writing to the pipe, and so from asking for
+    /// anything. It does not keep it from opening the pipe to read,
+    /// which would cost a place, and the administrators' group counts
+    /// at any level. If the level cannot be read, that is an error like
+    /// any other here, and the caller is let go as well.
     pub(super) fn who(&mut self) -> io::Result<Identity> {
         let token = self.token()?.token;
+        if level_number_of(&token)? < ORDINARY_LEVEL {
+            return Err(BelowOrdinary.into());
+        }
         Ok(Identity {
             user: user_of(&token)?,
             administrator: is_administrator(&token)?,

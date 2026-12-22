@@ -199,15 +199,21 @@ internet.
   group does not count, at whatever level: a program that
   `runas /trustlevel` starts from one with the rights has the group
   switched off and still runs at the high level, and it is a caller
-  without the rights. Below medium nobody calls at all. A pipe that
-  says nothing about its level counts as medium, and Windows lets
-  nothing write to what is above it, so a program at the low level,
-  such as the part of a browser that reads web pages, is turned away at
-  the opening. That is Windows' rule and none of the service's code. A
-  test holds it, for a user's program and for one that has the
-  administrators' group, because the first rule here rests on it: a
-  program with the group at the low level must not get as far as being
-  asked.
+  without the rights. Below medium nobody calls at all, and two things
+  see to that. A pipe that says nothing about its level counts as
+  medium, and Windows lets nothing write to what is above it. So a
+  program at the low level, such as the part of a browser that reads
+  web pages, cannot open the pipe as every caller has to that wants
+  something: Windows turns it away at the opening. That rule is about
+  writing, though, and a program that opens the pipe only to read asks
+  for nothing and would still hold a place, as an administrator if it
+  has the group. So the service asks every caller for its level as
+  well, and lets one from below medium go at once: before it has a
+  name or a place, and without the wait for its first word. The log
+  gets a line for the first such caller, the tenth, the hundredth and
+  so on, not for each, because a program can send them without end.
+  Tests hold both halves, with a user's program and with one that has
+  the administrators' group.
 - **A share of the places, and of the scans.** One user can be held to
   so many of the places for callers and to so many of the scans that run
   at a time, and places can be kept for administrators, so that a

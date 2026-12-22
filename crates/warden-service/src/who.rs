@@ -53,7 +53,9 @@ pub trait Known {
     /// # Errors
     ///
     /// If the system does not say. The service then ends the
-    /// conversation: a caller that it cannot name gets nothing.
+    /// conversation: a caller that it cannot name gets nothing. And if
+    /// the system names a caller that no service takes, with
+    /// [`BelowOrdinary`] as the error.
     fn who(&mut self) -> io::Result<Identity>;
 
     /// The rights of whoever is at the other end, for a scan on that
@@ -68,6 +70,49 @@ pub trait Known {
     ///
     /// If the connection has none to give, and why: see [`Withheld`].
     fn rights(&mut self) -> Result<Arc<dyn Rights>, Withheld>;
+}
+
+/// A caller that the system names and that the service does not take:
+/// a program that runs below the level of an ordinary program.
+///
+/// Windows gives every program a level. Ordinary programs are at the
+/// medium one, those with an administrator's rights at the high one,
+/// and below medium run the programs that are trusted least, such as
+/// the part of a browser that reads web pages. Windows itself lets
+/// nothing write to what is above its own level, so such a program
+/// cannot send the service a request. It can open the service's pipe to
+/// read from it, though, and would then hold a place. And whether a
+/// caller has an administrator's rights is decided by a group, not by
+/// the level: a program with that group below medium would be taken for
+/// an administrator.
+///
+/// So below medium nobody is a caller. A connection whose system has
+/// such levels answers [`Known::who`] with this, inside an
+/// [`io::Error`], and the service lets the caller go before it has a
+/// place or a name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BelowOrdinary;
+
+impl std::fmt::Display for BelowOrdinary {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the caller runs below the level of an ordinary program")
+    }
+}
+
+impl std::error::Error for BelowOrdinary {}
+
+impl From<BelowOrdinary> for io::Error {
+    fn from(refusal: BelowOrdinary) -> Self {
+        Self::new(io::ErrorKind::PermissionDenied, refusal)
+    }
+}
+
+impl BelowOrdinary {
+    /// Whether `error` says this.
+    #[must_use]
+    pub fn is_said_by(error: &io::Error) -> bool {
+        error.get_ref().is_some_and(|inner| inner.is::<Self>())
+    }
 }
 
 /// Why a connection does not hand over its caller's rights.

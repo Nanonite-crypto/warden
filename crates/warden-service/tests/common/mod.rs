@@ -403,6 +403,55 @@ pub fn connection_of_nobody(server: &Arc<Server>) -> (memory::Stream, JoinHandle
     (near, thread::spawn(move || server.handle(Nameless(far))))
 }
 
+/// The service's end of a connection in memory whose caller runs below
+/// the level of an ordinary program, as the system would say it on
+/// Windows.
+pub struct TooLow(memory::Stream);
+
+impl Read for TooLow {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buffer)
+    }
+}
+
+impl Write for TooLow {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl Timeouts for TooLow {
+    fn set_read_timeout(&mut self, limit: Option<Duration>) -> io::Result<()> {
+        self.0.set_read_timeout(limit)
+    }
+
+    fn set_write_timeout(&mut self, limit: Option<Duration>) -> io::Result<()> {
+        self.0.set_write_timeout(limit)
+    }
+}
+
+impl Known for TooLow {
+    fn who(&mut self) -> io::Result<Identity> {
+        Err(warden_service::BelowOrdinary.into())
+    }
+
+    fn rights(&mut self) -> Result<Arc<dyn Rights>, Withheld> {
+        Err(Withheld::BySystem(warden_service::BelowOrdinary.into()))
+    }
+}
+
+/// One conversation with `server` in memory with such a caller: the
+/// caller's end before `hello`, and the service's thread.
+pub fn connection_from_below(server: &Arc<Server>) -> (memory::Stream, JoinHandle<()>) {
+    let (near, far) = memory::pair();
+    let server = Arc::clone(server);
+    (near, thread::spawn(move || server.handle(TooLow(far))))
+}
+
 /// One conversation with `server` in memory, with a caller that the
 /// service takes for `who`: the caller's end before `hello`, and the
 /// service's thread.
@@ -447,6 +496,66 @@ pub fn caller_from(
 ) -> (Client<memory::Stream>, JoinHandle<()>) {
     let (near, service) = connection_from(server, who);
     (Client::connect(near, "test").unwrap(), service)
+}
+
+/// Opens the pipe at `endpoint` once, by hand, to read from it and for
+/// nothing else, and lets the other end see who is calling. A caller
+/// cannot ask the service for anything this way: it can only take up
+/// one of the pipe's ends.
+#[cfg(windows)]
+pub fn open_to_read(endpoint: &warden_ipc::Endpoint) -> io::Result<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // To read what the pipe sends. Windows adds what every open file
+    // has: the right to wait for it and to read its attributes.
+    const READ: u32 = 0x0001;
+    // What the other end may do with the caller: see who it is.
+    const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
+    // Between two callers there is a moment in which a pipe has no end
+    // free, and Windows says "busy" then.
+    const ERROR_PIPE_BUSY: i32 = 231;
+    let started = std::time::Instant::now();
+    loop {
+        let opened = fs::OpenOptions::new()
+            .access_mode(READ)
+            .security_qos_flags(SECURITY_IDENTIFICATION)
+            .open(endpoint.pipe());
+        match opened {
+            Err(error)
+                if error.raw_os_error() == Some(ERROR_PIPE_BUSY)
+                    && started.elapsed() < Duration::from_secs(5) =>
+            {
+                thread::sleep(Duration::from_millis(10));
+            }
+            other => return other,
+        }
+    }
+}
+
+/// Reads from `pipe` until the other end is gone. Returns what was
+/// read, as text, and how long that took, or nothing if the other end
+/// was still there after `patience`.
+///
+/// What a service sends is a length in four bytes and then text, so the
+/// words of a refusal are in what comes back.
+#[cfg(windows)]
+pub fn read_to_the_end(mut pipe: fs::File, patience: Duration) -> Option<(String, Duration)> {
+    let started = std::time::Instant::now();
+    let (done, ended) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let mut said = Vec::new();
+        let mut buffer = [0_u8; 4096];
+        loop {
+            match pipe.read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(read) => said.extend_from_slice(&buffer[..read]),
+            }
+        }
+        let _ = done.send((
+            String::from_utf8_lossy(&said).into_owned(),
+            started.elapsed(),
+        ));
+    });
+    ended.recv_timeout(patience).ok()
 }
 
 /// An endpoint that no other test and no other run of the tests uses, and
