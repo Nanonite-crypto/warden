@@ -163,6 +163,10 @@ function Close-Serial {
 # A tool is run through cmd.exe, which merges what it prints as an error into
 # its output before PowerShell sees it. Returns the text, and leaves the exit
 # code in $LASTEXITCODE.
+#
+# cmd.exe runs the command line between a pair of parentheses, so a closing
+# parenthesis outside of quotation marks ends it early. One that belongs to
+# an argument is written with a caret: ^( and ^).
 function Invoke-Tool([string]$CommandLine) {
     $said = cmd /c "($CommandLine) 2>&1"
     return ((@($said) | ForEach-Object { [string]$_ }) -join "`n").Trim()
@@ -352,11 +356,26 @@ function Invoke-Questions([string]$When) {
     $held = ($LASTEXITCODE -eq 0) -and ($said -match 'Installed\s+for all users') -and ($said -match 'Calling as .*, with administrator rights')
     Add-Check "$When, asked with administrator rights: the installed service answers, and takes its caller for one with those rights" $held $said
 
-    $asked = Invoke-WithoutRights "`"$installed`" service status" "status-$($When -replace ' ', '-')"
+    # What the program is that Windows starts without those rights, asked
+    # from inside it: whether Windows counts it among the administrators,
+    # and its groups by their numbers, which read the same in every language
+    # of Windows. S-1-16-8192 among them is the level of an ordinary
+    # program, and S-1-5-4 stands for somebody who is logged on at the
+    # keyboard, which is whom the service's pipe lets in. A pass or a
+    # refusal after this is then not for some other reason.
+    $slug = $When -replace ' ', '-'
+    $role = Invoke-WithoutRights "powershell.exe -NoProfile -Command `"(New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)`"" "role-$slug"
+    $groups = Invoke-WithoutRights 'whoami /groups /fo csv /nh' "groups-$slug"
+    $level = @([regex]::Matches($groups.said, 'S-1-16-[0-9]+') | ForEach-Object { $_.Value }) -join ','
+    $atTheKeyboard = ($groups.said -match '"S-1-5-4"')
+    $held = $role.ran -and ($role.code -eq 0) -and ($role.said -eq 'False') -and $groups.ran -and ($level -eq 'S-1-16-8192')
+    Add-Check "$When, the program that Windows starts without administrator rights has none: Windows does not count it among the administrators, and it runs at the level of an ordinary program" $held "among the administrators: $($role.said); level: $level; logged on at the keyboard: $atTheKeyboard"
+
+    $asked = Invoke-WithoutRights "`"$installed`" service status" "status-$slug"
     $held = $asked.ran -and ($asked.code -eq 0) -and ($asked.said -match 'Installed\s+for all users') -and ($asked.said -match '(?m)^Calling as\s+S-1-5-21-[0-9-]+\s*$') -and ($asked.said -notmatch 'with administrator rights')
     Add-Check "$When, asked without administrator rights: the installed service answers, and takes its caller for one without them" $held "exit code $($asked.code): $($asked.said)"
 
-    $report = Join-Path $OutDir "service-kit-scan-with-rights-$($When -replace ' ', '-').json"
+    $report = Join-Path $OutDir "service-kit-scan-with-rights-$slug.json"
     $said = Invoke-Warden "service scan `"$scanned`" --no-progress --report `"$report`""
     $code = $LASTEXITCODE
     $held = $false
@@ -368,11 +387,11 @@ function Invoke-Questions([string]$When) {
     }
     Add-Check "$When, a scan with administrator rights finds both files, the one in the closed folder too" $held $detail
 
-    $report = Join-Path $OutDir "service-kit-scan-without-rights-$($When -replace ' ', '-').json"
+    $report = Join-Path $OutDir "service-kit-scan-without-rights-$slug.json"
     if (Test-Path -LiteralPath $report) {
         Remove-Item -LiteralPath $report -Force
     }
-    $asked = Invoke-WithoutRights "`"$installed`" service scan `"$scanned`" --no-progress --report `"$report`"" "scan-$($When -replace ' ', '-')"
+    $asked = Invoke-WithoutRights "`"$installed`" service scan `"$scanned`" --no-progress --report `"$report`"" "scan-$slug"
     $held = $false
     $named = $true
     $detail = "exit code $($asked.code): $($asked.said)"
@@ -430,7 +449,7 @@ function Invoke-FirstRun {
     # and the system may read, and a signature database that names both.
     New-Item -ItemType Directory -Force -Path $closed | Out-Null
     Write-Utf8 $openFile 'harmless bytes that the kit''s database calls a threat, open to all users'
-    $null = Invoke-Tool "icacls `"$closed`" /inheritance:r /grant *S-1-5-32-544:(OI)(CI)F /grant *S-1-5-18:(OI)(CI)F"
+    $null = Invoke-Tool "icacls `"$closed`" /inheritance:r /grant *S-1-5-32-544:^(OI^)^(CI^)F /grant *S-1-5-18:^(OI^)^(CI^)F"
     if ($LASTEXITCODE -ne 0) {
         throw 'the folder that is to be closed to users could not be closed.'
     }
@@ -479,9 +498,12 @@ function Invoke-FirstRun {
     $query = Invoke-Tool "sc.exe query $serviceName"
     $held = $asked.ran -and ($asked.code -ne 0) -and ($query -match 'STATE\s*:\s*4\s+RUNNING')
     Add-Check 'a program without administrator rights cannot stop the service' $held "exit code $($asked.code): $($asked.said)"
+    # With a command that fails where it cannot write. A line that sends
+    # its output to the file and to the results at once would say nothing
+    # about the first of the two.
     $planted = Join-Path $programs 'rules.wrb'
-    $asked = Invoke-WithoutRights "echo not rules > `"$planted`"" 'plant-rules'
-    $held = $asked.ran -and (-not (Test-Path -LiteralPath $planted))
+    $asked = Invoke-WithoutRights "copy /y `"$openFile`" `"$planted`"" 'plant-rules'
+    $held = $asked.ran -and ($asked.code -ne 0) -and (-not (Test-Path -LiteralPath $planted))
     Add-Check 'a program without administrator rights cannot put a rule bundle next to the service' $held "exit code $($asked.code): $($asked.said)"
 
     Write-Utf8 $firstRunEnded (Get-UtcNow)

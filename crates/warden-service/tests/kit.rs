@@ -57,6 +57,70 @@ fn the_kit_knows_the_installed_service_by_the_names_the_installer_gives_it() {
     }
 }
 
+/// The command lines that the script hands to `cmd.exe`, as they are
+/// written in it: what stands between the quotation marks after
+/// `Invoke-Tool` or `Invoke-Warden`, with PowerShell's own escapes left
+/// as they are.
+fn command_lines(text: &str) -> Vec<(usize, String)> {
+    let mut found = Vec::new();
+    for (number, line) in text.lines().enumerate() {
+        for call in ["Invoke-Tool \"", "Invoke-Warden \""] {
+            let Some(at) = line.find(call) else { continue };
+            let rest = &line[at + call.len()..];
+            let mut command = String::new();
+            let mut characters = rest.chars();
+            while let Some(character) = characters.next() {
+                match character {
+                    // PowerShell's escape: the next character is taken
+                    // as it is, a quotation mark too.
+                    '`' => {
+                        command.push(character);
+                        command.extend(characters.next());
+                    }
+                    '"' => break,
+                    other => command.push(other),
+                }
+            }
+            found.push((number + 1, command));
+        }
+    }
+    found
+}
+
+#[test]
+fn no_command_line_of_the_kit_has_a_parenthesis_that_cmd_would_take_for_its_own() {
+    // The script runs a tool as `cmd /c "(the command line) 2>&1"`. A
+    // parenthesis in an argument ends that pair early, and `cmd.exe`
+    // then says that the rest "was unexpected at this time". That is
+    // how the first rehearsal on CI ended, at the `icacls` that closes
+    // a folder to users. It shows only on Windows, at run time, so the
+    // script is read for it here.
+    let text = String::from_utf8(script("service-kit.ps1")).unwrap();
+    let lines = command_lines(&text);
+    assert!(
+        lines.len() >= 10,
+        "found only {} command lines in the kit's script: is this still how it runs a tool?",
+        lines.len()
+    );
+    let mut with_a_caret = 0;
+    for (number, command) in lines {
+        let mut before = ' ';
+        for character in command.chars() {
+            if character == '(' || character == ')' {
+                assert_eq!(
+                    before, '^',
+                    "line {number} of the kit's script hands cmd.exe a parenthesis without a caret: {command}"
+                );
+                with_a_caret += 1;
+            }
+            before = character;
+        }
+    }
+    // The one command that has them: full rights for administrators and
+    // for the system, for the folder and what is in it, twice.
+    assert_eq!(with_a_caret, 8, "the icacls line of the kit's script");
+}
+
 #[cfg(windows)]
 mod common;
 
