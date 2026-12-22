@@ -555,6 +555,19 @@ fn a_second_user_gets_a_scan_of_what_is_open_to_it_and_of_nothing_else() {
     // says that this is what it lacks. Windows' own answer is the one it
     // gives for a name that is taken, and the listener does not pass
     // that on as "a service runs already".
+    //
+    // The listener finds out whose rights were judged by looking at the
+    // token that its thread has on. The first version left that to
+    // Windows, by asking without a token, and told this second user
+    // that the name was taken. What Windows says to that question while
+    // the thread acts as the second user is printed here, for the
+    // record; the listener no longer rests on it.
+    let left_to_windows = logged_on.act(second::an_administrator_says_windows_without_a_token);
+    println!(
+        "asked Windows without a token whether an administrator asks, as the second user: \
+         {left_to_windows:?}; and as the program itself: {:?}",
+        second::an_administrator_says_windows_without_a_token()
+    );
     let refused = logged_on
         .act(|| Listener::bind_for(&protected.endpoint, Callers::Owner).map(drop))
         .unwrap_err();
@@ -645,8 +658,9 @@ mod second {
     };
     use windows_sys::Win32::Security::Cryptography::ProcessPrng;
     use windows_sys::Win32::Security::{
-        CreateWellKnownSid, ImpersonateLoggedOnUser, LOGON32_LOGON_INTERACTIVE,
-        LOGON32_PROVIDER_DEFAULT, LogonUserW, LookupAccountSidW, RevertToSelf, WinBuiltinUsersSid,
+        CheckTokenMembership, CreateWellKnownSid, ImpersonateLoggedOnUser,
+        LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, LogonUserW, LookupAccountSidW,
+        RevertToSelf, WinBuiltinAdministratorsSid, WinBuiltinUsersSid,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         DDD_EXACT_MATCH_ON_REMOVE, DDD_REMOVE_DEFINITION, DefineDosDeviceW,
@@ -956,6 +970,42 @@ mod second {
             let _itself = Itself;
             what()
         }
+    }
+
+    /// What Windows answers when it is asked, without being handed a
+    /// token, whether the calling thread counts as an administrator.
+    pub fn an_administrator_says_windows_without_a_token() -> io::Result<bool> {
+        let mut administrators = [0_u32; 17];
+        let mut size = size_of_val(&administrators) as u32;
+        // SAFETY: `administrators` is writable for `size` bytes, which
+        // is as many as any user or group takes, and `size` is a place
+        // for one number.
+        let made = unsafe {
+            CreateWellKnownSid(
+                WinBuiltinAdministratorsSid,
+                ptr::null_mut(),
+                administrators.as_mut_ptr().cast::<c_void>(),
+                &raw mut size,
+            )
+        };
+        if made == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut member = 0;
+        // SAFETY: no token, which the function takes to mean the calling
+        // thread. `administrators` holds the group that was just written
+        // into it, and `member` is a place for one number.
+        let asked = unsafe {
+            CheckTokenMembership(
+                ptr::null_mut(),
+                administrators.as_mut_ptr().cast::<c_void>(),
+                &raw mut member,
+            )
+        };
+        if asked == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(member != 0)
     }
 
     /// Tries to add an instance to a pipe that is there: to serve it.

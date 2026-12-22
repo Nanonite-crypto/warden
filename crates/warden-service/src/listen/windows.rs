@@ -111,7 +111,7 @@ use std::time::Duration;
 use warden_engine::Rights;
 use warden_ipc::{Endpoint, Identity};
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA,
+    ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_NO_TOKEN,
     ERROR_OPERATION_ABORTED, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
     WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
@@ -432,11 +432,24 @@ fn is_administrator(token: &OwnedHandle) -> io::Result<bool> {
     counts_as_administrator(token.as_raw_handle())
 }
 
-/// Whether this program itself runs with an administrator's rights
-/// switched on.
-fn runs_as_an_administrator() -> io::Result<bool> {
-    // No token: Windows then looks at what the calling thread runs as.
-    counts_as_administrator(ptr::null_mut())
+/// Whether whoever the calling thread acts as has an administrator's
+/// rights switched on: the program itself, or a user whose identity
+/// the thread has taken on. That is whom Windows judged when it was
+/// asked for the pipe.
+///
+/// The thread is asked for the token it has on, and only a thread that
+/// has none is left to Windows to look up. Left to Windows while a
+/// test's thread acted as a user without those rights, the question
+/// did not come back with that user's answer.
+fn asks_as_an_administrator() -> io::Result<bool> {
+    match thread_token(TOKEN_QUERY, true) {
+        Ok(taken_on) => is_administrator(&taken_on),
+        // The thread acts as nobody but the program.
+        Err(error) if error.raw_os_error().map(i32::cast_unsigned) == Some(ERROR_NO_TOKEN) => {
+            counts_as_administrator(ptr::null_mut())
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Whether the administrators' group counts in `token`, or in what the
@@ -859,7 +872,7 @@ impl Listener {
             // no such rights, whether the name is taken or not. That is
             // said as what it is, or somebody goes looking for a second
             // service that is not there.
-            if endpoint.is_protected() && !runs_as_an_administrator().unwrap_or(true) {
+            if endpoint.is_protected() && !asks_as_an_administrator().unwrap_or(true) {
                 return io::Error::new(
                     io::ErrorKind::PermissionDenied,
                     format!(
@@ -1053,7 +1066,7 @@ mod tests {
         let name = format!("warden-test-{}-kept-for-administrators", std::process::id());
         let endpoint = Endpoint::protected(&name).expect("a name for a pipe");
         let bound = Listener::bind(&endpoint, Callers::Owner);
-        if runs_as_an_administrator().expect("this program's own rights") {
+        if asks_as_an_administrator().expect("this program's own rights") {
             let first = bound.expect("an administrator's pipe in that part of the names");
             let taken = Listener::bind(&endpoint, Callers::Owner).expect_err("the name is taken");
             assert_eq!(taken.kind(), io::ErrorKind::AddrInUse);
