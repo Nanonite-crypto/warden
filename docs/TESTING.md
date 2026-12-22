@@ -747,8 +747,10 @@ and nothing is opened in their place. One test runs on Windows only and
 asks Windows itself: about a file that is open and signed, three ways,
 with the file's own path, with a path that is not there, and with the
 path of another file that nobody signed. The answers have to be the
-same, in the file and in a catalogue. That is what lets the service
-hand Windows a path that its caller chose.
+same, in the file and in a catalogue. On CI's Windows that was nine
+signatures on seven files of Windows and of Microsoft: five found in a
+catalogue, four in the file. That is what lets the service hand Windows
+a path that its caller chose.
 
 *The service, in memory, on every system.* The service's end of a
 connection hands over what the test tells it to. With rights that
@@ -760,7 +762,12 @@ system does not hand the rights over, the caller is told that and the
 log says why. Rights that cannot be taken on end the scan before it
 looks at anything, and its place is free again. And the service as it
 is started today, in a terminal, scans with its own rights whatever a
-connection would lend.
+connection would lend. Two more are about the moment a caller
+connects. A connection that does not say who made it is turned away
+with `not_allowed` before it is heard. And a caller has one of its
+user's places from that moment: a user who may have one connection
+makes one and says nothing on it, and the next of that user is turned
+away while another user is taken.
 
 *The real thing on Windows, with the user of the tests as the caller.*
 These run wherever the tests run. The service listens at a pipe for
@@ -777,19 +784,33 @@ to the service and gets no scan:
 this service scans with the rights of whoever asks, and this caller connected in a way that lets the service see who it is and not act for it; nothing was scanned
 ```
 
-Two tests ask the service's own listener about a caller that has
-connected and has not written anything. They exist because the first
-version of the command line's second look was built on a wrong reading
-of Windows' documentation, and the first of them found it. On CI's
-Windows, with a caller that opened the pipe as the second look does
-now, and with one that opened it the plain way (the middle of the
-user's number is left out):
+Three tests are about what Windows knows of a caller, and when. They
+exist because the command line's second look was built twice on a
+wrong idea of it, and the first of them found the first mistake. Two
+ask the service's own listener about a caller that has connected and
+has not written anything: one that opened the pipe the plain way, and
+one that had Windows take its identity along with each message. The
+third has the service meet a caller of the second kind. On CI's
+Windows (the middle of the user's number is left out):
 
 ```
-asked who a caller is that has not written: Unable to impersonate using a named pipe until data has been read from that pipe. (os error 1368)
-asked again after its first message: Identity { user: "S-1-5-21-...-500", administrator: true }
-
 a caller that opened the pipe the plain way and has not written is known: Identity { user: "S-1-5-21-...-500", administrator: true }
+
+asked who a caller of that kind is that has not written: Unable to impersonate using a named pipe until data has been read from that pipe. (os error 1368)
+asked again after its first message: Identity { user: "S-1-5-21-...-500", administrator: true }
+```
+
+So a pipe that is opened the plain way hands its caller over at the
+opening, which is why the command line settles who serves a pipe
+before it opens it so that the other end may act for it. And a caller
+of the second kind is nobody when it connects and somebody once it
+has written, which is why the service does not take that kind: it
+would be whoever wrote. What such a caller is told, and what the
+service's log says:
+
+```
+the service could not find out who is calling; it takes callers whose connection says who made it
+a caller was let go: who it is could not be found out: Unable to impersonate using a named pipe until data has been read from that pipe. (os error 1368)
 ```
 
 *A second user, where the machine may be changed.* While the caller is
@@ -799,10 +820,14 @@ used. So one test makes a user of the computer that has fewer: an
 ordinary account, with a password that the test makes up from the
 system's random numbers at that moment and that is shown, stored and
 logged nowhere. It logs the account on, and a thread of the test
-connects and says `hello` as that user. The account is removed when the
-test ends, also if it fails, and an account of that name which a run
-left behind is removed by the next, if it says of itself that these
-tests made it. All of that runs only where the environment says so:
+connects as that user. Everything that is then said on the connection,
+the first message included, the thread writes as itself, which is the
+user of the service and an administrator: the service has to take the
+caller for who connected, not for who writes. The account is removed
+when the test ends, also if it fails, and an account of that name
+which a run left behind is removed by the next, if it says of itself
+that these tests made it. All of that runs only where the environment
+says so:
 
 ```
 WARDEN_SECOND_USER_TESTS=this-machine-may-be-changed
@@ -823,14 +848,19 @@ middle of each user's number and the start of one sentence left out:
 the second user is S-1-5-21-...-1003
 the service's pipe belongs to S-1-5-32-544
 the service takes this caller for S-1-5-21-...-1003, with administrator rights: false
-its scan: 7 files, 1 detected, 1 folders skipped: [Skipped { path: "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\.tmpeqkfGR\\closed", folder: true, reason: AccessDenied, detail: "... Access is denied. (os error 5)" }]
-asked for the file in the closed folder: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\.tmpeqkfGR\closed\kept-from-users.bin: Access is denied. (os error 5)
+its scan: 7 files, 1 detected, 1 folders skipped: [Skipped { path: "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\.tmpLyXvIb\\closed", folder: true, reason: AccessDenied, detail: "... Access is denied. (os error 5)" }]
+asked for the file in the closed folder: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\.tmpLyXvIb\closed\kept-from-users.bin: Access is denied. (os error 5)
 the second user tried to add an instance of the pipe: Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." })
 the user of the service tried the same: Ok(())
+the second user tried to take the name \\.\pipe\ProtectedPrefix\Administrators\Warden\warden-test-3448-5-358477600-kept (as the first of it: false): Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." })
+the second user tried to take the name \\.\pipe\ProtectedPrefix\Administrators\Warden\warden-test-3448-5-358477600-kept (as the first of it: true): Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." })
+the second user tried to take an ordinary name: Ok(())
+the second user called at a service there and read its owner: Ok("S-1-5-32-544")
 Z:\ for the second user: 7 files, 1 detected; for the user of the service: 1 files, 0 detected
 ```
 
-Line by line: the service knows the second user for who it is. Its scan
+Line by line: the service knows the second user for who it is, although
+an administrator wrote every word on that connection. Its scan
 finds what is open to it, reports the closed folder as closed, and the
 name of the file in there is nowhere in its report; the test searches
 the whole report for it. Asked for that file by its full path, the
@@ -839,9 +869,15 @@ user of the service, who may read the closed folder, finds both files,
 so it is the caller's rights that decide. The second user may call at
 the pipe and may not serve it, while the user of the service, asking in
 the very same way, may: the access rights make the difference, not the
-question. And a drive letter means what each user made it mean: both
-give `Z:` to a folder, and each one's scan of `Z:\` is a scan of its
-own.
+question. In the part of the pipe names that Windows keeps for
+administrators and the system, the second user cannot take a name at
+all, whether or not it asks to be the first of that name, and can take
+one anywhere else. An administrator's service listens there, and the
+second user can call at it and read who owns it. That is what the
+command line's trust in a pipe rests on, and Microsoft documents it
+thinly, so it is tried here. And a drive letter means what each user
+made it mean: both give `Z:` to a folder, and each one's scan of `Z:\`
+is a scan of its own.
 
 **The other end as a stranger.** `warden service scan` is run against a
 stand-in that has the endpoint and is not the service. It answers with a
@@ -863,12 +899,14 @@ turned down by its number.
   service that an administrator runs, and its callers are told by the
   test which owner of a pipe to trust. The installed service is the
   system: it writes itself in as the owner of its pipe, and the command
-  line trusts that owner and no other. Neither has run. They come with
-  the step that installs the service.
+  line trusts that owner and no other, at a pipe in the protected part
+  of the names. That a user cannot take a name there is shown; the
+  system as the owner, and the command line's own trust in it, have not
+  run. They come with the step that installs the service.
 - **A second user's own program.** The second user's calls come from
   the test's own process, from a thread that acts as that user while it
-  connects and says `hello`. `warden.exe` started by the second user is
-  for the same step.
+  connects. `warden.exe` started by the second user is for the same
+  step.
 - **The service in a terminal and another user.** Its pipe is for its
   owner only. That another user is turned away there is not shown, and
   neither are two cases between a user's programs with an

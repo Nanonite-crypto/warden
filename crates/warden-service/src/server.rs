@@ -38,7 +38,7 @@
 //! [`ScansAs`] says. A service that is its user's own program scans with
 //! its own rights, which are its callers'. A service that has more
 //! rights than its callers asks each connection for the caller's, once,
-//! when the caller says `hello`, and every scan of that conversation
+//! when the caller has connected, and every scan of that conversation
 //! lists and opens with them: see [`Known::rights`]. A caller whose
 //! connection has none to give is still a caller. It is told so when it
 //! asks for a scan, and nothing is scanned with the service's rights in
@@ -223,8 +223,8 @@ impl std::fmt::Debug for Server {
     }
 }
 
-/// With what a caller's scans read: settled once, when the caller says
-/// `hello`, and the same for every scan of the conversation.
+/// With what a caller's scans read: settled once, when the caller has
+/// connected, and the same for every scan of the conversation.
 enum Reading {
     /// With the service's own rights.
     AsItself,

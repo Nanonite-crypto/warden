@@ -676,25 +676,21 @@ makes one expect:
   for it. A review found it; no test had, because the administrator in
   the tests was always somebody else. Now such a caller is held only to
   what the service takes in all, and its scans likewise.
-- **A caller is counted once it has said `hello`.** Before that a pipe
-  need not say who its caller is: the caller decides whether Windows
-  takes its identity at the opening or along with its messages, and
-  one that chose the second has none before its first. So a caller that
-  connects again and again without a word is held only by the ten
-  seconds it is waited for. To count it from the moment it connects,
-  the service will ask Windows which program connected and whose that
-  is. That comes with the third step, where callers are other users for
-  the first time.
+- **A caller is counted once it has said `hello`.** That is how the
+  first step left it, in the belief that a pipe does not say who its
+  caller is before something was read from it. The second step found
+  that a pipe says so from the opening, and the service now asks then:
+  a caller has one of its user's places from the moment it connects.
 - On systems other than Windows a caller is taken for the owner of the
   socket, which only its owner can open. Root can open it too, and is
   then taken for the owner and gets no more than the owner.
 
 #### The second step, as built
 
-A service that is told to scans with its callers' rights, behind a pipe
-that every user of the computer may call at. Nothing in the program
-tells it to yet: the service in a terminal has its callers' rights and
-goes on scanning with its own. The tests switch both on, and on CI's
+The service can scan with its callers' rights now, behind a pipe that
+every user of the computer may call at. Nothing in the program tells it
+to yet: the service in a terminal has its callers' rights and goes on
+scanning with its own. The tests switch both on, and on CI's
 Windows a second user with fewer rights than the service asked it for a
 scan. Of a folder that was open to that user, with one folder inside
 that was not, the scan read 7 files, found the one it was to find, and
@@ -703,26 +699,38 @@ same scan found for the user of the service, is not named anywhere in
 the second user's report. Asked for by its full path, it got the
 answer that Windows gives that user: access is denied.
 [TESTING.md](TESTING.md#the-service) has what the machine printed. CI
-ran 716 tests on Linux and 776 on Windows on the commit that has all of
+ran 718 tests on Linux and 779 on Windows on the commit that has all of
 this.
 
 It is not what the plan said in seven places.
 
-- **The caller's look rested on a wrong reading of Windows.** The plan
-  says that Windows lets a program act as a caller only after it has
-  read from the pipe, and names Microsoft's error 1368 for it. That is
-  true of one of two ways to open a pipe. Opened the plain way, a pipe
-  hands the other end the caller at the opening, written or not, and
-  the first version of the second look opened it the plain way. The
-  test that was to show the refusal showed the service's own listener
-  naming a caller that had said nothing. A caller can ask instead that
-  its identity be taken along with each message; then there is nobody
-  to act as before a message was read, and that is the case the error
-  is for. The second look opens the pipe that way now, and two tests
-  stand side by side: one for the refusal, one for what the plain way
-  hands over. The mistake was in the plan, in a review of the plan,
-  and in one commit. It reached no program that anybody runs: the
-  second look came into being in that commit.
+- **Who is calling, and what a caller gives away: wrong twice, then
+  settled.** The plan says that Windows lets a program act as a caller
+  only after it has read from the pipe, and names Microsoft's error
+  1368 for it. On that, a caller could open any pipe in the way that
+  lets the other end act for it, look at the owner, and leave without a
+  word. The test that was to show the refusal showed the service's own
+  listener naming a caller that had said nothing: opened the plain way,
+  a pipe hands the caller over at the opening. The sentence is about a
+  second way to open a pipe, in which the caller's identity travels
+  with each message, and the first correction opened the pipe that way.
+  A review then found what that had opened up: such a caller is whoever
+  wrote the message that was read last, and a program can be handed a
+  connection that somebody else opened. The test with the second user
+  had shown the mechanism without meaning to.
+
+  As built now, a caller is whoever opened the pipe. The service asks
+  when the caller has connected, before a word, and lets go a caller
+  that is nobody at that moment. The command line opens the pipe the
+  plain way, and settles who serves it beforehand: the other end may
+  act for it only if the pipe is in the part of the pipe names that
+  Windows keeps for administrators and the system, where a user cannot
+  take a name, and the system owns it. Each of the three behaviours of
+  Windows that this rests on is a test. The mistakes were in the plan,
+  in a review of the plan, and in two commits. They reached no program
+  that anybody runs: the second look came into being in the first of
+  those commits, and nothing lends its identity to a pipe before the
+  service is installed.
 - **Narrower than planned.** The plan had every thread of a scan take
   the caller's identity on at its start and lay it down at its end. As
   the review asked, only the thread that lists does that. A thread that
@@ -895,8 +903,9 @@ administrator.
 | 2026-12-22 | One user gets a share of the scans that run at a time, as of the places. Switched off in a terminal, where there is one user; for the installed service the values are set with the third step. |
 | 2026-12-22 | A service that has more rights than its callers scans with the caller's rights, and has them on only where it finds or opens something by a name: for a listing, and for one opening. Everything else it does as itself. While a thread acts for somebody else a name can mean what that somebody made it mean, so nothing that goes by a name of the service's choosing is done in that state. A review asked for the narrow way, against a plan that had every thread of a scan keep the caller's identity for as long as it ran. |
 | 2026-12-22 | A caller whose rights the service cannot have gets no scan, and is told why (`not_allowed`). It does not get a scan with the service's rights, and it does not get a report that says "nothing found" because nothing could be opened. Windows can hand a program less than it asked for and report success, so the service asks what it was given. |
-| 2026-12-22 | What describes a caller is taken from the pipe once, after the caller's first message, and kept for the connection. The user a scan belongs to and the user it reads as are read off the same thing. |
-| 2026-12-22 | The command line lets the other end of a pipe act for it only if the system owns the pipe, read twice: once on a connection that gives nothing away, and once on the connection that it then uses, which is opened so that Windows takes the caller's identity along with each message and not at the opening. Corrects the plan of the same day, which relied on Windows refusing in a case where it does not. Which owner a caller trusts is not something an option, a file or the environment can say. |
+| 2026-12-22 | A caller is whoever opened the connection, and the service asks who that is when the caller has connected, before its first word. What describes the caller is taken from the pipe once and kept: the user a scan belongs to and the user it reads as are read off the same thing, and neither depends on who writes on the connection later. A caller that has Windows take its identity along with each message is nobody when it connects, and is let go. Replaces "after the caller's first message", which a review showed to make the writer of that message the caller. |
+| 2026-12-22 | The command line lets the other end of a pipe act for it only if the pipe is in the part of the pipe names that Windows keeps for administrators and the system, and the system owns it. Opening a pipe that way hands the caller over at the opening, so both are checked before, on a connection that gives nothing away, and the owner once more on the connection that is then used. Replaces the plan of the same day, which relied on Windows refusing in a case where it does not, and a first correction that had the caller's identity travel with its messages. Whom a caller trusts is not something an option, a file or the environment can say. |
+| 2026-12-22 | A caller has one of its user's places from the moment it connects. The first step counted it from its first word and left the rest for the installed service. |
 | 2026-12-22 | On the pipe for all users, a user's rights are written out bit by bit and do not include adding an instance, and the command line asks for its rights bit by bit. "Read and write" would take in the right to serve the pipe, as Microsoft's documentation warns. |
 | 2026-12-22 | The check of who signed a file opens what it opens with the rights of the scan, and remembers nothing of a package from one caller's check to the next. It used to open the file by its path with the program's own rights, which in a service is an opening of the caller's choosing with the service's rights. |
 | 2026-12-22 | A scan belongs to the user who asked for it. Another user who asks to stop it is answered as for a scan that is not there, so the service does not say whose scans run. A caller with an administrator's rights sees and stops everybody's. |

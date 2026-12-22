@@ -148,21 +148,21 @@ internet.
   made to log on to a computer of the caller's choosing.
 - **Limits.** Two scans at a time and 32 callers by default, and 64 paths
   in a request. One more is told that the service is busy.
-- **Who a caller is, is asked of the connection.** Never of the caller.
-  On Windows the pipe knows with whose rights its caller connected. The
-  service's thread takes that identity on, keeps a handle to what
-  describes it, and lays it down again in the next statement: it reads
-  the user from the handle, and whether the administrators' group is in
-  it in a way that counts, which it is not for an administrator's
-  program that was started without those rights. A caller that opens
-  the pipe as the command line opens a pipe that is not the system's
-  lets itself be looked at and no more, and this needs no more. The
-  question is asked after `hello`: a caller can have its identity taken
-  along with each message, and Windows then has nothing to say before
-  one was read. If the identity cannot be laid down, the service ends
-  itself, because a thread that is somebody else must not go on. On
-  other systems the socket is a file that only its owner may open, so a
-  caller is the owner.
+- **Who a caller is, is asked of the connection.** Never of the caller,
+  and before the caller has said a word. On Windows the pipe knows with
+  whose rights its caller opened it. The service's thread takes that
+  identity on, keeps a handle to what describes it, and lays it down
+  again in the next statements: it reads the user from the handle, and
+  whether the administrators' group is in it in a way that counts,
+  which it is not for an administrator's program that was started
+  without those rights. A caller is whoever opened the pipe, and stays
+  that whoever writes on the connection later: a program can be handed
+  a connection that somebody else made. Windows also lets a caller have
+  its identity taken along with each message instead. Such a caller is
+  nobody when it connects, and the service lets it go. If the identity
+  cannot be laid down, the service ends itself, because a thread that
+  is somebody else must not go on. On other systems the socket is a
+  file that only its owner may open, so a caller is the owner.
 - **A scan belongs to whoever asked for it.** That user may stop it and
   is told that it runs, and so is a caller with an administrator's
   rights. Anybody else who asks to stop it, by a number that is easy to
@@ -180,9 +180,9 @@ internet.
   rights and without them are the same user, and a count that took them
   together would let the second kind keep the first out of the places
   that are kept for it. The service in a terminal has one user and uses
-  none of this. A caller is counted once it has said `hello`; counting
-  from the moment it connects, by the program that connected, is for
-  the installed service.
+  none of this. A caller has one of its user's places from the moment
+  it connects, not from its first word, so connecting again and again
+  and saying nothing is held to the share like everything else.
 - **A scan does not wait for its caller.** What a scan says while it runs
   goes into a queue, and a second thread writes the queue to the caller.
   If the caller reads slowly, what does not fit is dropped: progress is
@@ -229,44 +229,54 @@ layout than the caller reads is turned down by its number.
 On Windows there is more at stake than what is printed: a program that
 serves a pipe can ask Windows to let it act as its caller. A caller
 decides how far that goes when it opens the pipe, and it cannot take
-the decision back. The installed service has to be let, because acting
-as the caller is how it scans. So the command line looks before it
-speaks, twice:
+the decision back. Opened so that the other end may act for the caller,
+a pipe hands the caller over at that moment, whether the caller ever
+writes or not. The installed service has to be let, because acting as
+the caller is how it scans. Nobody else has to be. So who serves a
+pipe has to be settled before the command line opens it that way, and
+it is settled from two things that a program without an
+administrator's rights cannot make up:
 
-1. It opens the pipe in the way that lets the other end see who is
-   calling and nothing more, and reads who owns the pipe. If that is
-   anybody but the system, this is the connection it uses. The service
-   in a terminal is such a pipe: somebody's own program, which is told
-   who calls and no more.
-2. If the owner is the system, it opens the pipe a second time, now
-   letting the other end act for it, and reads the owner again, on the
-   connection that it is about to use and before a word is said on it.
-   Only the system's pipe gets a word.
+- **Where the pipe is.** Windows keeps a part of its pipe names for
+  administrators and the system. Under
+  `\\.\pipe\ProtectedPrefix\Administrators\` nobody else can create a
+  pipe, whatever name it asks for, so nobody else can take the
+  service's name while the service is not running. The installed
+  service's pipe will be there.
+- **Whose the pipe is.** A user cannot make something that the system
+  owns.
 
-The owner is worth looking at because a user cannot make something
-that the system owns. That takes the system's rights or an
-administrator's, and a program that has those does not need a pipe to
-do as it likes. Whether looking is enough depends on how the pipe is
-opened for the second look, and the first version got that wrong.
+The command line connects in two looks. It opens the pipe in the way
+that lets the other end see who is calling and nothing more, and reads
+the owner. If the pipe is not in the protected part, or is not the
+system's, that is the connection it uses: the service in a terminal is
+such a pipe, somebody's own program, which is told who calls and no
+more. Otherwise it opens the pipe a second time, now letting the other
+end act for it, reads the owner again on that connection, and speaks
+only if the answer is the same.
 
-A pipe that is opened the plain way hands the other end the caller's
-identity at the opening. A program that serves the pipe can then act as
-the caller whether the caller ever writes or not, so a caller that read
-the wrong owner and left would have left too late. Windows has a second
-way: the caller can ask that its identity be taken along with each
-message it writes. Then there is nothing for the other end to act with
-until it has read a message, and Windows refuses it until then, with
-its error 1368. The second look opens the pipe that way. A pipe that
-changed hands between the two looks is left without a word, and has
-been given nothing.
+A program with an administrator's rights could serve a pipe in the
+protected part and write the system in as its owner. Such a program
+can do what it likes on the computer without anybody's pipe, so it is
+handed nothing that it did not have.
 
-The first version opened the pipe the plain way and relied on the
-refusal, on the strength of a sentence in Windows' documentation that
-is about the second way. The test that was written to show the refusal
-showed the opposite on its first run: the service's own listener, asked
-who a caller was that had said nothing, answered. Both are tests now,
-side by side: a caller that connects as the second look does is not
-known before it speaks, and one that opens the pipe the plain way is.
+**Two wrong turns on the way here**, both found before anything used
+them. The first version of the second look rested on a sentence in
+Windows' documentation, that a program cannot act as a pipe's caller
+before it has read from the pipe. Then a caller could open any pipe in
+the lending way, look at its owner, and leave without a word. The test
+that was written to show the refusal showed the service's own listener
+naming a caller that had said nothing. The sentence is about a second
+way to open a pipe, in which the caller's identity travels with each
+message, and the second version opened the pipe that way. A review
+then pointed at what that does to the question who is calling: the
+caller becomes whoever wrote the message that was read last, and a
+program can be handed a connection that somebody else opened. So the
+pipe is opened the plain way after all, the caller is whoever opened
+it, and the service takes no other kind. All three behaviours are
+tests on Windows now: a caller is known from the opening; a caller of
+the second kind is nobody until it has written; and the service turns
+that kind away.
 
 ### With the caller's rights
 
@@ -312,11 +322,11 @@ that is the one mistake all of this is there to prevent.
 its connection twice: who is calling, and for the caller's rights. On
 Windows both answers are read off one thing, which Windows calls the
 caller's token and which the pipe hands over. It is taken once, when
-the caller's first message has been read, and kept for as long as the
-conversation lasts. So the user that a scan belongs to and the user
-that it reads as cannot come apart, and nothing depends on what the
-pipe would say if it were asked again later. Three checks keep it
-honest:
+the caller has connected, and kept for as long as the conversation
+lasts. So the user that a scan belongs to and the user that it reads
+as cannot come apart, and nothing depends on what the pipe would say
+if it were asked again later, or on who writes on the connection.
+Three checks keep it honest:
 
 - **Looked at, or acted for.** The token says how far the caller let
   the other end go. A caller that only let itself be looked at gets no
@@ -402,7 +412,10 @@ its rights one by one for the same reason: asking for "write" would be
 asking for the bit that it is not given. When the program is the
 system, it writes itself in as the pipe's owner. Left to itself,
 Windows makes the administrators the owner of what the system creates,
-and the look above looks for the system.
+and the look above looks for the system. An endpoint can be made in
+the protected part of the pipe names, where the look also wants it;
+the tests listen at one as an administrator, and have a user try to
+take a name there.
 
 The listener keeps an instance of the pipe at all times, because a pipe
 whose last instance is closed has given up its name. On other systems the
