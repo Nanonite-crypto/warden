@@ -1538,7 +1538,9 @@ the next step and three smaller ones:
 
 The review agreed with the decisions of the step, and with what was
 found while building it. It did not read the tests in `tests/` or the
-documents.
+documents. Commit `ab7cc8d` has what it asked for, and CI ran it: 850
+tests on Linux and 923 on Windows, one more on each, the rehearsal of
+the kit as before, and the fuzz targets.
 
 ## Decisions
 
