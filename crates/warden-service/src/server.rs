@@ -68,9 +68,9 @@ use warden_ipc::{
 };
 
 use crate::jobs::{Jobs, Refusal};
-use crate::log::{FileLog, MAX_LINE};
+use crate::log::{CUT, Entered, FileLog, MAX_DATA_LINE, MAX_LINE};
 use crate::request;
-use crate::state::{self, NotChanged, Part, Standing, Vetting};
+use crate::state::{self, Cleared, NotChanged, Part, Standing, Vetting};
 use crate::who::{BelowOrdinary, Identity, Known, Withheld};
 
 /// The service's version, as it names it in `hello` and `status`.
@@ -314,8 +314,10 @@ struct Kept {
     /// Who changed what. None at a service that keeps nothing, and if
     /// the file could not be opened.
     record: Option<FileLog>,
-    /// Why there is no record, if there should be one.
-    record_closed: Option<String>,
+    /// Why there is no record, if there should be one, and whether
+    /// that is a file in the way: one that is not the service's to use
+    /// and that could not be moved.
+    record_closed: Option<(String, bool)>,
     /// How many lines since the service started were to be written to
     /// the record and could not be.
     unrecorded: u64,
@@ -330,10 +332,19 @@ impl Kept {
     /// the record itself.
     fn record_notes(&self) -> Vec<String> {
         let mut notes = Vec::new();
-        if let Some(why) = &self.record_closed {
+        if let Some((why, in_the_way)) = &self.record_closed {
             notes.push(format!(
                 "the record of who changed what could not be opened ({why}): changes are made \
-                 all the same, and are written to the service's log only"
+                 all the same, and are written to the service's log only{}",
+                if *in_the_way {
+                    format!(
+                        ". The service does not replace a record that it cannot read: once an \
+                         administrator has removed {RECORD_FILE}, the next start of the \
+                         service begins a new one"
+                    )
+                } else {
+                    String::new()
+                }
             ));
         }
         if self.unrecorded > 0 {
@@ -352,7 +363,7 @@ impl Kept {
         if let Some(why) = self.record.as_ref().and_then(FileLog::held) {
             notes.push(format!(
                 "the record of who changed what is longer than it is meant to get: the file \
-                 before it could not be replaced ({why}). Nothing was dropped, and it is tried \
+                 before it was not replaced ({why}). Nothing was dropped, and it is tried \
                  again with the next line"
             ));
         }
@@ -368,30 +379,31 @@ impl Kept {
         let Some(record) = &self.record else {
             return;
         };
-        let written = (|| {
-            if self.unmarked > 0 {
-                let gap = by_the_service(
-                    "record.gap",
-                    Value::Null,
-                    format!(
-                        "{} {} before this one could not be written here; the service's log \
-                         has {}",
-                        self.unmarked,
-                        if self.unmarked == 1 { "line" } else { "lines" },
-                        if self.unmarked == 1 { "it" } else { "them" }
-                    ),
-                );
-                record
-                    .entry(&as_a_record_line(&gap)?)
-                    .map_err(|error| error.to_string())?;
+        // What is missing before this line, said first. Once that line
+        // is in the record, those lines are spoken for, whatever
+        // becomes of the line after it.
+        if self.unmarked > 0 {
+            let gap = by_the_service(
+                "record.gap",
+                Value::Null,
+                format!(
+                    "{} {} before this one could not be written here; the service's log has {}",
+                    self.unmarked,
+                    if self.unmarked == 1 { "line" } else { "lines" },
+                    if self.unmarked == 1 { "it" } else { "them" }
+                ),
+            );
+            if let Ok(entered) = as_a_record_line(&gap)
+                .and_then(|line| record.entry(&line).map_err(|error| error.to_string()))
+            {
+                self.unmarked = 0;
+                not_through(&entered, log);
             }
-            record
-                .entry(&as_a_record_line(change)?)
-                .map_err(|error| error.to_string())
-        })();
-        match written {
-            // The line about what is missing is in the record with it.
-            Ok(()) => self.unmarked = 0,
+        }
+        match as_a_record_line(change)
+            .and_then(|line| record.entry(&line).map_err(|error| error.to_string()))
+        {
+            Ok(entered) => not_through(&entered, log),
             Err(error) => {
                 self.unrecorded += 1;
                 self.unmarked += 1;
@@ -408,14 +420,69 @@ impl Kept {
     }
 }
 
-/// `change` as a line of the record: JSON, and no longer than a line
-/// of the file may be.
-fn as_a_record_line(change: &Change) -> Result<String, String> {
-    let line = serde_json::to_string(change).map_err(|error| error.to_string())?;
-    if line.len() >= MAX_LINE {
-        return Err("it is too long for a line".to_owned());
+/// Says in the log if a line of the record is in its file and was not
+/// written through to the disk. The line is there, so it is not counted
+/// as missing; it may not outlast the power going at that moment.
+fn not_through(entered: &Entered, log: &Log) {
+    if let Entered::NotThrough(why) = entered {
+        log(&printable(
+            &format!(
+                "a line of the record of who changed what was written and could not be \
+                 written through to the disk ({why})"
+            ),
+            SAID_CHARS,
+        ));
     }
-    Ok(line)
+}
+
+/// `change` as a line of the record: JSON.
+///
+/// A reason is the one field of a change that can be long: it has the
+/// words of the system's errors in it, in the system's language. If
+/// the line would be longer than the file takes, the reason is
+/// shortened to the longest beginning with which the line fits, and
+/// ends in a mark that says so. A line that is too long without its
+/// reason, because of a field that is not to be cut, comes back as it
+/// is: the file refuses it, and that is counted.
+fn as_a_record_line(change: &Change) -> Result<String, String> {
+    let as_json = |change: &Change| serde_json::to_string(change).map_err(|e| e.to_string());
+    let line = as_json(change)?;
+    let Some(reason) = change.reason.as_deref() else {
+        return Ok(line);
+    };
+    if line.len() <= MAX_DATA_LINE {
+        return Ok(line);
+    }
+    // Where each beginning of the reason ends, by how many characters
+    // it has: a reason is cut between two characters.
+    let ends: Vec<usize> = reason
+        .char_indices()
+        .map(|(at, _)| at)
+        .chain([reason.len()])
+        .collect();
+    let with = |characters: usize| {
+        let mut shortened = change.clone();
+        shortened.reason = Some(format!("{}{CUT}", &reason[..ends[characters]]));
+        as_json(&shortened)
+    };
+    let mut best = with(0)?;
+    if best.len() > MAX_DATA_LINE {
+        return Ok(line);
+    }
+    // More of the reason makes a longer line, so the longest beginning
+    // that fits is found by halving.
+    let (mut fits, mut too_long) = (0, ends.len() - 1);
+    while too_long - fits > 1 {
+        let middle = fits + (too_long - fits) / 2;
+        let tried = with(middle)?;
+        if tried.len() <= MAX_DATA_LINE {
+            fits = middle;
+            best = tried;
+        } else {
+            too_long = middle;
+        }
+    }
+    Ok(best)
 }
 
 /// A line of the record that is the service's own.
@@ -565,16 +632,25 @@ impl Server {
 
         // The record of changes, and the one before it. Neither is
         // added to or read back if a caller could have written it: it
-        // is put aside, and a new record says that there was one.
-        let (record, records_put_aside, record_closed) = match state::open_lines(
+        // is put aside, and a new record says that there was one. If
+        // it cannot be put aside, the record is not kept for this run,
+        // and the one before it is left where it is and not read.
+        let (record, records_cleared, record_closed) = match state::open_lines(
             &folder.join(RECORD_FILE),
             RECORD_BYTES,
             true,
             vet,
             state::PAUSE,
         ) {
-            Ok((record, put_aside)) => (Some(record), put_aside, None),
-            Err(error) => (None, Vec::new(), Some(error.to_string())),
+            Ok((record, cleared)) => (Some(record), cleared, None),
+            Err(error) => (
+                None,
+                Vec::new(),
+                Some((
+                    error.to_string(),
+                    matches!(error, state::NotOpened::InTheWay(_)),
+                )),
+            ),
         };
         let mut kept = Kept {
             settings,
@@ -596,20 +672,37 @@ impl Server {
         // reads the record sees when the settings stopped holding, and
         // that the record itself begins anew. A line that cannot be
         // written is counted like a caller's.
-        for (name, what) in &records_put_aside {
-            (self.log)(&printable(
-                &format!("a record of changes was put aside as {name}: {what}"),
-                SAID_CHARS,
-            ));
-            let line = by_the_service(
-                "record",
-                Value::Null,
-                format!(
-                    "a file of the record could not be used ({what}); it was put aside as \
-                     {name}, and the record goes on in a new file"
-                ),
-            );
-            kept.write(&line, &self.log);
+        for cleared in &records_cleared {
+            match cleared {
+                Cleared::PutAside { name, why } => {
+                    (self.log)(&printable(
+                        &format!("a record of changes was put aside as {name}: {why}"),
+                        SAID_CHARS,
+                    ));
+                    let line = by_the_service(
+                        "record",
+                        Value::Null,
+                        format!(
+                            "a file of the record could not be used ({why}); it was put aside \
+                             as {name}, and the record goes on in a new file"
+                        ),
+                    );
+                    kept.write(&line, &self.log);
+                }
+                // The record before this one, which the service may
+                // not read: it is left where it is, the record is
+                // written, and whoever asks for the changes is told
+                // that this file's are missing.
+                Cleared::LeftAlone { name, why } => (self.log)(&printable(
+                    &format!(
+                        "{name}, the record of changes before the current one, is left as it \
+                         is: {why}"
+                    ),
+                    SAID_CHARS,
+                )),
+                // A file of data is not replaced.
+                Cleared::Replaced { .. } => {}
+            }
         }
         let lost = kept
             .settings
@@ -1104,6 +1197,38 @@ impl Server {
                     // The setting is on the disk by now, and the record
                     // follows it: a line in the record says what
                     // happened, never what was only tried.
+                    //
+                    // First, a file that was in the way, and that this
+                    // change has put a new file in the place of. What
+                    // it held is gone, and the record says who made it
+                    // go and what was the matter with it.
+                    if let Some(why) = &done.replaced {
+                        let replaced = Change {
+                            at: now(),
+                            by: By::User,
+                            who: who.user.clone(),
+                            what: "settings.replaced".to_owned(),
+                            from: Value::Null,
+                            to: Value::Null,
+                            reason: Some(printable(
+                                &format!(
+                                    "the file of the settings was one that the service could \
+                                     not use ({why}); a new file was put in its place, and \
+                                     what the old one held is gone"
+                                ),
+                                SAID_CHARS,
+                            )),
+                        };
+                        (self.log)(&printable(
+                            &format!(
+                                "the settings were set by {}, and the new file took the place \
+                                 of one that the service could not use: {why}",
+                                replaced.who
+                            ),
+                            SAID_CHARS,
+                        ));
+                        kept.write(&replaced, &self.log);
+                    }
                     if after != before {
                         let change = Change {
                             at: now(),
@@ -1126,16 +1251,24 @@ impl Server {
                     // Whoever set the settings has seen to the files of
                     // them that were put aside: the note about those is
                     // gone from here on, and the record says who made
-                    // it go.
+                    // it go. The newest few by name, and the older ones
+                    // counted: the line has to fit a line, and the
+                    // newest are the ones that are kept.
                     if !done.seen_to.is_empty() {
+                        let (named, older) = state::newest(&done.seen_to);
                         let seen = Change {
                             at: now(),
                             by: By::User,
                             who: who.user.clone(),
                             what: "settings.seen_to".to_owned(),
-                            from: json!(done.seen_to),
+                            from: json!(named),
                             to: Value::Null,
-                            reason: None,
+                            reason: (older > 0).then(|| {
+                                format!(
+                                    "and {older} older {}",
+                                    if older == 1 { "one" } else { "ones" }
+                                )
+                            }),
                         };
                         (self.log)(&printable(
                             &format!(
@@ -1714,6 +1847,69 @@ mod tests {
     use warden_ipc::memory;
 
     use super::*;
+
+    #[test]
+    fn a_reason_that_is_too_long_for_a_line_of_the_record_is_shortened_with_a_mark() {
+        let change = |who: &str, reason: Option<String>| Change {
+            at: "2026-12-22T16:00:00Z".to_owned(),
+            by: By::Service,
+            who: who.to_owned(),
+            what: "record".to_owned(),
+            from: Value::Null,
+            to: Value::Null,
+            reason,
+        };
+        let as_json = |change: &Change| serde_json::to_string(change).unwrap();
+
+        // Characters of one, two, three and four bytes, and three that
+        // JSON writes with more bytes than they have.
+        for filler in ["x", "\u{e9}", "\u{62d2}", "\u{1f600}", "\"", "\\", "\u{1}"] {
+            let in_json = as_json(&change("", Some(filler.to_owned()))).len()
+                - as_json(&change("", Some(String::new()))).len();
+            for characters in [0, 1, 100, 339, 340, 500, 1000, 1956, 1957, 2042, 2043, 5000] {
+                let whole = change("", Some(filler.repeat(characters)));
+                let line = as_a_record_line(&whole).unwrap();
+                assert!(line.len() <= MAX_DATA_LINE, "{filler:?} {characters}");
+                let back: Change = serde_json::from_str(&line).unwrap();
+                let reason = back.reason.clone().unwrap();
+                if as_json(&whole).len() <= MAX_DATA_LINE {
+                    // As it is, if it fits.
+                    assert_eq!(back, whole, "{filler:?} {characters}");
+                    continue;
+                }
+                // Cut between two characters, marked, and nothing else
+                // is changed.
+                let kept = reason
+                    .strip_suffix(CUT)
+                    .unwrap_or_else(|| panic!("no mark: {filler:?} {characters}"));
+                assert!(filler.repeat(characters).starts_with(kept));
+                assert_eq!(kept.len() % filler.len(), 0);
+                assert_eq!(
+                    change("", None),
+                    Change {
+                        reason: None,
+                        ..back
+                    }
+                );
+                // And no shorter than it has to be: one character more
+                // would not fit.
+                assert!(
+                    line.len() + in_json > MAX_DATA_LINE,
+                    "{filler:?} {characters}: {} bytes",
+                    line.len()
+                );
+            }
+        }
+
+        // A line that is too long for another reason is not the
+        // reason's to make fit: it comes back as it is, for the file to
+        // refuse.
+        let nameless = "S-1-5-21-".to_owned() + &"7".repeat(3000);
+        for reason in [None, Some(String::new()), Some("a reason".to_owned())] {
+            let too_long = change(&nameless, reason);
+            assert_eq!(as_a_record_line(&too_long).unwrap(), as_json(&too_long));
+        }
+    }
 
     fn finding(confidence: Confidence, reason_bytes: usize) -> Finding {
         Finding::new(

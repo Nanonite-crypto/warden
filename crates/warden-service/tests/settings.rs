@@ -929,8 +929,8 @@ fn a_change_that_the_record_cannot_take_is_made_and_said_to_be_missing_there() {
     );
     assert!(
         logged[1].starts_with(
-            "a line could not be written to the record of who changed what (it is too long \
-             for a line): {\"at\":\""
+            "a line could not be written to the record of who changed what (it does not fit \
+             a line of the file as it is): {\"at\":\""
         ),
         "{logged:?}"
     );
@@ -1015,7 +1015,7 @@ fn a_record_that_is_full_and_cannot_be_put_aside_loses_nothing_and_says_so() {
         notes.iter().any(|note| {
             note.starts_with(
                 "the record of who changed what is longer than it is meant to get: the file \
-                 before it could not be replaced (",
+                 before it was not replaced (",
             ) && note.ends_with("Nothing was dropped, and it is tried again with the next line")
         })
     };
@@ -1044,6 +1044,408 @@ fn a_record_that_is_full_and_cannot_be_put_aside_loses_nothing_and_says_so() {
     let record = admin.changes(1).unwrap();
     assert_eq!(record.notes, Vec::<String>::new());
     assert_eq!(record.omitted, before as u64 + 1);
+
+    drop((admin, user_));
+    admin_service.join().unwrap();
+    user_service.join().unwrap();
+}
+
+#[test]
+fn lines_that_the_record_lacks_are_said_once_each() {
+    // Two changes in a row that the record cannot take. Before the
+    // second one the record gets its line about the first, and that
+    // line is written. The first is then spoken for, whatever becomes
+    // of the second.
+    let (_keep, state) = folder();
+    let (server, _log) = server_keeping(scanner(), Config::installed(), &state);
+    let nameless = "S-1-5-21-".to_owned() + &"7".repeat(3000);
+    let (mut long, long_service) = caller_from(&server, administrator(&nameless));
+    let (mut admin, admin_service) = caller_from(&server, administrator(ADMINISTRATOR));
+
+    long.set(Setting::Archives(false)).unwrap();
+    long.set(Setting::Archives(true)).unwrap();
+    admin.set(Setting::Archives(false)).unwrap();
+
+    let record = admin.changes(0).unwrap();
+    let whats: Vec<&str> = record
+        .changes
+        .iter()
+        .map(|change| change.what.as_str())
+        .collect();
+    assert_eq!(whats, ["record.gap", "record.gap", "settings.archives"]);
+    for gap in &record.changes[..2] {
+        assert_eq!(
+            gap.reason.as_deref(),
+            Some("1 line before this one could not be written here; the service's log has it")
+        );
+    }
+    // How many are missing since the start is counted apart from that.
+    assert_eq!(
+        record.notes,
+        [
+            "2 lines since the service started could not be written to the record of who \
+             changed what: the service's log has them"
+        ]
+    );
+
+    drop((long, admin));
+    long_service.join().unwrap();
+    admin_service.join().unwrap();
+}
+
+#[test]
+fn the_line_about_files_that_were_seen_to_names_the_newest_and_counts_the_older() {
+    // More files of settings were put aside than a line of the record
+    // has room to name: one for every start that found one, with nobody
+    // setting the settings in between.
+    let (_keep, state) = folder();
+    for number in 1..=13 {
+        fs::write(
+            state.join(format!("{SETTINGS_FILE}.broken-{number}")),
+            "not settings",
+        )
+        .unwrap();
+    }
+    let (server, _log) = server_keeping(scanner(), Config::installed(), &state);
+    let (mut admin, service) = caller_from(&server, administrator(ADMINISTRATOR));
+
+    let (_, notes) = admin.settings().unwrap();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].contains("settings.json.broken-13 and 3 older ones: "),
+        "{notes:?}"
+    );
+
+    // Set to what they are: that sees to the files, and changes nothing
+    // else.
+    assert_eq!(
+        admin.set(Setting::Archives(true)).unwrap(),
+        (Settings::default(), vec![])
+    );
+    let record = admin.changes(0).unwrap();
+    let [seen] = record.changes.as_slice() else {
+        panic!("not one line: {:?}", record.changes);
+    };
+    assert_eq!(
+        (seen.by, seen.who.as_str(), seen.what.as_str()),
+        (By::User, ADMINISTRATOR, "settings.seen_to")
+    );
+    let named: Vec<String> = (4..=13)
+        .map(|number| format!("{SETTINGS_FILE}.broken-{number}"))
+        .collect();
+    assert_eq!(seen.from, json!(named));
+    assert_eq!(seen.reason.as_deref(), Some("and 3 older ones"));
+    // The newest three are kept, under the name that says they were
+    // seen to.
+    assert_eq!(
+        names(&state),
+        [
+            RECORD_FILE.to_owned(),
+            SETTINGS_FILE.to_owned(),
+            format!("{SETTINGS_FILE}.broken-11.seen"),
+            format!("{SETTINGS_FILE}.broken-12.seen"),
+            format!("{SETTINGS_FILE}.broken-13.seen"),
+        ]
+    );
+
+    drop(admin);
+    service.join().unwrap();
+}
+
+/// A look that the service is refused for the file of this name, as
+/// Windows refuses it a file whose access rights give the system
+/// nothing, and that passes every other file.
+fn refused_the_look_at(
+    name: &'static str,
+) -> impl Fn(&Path) -> std::io::Result<Result<(), String>> + Sync {
+    move |file: &Path| {
+        if file.file_name().unwrap().to_string_lossy() == name {
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+        } else {
+            Ok(Ok(()))
+        }
+    }
+}
+
+/// Makes the file `name` in `state` one that cannot be put aside: the
+/// last number that a file put aside can have is taken. It stands in
+/// for a file that Windows does not let the service move. Returns the
+/// name of the file that takes the number.
+fn cannot_be_put_aside(state: &Path, name: &str) -> String {
+    let last = format!("{name}.broken-{}", u32::MAX);
+    fs::write(state.join(&last), "").unwrap();
+    last
+}
+
+#[test]
+fn settings_that_are_in_the_way_are_replaced_by_an_administrators_change_and_by_nothing_else() {
+    // A file of settings that the service is refused the look at, and
+    // cannot move away: what CI's Windows showed for a file whose
+    // access rights give the system nothing. It says "do not unpack
+    // archives", and the service has not read that.
+    let (_keep, state) = folder();
+    let there = "{\"archives\": false, \"layout\": 1}\n";
+    fs::write(state.join(SETTINGS_FILE), there).unwrap();
+    let last = cannot_be_put_aside(&state, SETTINGS_FILE);
+    let vet = refused_the_look_at(SETTINGS_FILE);
+    let in_the_way = |notes: &[String]| {
+        notes.iter().any(|note| {
+            note.starts_with(
+                "the file of the settings could not be used (the service itself may not open \
+                 it (",
+            ) && note.ends_with(
+                "the defaults are in use. The next change that an administrator makes to the \
+                 settings puts a new file in the place of settings.json, and what that file \
+                 holds is then gone",
+            )
+        })
+    };
+
+    {
+        let (server, log) =
+            common::server_keeping_closed(scanner(), Config::installed(), &state, &vet);
+        let (mut user_, user_service) = caller_from(&server, user(USER));
+        let (mut admin, admin_service) = caller_from(&server, administrator(ADMINISTRATOR));
+
+        // The defaults are in use, every caller is told why, and the
+        // log has it.
+        let (settings, notes) = user_.settings().unwrap();
+        assert_eq!(settings, Settings::default());
+        assert!(in_the_way(&notes), "{notes:?}");
+        assert!(in_the_way(&admin.status().unwrap().notes));
+        assert!(in_the_way(&lines(&log)), "{:?}", lines(&log));
+        // The service did nothing to the file by itself, and wrote
+        // nothing about it into the record.
+        assert_eq!(
+            fs::read_to_string(state.join(SETTINGS_FILE)).unwrap(),
+            there
+        );
+        assert_eq!(admin.changes(0).unwrap().changes, []);
+
+        // A user's change is refused as it always is, and the file
+        // stays.
+        let (code, _) = refusal(user_.set(Setting::Archives(false)));
+        assert_eq!(code, ErrorCode::NeedsAdministrator);
+        assert_eq!(
+            fs::read_to_string(state.join(SETTINGS_FILE)).unwrap(),
+            there
+        );
+
+        // An administrator says what the settings are to be: here, what
+        // they are. The new file takes the place of the one in the way.
+        let (settings, notes) = admin.set(Setting::Archives(true)).unwrap();
+        assert_eq!(settings, Settings::default());
+        assert_eq!(notes, Vec::<String>::new());
+        assert_eq!(on_disk(&state), json!({"archives": true, "layout": 1}));
+        assert_eq!(user_.settings().unwrap(), (Settings::default(), vec![]));
+
+        // The record says who made the old file go and what was the
+        // matter with it. No setting changed, so no line says that one
+        // did.
+        let record = admin.changes(0).unwrap();
+        let [replaced, seen] = record.changes.as_slice() else {
+            panic!("not two lines: {:?}", record.changes);
+        };
+        assert_eq!(
+            (replaced.by, replaced.who.as_str(), replaced.what.as_str()),
+            (By::User, ADMINISTRATOR, "settings.replaced")
+        );
+        assert_eq!((&replaced.from, &replaced.to), (&Value::Null, &Value::Null));
+        let reason = replaced.reason.as_deref().unwrap();
+        assert!(
+            reason.starts_with(
+                "the file of the settings was one that the service could not use (the service \
+                 itself may not open it ("
+            ) && reason
+                .ends_with("; a new file was put in its place, and what the old one held is gone"),
+            "{reason}"
+        );
+        // The stand-in for what keeps the file from being moved counts
+        // as a file that was put aside, and as seen to by this.
+        assert_eq!(
+            (seen.what.as_str(), &seen.from),
+            ("settings.seen_to", &json!([last]))
+        );
+        assert!(
+            lines(&log).iter().any(|line| line.starts_with(&format!(
+                "the settings were set by {ADMINISTRATOR}, and the new file took the place of \
+                 one that the service could not use: the service itself may not open it ("
+            ))),
+            "{:?}",
+            lines(&log)
+        );
+
+        // And a change after that is a change like any other.
+        admin.set(Setting::Archives(false)).unwrap();
+        let record = admin.changes(0).unwrap();
+        assert_eq!(record.changes.len(), 3);
+        assert_eq!(record.changes[2].what, "settings.archives");
+
+        drop((user_, admin));
+        user_service.join().unwrap();
+        admin_service.join().unwrap();
+    }
+
+    // The next start, which may look at the file that the service wrote,
+    // reads it.
+    let passes = |_: &Path| -> std::io::Result<Result<(), String>> { Ok(Ok(())) };
+    let (server, _log) =
+        common::server_keeping_closed(scanner(), Config::installed(), &state, &passes);
+    let (mut user_, service) = caller_from(&server, user(USER));
+    assert_eq!(
+        user_.settings().unwrap(),
+        (Settings { archives: false }, vec![])
+    );
+    drop(user_);
+    service.join().unwrap();
+}
+
+#[test]
+fn a_record_before_this_one_that_is_in_the_way_is_neither_read_nor_written_over() {
+    // The record before the current one is a file that the service is
+    // refused the look at and cannot move away. It holds a well-formed
+    // line, which here could even be read.
+    let (_keep, state) = folder();
+    let before = format!("{RECORD_FILE}.1");
+    let line = |who: &str| {
+        serde_json::to_string(&Change {
+            at: "2026-12-22T16:00:00Z".to_owned(),
+            by: By::User,
+            who: who.to_owned(),
+            what: "settings.archives".to_owned(),
+            from: json!(true),
+            to: json!(false),
+            reason: None,
+        })
+        .unwrap()
+    };
+    let theirs = format!("{}\n", line("S-1-5-21-9-9-9-500"));
+    fs::write(state.join(&before), &theirs).unwrap();
+    cannot_be_put_aside(&state, &before);
+    // The current record is the service's own, and nearly full.
+    let ours = line(ADMINISTRATOR);
+    let count = 256 * 1024 / (ours.len() + 1);
+    fs::write(state.join(RECORD_FILE), format!("{ours}\n").repeat(count)).unwrap();
+    let vet = refused_the_look_at("changes.jsonl.1");
+
+    let (server, log) = common::server_keeping_closed(scanner(), Config::installed(), &state, &vet);
+    let (mut admin, admin_service) = caller_from(&server, administrator(ADMINISTRATOR));
+    let (mut user_, user_service) = caller_from(&server, user(USER));
+
+    // The service starts, keeps its record, and says in its log what it
+    // found.
+    assert!(
+        lines(&log).iter().any(|line| line.starts_with(
+            "changes.jsonl.1, the record of changes before the current one, is left as it is: \
+             the service itself may not open it ("
+        )),
+        "{:?}",
+        lines(&log)
+    );
+    // Its lines are not shown, and whoever reads the record is told
+    // that they are missing.
+    let missing = |notes: &[String]| {
+        notes.iter().any(|note| {
+            note.starts_with(
+                "a file of the record could not be read (changes.jsonl.1: the service itself \
+                 may not open it (",
+            ) && note.ends_with("the changes in it are missing here")
+        })
+    };
+    let record = admin.changes(0).unwrap();
+    assert!(missing(&record.notes), "{:?}", record.notes);
+    assert_eq!(record.omitted + record.changes.len() as u64, count as u64);
+    assert!(
+        record
+            .changes
+            .iter()
+            .all(|change| change.who == ADMINISTRATOR)
+    );
+
+    // The change that takes the record over its size: it is written,
+    // and the file before it is not written over.
+    admin.set(Setting::Archives(false)).unwrap();
+    assert_eq!(fs::read_to_string(state.join(&before)).unwrap(), theirs);
+    let kept = fs::read_to_string(state.join(RECORD_FILE)).unwrap();
+    assert_eq!(kept.lines().count(), count + 1);
+    assert!(kept.len() > 256 * 1024);
+    let held = |notes: &[String]| {
+        notes.iter().any(|note| {
+            note.starts_with(
+                "the record of who changed what is longer than it is meant to get: the file \
+                 before it was not replaced (it is not the service's to write over: the \
+                 service itself may not open it (",
+            )
+        })
+    };
+    let record = admin.changes(1).unwrap();
+    assert!(held(&record.notes), "{:?}", record.notes);
+    assert!(missing(&record.notes), "{:?}", record.notes);
+    assert!(held(&admin.status().unwrap().notes));
+    // The record is the administrators', and so is what is known about
+    // it.
+    assert_eq!(user_.status().unwrap().notes, Vec::<String>::new());
+
+    // Once an administrator has removed the file, the next line puts
+    // the record in its place, whole, and nothing is missing any more.
+    fs::remove_file(state.join(&before)).unwrap();
+    admin.set(Setting::Archives(true)).unwrap();
+    assert_eq!(
+        fs::read_to_string(state.join(&before))
+            .unwrap()
+            .lines()
+            .count(),
+        count + 1
+    );
+    let record = admin.changes(1).unwrap();
+    assert_eq!(record.notes, Vec::<String>::new());
+    assert_eq!(record.omitted, count as u64 + 1);
+
+    drop((admin, user_));
+    admin_service.join().unwrap();
+    user_service.join().unwrap();
+}
+
+#[test]
+fn a_record_that_is_in_the_way_is_not_replaced_and_administrators_are_told_what_to_do() {
+    // The current record itself is a file that the service is refused
+    // and cannot move away. A log like that is replaced. A record is
+    // lines that somebody may want to read, and the service does not
+    // make them go.
+    let (_keep, state) = folder();
+    let theirs = "a record that the service may not read\n";
+    fs::write(state.join(RECORD_FILE), theirs).unwrap();
+    cannot_be_put_aside(&state, RECORD_FILE);
+    let vet = refused_the_look_at(RECORD_FILE);
+
+    let (server, log) = common::server_keeping_closed(scanner(), Config::installed(), &state, &vet);
+    let (mut admin, admin_service) = caller_from(&server, administrator(ADMINISTRATOR));
+    let (mut user_, user_service) = caller_from(&server, user(USER));
+
+    let says_so = |notes: &[String]| {
+        notes.iter().any(|note| {
+            note.starts_with(
+                "the record of who changed what could not be opened (the service itself may \
+                 not open it (",
+            ) && note.ends_with(
+                "changes are made all the same, and are written to the service's log only. \
+                 The service does not replace a record that it cannot read: once an \
+                 administrator has removed changes.jsonl, the next start of the service \
+                 begins a new one",
+            )
+        })
+    };
+    assert!(says_so(&lines(&log)), "{:?}", lines(&log));
+    assert!(says_so(&admin.status().unwrap().notes));
+    assert_eq!(user_.status().unwrap().notes, Vec::<String>::new());
+
+    // A change is made, and the file is as it was.
+    admin.set(Setting::Archives(false)).unwrap();
+    assert_eq!(user_.settings().unwrap().0, Settings { archives: false });
+    assert_eq!(fs::read_to_string(state.join(RECORD_FILE)).unwrap(), theirs);
+    let record = admin.changes(0).unwrap();
+    assert_eq!(record.changes, []);
+    assert!(says_so(&record.notes), "{:?}", record.notes);
 
     drop((admin, user_));
     admin_service.join().unwrap();

@@ -56,15 +56,25 @@
 //! A file there that the service itself is refused, the look at it or
 //! the opening, is not a file that the service made either, and it is
 //! not a file that is only busy. It is tried a few times, as a busy one
-//! is, and then the service tries to put it aside. Whether it can is
-//! the system's to say, and on Windows it usually says no: a file whose
-//! access rights give the system nothing can be neither looked at nor
-//! moved by a service that has kept none of the system's privileges for
-//! that, whatever its rights on the folder are. CI's Windows showed
-//! that. The part then stands as one whose file cannot be read: the
-//! defaults, changes refused, and a note with the whole reason, at
-//! every start, until an administrator removes the file. Nobody else
-//! can have put it there.
+//! is, and then the service tries to put it aside.
+//!
+//! # A file that is in the way
+//!
+//! On Windows the move can be refused as well, which CI showed: a file
+//! whose access rights give the system nothing was neither looked at
+//! nor moved away by a service that has kept none of the system's
+//! privileges for that. Such a file is not to be used and is still
+//! there. What is left to try is to put another file in its place.
+//!
+//! The service does not do that by itself to a part of the state. It
+//! has not read what that file holds, and it may be what somebody set.
+//! The part stands as [`Standing::InTheWay`], with the defaults
+//! and a note that says so at every start, and the next time somebody
+//! who may changes the part, the new file takes the place of the one
+//! that was in the way: that somebody has then said what the part is to
+//! be. A file that is only busy, or one that a newer program wrote, is
+//! never replaced like that. For a file of lines, a log or a record,
+//! see [`open_lines`].
 //!
 //! # When a layout changes
 //!
@@ -168,6 +178,13 @@ pub enum Standing {
     /// The file was written by a newer program, in this layout. The
     /// defaults hold, and the part cannot be changed.
     Newer(u32),
+    /// In a folder that users are kept out of: the file is not the
+    /// service's to use, because somebody else could have written it or
+    /// because the service itself is refused it, and it could not be
+    /// put aside, with the reason. The defaults hold. The part can be
+    /// changed, and the file that is written then takes the place of
+    /// this one.
+    InTheWay(String),
 }
 
 /// One part of the state: what it is now, where it is kept, and how it
@@ -197,6 +214,10 @@ pub struct Done {
     /// power going at this moment: the folder could not be written
     /// through to the disk.
     pub not_through: Option<String>,
+    /// If the new file took the place of one that was in the way
+    /// ([`Standing::InTheWay`]): what was the matter with that one.
+    /// What it held is gone, and the service never read it.
+    pub replaced: Option<String>,
 }
 
 /// Why a part of the state was not changed.
@@ -245,6 +266,9 @@ enum Read_<T> {
     Value(T),
     /// Read, and not what it should be, with what is wrong with it.
     Broken(String),
+    /// In a folder that users are kept out of: not read, because
+    /// somebody else could have written it, with what the look found.
+    NotOurs(String),
     Newer(u32),
     /// Not opened or not read to its end.
     Unreadable(io::Error),
@@ -301,36 +325,40 @@ impl<T: Stored> Part<T> {
                 other => break other,
             }
         };
-        // In a folder that the users of the computer are kept out of, a
-        // file that the service itself may not open is not one that the
-        // service made. It goes the way of a file that is not what it
-        // should be.
-        let read = match read {
-            Read_::Denied(error) => Read_::Broken(not_the_services(&error)),
-            other => other,
-        };
+        // A file that is not to be used is put aside. `stays` says how
+        // the part stands if it cannot be.
         let mut just_put_aside = None;
+        let mut aside = |what: String, stays: fn(String) -> Standing| match put_aside(&path) {
+            Ok(name) => {
+                just_put_aside = Some((name, what));
+                Standing::Sound
+            }
+            Err(error) => stays(format!(
+                "{what}, and the file could not be put aside: {error}"
+            )),
+        };
         let (value, standing) = match read {
             Read_::Missing => (T::default(), Standing::Sound),
             Read_::Value(value) => (value, Standing::Sound),
             Read_::Newer(layout) => (T::default(), Standing::Newer(layout)),
-            Read_::Unreadable(error) | Read_::Denied(error) => {
-                (T::default(), Standing::Unreadable(error.to_string()))
-            }
-            Read_::Broken(what) => match put_aside(&path) {
-                Ok(name) => {
-                    just_put_aside = Some((name, what));
-                    (T::default(), Standing::Sound)
-                }
-                // Not moved, so it is still in the way of a new file,
-                // and still what somebody may want to look at.
-                Err(error) => (
-                    T::default(),
-                    Standing::Unreadable(format!(
-                        "{what}, and the file could not be put aside: {error}"
-                    )),
-                ),
-            },
+            Read_::Unreadable(error) => (T::default(), Standing::Unreadable(error.to_string())),
+            // The service's own file, which is not what it should be.
+            // If it cannot be moved, it may be only held by another
+            // program at this moment: it is still in the way of a new
+            // file, and still what somebody may want to look at.
+            Read_::Broken(what) => (T::default(), aside(what, Standing::Unreadable)),
+            // In a folder that the users of the computer are kept out
+            // of, a file that somebody else could have written is not
+            // the service's to use, and neither is one that the service
+            // itself may not open: the service did not make that one.
+            // Nothing in such a file is the service's to go by, so if
+            // it cannot be moved, the next change of the part puts a
+            // new file in its place.
+            Read_::NotOurs(what) => (T::default(), aside(what, Standing::InTheWay)),
+            Read_::Denied(error) => (
+                T::default(),
+                aside(not_the_services(&error), Standing::InTheWay),
+            ),
         };
         Self {
             folder: Some(folder.to_path_buf()),
@@ -388,13 +416,27 @@ impl<T: Stored> Part<T> {
                 T::LAYOUT,
                 T::FILE
             )),
+            Standing::InTheWay(reason) => notes.push(format!(
+                "the file of {} could not be used ({reason}): the defaults are in use. The \
+                 next change that an administrator makes to {} puts a new file in the place \
+                 of {}, and what that file holds is then gone",
+                T::CALLED,
+                T::CALLED,
+                T::FILE
+            )),
         }
         if !self.put_aside.is_empty() {
+            let (named, older) = newest(&self.put_aside);
             notes.push(format!(
-                "a file of {} that could not be used was put aside as {}: what it held is not \
-                 in use, and this is said until an administrator has set {} again",
+                "a file of {} that could not be used was put aside as {}{}: what it held is \
+                 not in use, and this is said until an administrator has set {} again",
                 T::CALLED,
-                self.put_aside.join(", "),
+                named.join(", "),
+                match older {
+                    0 => String::new(),
+                    1 => " and 1 older one".to_owned(),
+                    more => format!(" and {more} older ones"),
+                },
                 T::CALLED
             ));
         }
@@ -426,7 +468,11 @@ impl<T: Stored> Part<T> {
                     known: T::LAYOUT,
                 });
             }
-            (Some(folder), Standing::Sound) => folder.clone(),
+            (Some(folder), Standing::Sound | Standing::InTheWay(_)) => folder.clone(),
+        };
+        let replaced = match &self.standing {
+            Standing::InTheWay(reason) => Some(reason.clone()),
+            _ => None,
         };
         let not_through =
             write_whole(&folder, &value, self.pause).map_err(|source| NotChanged::Write {
@@ -434,6 +480,7 @@ impl<T: Stored> Part<T> {
                 source,
             })?;
         self.value = value;
+        self.standing = Standing::Sound;
         // Somebody who may has set the part again: what was put aside
         // has been seen to. The files stay, under a name that says so,
         // and only the newest few of them.
@@ -448,6 +495,7 @@ impl<T: Stored> Part<T> {
         Ok(Done {
             seen_to,
             not_through,
+            replaced,
         })
     }
 }
@@ -466,7 +514,7 @@ fn read<T: Stored>(path: &Path, vet: Option<&Vetting<'_>>) -> Read_<T> {
     if let Some(vet) = vet {
         match vet(path) {
             Ok(Ok(())) => {}
-            Ok(Err(why)) => return Read_::Broken(not_closed(&why)),
+            Ok(Err(why)) => return Read_::NotOurs(not_closed(&why)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Read_::Missing,
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
                 return Read_::Denied(error);
@@ -533,23 +581,43 @@ fn not_closed(why: &str) -> String {
     )
 }
 
+/// What a look at a file that is no [`Part`] came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Looked {
+    /// The file may be used, or there is none.
+    Fine,
+    /// It did not pass, and was put aside under this name.
+    PutAside {
+        /// The name it has now.
+        name: String,
+        /// What was the matter with it.
+        why: String,
+    },
+    /// It is not to be used, and it is still where it was: it could not
+    /// be put aside. The reason says both.
+    Stuck {
+        /// What was the matter with it, and why it could not be moved.
+        why: String,
+    },
+}
+
 /// Looks at the file at `path` with `vet`, if there is such a file, and
-/// puts it aside if it does not pass: for a file of the state that is
-/// not a [`Part`], before it is read or added to. What comes back is
-/// the name that it was put aside under and what was wrong with it, or
-/// nothing if the file may be used or is not there.
+/// puts it aside if it does not pass or if the service is refused the
+/// look: for a file of the state that is not a [`Part`], before it is
+/// read or added to.
 ///
 /// # Errors
 ///
-/// If the file could not be asked, or did not pass and could not be put
-/// aside. It is then still where it was, and not to be used.
+/// If the file could not be asked for a reason other than that the
+/// service is refused it: a file that is busy, a disk that fails. It is
+/// then tried a few times first.
 pub fn put_aside_unless_closed(
     path: &Path,
     vet: &Vetting<'_>,
     pause: Duration,
-) -> io::Result<Option<(String, String)>> {
+) -> io::Result<Looked> {
     match fs::symlink_metadata(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Looked::Fine),
         Err(error) => return Err(error),
         Ok(_) => {}
     }
@@ -564,45 +632,100 @@ pub fn put_aside_unless_closed(
         }
     };
     let why = match looked {
-        Ok(Ok(())) => return Ok(None),
+        Ok(Ok(())) => return Ok(Looked::Fine),
         Ok(Err(why)) => not_closed(&why),
         // Gone between the two looks.
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Looked::Fine),
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => not_the_services(&error),
         Err(error) => return Err(error),
     };
-    match put_aside(path) {
-        Ok(name) => Ok(Some((name, why))),
-        // Not to be used, and still where it was: the error says both.
-        Err(error) => Err(io::Error::new(
-            error.kind(),
-            format!("{why}, and the file could not be put aside: {error}"),
-        )),
-    }
+    Ok(match put_aside(path) {
+        Ok(name) => Looked::PutAside { name, why },
+        Err(error) => Looked::Stuck {
+            why: format!("{why}, and the file could not be put aside: {error}"),
+        },
+    })
+}
+
+/// What was done about a file that was found where a file of lines is
+/// to be, or where the one before it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Cleared {
+    /// It did not pass the look, or the opening, and was put aside
+    /// under this name.
+    PutAside {
+        /// The name it has now.
+        name: String,
+        /// What was the matter with it.
+        why: String,
+    },
+    /// A log that was not the service's to use and could not be put
+    /// aside: a new file was put in its place, and what it held is
+    /// gone.
+    Replaced {
+        /// What was the matter with it.
+        why: String,
+    },
+    /// The file before this one, which was not the service's to use and
+    /// could not be put aside. It is left where it is. Nothing is ever
+    /// added to it and it is not read back; a log puts its next full
+    /// file in its place, and a file of data holds instead.
+    LeftAlone {
+        /// Its name.
+        name: String,
+        /// What was the matter with it.
+        why: String,
+    },
+}
+
+/// Why a file of lines was not opened.
+#[derive(Debug, thiserror::Error)]
+pub enum NotOpened {
+    /// A file is in its place that is not to be used and could not be
+    /// moved, with what was the matter with it, and it is not replaced
+    /// because its lines are data.
+    #[error("{0}")]
+    InTheWay(String),
+    /// Anything else: the file could be neither made nor opened, or a
+    /// look at what is there failed for a reason of the moment.
+    #[error(transparent)]
+    Failed(#[from] io::Error),
 }
 
 /// Opens the file of lines at `path`, in a folder that the users of the
-/// computer are kept out of if `vet` is given: the file and the one
+/// computer are kept out of if `vet` is given. The file and the one
 /// before it are looked at first, and one that does not pass is put
 /// aside. So is the file itself if it passed and the service is then
 /// refused the opening: with an empty list of access rights nobody but
 /// the owner can change a file, and nobody can write to it either.
-/// What comes back is the open file, and for each file that was put
-/// aside its new name and what was wrong with it.
+///
+/// A file that is in the way, not to be used and not to be moved, is
+/// dealt with by what it is:
+///
+/// - **A log** is replaced: a new file is put in its place. A log's
+///   lines are worth less than a service that starts and says what it
+///   found, and losing them is what a log does when it is full and
+///   cannot be put aside.
+/// - **A file of data** is not replaced: that is an error of its own
+///   ([`NotOpened::InTheWay`]), and whoever opens the file says that
+///   the data is not being kept, and what ends that.
+/// - **The file before it**, of either kind, is left where it is.
+///   Nothing is added to it, and it is not read back.
+///
+/// What comes back is the open file, and what was done about what was
+/// found.
 ///
 /// # Errors
 ///
-/// If the file can be neither made nor opened, or one of the two
-/// could not be looked at or put aside. A file that the service is
-/// refused altogether is such a one on Windows: see the top of this
-/// file.
+/// If the file can be neither made nor opened, or a file that is in
+/// the way could be dealt with in none of these ways.
 pub fn open_lines(
     path: &Path,
     limit: u64,
     data: bool,
     vet: Option<&Vetting<'_>>,
     pause: Duration,
-) -> io::Result<(FileLog, Vec<(String, String)>)> {
+) -> Result<(FileLog, Vec<Cleared>), NotOpened> {
     let open = |path: &Path| {
         if data {
             FileLog::open_for_data(path, limit)
@@ -613,27 +736,97 @@ pub fn open_lines(
     let Some(vet) = vet else {
         return Ok((open(path)?, Vec::new()));
     };
-    let mut aside = Vec::new();
+    // Both are looked at before anything is opened or replaced: a look
+    // that fails for a reason of the moment ends this with nothing
+    // written.
     let mut before = path.as_os_str().to_owned();
     before.push(".1");
-    for file in [path, Path::new(&before)] {
-        aside.extend(put_aside_unless_closed(file, vet, pause)?);
-    }
-    match open(path) {
-        Ok(lines) => Ok((lines, aside)),
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-            let why = not_the_services(&error);
-            let name = put_aside(path).map_err(|error| {
-                io::Error::new(
-                    error.kind(),
-                    format!("{why}, and the file could not be put aside: {error}"),
-                )
-            })?;
-            aside.push((name, why));
-            Ok((open(path)?, aside))
+    let before = PathBuf::from(before);
+    let looked = put_aside_unless_closed(path, vet, pause)?;
+    let looked_before = put_aside_unless_closed(&before, vet, pause)?;
+
+    let mut cleared = Vec::new();
+    // Not to be used and not to be moved: a log is replaced, data is
+    // not.
+    let replace = |why: String, cleared: &mut Vec<Cleared>| -> Result<FileLog, NotOpened> {
+        if data {
+            return Err(NotOpened::InTheWay(why));
         }
-        Err(error) => Err(error),
+        put_new_in_place_of(path).map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("{why}, and no new file could be put in its place: {error}"),
+            )
+        })?;
+        cleared.push(Cleared::Replaced { why });
+        Ok(open(path)?)
+    };
+    let lines = match looked {
+        Looked::Stuck { why } => replace(why, &mut cleared)?,
+        looked => {
+            if let Looked::PutAside { name, why } = looked {
+                cleared.push(Cleared::PutAside { name, why });
+            }
+            match open(path) {
+                Ok(lines) => lines,
+                // It passed the look, and the service may not write to
+                // it all the same.
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                    let why = not_the_services(&error);
+                    match put_aside(path) {
+                        Ok(name) => {
+                            cleared.push(Cleared::PutAside { name, why });
+                            open(path)?
+                        }
+                        Err(error) => replace(
+                            format!("{why}, and the file could not be put aside: {error}"),
+                            &mut cleared,
+                        )?,
+                    }
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+    };
+    match looked_before {
+        Looked::Fine => {}
+        Looked::PutAside { name, why } => cleared.push(Cleared::PutAside { name, why }),
+        Looked::Stuck { why } => {
+            lines.leave_the_one_before_alone(&why);
+            cleared.push(Cleared::LeftAlone {
+                name: before
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                why,
+            });
+        }
     }
+    Ok((lines, cleared))
+}
+
+/// Makes a new, empty file and puts it in the place of the one at
+/// `path`. The new file is of this program's own making, so it has the
+/// access rights that the folder gives a new file.
+fn put_new_in_place_of(path: &Path) -> io::Result<()> {
+    let mut new = path.as_os_str().to_owned();
+    new.push(".new");
+    let new = PathBuf::from(new);
+    match fs::remove_file(&new) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    drop(
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&new)?,
+    );
+    let replaced = fs::rename(&new, path);
+    if replaced.is_err() {
+        let _ = fs::remove_file(&new);
+    }
+    replaced
 }
 
 /// The file `name` in `folder` and every file of that name that was put
@@ -801,6 +994,19 @@ fn files_put_aside(folder: &Path, file: &str) -> Vec<String> {
         .into_iter()
         .filter(|name| !name.ends_with(SEEN))
         .collect()
+}
+
+/// How many files that were put aside are named in one sentence. There
+/// can be as many of them as there were starts that found one.
+pub const NAMED: usize = 10;
+
+/// The newest of `names`, which are in the order they were put aside
+/// in, as many as one sentence names, and how many older ones there
+/// are besides.
+#[must_use]
+pub fn newest(names: &[String]) -> (&[String], usize) {
+    let older = names.len().saturating_sub(NAMED);
+    (&names[older..], older)
 }
 
 /// Removes all but the newest few of the files that were put aside and
@@ -1133,42 +1339,53 @@ mod tests {
         assert!(!dir.path().join("sample.json.broken-1").exists());
     }
 
+    /// Takes the last number for files that are put aside, so that the
+    /// next file of that name cannot be: what a file is like that the
+    /// system refuses to have moved.
+    fn nothing_more_can_be_put_aside(dir: &Path, name: &str) {
+        fs::write(dir.join(format!("{name}{BROKEN}{}", u32::MAX)), "").unwrap();
+    }
+
     #[test]
     fn a_file_that_is_no_part_is_put_aside_by_the_same_look() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("record.jsonl");
         let passes = |_: &Path| -> io::Result<Result<(), String>> { Ok(Ok(())) };
         let fails = |_: &Path| -> io::Result<Result<(), String>> { Err(io::Error::other("no")) };
+        let look =
+            |file: &Path, vet: &Vetting<'_>| put_aside_unless_closed(file, vet, Duration::ZERO);
 
         // No file: nothing to look at, and the look is not asked.
-        assert_eq!(
-            put_aside_unless_closed(&file, &fails, Duration::ZERO).unwrap(),
-            None
-        );
+        assert_eq!(look(&file, &fails).unwrap(), Looked::Fine);
 
         fs::write(&file, "a line\n").unwrap();
-        assert_eq!(
-            put_aside_unless_closed(&file, &passes, Duration::ZERO).unwrap(),
-            None
-        );
+        assert_eq!(look(&file, &passes).unwrap(), Looked::Fine);
         assert!(file.is_file());
-        // A look that fails is an error, and the file stays.
-        assert!(put_aside_unless_closed(&file, &fails, Duration::ZERO).is_err());
+        // A look that fails for a reason of the moment is an error, and
+        // the file stays.
+        assert!(look(&file, &fails).is_err());
         assert!(file.is_file());
 
-        let (name, why) = put_aside_unless_closed(&file, &open_to_others, Duration::ZERO)
-            .unwrap()
-            .unwrap();
+        let Looked::PutAside { name, why } = look(&file, &open_to_others).unwrap() else {
+            panic!("not put aside");
+        };
         assert_eq!(name, "record.jsonl.broken-1");
         assert!(why.starts_with("it is not closed to the users of this computer: "));
         assert!(!file.exists());
         // A second one gets the next number, and both are named for
         // whoever removes the state.
         fs::write(&file, "another\n").unwrap();
-        let (name, _) = put_aside_unless_closed(&file, &open_to_others, Duration::ZERO)
-            .unwrap()
-            .unwrap();
+        let refused = |_: &Path| -> io::Result<Result<(), String>> {
+            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+        };
+        let Looked::PutAside { name, why } = look(&file, &refused).unwrap() else {
+            panic!("not put aside");
+        };
         assert_eq!(name, "record.jsonl.broken-2");
+        assert!(
+            why.starts_with("the service itself may not open it ("),
+            "{why}"
+        );
         fs::write(&file, "the one in use\n").unwrap();
         assert_eq!(
             with_those_put_aside(dir.path(), "record.jsonl"),
@@ -1182,6 +1399,255 @@ mod tests {
             fs::read_to_string(dir.path().join("record.jsonl.broken-1")).unwrap(),
             "a line\n"
         );
+
+        // And one that cannot be moved is still there, and said to be
+        // that.
+        nothing_more_can_be_put_aside(dir.path(), "record.jsonl");
+        let Looked::Stuck { why } = look(&file, &refused).unwrap() else {
+            panic!("moved");
+        };
+        assert!(
+            why.starts_with("the service itself may not open it (")
+                && why.contains(", and the file could not be put aside: "),
+            "{why}"
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), "the one in use\n");
+    }
+
+    #[test]
+    fn a_log_that_can_be_neither_used_nor_moved_is_replaced_and_data_is_not() {
+        let refused = |_: &Path| -> io::Result<Result<(), String>> {
+            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+        };
+        // A log: a new file takes its place, and says nothing of what
+        // the old one held.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("service.log");
+        fs::write(&path, "lines that nobody may read\n").unwrap();
+        nothing_more_can_be_put_aside(dir.path(), "service.log");
+        let (log, cleared) =
+            open_lines(&path, 1024, false, Some(&refused), Duration::ZERO).unwrap();
+        let [Cleared::Replaced { why }] = cleared.as_slice() else {
+            panic!("{cleared:?}");
+        };
+        assert!(
+            why.starts_with("the service itself may not open it (")
+                && why.contains(", and the file could not be put aside: "),
+            "{why}"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "");
+        log.line("the first line of the new one");
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .ends_with(" the first line of the new one\n")
+        );
+        assert!(!dir.path().join("service.log.new").exists());
+
+        // Lines of data: an error, with the whole reason, and the file
+        // as it was.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("record.jsonl");
+        fs::write(&path, "a line that nobody may read\n").unwrap();
+        nothing_more_can_be_put_aside(dir.path(), "record.jsonl");
+        let error = match open_lines(&path, 1024, true, Some(&refused), Duration::ZERO) {
+            Err(error) => error,
+            Ok(_) => panic!("opened"),
+        };
+        assert!(
+            error
+                .to_string()
+                .starts_with("the service itself may not open it ("),
+            "{error}"
+        );
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "a line that nobody may read\n"
+        );
+    }
+
+    #[test]
+    fn the_file_before_this_one_is_left_alone_if_it_cannot_be_moved() {
+        // The file before the current one, of a log and of a file of
+        // data, is not the service's and cannot be moved: because the
+        // service is refused the look, or because the look finds it
+        // open to others. It is left where it is and not read back,
+        // though it could be here, and the current file is opened and
+        // written.
+        for (data, refused) in [(false, true), (true, true), (false, false), (true, false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("lines");
+            fs::write(&path, "current\n").unwrap();
+            fs::write(dir.path().join("lines.1"), "before\n").unwrap();
+            nothing_more_can_be_put_aside(dir.path(), "lines.1");
+            let look = |file: &Path| -> io::Result<Result<(), String>> {
+                if !file.ends_with("lines.1") {
+                    Ok(Ok(()))
+                } else if refused {
+                    Err(io::Error::from(io::ErrorKind::PermissionDenied))
+                } else {
+                    open_to_others(file)
+                }
+            };
+            let (lines, cleared) =
+                open_lines(&path, 1024, data, Some(&look), Duration::ZERO).unwrap();
+            let [Cleared::LeftAlone { name, why }] = cleared.as_slice() else {
+                panic!("{cleared:?}");
+            };
+            assert_eq!(name, "lines.1");
+            assert!(
+                why.starts_with(if refused {
+                    "the service itself may not open it ("
+                } else {
+                    "it is not closed to the users of this computer: "
+                }) && why.contains(", and the file could not be put aside: "),
+                "{why}"
+            );
+            if data {
+                lines.entry("next").unwrap();
+            } else {
+                lines.line("next");
+            }
+            assert!(fs::read_to_string(&path).unwrap().starts_with("current\n"));
+            assert_eq!(
+                fs::read_to_string(dir.path().join("lines.1")).unwrap(),
+                "before\n"
+            );
+            let read = lines.lines();
+            assert_eq!(read.lines.len(), 2, "{read:?}");
+            assert_eq!(read.lines[0], "current");
+            assert_eq!(read.unread, [format!("lines.1: {why}")]);
+        }
+    }
+
+    #[test]
+    fn a_part_whose_file_is_in_the_way_is_changed_by_putting_a_new_file_in_its_place() {
+        // The file is not the service's to use, because the service is
+        // refused the look or because the look finds it open to others,
+        // and it cannot be moved away. The part does not replace it by
+        // itself: the service has not read what it holds, and it may be
+        // what somebody set. It says so, and the next change of the
+        // part does.
+        let refused = |_: &Path| -> io::Result<Result<(), String>> {
+            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+        };
+        let passes = |_: &Path| -> io::Result<Result<(), String>> { Ok(Ok(())) };
+        let looks: [(&Vetting<'_>, &str); 2] = [
+            (&refused, "the service itself may not open it ("),
+            (
+                &open_to_others,
+                "it is not closed to the users of this computer: ",
+            ),
+        ];
+        for (look, begins) in looks {
+            let dir = tempfile::tempdir().unwrap();
+            load(dir.path()).set(changed()).unwrap();
+            // What keeps the file from being moved here is itself a
+            // file that was put aside, as far as the part can tell, so
+            // the part has a second note, about that one.
+            nothing_more_can_be_put_aside(dir.path(), "sample.json");
+            let stand_in = format!("sample.json{BROKEN}{}", u32::MAX);
+            let as_it_was = fs::read(dir.path().join("sample.json")).unwrap();
+            let load_it = || Part::<Sample>::load_with(dir.path(), Duration::ZERO, Some(look));
+            let mut part = load_it();
+            assert_eq!(part.get(), &Sample::default());
+            let Standing::InTheWay(reason) = part.standing().clone() else {
+                panic!("{:?}", part.standing());
+            };
+            assert!(
+                reason.starts_with(begins)
+                    && reason.contains(", and the file could not be put aside: "),
+                "{reason}"
+            );
+            // Nothing was put aside by this reading, and the file is as
+            // it was.
+            assert_eq!(part.just_put_aside(), None);
+            assert_eq!(fs::read(dir.path().join("sample.json")).unwrap(), as_it_was);
+            let notes = part.notes();
+            assert_eq!(notes.len(), 2, "{notes:?}");
+            assert_eq!(
+                notes[0],
+                format!(
+                    "the file of the samples could not be used ({reason}): the defaults are \
+                     in use. The next change that an administrator makes to the samples puts \
+                     a new file in the place of sample.json, and what that file holds is then \
+                     gone"
+                )
+            );
+            assert!(notes[1].contains(&stand_in), "{notes:?}");
+            // The same at the next start: the file is still there.
+            assert_eq!(load_it().notes(), notes);
+
+            let done = part.set(Sample::default()).unwrap();
+            assert_eq!(done.replaced, Some(reason));
+            assert_eq!(done.seen_to, [stand_in]);
+            assert_eq!(part.standing(), &Standing::Sound);
+            assert!(part.notes().is_empty());
+            // And a start that may look at the new file reads it.
+            let again = Part::<Sample>::load_with(dir.path(), Duration::ZERO, Some(&passes));
+            assert_eq!(again.get(), &Sample::default());
+            assert_eq!(again.standing(), &Standing::Sound);
+            assert!(again.notes().is_empty());
+        }
+
+        // A part whose file was written by a newer program, one whose
+        // file could not be looked at for a reason of the moment, and
+        // one whose file is the service's own, is not what it should be
+        // and cannot be moved, is not one that a change may replace:
+        // each of those files may be what somebody set.
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sample.json");
+        fs::write(&file, format!("{{\"layout\": {}}}", Sample::LAYOUT + 1)).unwrap();
+        let mut newer = Part::<Sample>::load_with(dir.path(), Duration::ZERO, Some(&passes));
+        assert!(matches!(newer.standing(), Standing::Newer(_)));
+        assert!(newer.set(changed()).is_err());
+
+        let busy = |_: &Path| -> io::Result<Result<(), String>> { Err(io::Error::other("busy")) };
+        let mut held = Part::<Sample>::load_with(dir.path(), Duration::ZERO, Some(&busy));
+        assert!(matches!(held.standing(), Standing::Unreadable(_)));
+        assert!(held.set(changed()).is_err());
+
+        fs::write(&file, "not JSON").unwrap();
+        nothing_more_can_be_put_aside(dir.path(), "sample.json");
+        let mut broken = Part::<Sample>::load_with(dir.path(), Duration::ZERO, Some(&passes));
+        assert!(matches!(broken.standing(), Standing::Unreadable(_)));
+        assert!(broken.set(changed()).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "not JSON");
+    }
+
+    #[test]
+    fn a_sentence_names_the_newest_files_that_were_put_aside_and_counts_the_older() {
+        let names = |count: u32| -> Vec<String> {
+            (1..=count)
+                .map(|number| format!("f{BROKEN}{number}"))
+                .collect()
+        };
+        assert_eq!(newest(&[]), (&[][..], 0));
+        assert_eq!(newest(&names(3)), (&names(3)[..], 0));
+        assert_eq!(newest(&names(10)).1, 0);
+        let thirteen = names(13);
+        let (named, older) = newest(&thirteen);
+        assert_eq!(older, 3);
+        assert_eq!(named.len(), NAMED);
+        assert_eq!(named.first().unwrap(), &format!("f{BROKEN}4"));
+        assert_eq!(named.last().unwrap(), &format!("f{BROKEN}13"));
+
+        // In the note of a part with more files put aside than that.
+        let dir = tempfile::tempdir().unwrap();
+        for number in 1..=13 {
+            fs::write(dir.path().join(format!("sample.json{BROKEN}{number}")), "").unwrap();
+        }
+        let part = load(dir.path());
+        let notes = part.notes();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(
+            notes[0].starts_with(
+                "a file of the samples that could not be used was put aside as \
+                 sample.json.broken-4, sample.json.broken-5, "
+            ) && notes[0].contains("sample.json.broken-13 and 3 older ones: what it held"),
+            "{notes:?}"
+        );
+        assert!(!notes[0].contains("broken-3,"), "{notes:?}");
     }
 
     /// A file that is in the way under the new file's name is not what
@@ -1322,16 +1788,23 @@ mod tests {
                 Err(io::Error::from(io::ErrorKind::PermissionDenied))
             }
         };
-        let (lines, aside) = open_lines(&path, 1024, true, Some(&look), Duration::ZERO).unwrap();
+        let (lines, cleared) = open_lines(&path, 1024, true, Some(&look), Duration::ZERO).unwrap();
+        let [
+            Cleared::PutAside { name, why },
+            Cleared::PutAside {
+                name: before,
+                why: why_before,
+            },
+        ] = cleared.as_slice()
+        else {
+            panic!("{cleared:?}");
+        };
         assert_eq!(
-            aside
-                .iter()
-                .map(|(name, _)| name.as_str())
-                .collect::<Vec<_>>(),
-            ["record.jsonl.broken-1", "record.jsonl.1.broken-1"]
+            (name.as_str(), before.as_str()),
+            ("record.jsonl.broken-1", "record.jsonl.1.broken-1")
         );
-        assert!(aside[0].1.starts_with("the service itself may not open it"));
-        assert!(aside[1].1.starts_with("it is not closed to the users"));
+        assert!(why_before.starts_with("it is not closed to the users"));
+        assert!(why.starts_with("the service itself may not open it"));
         assert_eq!(lines.lines(), crate::log::Lines::default());
         lines.entry("a new line").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "a new line\n");

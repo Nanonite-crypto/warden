@@ -121,9 +121,7 @@ pub const PRIVILEGES: [&str; 2] = ["SeChangeNotifyPrivilege", "SeImpersonatePriv
 /// `SERVICE_EXIT_CODE`.
 pub mod exit {
     /// The folder for its state is not one that only the system and
-    /// the administrators can write to, or its log cannot be written,
-    /// or a log is there that is not the service's to add to and that
-    /// cannot be put aside.
+    /// the administrators can write to, or its log cannot be written.
     pub const STATE: u32 = 1;
     /// The scanner could not be put together: a rule bundle or a
     /// signature database in the folder of the programs is not what it
@@ -146,7 +144,7 @@ pub mod exit {
         match code {
             0 => "it was stopped",
             STATE => {
-                "the folder for its state is not closed to the users of this computer, or its log cannot be written: a file may be in its place that the system has no right to"
+                "the folder for its state is not closed to the users of this computer, or its log cannot be written"
             }
             SCANNER => {
                 "the rule bundle or the signature database in the folder of its programs cannot be used: it is not what it should be, or a user could have written it"
@@ -199,14 +197,13 @@ fn as_the_manager_runs_it(running: &control::Running) -> Result<(), u32> {
     // a user could have changed is put aside, and a new one is begun
     // that says so.
     // A file there that the service itself is refused is not one that
-    // the service made either. If it can be put aside, it is. On CI's
-    // Windows it could not be: a log whose access rights give the
-    // system nothing keeps the service from starting, with the number
-    // for its state, until an administrator removes the file. That is
-    // one of the things that an administrator can do to a service, and
-    // belongs with the others in the phase about that.
+    // the service made either. On CI's Windows such a file could be
+    // neither looked at nor moved away. A log like that is replaced: a
+    // new file is put in its place, and what the old one held is gone.
+    // The service starts, and says so first. The log before it is left
+    // where it is until this one is full and takes its place.
     let closed = |file: &std::path::Path| folders::examine_file(file, folders::Kind::State);
-    let (log, logs_put_aside) = crate::state::open_lines(
+    let (log, logs_cleared) = crate::state::open_lines(
         &layout.log(),
         LOG_BYTES,
         false,
@@ -219,10 +216,21 @@ fn as_the_manager_runs_it(running: &control::Running) -> Result<(), u32> {
         let log = Arc::clone(&log);
         move |line: &str| log.line(line)
     };
-    for (name, what) in &logs_put_aside {
-        say(&format!(
-            "a log that was here was put aside as {name} and is not added to: {what}"
-        ));
+    for cleared in &logs_cleared {
+        use crate::state::Cleared;
+        say(&match cleared {
+            Cleared::PutAside { name, why } => {
+                format!("a log that was here was put aside as {name} and is not added to: {why}")
+            }
+            Cleared::Replaced { why } => format!(
+                "a log that was here could be neither used nor put aside, and this one was \
+                 put in its place. What it held is gone: {why}"
+            ),
+            Cleared::LeftAlone { name, why } => format!(
+                "{name}, the log before this one, is left as it is until this one is full \
+                 and takes its place: {why}"
+            ),
+        });
     }
 
     let held = own::privileges();

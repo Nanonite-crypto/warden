@@ -385,7 +385,8 @@ pub enum By {
 /// | `what` | By | `from` and `to` |
 /// |---|---|---|
 /// | `settings.<name>` | a user | The setting before and after |
-/// | `settings.seen_to` | a user | From: the files of settings that were put aside, by their names, which that user's setting of the settings has seen to |
+/// | `settings.seen_to` | a user | From: the files of settings that were put aside, by their names, which that user's setting of the settings has seen to. The newest ten are named; if there were more, `reason` says how many older ones |
+/// | `settings.replaced` | a user | Nothing: that user's setting of the settings put a new file in the place of one that the service could not use and could not move away. `reason` says what was the matter with that file. What it held is gone |
 /// | `settings` | the service | To: the defaults, which hold since the file of the settings could not be used. `reason` says why and under which name the file was put aside |
 /// | `record` | the service | Nothing: a file of the record could not be used and was put aside, and the record goes on in a new one. `reason` has why and the name |
 /// | `record.gap` | the service | Nothing: `reason` says how many changes before this line could not be written here |
@@ -408,7 +409,10 @@ pub struct Change {
     /// What it is since. Nothing, where that does not apply.
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub to: Value,
-    /// Why, in a sentence, for what the service did itself.
+    /// Why, or what else there is to say, in a sentence: for what the
+    /// service did itself, and for the lines of a user that the table
+    /// above names it for. A reason that would make the line too long
+    /// for the record is cut, and ends in ` [cut]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }

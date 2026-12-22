@@ -411,6 +411,10 @@ pub fn uninstall(state_too: bool) -> Result<Removed, InstallError> {
                 for log in [super::LOG_FILE.to_owned(), format!("{}.1", super::LOG_FILE)] {
                     files.extend(crate::state::with_those_put_aside(&layout.state, &log));
                 }
+                // A log that was to take the place of one in the way,
+                // and that the end of the program kept from getting
+                // its name.
+                files.push(layout.state.join(format!("{}.new", super::LOG_FILE)));
                 files.extend(crate::kept_files(&layout.state));
                 files
             },

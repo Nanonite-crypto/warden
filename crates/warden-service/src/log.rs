@@ -22,7 +22,7 @@
 //! writes it sees to it that it is not longer than a line may be: one
 //! that was cut is no JSON any more.
 //!
-//! Three things are different for a file of data, which is opened with
+//! Four things are different for a file of data, which is opened with
 //! [`FileLog::open_for_data`]:
 //!
 //! - **Nothing is dropped to keep the size.** A log that cannot be put
@@ -31,8 +31,21 @@
 //!   file cannot be put aside, because another program holds the one
 //!   before it, say, it goes on growing past its limit, the next line
 //!   tries again, and [`FileLog::held`] says so for as long as it is so.
-//! - **A line that was not written is said to the one who wrote it**:
-//!   [`FileLog::entry`] returns an error.
+//! - **A line is written as it is, or not at all, and the one who wrote
+//!   it is told which.** [`FileLog::entry`] refuses a text that would
+//!   have to be cut or changed to be one line: a line of JSON that was
+//!   cut is no JSON, and one that was written is not to be counted as
+//!   written when it was not. It also says when the line is in the file
+//!   and could not be written through to the disk.
+//! - **A file that is there and that the service may not read is not
+//!   written over, and not read back.** When the file is full, it is
+//!   put in the place of the one before it. If the service is refused
+//!   that one, it does not know what it would be destroying, and holds.
+//!   If whoever opened the file found the one before it to be somebody
+//!   else's and could not move it away
+//!   ([`FileLog::leave_the_one_before_alone`]), it is not read back
+//!   either, whether or not it could be: it is named as a file whose
+//!   lines are missing.
 //! - **What cannot be read back is said too.** [`FileLog::lines`] names
 //!   a file that is there and could not be read, so that a list which
 //!   lacks lines is not taken for a whole one.
@@ -54,7 +67,11 @@ use time::format_description::well_known::Rfc3339;
 pub const MAX_LINE: usize = 2048;
 
 /// What a line that was cut ends in.
-const CUT: &str = " [cut]";
+pub const CUT: &str = " [cut]";
+
+/// Longest line of data in bytes: what [`FileLog::entry`] takes. It is
+/// the longest text that a line of the log would not cut.
+pub const MAX_DATA_LINE: usize = MAX_LINE - CUT.len();
 
 /// A log in a file, with a limit to its size.
 #[derive(Debug)]
@@ -81,6 +98,21 @@ struct Inner {
     /// Why the file could not be put aside when it was full, if it
     /// could not: it is then longer than its limit.
     held: Option<String>,
+    /// Why the file before this one is not this program's to read, if
+    /// whoever opened the file found it so and could not move it away.
+    /// It holds until that file is gone, or a log has put its own in
+    /// its place.
+    before_is_not_ours: Option<String>,
+}
+
+/// How a line of data got into its file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Entered {
+    /// Written, and through to the disk.
+    Through,
+    /// Written, and not known to be on the disk, with why: it is in the
+    /// file, and may not outlast the power going at this moment.
+    NotThrough(String),
 }
 
 /// What [`FileLog::lines`] read.
@@ -115,7 +147,7 @@ impl FileLog {
     }
 
     fn open_as(path: &Path, limit: u64, data: bool) -> io::Result<Self> {
-        let (file, bytes) = at_the_start_of_a_line(path)?;
+        let (file, bytes) = at_the_start_of_a_line(path, data)?;
         let mut aside = path.as_os_str().to_owned();
         aside.push(".1");
         Ok(Self {
@@ -127,13 +159,27 @@ impl FileLog {
                 limit,
                 data,
                 held: None,
+                before_is_not_ours: None,
             }),
         })
     }
 
-    /// Why a file of data that is full could not be put aside, if that
-    /// is so at this moment: it is longer than its limit, and nothing
-    /// was dropped from it.
+    /// Says that the file before this one, the one with `.1` at its
+    /// end, is somebody else's, with why: it did not pass the look of
+    /// whoever opened this file, and could not be moved away. From here
+    /// on it is not read back. A log puts its next full file in its
+    /// place; a file of data holds instead of doing that. If the file
+    /// is gone when it is next looked for, this is over.
+    pub fn leave_the_one_before_alone(&self, why: &str) {
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .before_is_not_ours = Some(why.to_owned());
+    }
+
+    /// Why a file of data that is full was not put in the place of the
+    /// one before it, if that is so at this moment: it is longer than
+    /// its limit, and nothing was dropped from it.
     #[must_use]
     pub fn held(&self) -> Option<String> {
         self.inner
@@ -153,25 +199,36 @@ impl FileLog {
 
     /// Writes one line as it is, without a time in front of it, and
     /// through to the disk: for a file whose lines are data and say
-    /// their own time. It is one line and no longer than any other, as
-    /// [`line`](Self::line) has it, so a text that is longer than
-    /// [`MAX_LINE`] bytes is cut.
+    /// their own time.
+    ///
+    /// The text is written only if it is one line as it stands: no
+    /// longer than a line may be, and without a character that would
+    /// have to be taken out. This is the one place that decides that.
+    /// Whoever writes lines of data shortens what can be long before
+    /// the line is made, and learns here if that was not enough.
     ///
     /// # Errors
     ///
-    /// If the line was not written, or not written through. Unlike a
-    /// line of the log, a line of data that is missing is something
-    /// that the caller has to know and say.
-    pub fn entry(&self, text: &str) -> io::Result<()> {
-        let line = format!("{}\n", one_line(text));
+    /// If the line was not written. Unlike a line of the log, a line of
+    /// data that is missing is something that the caller has to know
+    /// and say.
+    pub fn entry(&self, text: &str) -> io::Result<Entered> {
+        if one_line(text) != text {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "it does not fit a line of the file as it is",
+            ));
+        }
+        let line = format!("{text}\n");
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if !inner.write(&line) {
             return Err(io::Error::other("the line could not be written"));
         }
-        match &inner.file {
-            Some(file) => file.sync_data(),
-            None => Err(io::Error::other("the file is not open")),
-        }
+        Ok(match inner.file.as_ref().map(File::sync_data) {
+            Some(Ok(())) => Entered::Through,
+            Some(Err(error)) => Entered::NotThrough(error.to_string()),
+            None => Entered::NotThrough("the file is not open any more".to_owned()),
+        })
     }
 
     /// The lines that are there, oldest first: those of the file that
@@ -180,9 +237,24 @@ impl FileLog {
     /// what comes back, with why.
     #[must_use]
     pub fn lines(&self) -> Lines {
-        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let mut read = Lines::default();
+        // The one before this file, if it is somebody else's: named,
+        // and not read, even if it could be.
+        let not_ours = inner.still_not_ours();
+        if let Some(why) = &not_ours {
+            read.unread.push(format!(
+                "{}: {why}",
+                inner.aside.file_name().map_or_else(
+                    || inner.aside.to_string_lossy(),
+                    |name| name.to_string_lossy()
+                )
+            ));
+        }
         for file in [&inner.aside, &inner.path] {
+            if not_ours.is_some() && *file == inner.aside {
+                continue;
+            }
             match fs::read(file) {
                 Ok(bytes) => read
                     .lines
@@ -217,6 +289,18 @@ impl FileLog {
 }
 
 impl Inner {
+    /// Why the file before this one is not this program's, if that was
+    /// said and the file is still there.
+    fn still_not_ours(&mut self) -> Option<String> {
+        if self.before_is_not_ours.is_some()
+            && let Err(error) = fs::symlink_metadata(&self.aside)
+            && error.kind() == io::ErrorKind::NotFound
+        {
+            self.before_is_not_ours = None;
+        }
+        self.before_is_not_ours.clone()
+    }
+
     /// Writes `line`, and says whether all of it went to the file.
     fn write(&mut self, line: &str) -> bool {
         let more = line.len() as u64;
@@ -229,7 +313,7 @@ impl Inner {
         // is in the file is not known, so the file is asked how long it
         // is, and a line that was cut off is closed before the next.
         if self.file.is_none()
-            && let Ok((file, bytes)) = at_the_start_of_a_line(&self.path)
+            && let Ok((file, bytes)) = at_the_start_of_a_line(&self.path, self.data)
         {
             self.bytes = bytes;
             self.file = Some(file);
@@ -255,10 +339,31 @@ impl Inner {
     fn begin_anew(&mut self) {
         // Closed first: Windows does not rename a file that is open.
         self.file = None;
+        // Lines of data that are not the service's, or that it may not
+        // read, are not written over. Nothing else is sure to stop
+        // that: on Unix, putting a file in another's place asks nothing
+        // of the one that goes.
+        if self.data {
+            if let Some(why) = self.still_not_ours() {
+                self.held = Some(format!("it is not the service's to write over: {why}"));
+                return;
+            }
+            if let Err(error) = File::open(&self.aside)
+                && error.kind() == io::ErrorKind::PermissionDenied
+            {
+                self.held = Some(format!(
+                    "the service may not open it, and does not write over what it cannot \
+                     read: {error}"
+                ));
+                return;
+            }
+        }
         match fs::rename(&self.path, &self.aside) {
             Ok(()) => {
                 self.held = None;
                 self.bytes = 0;
+                // What is there now is this program's own.
+                self.before_is_not_ours = None;
             }
             // Lines of data are not dropped: the file stays as it is
             // and is added to, past its limit, and the next line tries
@@ -285,13 +390,29 @@ fn append_to(path: &Path) -> io::Result<File> {
 /// Opens the file at `path` to add to it, and makes sure that what is
 /// added begins a line: a last line without its end is one that a write
 /// was cut off in, and it is closed here. Returns the file and how many
-/// bytes it has. If the file cannot be read to find out how it ends,
-/// nothing is done about that: it can still be written to.
-fn at_the_start_of_a_line(path: &Path) -> io::Result<(File, u64)> {
+/// bytes it has.
+///
+/// For a log, a file that cannot be read to find out how it ends, or
+/// whose line cannot be closed, is written to all the same. For lines
+/// of data that is an error: the next line could stick to half a line
+/// and be counted as written.
+fn at_the_start_of_a_line(path: &Path, data: bool) -> io::Result<(File, u64)> {
     let mut file = append_to(path)?;
     let mut bytes = file.metadata()?.len();
-    if bytes > 0 && !ends_with_a_line_break(path).unwrap_or(true) && file.write_all(b"\n").is_ok() {
-        bytes += 1;
+    if bytes == 0 {
+        return Ok((file, bytes));
+    }
+    let closed = match ends_with_a_line_break(path) {
+        Ok(closed) => closed,
+        Err(error) if data => return Err(error),
+        Err(_) => true,
+    };
+    if !closed {
+        match file.write_all(b"\n") {
+            Ok(()) => bytes += 1,
+            Err(error) if data => return Err(error),
+            Err(_) => {}
+        }
     }
     Ok((file, bytes))
 }
@@ -311,7 +432,7 @@ fn ends_with_a_line_break(path: &Path) -> io::Result<bool> {
 fn one_line(text: &str) -> String {
     let mut line = String::with_capacity(text.len().min(MAX_LINE));
     for c in text.chars() {
-        if line.len() + c.len_utf8() > MAX_LINE - CUT.len() {
+        if line.len() + c.len_utf8() > MAX_DATA_LINE {
             line.push_str(CUT);
             return line;
         }
@@ -437,15 +558,15 @@ mod tests {
         let log = FileLog::open(&path, limit).unwrap();
         assert_eq!(log.lines(), Lines::default());
         for number in 0..7 {
-            log.entry(&format!(
-                "{{\"change\":{number},\"note\":\"a line\nbreak\"}}"
-            ))
-            .unwrap();
+            assert_eq!(
+                log.entry(&format!("{{\"change\":{number},\"note\":\"as it is\"}}"))
+                    .unwrap(),
+                Entered::Through
+            );
         }
-        // No time in front, and still one line each: the line break
-        // that the text had is a space.
+        // No time in front, and the text as it was.
         let file = fs::read_to_string(&path).unwrap();
-        assert!(file.ends_with("{\"change\":6,\"note\":\"a line break\"}\n"));
+        assert!(file.ends_with("{\"change\":6,\"note\":\"as it is\"}\n"));
         // What is read back is the file that was put aside and then the
         // file, so the newest is last. The oldest went with the file
         // that was put aside before.
@@ -466,6 +587,42 @@ mod tests {
         );
         // And another program that opens the file reads the same.
         assert_eq!(FileLog::open(&path, limit).unwrap().lines().lines, lines);
+    }
+
+    #[test]
+    fn a_line_of_data_is_written_as_it_is_or_not_at_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("changes.jsonl");
+        let log = FileLog::open_for_data(&path, 1024 * 1024).unwrap();
+        // The longest text that is one line as it stands, and the first
+        // lengths that are not: a line of the log would be cut there,
+        // and a line of JSON that was cut is no JSON.
+        let longest = MAX_DATA_LINE;
+        assert_eq!(longest, 2042);
+        let text = |length: usize| "x".repeat(length);
+        log.entry(&text(longest)).unwrap();
+        for too_long in [longest + 1, MAX_LINE - 1, MAX_LINE, MAX_LINE + 1, 100_000] {
+            let refused = log.entry(&text(too_long)).unwrap_err();
+            assert_eq!(refused.kind(), io::ErrorKind::InvalidInput, "{too_long}");
+        }
+        // Nor a text that is more than one line, or that has a
+        // character which a line of the log would lose.
+        for changed in ["two\nlines", "a\u{2028}b", "a\0b", "tab\there"] {
+            assert!(log.entry(changed).is_err(), "{changed:?}");
+        }
+        // What was refused is not in the file: not whole, not in part.
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            format!("{}\n", text(longest))
+        );
+        // A line of the log with the same text is cut, as before.
+        let log = FileLog::open(&dir.path().join("service.log"), 1024 * 1024).unwrap();
+        log.line_at(when(), &text(MAX_LINE));
+        assert!(
+            fs::read_to_string(dir.path().join("service.log"))
+                .unwrap()
+                .ends_with(" [cut]\n")
+        );
     }
 
     #[test]
@@ -572,6 +729,79 @@ mod tests {
         let left = fs::read_to_string(&path).unwrap();
         assert!(left.ends_with(" line 9\n"), "{left}");
         assert!(left.lines().count() <= 2, "{left}");
+    }
+
+    #[test]
+    fn a_file_before_this_one_that_is_somebody_elses_is_neither_read_nor_written_over() {
+        // Lines of data. The file before this one is there, well formed
+        // and readable, and whoever opened this file found that it is
+        // not the service's.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("changes.jsonl");
+        let aside = dir.path().join("changes.jsonl.1");
+        let theirs = "{\"change\":\"not the service's\"}\n";
+        fs::write(&aside, theirs).unwrap();
+        let limit = 60;
+        let data = FileLog::open_for_data(&path, limit).unwrap();
+        data.leave_the_one_before_alone("it is somebody else's");
+
+        // Not read back, though it could be, and named as missing.
+        data.entry("{\"change\":0}").unwrap();
+        let read = data.lines();
+        assert_eq!(read.lines, ["{\"change\":0}"]);
+        assert_eq!(read.unread, ["changes.jsonl.1: it is somebody else's"]);
+        // Not written over when the file is full: the file grows, and
+        // says why.
+        for number in 1..10 {
+            data.entry(&format!("{{\"change\":{number}}}")).unwrap();
+        }
+        assert_eq!(fs::read_to_string(&aside).unwrap(), theirs);
+        assert!(fs::metadata(&path).unwrap().len() > limit);
+        assert_eq!(
+            data.held().as_deref(),
+            Some("it is not the service's to write over: it is somebody else's")
+        );
+        assert_eq!(data.lines().lines.len(), 10);
+
+        // Once somebody has removed it, the next line puts the file in
+        // its place, and that one is the service's own and is read.
+        fs::remove_file(&aside).unwrap();
+        assert_eq!(data.lines().unread, Vec::<String>::new());
+        data.entry("{\"change\":10}").unwrap();
+        assert_eq!(data.held(), None);
+        let read = data.lines();
+        assert_eq!(read.unread, Vec::<String>::new());
+        assert_eq!(read.lines.len(), 11);
+        assert_eq!(fs::read_to_string(&aside).unwrap().lines().count(), 10);
+
+        // A log puts its own file in that place when it is full. Until
+        // then the file is not read back, and after that it is the
+        // log's.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("service.log");
+        let aside = dir.path().join("service.log.1");
+        fs::write(&aside, "a line that is not the service's\n").unwrap();
+        let log = FileLog::open(&path, limit).unwrap();
+        log.leave_the_one_before_alone("it is somebody else's");
+        log.line_at(when(), "first");
+        let read = log.lines();
+        assert_eq!(read.lines, ["2026-12-22T07:11:05Z first"]);
+        assert_eq!(read.unread, ["service.log.1: it is somebody else's"]);
+        assert_eq!(
+            fs::read_to_string(&aside).unwrap(),
+            "a line that is not the service's\n"
+        );
+        for number in 0..10 {
+            log.line_at(when(), &format!("line {number}"));
+        }
+        let read = log.lines();
+        assert_eq!(read.unread, Vec::<String>::new());
+        assert!(
+            !fs::read_to_string(&aside)
+                .unwrap()
+                .contains("not the service's")
+        );
+        assert!(read.lines.last().unwrap().ends_with(" line 9"));
     }
 
     #[test]

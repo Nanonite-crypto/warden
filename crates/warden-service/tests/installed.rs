@@ -1051,10 +1051,10 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
     );
     assert_eq!(installed::stop(PATIENCE).unwrap().state, State::Stopped);
 
-    // The other side of the same case, and where the service's reach
-    // ends: a file in the folder that the service itself is refused.
-    // Such a file is not one that the service made, and no user can
-    // have put it there. The system is left out in two ways.
+    // The other side of the same case: a file in the folder that the
+    // service itself is refused. Such a file is not one that the
+    // service made, and no user can have put it there. The system is
+    // left out in two ways.
     //
     // Left out: the file belongs to the test's own account, and its
     // list of access rights names that account and nobody else, and
@@ -1064,13 +1064,21 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
     // the system everything.
     //
     // Either way the service can neither look at the file nor move it
-    // out of the way: its rights on the folder do not reach into a
-    // file that gives it none, and it has kept none of the system's
-    // privileges that would. So settings like that are not read, the
-    // defaults hold, changes are refused, and the service says why at
-    // every start. A record like that is not written. And a log like
-    // that keeps the service from starting. An administrator has to
-    // remove the file, which here the test does, as its owner.
+    // out of the way, which an earlier run of this test showed. Such a
+    // file is in the way, and what the service does about it depends on
+    // what the file is:
+    //
+    // - The settings are not read, the defaults hold, and every caller
+    //   is told why. The service does not replace the file by itself.
+    //   The next change by an administrator puts a new file in its
+    //   place, and the record says who did that.
+    // - The record of changes is not replaced, and not written: the
+    //   changes are made and go to the log, and administrators are told
+    //   to remove the file.
+    // - The record before the current one is left where it is, and is
+    //   named as a file whose changes are missing.
+    // - The log is replaced by a new one, which says so first.
+    // - The log before the current one is left where it is.
     //
     // The owner and the list are written as one, in the notation that
     // Windows has for them. `icacls` was tried first and left the
@@ -1164,8 +1172,10 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
     drop(caller);
     assert_eq!(installed::stop(PATIENCE).unwrap().state, State::Stopped);
 
+    let not_moved = "and the file could not be put aside: Access is denied.";
+    let theirs = "a line that is not the service's\n";
     for (how, security) in ways {
-        // Settings.
+        // The settings.
         fs::write(&settings_file, weaker).unwrap();
         close(&settings_file, security);
         let started = installed::start(PATIENCE).unwrap();
@@ -1177,21 +1187,70 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
         assert_eq!(settings, on);
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert!(
-            notes[0].starts_with(&format!("the settings could not be read ({refused}"))
-                && notes[0].contains("and the file could not be put aside: Access is denied.")
-                && notes[0].contains("the file settings.json is left as it is"),
+            notes[0].starts_with(&format!(
+                "the file of the settings could not be used ({refused}"
+            )) && notes[0].contains(not_moved)
+                && notes[0].ends_with(
+                    "puts a new file in the place of settings.json, and what that file holds \
+                     is then gone"
+                ),
             "{notes:?}"
         );
-        let unchanged = caller.set(Setting::Archives(false)).unwrap_err();
-        println!("the test asks to switch archives off: {unchanged}");
-        assert_eq!(unchanged.code(), Some(ErrorCode::Unavailable));
-        assert_eq!(caller.settings().unwrap().0, on);
+        // The service did nothing to the file by itself.
+        assert_eq!(fs::read_to_string(&settings_file).unwrap(), weaker);
+        let before = caller.changes(0).unwrap().changes.len();
+        // An administrator says what the settings are to be, and the
+        // new file takes the place of the one that was in the way.
+        let answered = caller.set(Setting::Archives(false));
+        println!("the test, with an administrator's rights, switches archives off: {answered:?}");
+        assert_eq!(answered.unwrap(), (off, vec![]));
+        let on_disk = fs::read_to_string(&settings_file).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&on_disk).unwrap(),
+            serde_json::json!({"archives": false, "layout": 1})
+        );
+        let record = caller.changes(0).unwrap();
+        let added = &record.changes[before.min(record.changes.len())..];
+        println!("which adds to the record:");
+        for change in added {
+            println!("  {}", serde_json::to_string(change).unwrap());
+        }
+        let [replaced, change] = added else {
+            panic!("not two lines: {added:?}");
+        };
+        assert_eq!(
+            (replaced.by, replaced.who.as_str(), replaced.what.as_str()),
+            (By::User, own_sid.as_str(), "settings.replaced")
+        );
+        assert!(
+            replaced.reason.as_deref().is_some_and(|reason| {
+                reason.starts_with(&format!(
+                    "the file of the settings was one that the service could not use \
+                     ({refused}"
+                )) && reason
+                    .ends_with("a new file was put in its place, and what the old one held is gone")
+            }),
+            "{:?}",
+            replaced.reason
+        );
+        assert_eq!(
+            (change.what.as_str(), &change.from, &change.to),
+            (
+                "settings.archives",
+                &serde_json::json!(true),
+                &serde_json::json!(false)
+            )
+        );
         drop(caller);
         assert_eq!(installed::stop(PATIENCE).unwrap().state, State::Stopped);
-        // The file is where it was, as it was, and its owner removes
-        // it.
-        assert_eq!(fs::read_to_string(&settings_file).unwrap(), weaker);
-        fs::remove_file(&settings_file).unwrap();
+        // The file that the service wrote is one of its own making: the
+        // next start reads it without a word.
+        assert_eq!(installed::start(PATIENCE).unwrap().state, State::Running);
+        let mut caller = Client::connect(endpoint.connect().unwrap(), "test").unwrap();
+        assert_eq!(caller.settings().unwrap(), (off, vec![]));
+        assert_eq!(caller.set(Setting::Archives(true)).unwrap(), (on, vec![]));
+        drop(caller);
+        assert_eq!(installed::stop(PATIENCE).unwrap().state, State::Stopped);
 
         // The record of changes.
         let record_file = layout.state.join(RECORD_FILE);
@@ -1200,7 +1259,6 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
         println!("started with a record of changes that {how}: {started:?}");
         assert_eq!(started.state, State::Running);
         let mut caller = Client::connect(endpoint.connect().unwrap(), "test").unwrap();
-        // The settings are as they should be again, with the file gone.
         assert_eq!(caller.settings().unwrap(), (on, vec![]));
         let notes = caller.status().unwrap().notes;
         println!("an administrator is told: {notes:?}");
@@ -1208,7 +1266,11 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
         assert!(
             notes[0].starts_with(&format!(
                 "the record of who changed what could not be opened ({refused}"
-            )) && notes[0].contains("and the file could not be put aside: Access is denied."),
+            )) && notes[0].contains(not_moved)
+                && notes[0].ends_with(
+                    "once an administrator has removed changes.jsonl, the next start of the \
+                     service begins a new one"
+                ),
             "{notes:?}"
         );
         // A change is made all the same, and the log has it.
@@ -1224,23 +1286,102 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
         );
         drop(caller);
         assert_eq!(installed::stop(PATIENCE).unwrap().state, State::Stopped);
+        // Its owner removes it, as the note says.
         fs::remove_file(&record_file).unwrap();
 
-        // The log.
+        // The record before the current one.
+        let record_before = layout.state.join(format!("{RECORD_FILE}.1"));
+        fs::write(&record_before, theirs).unwrap();
+        close(&record_before, security);
+        let started = installed::start(PATIENCE).unwrap();
+        println!("started with a record before the current one that {how}: {started:?}");
+        assert_eq!(started.state, State::Running);
+        let mut caller = Client::connect(endpoint.connect().unwrap(), "test").unwrap();
+        assert!(caller.status().unwrap().notes.is_empty());
+        // The record is kept: a new one, with the change that follows.
+        assert_eq!(caller.set(Setting::Archives(false)).unwrap(), (off, vec![]));
+        let record = caller.changes(0).unwrap();
+        println!(
+            "the record has {} change(s), and the service says: {:?}",
+            record.changes.len(),
+            record.notes
+        );
+        assert_eq!(record.changes.len(), 1, "{:?}", record.changes);
+        assert_eq!(record.notes.len(), 1, "{:?}", record.notes);
+        assert!(
+            record.notes[0].starts_with(&format!(
+                "a file of the record could not be read (changes.jsonl.1: {refused}"
+            )) && record.notes[0].contains(not_moved)
+                && record.notes[0].ends_with("the changes in it are missing here"),
+            "{:?}",
+            record.notes
+        );
+        assert_eq!(caller.set(Setting::Archives(true)).unwrap(), (on, vec![]));
+        let log = log_of(&layout);
+        let left = log
+            .lines()
+            .find(|line| line.contains("changes.jsonl.1, the record of changes before"))
+            .unwrap_or_else(|| panic!("{log}"));
+        println!("its log says: {left}");
+        assert!(
+            left.contains(&format!(
+                "changes.jsonl.1, the record of changes before the current one, is left as \
+                 it is: {refused}"
+            )),
+            "{log}"
+        );
+        drop(caller);
+        assert_eq!(installed::stop(PATIENCE).unwrap().state, State::Stopped);
+        assert_eq!(fs::read_to_string(&record_before).unwrap(), theirs);
+        fs::remove_file(&record_before).unwrap();
+
+        // The log. The service starts, with a new log in the place of
+        // the one that it was refused, and says so first.
         close(&layout.log(), security);
         let started = installed::start(PATIENCE).unwrap();
         println!("started with a log that {how}: {started:?}");
-        assert_eq!(started.state, State::Stopped);
-        assert_eq!(started.stopped_with, Some(exit::STATE));
-        println!("which means: {}", exit::meaning(exit::STATE));
-        // Its owner removes it, and the service starts, with a log of
-        // its own making and a record again.
-        fs::remove_file(layout.log()).unwrap();
-        assert_eq!(installed::start(PATIENCE).unwrap().state, State::Running);
+        if let Some(number) = started.stopped_with {
+            println!("which means: {}", exit::meaning(number));
+        }
+        assert_eq!(started.state, State::Running);
+        let log = log_of(&layout);
+        let first = log.lines().next().unwrap();
+        println!("its new log begins: {first}");
+        assert!(
+            first.contains(&format!(
+                "a log that was here could be neither used nor put aside, and this one was \
+                 put in its place. What it held is gone: {refused}"
+            )) && first.contains(not_moved),
+            "{log}"
+        );
         let mut caller = Client::connect(endpoint.connect().unwrap(), "test").unwrap();
         assert!(caller.status().unwrap().notes.is_empty());
         drop(caller);
         assert_eq!(installed::stop(PATIENCE).unwrap().state, State::Stopped);
+
+        // The log before the current one.
+        let log_before = layout.state.join("service.log.1");
+        fs::write(&log_before, theirs).unwrap();
+        close(&log_before, security);
+        let started = installed::start(PATIENCE).unwrap();
+        println!("started with a log before the current one that {how}: {started:?}");
+        assert_eq!(started.state, State::Running);
+        let log = log_of(&layout);
+        let left = log
+            .lines()
+            .find(|line| line.contains("service.log.1, the log before this one"))
+            .unwrap_or_else(|| panic!("{log}"));
+        println!("its log says: {left}");
+        assert!(
+            left.contains(&format!(
+                "service.log.1, the log before this one, is left as it is until this one is \
+                 full and takes its place: {refused}"
+            )) && left.contains(not_moved),
+            "{log}"
+        );
+        assert_eq!(installed::stop(PATIENCE).unwrap().state, State::Stopped);
+        assert_eq!(fs::read_to_string(&log_before).unwrap(), theirs);
+        fs::remove_file(&log_before).unwrap();
     }
 
     // A program that has the name of the pipe first keeps the service
