@@ -899,14 +899,129 @@ fn one_user_gets_only_so_many_of_the_places() {
     let (mut bob, three) = caller_from(&server, user("bob"));
     assert!(bob.status().unwrap().jobs.is_empty());
 
+    // The share is of the callers without an administrator's rights. Ann
+    // with those rights is the same user to the system, and her other
+    // programs do not keep her out: as many times as she likes, up to
+    // what the service takes in all.
+    let (mut elevated, four) = caller_from(&server, administrator("ann"));
+    let (also_elevated, five) = caller_from(&server, administrator("ann"));
+    let (and_again, six) = caller_from(&server, administrator("ann"));
+    assert!(elevated.status().unwrap().jobs.is_empty());
+    // And those do not count in her share either.
+    let why = turned_away(&server, user("ann"));
+    assert!(why.contains("this user has 2 connections"), "{why}");
+
     // When one of them leaves, its place is the user's again.
     drop(first);
     one.join().unwrap();
-    let (mut third, four) = caller_from(&server, user("ann"));
+    let (mut third, seven) = caller_from(&server, user("ann"));
     assert!(third.status().unwrap().jobs.is_empty());
 
-    drop((second, third, bob));
-    for service in [two, three, four] {
+    drop((second, third, bob, elevated, also_elevated, and_again));
+    for service in [two, three, four, five, six, seven] {
+        service.join().unwrap();
+    }
+}
+
+#[test]
+fn an_administrators_own_programs_do_not_take_the_place_kept_for_him() {
+    // A review found this one. Ann is an administrator. Her programs
+    // without those rights fill her share, which here is everything that
+    // is anybody's. The place that is kept is kept for her with those
+    // rights: to the system both are the same user, and a count by user
+    // that came before the question of rights turned her away.
+    let config = Config {
+        max_connections: 3,
+        max_connections_per_user: 2,
+        kept_for_administrators: 1,
+        ..Config::default()
+    };
+    let server = server(scanner(), config);
+    let (first, one) = caller_from(&server, user("ann"));
+    let (second, two) = caller_from(&server, user("ann"));
+    let why = turned_away(&server, user("ann"));
+    assert!(why.contains("this user has 2 connections"), "{why}");
+
+    let (mut elevated, three) = caller_from(&server, administrator("ann"));
+    let status = elevated.status().unwrap();
+    assert_eq!(status.caller, Some(administrator("ann")));
+
+    drop((first, second, elevated));
+    for service in [one, two, three] {
+        service.join().unwrap();
+    }
+}
+
+#[test]
+fn one_user_gets_only_a_share_of_the_scans() {
+    // Two scans may run, and one of them may be one user's. Ann's second
+    // is turned away while her first runs, and Bob's is not.
+    let (_keep, dir) = folder();
+    tree(&dir, LASTING_FILES, 0);
+    let config = Config {
+        max_scans: 2,
+        max_scans_per_user: 1,
+        ..Config::default()
+    };
+    let server = server(slow_scanner(NAP), config);
+    let (mut ann, first) = caller_from(&server, user("ann"));
+    let (mut ann_again, second) = caller_from(&server, user("ann"));
+    let (mut bob, third) = caller_from(&server, user("bob"));
+    let root = text(&dir);
+
+    let started = |caller: warden_ipc::Client<_>, root: String| {
+        let (job_known, job) = std::sync::mpsc::channel();
+        let mut caller = caller;
+        let scan = thread::spawn(move || {
+            let outcome = caller.scan(vec![root], &mut |event| {
+                if let ScanEvent::Accepted { job } = event {
+                    job_known.send(job).unwrap();
+                }
+            });
+            (caller, outcome)
+        });
+        (job.recv_timeout(SOON).unwrap(), scan)
+    };
+    let (of_ann, scan_of_ann) = started(ann, root.clone());
+
+    let busy = ann_again.scan(vec![root.clone()], &mut |_| {}).unwrap_err();
+    assert_eq!(busy.code(), Some(ErrorCode::Busy));
+    assert!(
+        busy.to_string().contains("1 scan of this user already"),
+        "{busy}"
+    );
+    // Being turned away is an answer, not the end: the connection goes on.
+    assert_eq!(ann_again.status().unwrap().jobs, [of_ann]);
+
+    let (of_bob, scan_of_bob) = started(bob, root.clone());
+    assert_eq!(server.jobs().running(), [of_ann, of_bob]);
+
+    // With two running the service is full, and that is what a third
+    // caller is told: the share is not the reason any more.
+    let full = ann_again.scan(vec![root.clone()], &mut |_| {}).unwrap_err();
+    assert!(full.to_string().contains("2 scans already"), "{full}");
+
+    assert!(ann_again.cancel(of_ann).unwrap());
+    let (returned, outcome) = scan_of_ann.join().unwrap();
+    ann = returned;
+    let report: ScanReport = serde_json::from_value(outcome.unwrap().report).unwrap();
+    assert!(report.cancelled);
+
+    // Her one has ended, so the next is hers to start.
+    let (again, scan_again) = started(ann, root);
+    assert_eq!(server.jobs().running(), [of_bob, again]);
+
+    let anybodys = administrator("root");
+    assert!(server.jobs().cancel(of_bob, &anybodys));
+    assert!(server.jobs().cancel(again, &anybodys));
+    let (returned_bob, outcome) = scan_of_bob.join().unwrap();
+    bob = returned_bob;
+    assert_eq!(outcome.unwrap().report["cancelled"], true);
+    let (returned_ann, outcome) = scan_again.join().unwrap();
+    assert_eq!(outcome.unwrap().report["cancelled"], true);
+
+    drop((returned_ann, ann_again, bob));
+    for service in [first, second, third] {
         service.join().unwrap();
     }
 }

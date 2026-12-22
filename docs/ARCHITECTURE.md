@@ -161,14 +161,21 @@ internet.
   rights. Anybody else who asks to stop it, by a number that is easy to
   guess, gets the answer for a scan that is not there, and the scan goes
   on. `status` says the caller's own scans and who the service takes the
-  caller for.
-- **A share of the places.** One user can be held to so many of the
-  places for callers, and places can be kept for administrators, so that
-  a service that is full of others can still be asked how it is and told
-  to stop a scan. The service in a terminal has one user and uses
-  neither. A caller is counted once it has said `hello`; counting from
-  the moment it connects, by the program that connected, is for the
-  installed service.
+  caller for. What is kept from others is whose scans run, not that
+  scans run: the numbers count up for everybody.
+- **A share of the places, and of the scans.** One user can be held to
+  so many of the places for callers and to so many of the scans that run
+  at a time, and places can be kept for administrators, so that a
+  service that is full of others can still be asked how it is and told
+  to stop a scan. A caller with an administrator's rights is in no
+  user's share and is held only to what the service takes in all. That
+  is not generosity: to Windows an administrator's programs with those
+  rights and without them are the same user, and a count that took them
+  together would let the second kind keep the first out of the places
+  that are kept for it. The service in a terminal has one user and uses
+  none of this. A caller is counted once it has said `hello`; counting
+  from the moment it connects, by the program that connected, is for
+  the installed service.
 - **A scan does not wait for its caller.** What a scan says while it runs
   goes into a queue, and a second thread writes the queue to the caller.
   If the caller reads slowly, what does not fit is dropped: progress is

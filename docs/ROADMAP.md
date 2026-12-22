@@ -662,7 +662,17 @@ the step that needs them:
 - **The share of places is there and switched off.** The service in a
   terminal has one user, so a share for each user would only make it
   smaller. The installed service switches it on, with places kept for
-  administrators.
+  administrators. The same goes for a share of the scans that run at a
+  time, which the plan did not have and a review asked for: without it,
+  two long scans of one user are everybody's "busy" for as long as they
+  run.
+- **A caller with administrator rights is in no share.** The plan
+  counted by user. To Windows an administrator's programs with those
+  rights switched on and without them are one user, so the count let
+  the second kind keep the first out of the very places that are kept
+  for it. A review found it; no test had, because the administrator in
+  the tests was always somebody else. Now such a caller is held only to
+  what the service takes in all, and its scans likewise.
 - **A caller is counted once it has said `hello`.** Before that the pipe
   does not say who it is, so a caller that connects again and again
   without a word is held only by the ten seconds it is waited for. To
@@ -799,6 +809,8 @@ administrator.
 | 2026-12-22 | On Windows the service's end of the pipe is opened for overlapped work, so that a read or a write can be cancelled when its time is up. Windows has no time limit for either on a pipe. |
 | 2026-12-22 | The decision of 2026-12-17 that the service in a terminal serves the user who started it holds as it was meant, and was not exact as it was written. The pipe is for its owner, and Windows makes the administrators as a group the owner of what a program creates with their rights switched on. So a service that was started that way serves callers with those rights, and not that user's programs without them. Left so on purpose: such a service scans with those rights. Asked in a review, and answered by CI's Windows, where the pipe's owner is the group. |
 | 2026-12-22 | Who a caller is, the service asks of the connection and never of the caller: on Windows the pipe says with whose rights the caller connected. A service that cannot lay a caller's identity down again ends itself. |
+| 2026-12-22 | A caller with an administrator's rights is in no user's share of the places or of the scans, and is held only to what the service takes in all. Counted by user alone, an administrator's programs without those rights could take the places kept for the ones with them: both are the same user to Windows. Whoever has those rights can stop any scan and the service itself, so a share for them guards nothing. Found in a review of the first step, before the share was switched on anywhere. |
+| 2026-12-22 | One user gets a share of the scans that run at a time, as of the places. Switched off in a terminal, where there is one user; for the installed service the values are set with the third step. |
 | 2026-12-22 | A scan belongs to the user who asked for it. Another user who asks to stop it is answered as for a scan that is not there, so the service does not say whose scans run. A caller with an administrator's rights sees and stops everybody's. |
 | 2026-12-22 | The command line reads what the service says on one thread and writes to the terminal on another. A terminal that stops taking output must not make the service think that its caller has stopped listening. |
 

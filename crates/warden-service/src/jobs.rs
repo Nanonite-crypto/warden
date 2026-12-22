@@ -12,7 +12,17 @@
 //! Each scan is the scan of one user. That user may stop it and is told
 //! that it runs, and so is a caller with an administrator's rights.
 //! Anybody else gets the answer that fits a scan that is not there: the
-//! service does not say whose scans run.
+//! service does not say whose scans run. It does not hide that scans
+//! run, though: the numbers count up for everybody, and whoever is given
+//! number 7 after number 4 knows of two scans in between.
+//!
+//! # A share of the scans
+//!
+//! Of the scans that may run at a time, one user may have only so many.
+//! Without that, one user's long scans are everybody's "busy". A scan
+//! that was asked for with an administrator's rights is not held to the
+//! share and is not counted in it: whoever has those rights can stop any
+//! scan anyway, and is held only to what the service runs at a time.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
@@ -29,6 +39,11 @@ pub enum Refusal {
         /// How many that is.
         limit: usize,
     },
+    /// As many scans of this user run as one user may have at a time.
+    Share {
+        /// How many that is.
+        limit: usize,
+    },
     /// The service is on its way out and starts nothing new.
     Closing,
 }
@@ -40,6 +55,8 @@ pub struct Jobs {
     /// Told whenever a scan ends.
     ended: Condvar,
     limit: usize,
+    /// How many of them may be one user's.
+    share: usize,
 }
 
 #[derive(Debug)]
@@ -59,6 +76,9 @@ struct Running {
     cancel: CancelToken,
     /// The user it belongs to.
     owner: String,
+    /// Whether it counts in that user's share: not if it was asked for
+    /// with an administrator's rights.
+    shared: bool,
 }
 
 /// A scan that runs. When this is dropped, the scan has ended, however it
@@ -77,8 +97,11 @@ fn may_see(who: &Identity, owner: &str) -> bool {
 
 impl Jobs {
     /// A registry that lets `limit` scans run at a time, and at least one.
+    /// All of them may be one user's, unless
+    /// [`with_share`](Self::with_share) says otherwise.
     #[must_use]
     pub fn new(limit: usize) -> Self {
+        let limit = limit.max(1);
         Self {
             state: Mutex::new(State {
                 next: 1,
@@ -88,8 +111,17 @@ impl Jobs {
                 closing: false,
             }),
             ended: Condvar::new(),
-            limit: limit.max(1),
+            limit,
+            share: limit,
         }
+    }
+
+    /// The same, with at most `share` scans of one user at a time, and at
+    /// least one.
+    #[must_use]
+    pub fn with_share(mut self, share: usize) -> Self {
+        self.share = share.max(1);
+        self
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -99,18 +131,31 @@ impl Jobs {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Registers a scan that is about to start, for the user `owner`.
+    /// Registers a scan that is about to start, for the caller `who`. It
+    /// is the scan of that caller's user.
     ///
     /// # Errors
     ///
-    /// If too many scans run already, or the service is on its way out.
-    pub fn start(&self, owner: &str) -> Result<Job<'_>, Refusal> {
+    /// If too many scans run already, in all or of this user, or the
+    /// service is on its way out.
+    pub fn start(&self, who: &Identity) -> Result<Job<'_>, Refusal> {
         let mut state = self.lock();
         if state.closing {
             return Err(Refusal::Closing);
         }
         if state.running.len() >= self.limit {
             return Err(Refusal::Busy { limit: self.limit });
+        }
+        let shared = !who.administrator;
+        if shared {
+            let has = state
+                .running
+                .values()
+                .filter(|scan| scan.shared && scan.owner == who.user)
+                .count();
+            if has >= self.share {
+                return Err(Refusal::Share { limit: self.share });
+            }
         }
         let number = state.next;
         state.next += 1;
@@ -119,7 +164,8 @@ impl Jobs {
             number,
             Running {
                 cancel: cancel.clone(),
-                owner: owner.to_owned(),
+                owner: who.user.clone(),
+                shared,
             },
         );
         Ok(Job {
@@ -241,22 +287,33 @@ mod tests {
 
     use super::*;
 
-    fn ann() -> Identity {
+    fn user(name: &str) -> Identity {
         Identity {
-            user: "ann".to_owned(),
+            user: name.to_owned(),
             administrator: false,
         }
+    }
+
+    fn administrator(name: &str) -> Identity {
+        Identity {
+            user: name.to_owned(),
+            administrator: true,
+        }
+    }
+
+    fn ann() -> Identity {
+        user("ann")
     }
 
     #[test]
     fn numbers_count_up_and_are_not_given_out_twice() {
         let jobs = Jobs::new(2);
-        let first = jobs.start("ann").unwrap();
-        let second = jobs.start("ann").unwrap();
+        let first = jobs.start(&ann()).unwrap();
+        let second = jobs.start(&ann()).unwrap();
         assert_eq!((first.number(), second.number()), (1, 2));
         assert_eq!(jobs.running(), [1, 2]);
         drop(first);
-        let third = jobs.start("ann").unwrap();
+        let third = jobs.start(&ann()).unwrap();
         assert_eq!(third.number(), 3);
         assert_eq!(jobs.running(), [2, 3]);
         assert_eq!(jobs.finished(), 1);
@@ -265,23 +322,23 @@ mod tests {
     #[test]
     fn no_more_scans_start_than_may_run() {
         let jobs = Jobs::new(1);
-        let running = jobs.start("ann").unwrap();
-        assert_eq!(jobs.start("ann").unwrap_err(), Refusal::Busy { limit: 1 });
+        let running = jobs.start(&ann()).unwrap();
+        assert_eq!(jobs.start(&ann()).unwrap_err(), Refusal::Busy { limit: 1 });
         drop(running);
-        assert!(jobs.start("ann").is_ok());
+        assert!(jobs.start(&ann()).is_ok());
     }
 
     #[test]
     fn a_limit_of_nothing_still_lets_one_scan_run() {
         let jobs = Jobs::new(0);
-        assert!(jobs.start("ann").is_ok());
+        assert!(jobs.start(&ann()).is_ok());
     }
 
     #[test]
     fn cancel_reaches_the_scan_it_names_and_no_other() {
         let jobs = Jobs::new(2);
-        let first = jobs.start("ann").unwrap();
-        let second = jobs.start("ann").unwrap();
+        let first = jobs.start(&ann()).unwrap();
+        let second = jobs.start(&ann()).unwrap();
         assert!(jobs.cancel(first.number(), &ann()));
         assert!(first.cancel_token().is_cancelled());
         assert!(!second.cancel_token().is_cancelled());
@@ -295,16 +352,10 @@ mod tests {
     #[test]
     fn a_scan_is_its_owners_and_an_administrators_and_nobody_elses() {
         let jobs = Jobs::new(4);
-        let of_ann = jobs.start("ann").unwrap();
-        let of_bob = jobs.start("bob").unwrap();
-        let bob = Identity {
-            user: "bob".to_owned(),
-            administrator: false,
-        };
-        let root = Identity {
-            user: "root".to_owned(),
-            administrator: true,
-        };
+        let of_ann = jobs.start(&ann()).unwrap();
+        let bob = user("bob");
+        let of_bob = jobs.start(&bob).unwrap();
+        let root = administrator("root");
 
         // Each sees the own one, an administrator sees both.
         assert_eq!(jobs.running_of(&ann()), [of_ann.number()]);
@@ -333,12 +384,46 @@ mod tests {
     }
 
     #[test]
+    fn one_user_has_only_a_share_of_the_scans() {
+        let jobs = Jobs::new(3).with_share(1);
+        let of_ann = jobs.start(&ann()).unwrap();
+        // One more of hers is one too many, and that is said as what it
+        // is: not that the service is full.
+        assert_eq!(jobs.start(&ann()).unwrap_err(), Refusal::Share { limit: 1 });
+        // Somebody else's is not.
+        let of_bob = jobs.start(&user("bob")).unwrap();
+
+        // With an administrator's rights she is not held to the share,
+        // and what she starts that way does not count in it: the scan
+        // that she has without them is still her one.
+        let as_administrator = jobs.start(&administrator("ann")).unwrap();
+        // The three that may run, run.
+        assert_eq!(jobs.start(&ann()).unwrap_err(), Refusal::Busy { limit: 3 });
+        drop(of_ann);
+        let again = jobs.start(&ann()).unwrap();
+        assert_eq!(again.number(), 4);
+
+        // What the service runs at a time holds for everybody.
+        assert_eq!(
+            jobs.start(&administrator("ann")).unwrap_err(),
+            Refusal::Busy { limit: 3 }
+        );
+        drop((of_bob, as_administrator, again));
+    }
+
+    #[test]
+    fn a_share_of_nothing_is_a_share_of_one() {
+        let jobs = Jobs::new(2).with_share(0);
+        assert!(jobs.start(&ann()).is_ok());
+    }
+
+    #[test]
     fn closing_stops_what_runs_and_starts_nothing_new() {
         let jobs = Jobs::new(2);
-        let running = jobs.start("ann").unwrap();
+        let running = jobs.start(&ann()).unwrap();
         jobs.close();
         assert!(running.cancel_token().is_cancelled());
-        assert_eq!(jobs.start("ann").unwrap_err(), Refusal::Closing);
+        assert_eq!(jobs.start(&ann()).unwrap_err(), Refusal::Closing);
     }
 
     #[test]
@@ -346,7 +431,7 @@ mod tests {
         let jobs = Arc::new(Jobs::new(1));
         assert!(jobs.wait_until_idle(Duration::ZERO));
 
-        let job = jobs.start("ann").unwrap();
+        let job = jobs.start(&ann()).unwrap();
         assert!(!jobs.wait_until_idle(Duration::from_millis(20)));
         let waiter = {
             let jobs = Arc::clone(&jobs);

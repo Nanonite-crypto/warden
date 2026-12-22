@@ -696,7 +696,14 @@ connection stops it, which is how Ctrl-C works; an administrator sees
 and stops anybody's. A third connection of a user who may have two is
 told why not while another user is taken, and two users fill what is
 anybody's while an administrator still gets one of the places that are
-kept.
+kept. Ann with an administrator's rights gets in while Ann without them
+has filled her share, three times over, and a test of its own has her
+ordinary programs fill everything that is anybody's and her elevated
+one take the place that is kept: the case that a review found, in which
+the count by user came before the question of rights. Of two scans
+that may run, one may be one user's: Ann's second is told that one of
+this user's runs already, Bob's starts, and with two running the next
+caller is told that the service is full.
 
 What only the system can answer is tried behind a real endpoint: the
 service takes its caller for the user that the tests run as, which on

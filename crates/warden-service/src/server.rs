@@ -108,12 +108,20 @@ impl Default for Patience {
 pub struct Config {
     /// How many scans run at a time. One more is turned away as "busy".
     pub max_scans: usize,
+    /// How many of them may be one user's. One more of that user's is
+    /// turned away as "busy", whatever else runs. The default is all of
+    /// them: a service in a terminal has one user. A scan that was asked
+    /// for with an administrator's rights is not held to this and does
+    /// not count in it.
+    pub max_scans_per_user: usize,
     /// How many callers are connected at a time. One more is told "busy"
     /// and let go.
     pub max_connections: usize,
     /// How many of them may be one user's. One more of that user's is
     /// told "busy" and let go, whoever else is connected. The default is
-    /// all of them: a service in a terminal has one user.
+    /// all of them: a service in a terminal has one user. A caller with
+    /// an administrator's rights is not held to this and does not count
+    /// in it.
     pub max_connections_per_user: usize,
     /// How many of the places are kept for callers with an
     /// administrator's rights, so that a service that is full of others
@@ -128,6 +136,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             max_scans: 2,
+            max_scans_per_user: 2,
             max_connections: 32,
             max_connections_per_user: 32,
             kept_for_administrators: 0,
@@ -151,13 +160,16 @@ fn in_words(time: Duration) -> String {
 /// Where the service writes what it does, one line at a time.
 pub type Log = dyn Fn(&str) + Send + Sync;
 
-/// The places that callers have taken, once the service knows who they
-/// are.
+/// The places that callers without an administrator's rights have taken,
+/// once the service knows who they are. A caller with those rights is
+/// held to the number of connections and to nothing else, and is not in
+/// these counts: the same user's programs without them must not be able
+/// to take its place, and they are the same user to the system.
 #[derive(Debug, Default)]
 struct Seats {
     /// How many each user has.
     of: HashMap<String, usize>,
-    /// How many are taken by callers without an administrator's rights.
+    /// How many that is in all.
     common: usize,
 }
 
@@ -198,7 +210,7 @@ impl Server {
     pub fn new(scanner: Scanner, config: Config, log: Box<Log>) -> Self {
         Self {
             scanner,
-            jobs: Jobs::new(config.max_scans),
+            jobs: Jobs::new(config.max_scans).with_share(config.max_scans_per_user),
             config,
             connections: AtomicUsize::new(0),
             seats: Mutex::new(Seats::default()),
@@ -258,8 +270,18 @@ impl Server {
     ///
     /// Why there is none, as a sentence for the caller: its user has as
     /// many as one user may have, or the places that are not kept for
-    /// administrators are taken.
+    /// administrators are taken. Neither is said to a caller with an
+    /// administrator's rights. An administrator's programs without those
+    /// rights are the same user as the ones with them, so a share that
+    /// counted both would let the first keep the second out of the very
+    /// places that are kept for it.
     fn seat(&self, who: &Identity) -> Result<Seat<'_>, String> {
+        if who.administrator {
+            return Ok(Seat {
+                server: self,
+                counted: None,
+            });
+        }
         let per_user = self.config.max_connections_per_user.max(1);
         let all = self.config.max_connections.max(1);
         // At least one place is anybody's, whatever is kept.
@@ -273,18 +295,16 @@ impl Server {
                 "this user has {has} connections to the service, which is as many as one user may have"
             ));
         }
-        if !who.administrator {
-            if seats.common >= common {
-                return Err(format!(
-                    "the {common} places for callers without administrator rights are taken"
-                ));
-            }
-            seats.common += 1;
+        if seats.common >= common {
+            return Err(format!(
+                "the {common} places for callers without administrator rights are taken"
+            ));
         }
+        seats.common += 1;
         *seats.of.entry(who.user.clone()).or_insert(0) += 1;
         Ok(Seat {
             server: self,
-            who: who.clone(),
+            counted: Some(who.user.clone()),
         })
     }
 
@@ -467,11 +487,18 @@ impl Server {
             Ok(roots) => roots,
             Err(why) => return caller.refuse(id, ErrorCode::BadRequest, &why),
         };
-        let job = match self.jobs.start(&who.user) {
+        let job = match self.jobs.start(who) {
             Ok(job) => job,
             Err(Refusal::Busy { limit }) => {
                 let why = format!(
                     "the service runs {limit} {} already, which is as many as it runs at a time",
+                    if limit == 1 { "scan" } else { "scans" }
+                );
+                return caller.refuse(id, ErrorCode::Busy, &why);
+            }
+            Err(Refusal::Share { limit }) => {
+                let why = format!(
+                    "the service runs {limit} {} of this user already, which is as many as one user may have at a time",
                     if limit == 1 { "scan" } else { "scans" }
                 );
                 return caller.refuse(id, ErrorCode::Busy, &why);
@@ -563,19 +590,22 @@ impl Server {
 /// the place back.
 struct Seat<'a> {
     server: &'a Server,
-    who: Identity,
+    /// The user in whose share it counts. None for a caller with an
+    /// administrator's rights, which is in no share.
+    counted: Option<String>,
 }
 
 impl Drop for Seat<'_> {
     fn drop(&mut self) {
+        let Some(user) = &self.counted else {
+            return;
+        };
         let mut seats = self.server.seats();
-        if !self.who.administrator {
-            seats.common = seats.common.saturating_sub(1);
-        }
-        if let Some(has) = seats.of.get_mut(&self.who.user) {
+        seats.common = seats.common.saturating_sub(1);
+        if let Some(has) = seats.of.get_mut(user) {
             *has = has.saturating_sub(1);
             if *has == 0 {
-                seats.of.remove(&self.who.user);
+                seats.of.remove(user);
             }
         }
     }
