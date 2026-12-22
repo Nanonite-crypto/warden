@@ -20,11 +20,11 @@ use warden_ipc::{
     ClientError, ClientMessage, Connection, ErrorCode, MAX_FRAME, PROTOCOL, ReportList, ScanEvent,
     ServerMessage, memory,
 };
-use warden_service::{Config, Patience, SERVICE_VERSION};
+use warden_service::{Config, Patience, SERVICE_VERSION, ScansAs};
 
 use common::{
-    administrator, caller, caller_from, connection, connection_from, folder, scanner, server,
-    server_with_log, slow_scanner, text, tree, user,
+    Counted, Lends, administrator, caller, caller_from, caller_lending, connection,
+    connection_from, folder, scanner, server, server_with_log, slow_scanner, text, tree, user,
 };
 
 /// Long enough for anything that should happen at once, on a machine that
@@ -1063,6 +1063,156 @@ fn places_that_are_kept_for_administrators_are_not_taken_by_others() {
     for service in [one, two, three, four] {
         service.join().unwrap();
     }
+}
+
+/// A service that has more rights than its callers, as the installed
+/// one will: it scans with the caller's.
+fn for_its_callers() -> Config {
+    Config {
+        scans_as: ScansAs::Caller,
+        ..Config::default()
+    }
+}
+
+#[test]
+fn a_service_that_scans_as_its_callers_reads_with_their_rights() {
+    let (_keep, dir) = folder();
+    tree(&dir, 20, 3);
+    let server = server(common::scanner_that_checks_its_rights(), for_its_callers());
+    let rights = Counted::new();
+    let lends = Lends::These(Arc::clone(&rights) as Arc<dyn warden_engine::Rights>);
+    let (mut ann, service) = caller_lending(&server, user("ann"), lends);
+
+    let result = ann.scan(vec![text(&dir)], &mut |_| {}).unwrap();
+    let report: ScanReport = serde_json::from_value(result.report).unwrap();
+    // The scan is the scan it would have been.
+    assert_eq!(report.stats.files_scanned, 23);
+    assert_eq!(report.stats.detections, 3);
+    assert_eq!(report.stats.files_skipped, 0);
+    // And everything in it that went by a name went with what the
+    // connection handed over: the question whether the path is there,
+    // the listing, and the opening of each of the 23 files. Each time
+    // they were laid down again, and no detector ran with them on: the
+    // stand-ins check both as they go.
+    assert_eq!(rights.taken(), 1 + 1 + 23);
+
+    // A second scan of the same conversation reads with the same.
+    ann.scan(vec![text(&dir)], &mut |_| {}).unwrap();
+    assert_eq!(rights.taken(), 2 * (1 + 1 + 23));
+
+    drop(ann);
+    service.join().unwrap();
+}
+
+#[test]
+fn a_caller_that_did_not_let_the_service_act_for_it_gets_no_scan() {
+    let (_keep, dir) = folder();
+    tree(&dir, 5, 1);
+    let server = server(scanner(), for_its_callers());
+    let (mut ann, service) = caller_lending(&server, user("ann"), Lends::Nothing);
+
+    // Not a scan with the service's own rights, and not a report that
+    // says "nothing found" because nothing was looked at: a refusal
+    // that says what is the matter.
+    let refused = ann.scan(vec![text(&dir)], &mut |_| {}).unwrap_err();
+    assert_eq!(refused.code(), Some(ErrorCode::NotAllowed));
+    assert!(
+        refused
+            .to_string()
+            .contains("lets the service see who it is and not act for it; nothing was scanned"),
+        "{refused}"
+    );
+    // The same for a path that is not there: the service does not get
+    // as far as asking whether it is, with anybody's rights.
+    let missing = text(&dir.join("not-there"));
+    let refused = ann.scan(vec![missing], &mut |_| {}).unwrap_err();
+    assert_eq!(refused.code(), Some(ErrorCode::NotAllowed));
+    assert_eq!(server.jobs().finished(), 0);
+
+    // It is still a caller: what needs no rights of its own, it gets.
+    let status = ann.status().unwrap();
+    assert_eq!(status.caller, Some(user("ann")));
+    assert!(!ann.cancel(7).unwrap());
+
+    drop(ann);
+    service.join().unwrap();
+}
+
+#[test]
+fn rights_that_the_system_does_not_hand_over_mean_no_scan_either() {
+    let (_keep, dir) = folder();
+    tree(&dir, 5, 1);
+    let (server, log) = server_with_log(scanner(), for_its_callers());
+    let (mut ann, service) = caller_lending(&server, user("ann"), Lends::Fails);
+
+    let refused = ann.scan(vec![text(&dir)], &mut |_| {}).unwrap_err();
+    assert_eq!(refused.code(), Some(ErrorCode::Internal));
+    assert!(
+        refused
+            .to_string()
+            .contains("could not get this caller's from the system; nothing was scanned"),
+        "{refused}"
+    );
+    assert_eq!(server.jobs().finished(), 0);
+    // Why, is for whoever runs the service, and is in its log.
+    let lines = log.lock().unwrap().clone();
+    assert!(
+        lines.iter().any(|line| line
+            == "a caller gets no scans: its rights could not be had: the stand-in for the system refuses"),
+        "{lines:?}"
+    );
+
+    drop(ann);
+    service.join().unwrap();
+}
+
+#[test]
+fn rights_that_cannot_be_taken_on_end_the_scan_before_it_looks_at_anything() {
+    let (_keep, dir) = folder();
+    tree(&dir, 5, 1);
+    let server = server(common::scanner_that_checks_its_rights(), for_its_callers());
+    let rights = Counted::that_last(0);
+    let lends = Lends::These(Arc::clone(&rights) as Arc<dyn warden_engine::Rights>);
+    let (mut ann, service) = caller_lending(&server, user("ann"), lends);
+
+    let failed = ann.scan(vec![text(&dir)], &mut |_| {}).unwrap_err();
+    assert_eq!(failed.code(), Some(ErrorCode::Internal));
+    assert!(
+        failed.to_string().contains(
+            "the rights that the scan was to read with could not be taken on: the stand-in refuses"
+        ),
+        "{failed}"
+    );
+    assert_eq!(rights.taken(), 0);
+    // The scan had its number and gave its place back.
+    assert!(server.jobs().wait_until_idle(SOON));
+    assert_eq!(server.jobs().finished(), 1);
+
+    drop(ann);
+    service.join().unwrap();
+}
+
+#[test]
+fn a_service_in_a_terminal_scans_with_its_own_rights_whatever_a_connection_would_lend() {
+    let (_keep, dir) = folder();
+    tree(&dir, 5, 2);
+    // As it is started by default.
+    let server = server(scanner(), Config::default());
+    let rights = Counted::new();
+    let lends = Lends::These(Arc::clone(&rights) as Arc<dyn warden_engine::Rights>);
+    let (mut ann, service) = caller_lending(&server, user("ann"), lends);
+    let result = ann.scan(vec![text(&dir)], &mut |_| {}).unwrap();
+    assert_eq!(result.report["stats"]["detections"], 2);
+    assert_eq!(rights.taken(), 0);
+
+    // And a caller that lends nothing is no worse off there.
+    let (mut bob, second) = caller_lending(&server, user("bob"), Lends::Nothing);
+    let result = bob.scan(vec![text(&dir)], &mut |_| {}).unwrap();
+    assert_eq!(result.report["stats"]["detections"], 2);
+
+    drop((ann, bob));
+    service.join().unwrap();
+    second.join().unwrap();
 }
 
 #[test]

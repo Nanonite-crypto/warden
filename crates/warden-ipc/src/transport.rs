@@ -15,10 +15,27 @@
 //! # What the other end may do with a caller
 //!
 //! A program that serves a pipe can ask Windows to act as its caller,
-//! unless the caller forbids it when it connects. A caller cannot know in
-//! advance that the program at the other end is the service: whoever
-//! takes the pipe's name first serves it. So [`Endpoint::connect`] lets
-//! the other end see who is calling and nothing more.
+//! unless the caller forbids it when it connects. A caller cannot see the
+//! program at the other end: whoever takes the pipe's name first serves
+//! it. It can see who owns the pipe, and one owner says enough: a pipe
+//! that the system owns was made with the system's rights, and a program
+//! that has those needs nobody's leave for anything.
+//!
+//! The installed service runs as the system and scans with its callers'
+//! rights, so it has to be let. [`Endpoint::connect`] therefore connects
+//! in two looks:
+//!
+//! 1. It opens the pipe in the way that lets the other end see who is
+//!    calling and nothing more, and asks who owns the pipe. If that is
+//!    anybody but the system, this is the connection: a service in a
+//!    terminal is somebody's own program and is told no more than that.
+//! 2. If it is the system, it opens the pipe again, this time letting
+//!    the other end act as the caller, and asks once more who owns it,
+//!    on the connection that it is about to use and before a word is
+//!    said on it. Only the system's pipe gets a word. A pipe that changed
+//!    hands between the two looks gets none: Windows lets a program act
+//!    as a caller only after it has read something from the pipe, so a
+//!    caller that leaves without writing has given nothing away.
 
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -33,6 +50,11 @@ const MAX_NAME_CHARS: usize = 128;
 /// given.
 #[cfg(windows)]
 const CONSOLE_PIPE: &str = "warden-console";
+
+/// The system, as Windows writes it where it names the owner of
+/// something.
+#[cfg(windows)]
+pub const SYSTEM: &str = "S-1-5-18";
 
 /// The file name of the socket when the service runs in a terminal and
 /// none is given, inside the folder that the system keeps for the user's
@@ -137,6 +159,10 @@ impl Endpoint {
 
     /// Connects to the service that listens here.
     ///
+    /// On Windows the other end may act as the caller if the system owns
+    /// the pipe, and may only see who is calling otherwise: see the
+    /// [module](self).
+    ///
     /// # Errors
     ///
     /// [`io::ErrorKind::NotFound`] or
@@ -145,11 +171,46 @@ impl Endpoint {
     pub fn connect(&self) -> io::Result<Stream> {
         #[cfg(windows)]
         {
-            windows::connect(&self.pipe).map(Stream)
+            windows::connect(&self.pipe, SYSTEM).map(Stream)
         }
         #[cfg(unix)]
         {
             std::os::unix::net::UnixStream::connect(&self.socket).map(Stream)
+        }
+    }
+
+    /// [`connect`](Self::connect), with `owner` in the place of the
+    /// system: the other end may act as the caller if the pipe belongs
+    /// to `owner`, written as Windows writes a user or a group.
+    ///
+    /// This is for the tests of the service, which cannot run it as the
+    /// system and have to see it act for a caller all the same. No
+    /// program of Warden's calls it: which owner a caller trusts is not
+    /// something that an option, a file or the environment can say.
+    ///
+    /// # Errors
+    ///
+    /// As [`connect`](Self::connect).
+    #[cfg(windows)]
+    pub fn connect_trusting(&self, owner: &str) -> io::Result<Stream> {
+        windows::connect(&self.pipe, owner).map(Stream)
+    }
+
+    /// Connects and leaves again without a word, in the way that gives
+    /// nothing away. That is how a service that waits for a caller is
+    /// made to look up.
+    ///
+    /// # Errors
+    ///
+    /// As [`connect`](Self::connect).
+    pub fn knock(&self) -> io::Result<()> {
+        #[cfg(windows)]
+        {
+            windows::knock(&self.pipe)
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::net::UnixStream::connect(&self.socket).map(drop)
         }
     }
 
@@ -253,23 +314,38 @@ mod windows {
     /// "The other end may find out who the caller is, and may not act as
     /// the caller": `SECURITY_IDENTIFICATION` of the Windows API.
     const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
+    /// "The other end may act as the caller, on this computer":
+    /// `SECURITY_IMPERSONATION` of the Windows API.
+    const SECURITY_IMPERSONATION: u32 = 0x0002_0000;
     /// Windows' error number for "all instances of the pipe are busy".
     const ERROR_PIPE_BUSY: i32 = 231;
     /// How long a caller waits for a pipe whose instances are all taken.
     const BUSY_PATIENCE: Duration = Duration::from_secs(5);
 
-    /// Opens the client's end of a pipe.
+    /// What a caller asks of the pipe, right by right: to read from it
+    /// (`FILE_READ_DATA`), to write to it (`FILE_WRITE_DATA`), and to
+    /// read who owns it (`READ_CONTROL`).
+    ///
+    /// Not the usual "read and write". For a pipe, Windows keeps the
+    /// right to add an instance, which is the right to serve the pipe,
+    /// in the same bit as the right to append to a file, and "write"
+    /// asks for that bit too. The installed service gives its callers
+    /// every right they need and not that one, so a caller that asked
+    /// for "write" would be turned away.
+    const ACCESS: u32 = 0x0001 | 0x0002 | 0x0002_0000;
+
+    /// Opens the client's end of a pipe, with what the other end may do
+    /// with the caller.
     ///
     /// A pipe has as many ends for callers as its server has made, and
     /// between two of them there is a moment when all are taken. Windows
     /// says "busy" then, and that is waited out for a few seconds.
-    pub(super) fn connect(pipe: &str) -> io::Result<File> {
+    fn open(pipe: &str, other_end_may: u32) -> io::Result<File> {
         let started = Instant::now();
         loop {
             let opened = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .security_qos_flags(SECURITY_IDENTIFICATION)
+                .access_mode(ACCESS)
+                .security_qos_flags(other_end_may)
                 .open(pipe);
             match opened {
                 Err(error)
@@ -280,6 +356,41 @@ mod windows {
                 }
                 other => return other,
             }
+        }
+    }
+
+    /// Connects to a pipe and leaves again.
+    pub(super) fn knock(pipe: &str) -> io::Result<()> {
+        open(pipe, SECURITY_IDENTIFICATION).map(drop)
+    }
+
+    /// Connects to a pipe. The other end may act as the caller if the
+    /// pipe belongs to `trusted`, and may only see who is calling
+    /// otherwise. See the top of this file for the two looks.
+    pub(super) fn connect(pipe: &str, trusted: &str) -> io::Result<File> {
+        let looked_at = open(pipe, SECURITY_IDENTIFICATION)?;
+        // An owner that cannot be read is an owner that is not trusted.
+        if crate::pipe::owner(&looked_at).ok().as_deref() != Some(trusted) {
+            return Ok(looked_at);
+        }
+        // The first connection is given up before the second is made: a
+        // service has only so many places.
+        drop(looked_at);
+        let lent = open(pipe, SECURITY_IMPERSONATION)?;
+        match crate::pipe::owner(&lent) {
+            Ok(owner) if owner == trusted => Ok(lent),
+            // Closed without a word, which is what keeps the other end
+            // from making anything of it.
+            Ok(owner) => Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "the pipe {pipe} changed hands while it was being connected to: it belonged to {trusted}, and belongs to {owner} now"
+                ),
+            )),
+            Err(error) => Err(io::Error::new(
+                error.kind(),
+                format!("who owns the pipe {pipe} could not be read a second time: {error}"),
+            )),
         }
     }
 }

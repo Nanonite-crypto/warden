@@ -47,3 +47,17 @@ windows-sys = { version = "0.61.2", features = [
 warden-sigdb.workspace = true
 
 tempfile.workspace = true
+
+# One test needs a second user of the computer: it makes one, logs it on,
+# lets it call the service, and removes it again. That takes Windows' own
+# functions, as does a random password for it. The test runs only where a
+# variable says in as many words that the machine may be changed.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_NetManagement",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Pipes",
+] }

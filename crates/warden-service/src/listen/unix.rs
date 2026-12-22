@@ -11,9 +11,14 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
+use warden_engine::Rights;
 use warden_ipc::{Endpoint, Identity};
+
+use super::Callers;
+use crate::who::{Own, Withheld};
 
 /// The service's end of a connection: a socket, which takes its limits
 /// from the system.
@@ -39,6 +44,12 @@ impl Caller {
     #[allow(clippy::unnecessary_wraps)]
     pub(super) fn who(&mut self) -> io::Result<Identity> {
         Ok(self.owner.clone())
+    }
+
+    /// The owner's rights are the ones the service runs with.
+    #[allow(clippy::unnecessary_wraps, clippy::unused_self)]
+    pub(super) fn rights(&mut self) -> Result<Arc<dyn Rights>, Withheld> {
+        Ok(Arc::new(Own))
     }
 }
 
@@ -67,7 +78,16 @@ pub(super) struct Listener {
 }
 
 impl Listener {
-    pub(super) fn bind(endpoint: &Endpoint) -> io::Result<Self> {
+    pub(super) fn bind(endpoint: &Endpoint, callers: Callers) -> io::Result<Self> {
+        if callers == Callers::Users {
+            // A socket for everybody would need the service to tell its
+            // callers apart and to act with each one's rights, and
+            // neither is built for this system.
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "a service for every user of the computer is built for Windows only",
+            ));
+        }
         let path = endpoint.socket().to_path_buf();
         let inner = match UnixListener::bind(&path) {
             Err(error) if error.kind() == io::ErrorKind::AddrInUse => {

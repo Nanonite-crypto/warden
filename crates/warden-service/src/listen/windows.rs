@@ -50,12 +50,38 @@
 //! the pipe's server in one way: the server's thread takes on the
 //! caller's identity, looks at what it now is, and lays the identity
 //! down again. The caller decides how far that goes. One that opens the
-//! pipe as the command line does lets the server see who it is and
-//! nothing more. The service asks for no more than that here: it takes
-//! the identity on, keeps a handle to what describes it, and lays it
-//! down in the next statement. If it cannot lay it down, it ends itself,
-//! because a thread of the service that is somebody else must not go on
-//! to do anything.
+//! pipe as the command line opens a pipe that is not the system's lets
+//! the server see who it is and nothing more. To know the caller, the
+//! service asks for no more than that: it takes the identity on, keeps a
+//! handle to what describes it, which Windows calls a token, and lays
+//! the identity down in the next statements. If it cannot lay it down,
+//! it ends itself, because a thread of the service that is somebody else
+//! must not go on to do anything.
+//!
+//! # With a caller's rights
+//!
+//! The token is kept for as long as the connection is, and it is asked
+//! for once. Who the caller is and what the caller may open are read off
+//! the same token, so the two cannot come apart, and nothing depends on
+//! what the pipe would say if it were asked again later.
+//!
+//! A scan for the caller hands that token to each of its threads for
+//! the moment of a listing or of an opening: [`AsCaller`] is what the
+//! scan engine is given for it. Three things can make that less than it
+//! looks, and each is checked where it would show:
+//!
+//! - **The caller let itself be looked at, not acted for.** The token
+//!   says at which of the two levels it was handed over. Below the level
+//!   that lets the service act, no rights are handed to a scan at all.
+//! - **Windows lowers the level without a word.** A program that lacks
+//!   the right to act for others is given a token that only lets it
+//!   look, and the call that hands it over reports success. Every open
+//!   would then fail, and a scan would end with nothing found because
+//!   nothing was looked at. So the first time a token is on a thread,
+//!   the thread is asked what it now has, and less than was asked for is
+//!   a failure.
+//! - **A thread that cannot become itself again.** As above: the service
+//!   ends itself.
 //!
 //! This is the only module of the crate with `unsafe` code. Each block is
 //! one call of a Windows function, with what makes it sound written next
@@ -68,20 +94,24 @@ use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::ptr;
-use std::sync::{Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use warden_engine::Rights;
 use warden_ipc::{Endpoint, Identity};
 use windows_sys::Win32::Foundation::{
-    ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_OPERATION_ABORTED,
-    ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA,
+    ERROR_OPERATION_ABORTED, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
+    WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows_sys::Win32::Security::{
     CheckTokenMembership, CreateWellKnownSid, GetTokenInformation, PSECURITY_DESCRIPTOR, PSID,
-    RevertToSelf, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    RevertToSelf, SECURITY_ATTRIBUTES, SECURITY_IMPERSONATION_LEVEL, SecurityImpersonation,
+    TOKEN_IMPERSONATE, TOKEN_QUERY, TOKEN_USER, TokenImpersonationLevel, TokenUser,
     WinBuiltinAdministratorsSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
@@ -94,8 +124,12 @@ use windows_sys::Win32::System::Pipes::{
     PIPE_WAIT,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, GetCurrentThread, INFINITE, OpenThreadToken, WaitForSingleObject,
+    CreateEventW, GetCurrentProcess, GetCurrentThread, INFINITE, OpenProcessToken, OpenThreadToken,
+    SetThreadToken, WaitForSingleObject,
 };
+
+use super::Callers;
+use crate::who::Withheld;
 
 /// Access rights for the pipe, in the notation Windows has for them: a
 /// list that is not added to from anywhere (`D:P`), with one entry that
@@ -103,6 +137,39 @@ use windows_sys::Win32::System::Threading::{
 /// owner is whoever runs the service, or the administrators as a group
 /// if it runs with their rights switched on: see the top of this file.
 const OWNER_ONLY: &str = "D:P(A;;GA;;;OW)";
+
+/// Access rights for a pipe that every user of the computer may call
+/// at: everything for the owner, for the system (`SY`) and for the
+/// administrators (`BA`), and for the users who are logged on at this
+/// computer (`IU`) the rights that [`USER_RIGHTS`] spells out.
+const FOR_USERS: &str = "D:P(A;;GA;;;OW)(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x12019b;;;IU)";
+
+/// What a user may do with the pipe, bit by bit, and what the number in
+/// [`FOR_USERS`] is the sum of. A test holds the two together.
+///
+/// Windows has a short name for "read and write". It is not used here,
+/// and that is the point of writing the bits out: for a pipe, the right
+/// to add an instance, which is the right to serve the pipe's callers,
+/// has the bit that for a file is the right to append, and "write"
+/// includes it. A user who had it could answer the service's callers in
+/// the service's place.
+///
+/// - `0x0001` read what the service sends, `0x0002` write to it;
+/// - `0x0008` and `0x0010`, `0x0080` and `0x0100`: read and write the
+///   pipe's attributes, which is how a caller asks about its end and
+///   sets it up;
+/// - `0x0002_0000` read who owns the pipe and who may use it: the look
+///   that a caller takes before it lets the service act for it;
+/// - `0x0010_0000` wait for a read or a write to end, which every plain
+///   read and write does.
+///
+/// Not among them: `0x0004`, to add an instance.
+#[cfg(test)]
+const USER_RIGHTS: u32 =
+    0x0001 | 0x0002 | 0x0008 | 0x0010 | 0x0080 | 0x0100 | 0x0002_0000 | 0x0010_0000;
+
+/// The system, as an owner is written in that notation.
+const OWNED_BY_THE_SYSTEM: &str = "O:SY";
 
 /// Bytes that Windows keeps for each direction of an instance. Windows
 /// takes more when a write needs it; this is what it sets aside.
@@ -266,6 +333,17 @@ pub(super) struct Caller {
     done: OwnedHandle,
     read_limit: Option<Duration>,
     write_limit: Option<Duration>,
+    /// What describes the caller, from the first time it was asked for.
+    token: Option<Kept>,
+}
+
+/// A caller's token, as it is kept for the connection.
+#[derive(Clone)]
+struct Kept {
+    token: Arc<OwnedHandle>,
+    /// Whether it was opened to be handed to the threads of a scan, and
+    /// not only to be looked at.
+    lendable: bool,
 }
 
 impl std::fmt::Debug for Caller {
@@ -378,51 +456,215 @@ fn is_administrator(token: &OwnedHandle) -> io::Result<bool> {
     Ok(member != 0)
 }
 
+/// Gives the calling thread its own identity back, or ends the program.
+///
+/// A thread that is still somebody else would do whatever it did next as
+/// that somebody, or fail to do it. There is no way on from there.
+fn become_itself_again() {
+    // SAFETY: takes nothing, and gives this thread its own identity
+    // back.
+    let laid_down = unsafe { RevertToSelf() };
+    if laid_down == 0 {
+        std::process::abort();
+    }
+}
+
+/// Whether Windows refused because of who is asking.
+fn denied(error: &io::Error) -> bool {
+    error.raw_os_error().map(i32::cast_unsigned) == Some(ERROR_ACCESS_DENIED)
+}
+
+/// Opens the token that the calling thread has on, for `access`:
+/// with the program's own rights, or with those of the token itself.
+fn thread_token(access: u32, as_itself: bool) -> io::Result<OwnedHandle> {
+    let mut token: HANDLE = ptr::null_mut();
+    // SAFETY: the first argument stands for this thread. `token` is a
+    // place for one handle, which the function fills in on success.
+    let opened = unsafe {
+        OpenThreadToken(
+            GetCurrentThread(),
+            access,
+            i32::from(as_itself),
+            &raw mut token,
+        )
+    };
+    if opened == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the function succeeded, so `token` is an open handle that
+    // nothing else owns.
+    Ok(unsafe { OwnedHandle::from_raw_handle(token) })
+}
+
+/// The token that the calling thread has on, to look at, and whether it
+/// was also opened to be handed to other threads.
+///
+/// With the service's own rights first: a caller that only lets itself
+/// be looked at cannot be looked at with its own. A token is closed to
+/// everybody but its user and the system, though, and what it is open
+/// for can differ. So there are three tries, each only after Windows
+/// refused the one before because of who was asking:
+///
+/// 1. to look at and to hand on, as the service. The installed service
+///    is the system and never gets further than this;
+/// 2. to look at, as the service. That is all it takes to know a
+///    caller, and it is what the service in a terminal did before there
+///    was anything to hand on;
+/// 3. to look at and to hand on, as the caller. That works if the
+///    caller let the service act for it, and is how a service that is
+///    neither the caller's user nor the system gets a token at all: the
+///    tests run the service as an administrator.
+fn token_of_this_thread() -> io::Result<(OwnedHandle, bool)> {
+    match thread_token(TOKEN_QUERY | TOKEN_IMPERSONATE, true) {
+        Ok(token) => return Ok((token, true)),
+        Err(error) if !denied(&error) => return Err(error),
+        Err(_) => {}
+    }
+    match thread_token(TOKEN_QUERY, true) {
+        Ok(token) => return Ok((token, false)),
+        Err(error) if !denied(&error) => return Err(error),
+        Err(_) => {}
+    }
+    thread_token(TOKEN_QUERY | TOKEN_IMPERSONATE, false).map(|token| (token, true))
+}
+
+/// How far the calling thread may go with the token it has on.
+fn level_of_this_thread() -> io::Result<SECURITY_IMPERSONATION_LEVEL> {
+    let token = match thread_token(TOKEN_QUERY, true) {
+        Err(error) if denied(&error) => thread_token(TOKEN_QUERY, false),
+        other => other,
+    }?;
+    level_of(&token)
+}
+
+/// How far a token lets the thread that has it on go: only to look at
+/// who it describes, or to act for them.
+fn level_of(token: &OwnedHandle) -> io::Result<SECURITY_IMPERSONATION_LEVEL> {
+    let mut level: SECURITY_IMPERSONATION_LEVEL = 0;
+    let mut needed = 0_u32;
+    // SAFETY: the handle is open and may be asked what it describes.
+    // `level` is a place for the one number that is asked for, given
+    // with its size, and `needed` a place for one number.
+    let got = unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenImpersonationLevel,
+            (&raw mut level).cast::<c_void>(),
+            size_of::<SECURITY_IMPERSONATION_LEVEL>() as u32,
+            &raw mut needed,
+        )
+    };
+    if got == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(level)
+}
+
+/// A caller's rights, for a scan to list and open with: the caller's
+/// token, handed to a thread for as long as it lists or opens.
+struct AsCaller {
+    token: Arc<OwnedHandle>,
+    /// Whether a thread that had the token on was asked what it then
+    /// had, and the answer was what the token says.
+    seen_to_hold: AtomicBool,
+}
+
+impl Rights for AsCaller {
+    fn take_on(&self) -> io::Result<()> {
+        // SAFETY: a null first argument stands for this thread, and the
+        // handle is open and was opened to be handed over like this. On
+        // success the thread acts for the caller until
+        // `become_itself_again`.
+        let taken_on = unsafe { SetThreadToken(ptr::null(), self.token.as_raw_handle()) };
+        if taken_on == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if self.seen_to_hold.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        // The first time: Windows reports success also when it handed
+        // the thread less than was asked for. So the thread is asked
+        // what it has. That depends on the program and on the token, not
+        // on the thread, so once is enough.
+        match level_of_this_thread() {
+            Ok(level) if level >= SecurityImpersonation => {
+                self.seen_to_hold.store(true, Ordering::Relaxed);
+                Ok(())
+            }
+            Ok(_) => {
+                become_itself_again();
+                Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Windows lets this program see who the caller is, and not act for the caller",
+                ))
+            }
+            Err(error) => {
+                become_itself_again();
+                Err(error)
+            }
+        }
+    }
+
+    fn lay_down(&self) {
+        become_itself_again();
+    }
+}
+
 impl Caller {
     /// Who the caller is: the user, and whether with an administrator's
     /// rights. The pipe has to have been read from, or Windows does not
     /// say.
     pub(super) fn who(&mut self) -> io::Result<Identity> {
-        let token = self.token()?;
+        let token = self.token()?.token;
         Ok(Identity {
             user: user_of(&token)?,
             administrator: is_administrator(&token)?,
         })
     }
 
-    /// What describes the caller's identity: its token, to look at.
-    fn token(&mut self) -> io::Result<OwnedHandle> {
+    /// The caller's rights, if the caller let the service act for it.
+    pub(super) fn rights(&mut self) -> Result<Arc<dyn Rights>, Withheld> {
+        let kept = self.token().map_err(Withheld::BySystem)?;
+        let level = level_of(&kept.token).map_err(Withheld::BySystem)?;
+        if level < SecurityImpersonation {
+            return Err(Withheld::ByTheCaller);
+        }
+        if !kept.lendable {
+            return Err(Withheld::BySystem(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "what describes the caller could be looked at, and Windows did not open it to be handed to a scan",
+            )));
+        }
+        Ok(Arc::new(AsCaller {
+            token: kept.token,
+            seen_to_hold: AtomicBool::new(false),
+        }))
+    }
+
+    /// What describes the caller: its token. Asked of the pipe once, and
+    /// kept.
+    fn token(&mut self) -> io::Result<Kept> {
+        if let Some(kept) = &self.token {
+            return Ok(kept.clone());
+        }
         // SAFETY: `pipe` is an open handle of the server's end of a pipe.
-        // On success this thread is the caller until `RevertToSelf`
-        // below, as far as the caller let it be.
+        // On success this thread is the caller until
+        // `become_itself_again` below, as far as the caller let it be.
         let taken_on = unsafe { ImpersonateNamedPipeClient(self.pipe.as_raw_handle()) };
         if taken_on == 0 {
             return Err(io::Error::last_os_error());
         }
-        // Between here and `RevertToSelf` nothing is done but this one
-        // call. Its third argument has the handle opened with the
-        // service's own rights: with the caller's, a caller that only
-        // lets itself be looked at could not be looked at.
-        let mut token: HANDLE = ptr::null_mut();
-        // SAFETY: the first argument stands for this thread. `token` is a
-        // place for one handle, which the function fills in on success.
-        let opened = unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &raw mut token) };
-        let failure = (opened == 0).then(io::Error::last_os_error);
-        // SAFETY: takes nothing and gives this thread its own identity
-        // back.
-        let laid_down = unsafe { RevertToSelf() };
-        if laid_down == 0 {
-            // This thread is still the caller, and whatever it did next
-            // it would do as the caller, or fail to do. There is no way
-            // on from here.
-            std::process::abort();
-        }
-        match failure {
-            Some(error) => Err(error),
-            // SAFETY: the function succeeded, so `token` is an open
-            // handle that nothing else owns.
-            None => Ok(unsafe { OwnedHandle::from_raw_handle(token) }),
-        }
+        // Between here and `become_itself_again` nothing is done but
+        // opening the token.
+        let opened = token_of_this_thread();
+        become_itself_again();
+        let (token, lendable) = opened?;
+        let kept = Kept {
+            token: Arc::new(token),
+            lendable,
+        };
+        self.token = Some(kept.clone());
+        Ok(kept)
     }
 
     #[allow(clippy::unnecessary_wraps)]
@@ -540,11 +782,43 @@ impl std::fmt::Debug for Listener {
     }
 }
 
+/// Whether this program runs as the system.
+fn runs_as_the_system() -> io::Result<bool> {
+    let mut token: HANDLE = ptr::null_mut();
+    // SAFETY: the first argument stands for this program. `token` is a
+    // place for one handle, which the function fills in on success.
+    let opened = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) };
+    if opened == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the function succeeded, so `token` is an open handle that
+    // nothing else owns.
+    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    Ok(user_of(&token)? == warden_ipc::SYSTEM)
+}
+
+/// The access rights of a pipe for `callers`, as text.
+///
+/// For a pipe that users call at, the owner is written in when this
+/// program is the system. Left to itself, Windows makes the
+/// administrators as a group the owner of what the system creates, and
+/// a caller that looks at the owner before it lets the service act for
+/// it looks for the system. Nobody but the system can write that owner
+/// in, which is what makes it worth looking for.
+fn access_for(callers: Callers, as_the_system: bool) -> String {
+    match callers {
+        Callers::Owner => OWNER_ONLY.to_owned(),
+        Callers::Users if as_the_system => format!("{OWNED_BY_THE_SYSTEM}{FOR_USERS}"),
+        Callers::Users => FOR_USERS.to_owned(),
+    }
+}
+
 impl Listener {
-    pub(super) fn bind(endpoint: &Endpoint) -> io::Result<Self> {
+    pub(super) fn bind(endpoint: &Endpoint, callers: Callers) -> io::Result<Self> {
+        let as_the_system = callers == Callers::Users && runs_as_the_system()?;
         let listener = Self {
             name: wide(endpoint.pipe()),
-            access: Descriptor::from_text(OWNER_ONLY)?,
+            access: Descriptor::from_text(&access_for(callers, as_the_system))?,
             waiting: Mutex::new(None),
             arrived: event()?,
         };
@@ -686,6 +960,7 @@ impl Listener {
                         done,
                         read_limit: None,
                         write_limit: None,
+                        token: None,
                     });
                 }
                 Err(error) => {
@@ -695,5 +970,42 @@ impl Listener {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_rights_of_a_user_are_the_bits_that_are_spelled_out_and_not_the_one_to_serve() {
+        // The number in the text is the sum of the bits.
+        assert!(FOR_USERS.contains(&format!("(A;;{USER_RIGHTS:#x};;;IU)")));
+        // What "write" would have brought along, and must not be there.
+        const ADD_AN_INSTANCE: u32 = 0x0004;
+        assert_eq!(USER_RIGHTS & ADD_AN_INSTANCE, 0);
+        // What a caller asks for when it connects is among them: to
+        // read, to write, and to read who owns the pipe.
+        const A_CALLER_ASKS_FOR: u32 = 0x0001 | 0x0002 | 0x0002_0000;
+        assert_eq!(USER_RIGHTS & A_CALLER_ASKS_FOR, A_CALLER_ASKS_FOR);
+    }
+
+    #[test]
+    fn only_the_system_writes_itself_in_as_the_owner() {
+        assert_eq!(access_for(Callers::Owner, false), OWNER_ONLY);
+        assert_eq!(access_for(Callers::Users, false), FOR_USERS);
+        let as_the_system = access_for(Callers::Users, true);
+        assert!(as_the_system.starts_with("O:SY") && as_the_system.ends_with(FOR_USERS));
+        // And Windows takes each of them for what it is.
+        for text in [OWNER_ONLY, FOR_USERS] {
+            Descriptor::from_text(text).expect("access rights that Windows can read");
+        }
+    }
+
+    #[test]
+    fn the_tests_do_not_run_as_the_system() {
+        // On a developer's machine and on CI alike. The other answer is
+        // first seen when the service is installed.
+        assert!(!runs_as_the_system().expect("this program's own user"));
     }
 }

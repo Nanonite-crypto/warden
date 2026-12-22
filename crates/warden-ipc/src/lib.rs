@@ -49,4 +49,6 @@ pub use message::{
     ClientMessage, ErrorCode, Identity, MAX_ENTRY, PART_BYTES, PROTOCOL, Progress, ReportList,
     ServerMessage, Status,
 };
+#[cfg(windows)]
+pub use transport::SYSTEM;
 pub use transport::{Endpoint, EndpointError, Stream};

@@ -28,9 +28,21 @@
 //! time is told so, if it still listens, and let go. A new connection
 //! can be made at once.
 //!
-//! What this does not stop is a caller that keeps asking. How many places
-//! one user may take is a question for the installed service, which
-//! knows who its callers are.
+//! What this does not stop is a caller that keeps asking. For that, one
+//! user can be held to a share of the places and of the scans that run
+//! at a time: see [`Config`]. The service in a terminal has one user and
+//! uses neither.
+//!
+//! # With whose rights a scan reads
+//!
+//! [`ScansAs`] says. A service that is its user's own program scans with
+//! its own rights, which are its callers'. A service that has more
+//! rights than its callers asks each connection for the caller's, once,
+//! when the caller says `hello`, and every scan of that conversation
+//! lists and opens with them: see [`Known::rights`]. A caller whose
+//! connection has none to give is still a caller. It is told so when it
+//! asks for a scan, and nothing is scanned with the service's rights in
+//! their place.
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
@@ -44,8 +56,8 @@ use serde::Serialize;
 use serde_json::Value;
 use warden_engine::text::printable;
 use warden_engine::{
-    Detection, ENGINE_VERSION, Finding, PartialScan, Progress, Recorded, ScanError, ScanObserver,
-    ScanReport, Scanner, Skipped,
+    Detection, ENGINE_VERSION, Finding, PartialScan, Progress, Recorded, Rights, ScanError,
+    ScanObserver, ScanReport, Scanner, Skipped,
 };
 use warden_ipc::{
     ClientMessage, Connection, Error, ErrorCode, MAX_ENTRY, PART_BYTES, PROTOCOL, ReportList,
@@ -54,7 +66,7 @@ use warden_ipc::{
 
 use crate::jobs::{Jobs, Refusal};
 use crate::request;
-use crate::who::{Identity, Known};
+use crate::who::{Identity, Known, Withheld};
 
 /// The service's version, as it names it in `hello` and `status`.
 pub const SERVICE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -103,6 +115,20 @@ impl Default for Patience {
     }
 }
 
+/// With whose rights a scan lists folders and opens files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScansAs {
+    /// The service's own. Right for a service that has no more rights
+    /// than its callers: the one in a terminal, which is its user's own
+    /// program.
+    #[default]
+    Itself,
+    /// The caller's, as the connection hands them over. For a service
+    /// that has more rights than its callers. A caller whose connection
+    /// hands over none gets no scan, and is told why.
+    Caller,
+}
+
 /// The limits of a service.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Config {
@@ -128,6 +154,8 @@ pub struct Config {
     /// can still be asked how it is and told to stop a scan. None by
     /// default.
     pub kept_for_administrators: usize,
+    /// With whose rights a scan reads.
+    pub scans_as: ScansAs,
     /// How long a caller is waited for.
     pub patience: Patience,
 }
@@ -140,6 +168,7 @@ impl Default for Config {
             max_connections: 32,
             max_connections_per_user: 32,
             kept_for_administrators: 0,
+            scans_as: ScansAs::default(),
             patience: Patience::default(),
         }
     }
@@ -192,6 +221,19 @@ impl std::fmt::Debug for Server {
             .field("config", &self.config)
             .finish_non_exhaustive()
     }
+}
+
+/// With what a caller's scans read: settled once, when the caller says
+/// `hello`, and the same for every scan of the conversation.
+enum Reading {
+    /// With the service's own rights.
+    AsItself,
+    /// With the caller's.
+    As(Arc<dyn Rights>),
+    /// Not at all: the service scans with its callers' rights, and this
+    /// caller's are not to be had. What the caller is told when it asks
+    /// for a scan.
+    Refused(ErrorCode, String),
 }
 
 /// The caller is gone, or the connection is of no more use.
@@ -329,12 +371,41 @@ impl Server {
     /// service waits.
     pub fn handle<S: Read + Write + Send + Timeouts + Known>(&self, stream: S) {
         let mut caller = Line::new(stream, self.config.patience.answer);
-        let Ok((who, _seat)) = self.greet(&mut caller) else {
+        let Ok((who, reading, _seat)) = self.greet(&mut caller) else {
             return;
         };
         // Every way out of this loop is the end of the conversation, and
         // gives the caller's place back.
-        while self.answer_one(&mut caller, &who).is_ok() {}
+        while self.answer_one(&mut caller, &who, &reading).is_ok() {}
+    }
+
+    /// With what the scans of the caller at `stream` read.
+    fn reading<S: Known>(&self, stream: &mut S) -> Reading {
+        if self.config.scans_as == ScansAs::Itself {
+            return Reading::AsItself;
+        }
+        match stream.rights() {
+            Ok(rights) => Reading::As(rights),
+            Err(Withheld::ByTheCaller) => Reading::Refused(
+                ErrorCode::NotAllowed,
+                "this service scans with the rights of whoever asks, and this caller connected \
+                 in a way that lets the service see who it is and not act for it; nothing was \
+                 scanned"
+                    .to_owned(),
+            ),
+            Err(Withheld::BySystem(error)) => {
+                (self.log)(&format!(
+                    "a caller gets no scans: its rights could not be had: {}",
+                    printable(&error.to_string(), LOGGED_CHARS)
+                ));
+                Reading::Refused(
+                    ErrorCode::Internal,
+                    "this service scans with the rights of whoever asks, and could not get \
+                     this caller's from the system; nothing was scanned"
+                        .to_owned(),
+                )
+            }
+        }
     }
 
     /// The first exchange: the caller names its protocol, and the service
@@ -343,7 +414,7 @@ impl Server {
     fn greet<S: Read + Write + Timeouts + Known>(
         &self,
         caller: &mut Line<S>,
-    ) -> Result<(Identity, Seat<'_>), Gone> {
+    ) -> Result<(Identity, Reading, Seat<'_>), Gone> {
         let patience = self.config.patience;
         match caller.hear(patience.hello, patience.message) {
             Ok(ClientMessage::Hello {
@@ -373,12 +444,18 @@ impl Server {
                         return Err(Gone);
                     }
                 };
+                // Asked now, with the question who it is, so that both
+                // answers are about the same caller for as long as the
+                // conversation lasts. A caller whose rights are not to
+                // be had is still a caller: it is told so when it asks
+                // for a scan, and may ask for everything else.
+                let reading = self.reading(caller.connection.stream_mut());
                 caller.say(&ServerMessage::Hello {
                     protocol: PROTOCOL,
                     service: SERVICE_VERSION.to_owned(),
                     engine: ENGINE_VERSION.to_owned(),
                 })?;
-                Ok((who, seat))
+                Ok((who, reading, seat))
             }
             Ok(ClientMessage::Hello { protocol, .. }) => {
                 let _ = caller.say(&ServerMessage::Refused {
@@ -417,13 +494,14 @@ impl Server {
         &self,
         caller: &mut Line<S>,
         who: &Identity,
+        reading: &Reading,
     ) -> Result<(), Gone> {
         let patience = self.config.patience;
         match caller.hear(patience.idle, patience.message) {
             Ok(ClientMessage::Hello { .. }) => {
                 caller.refuse(0, ErrorCode::Protocol, "hello was said already")
             }
-            Ok(ClientMessage::Scan { id, roots }) => self.scan(caller, id, &roots, who),
+            Ok(ClientMessage::Scan { id, roots }) => self.scan(caller, id, &roots, who, reading),
             Ok(ClientMessage::Cancel { id, job }) => {
                 // A scan of somebody else is, for this caller, a scan
                 // that is not there.
@@ -482,7 +560,16 @@ impl Server {
         id: u64,
         roots: &[String],
         who: &Identity,
+        reading: &Reading,
     ) -> Result<(), Gone> {
+        // Before anything is done with what the caller named: without
+        // the rights to scan with, not even the question whether a path
+        // is there is asked.
+        let rights: Option<&dyn Rights> = match reading {
+            Reading::AsItself => None,
+            Reading::As(rights) => Some(&**rights),
+            Reading::Refused(code, why) => return caller.refuse(id, *code, why),
+        };
         let roots = match request::roots(roots) {
             Ok(roots) => roots,
             Err(why) => return caller.refuse(id, ErrorCode::BadRequest, &why),
@@ -510,9 +597,14 @@ impl Server {
         let number = job.number();
         caller.say(&ServerMessage::Accepted { id, job: number })?;
         (self.log)(&format!(
-            "scan {number}: started, {} {}",
+            "scan {number}: started, {} {}{}",
             roots.len(),
-            if roots.len() == 1 { "path" } else { "paths" }
+            if roots.len() == 1 { "path" } else { "paths" },
+            if rights.is_some() {
+                ", with the caller's rights"
+            } else {
+                ""
+            }
         ));
 
         let (events, queue) = mpsc::sync_channel::<(ServerMessage, usize)>(EVENT_QUEUE);
@@ -537,7 +629,13 @@ impl Server {
                 events: &events,
                 queued: &queued,
             };
-            let outcome = self.scanner.scan(&roots, &mut forward, job.cancel_token());
+            let outcome = match rights {
+                Some(rights) => {
+                    self.scanner
+                        .scan_as(&roots, &mut forward, job.cancel_token(), rights)
+                }
+                None => self.scanner.scan(&roots, &mut forward, job.cancel_token()),
+            };
             // The scan has ended, whatever becomes of its report: its
             // place is free for the next one.
             drop(job);

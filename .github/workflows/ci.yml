@@ -105,6 +105,14 @@ jobs:
           # of a hosted runner, which is deleted when the job ends, and of
           # no developer's machine. They only exist on Windows.
           WARDEN_AUTOSTART_TESTS: this-machine-may-be-changed
+          # And the test that needs a second user of the computer, one
+          # with fewer rights than the service: it makes an account, logs
+          # it on, lets it ask the service for a scan, and removes it
+          # again. The account's password is made up by the test at that
+          # moment and is shown nowhere. Like the tests above, it runs
+          # only where this variable says that the machine may be
+          # changed, and it only exists on Windows.
+          WARDEN_SECOND_USER_TESTS: this-machine-may-be-changed
       # What the tests assert, for a person to read: what Warden says about
       # each of the files made above and about a few files of Windows, route
       # by route, next to what Windows itself said when they were made.

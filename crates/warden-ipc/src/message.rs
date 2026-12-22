@@ -311,6 +311,11 @@ pub enum ErrorCode {
     /// it had begun, to ask for anything, or to take an answer. The
     /// service ends the connection. A new one can be made at once.
     Timeout,
+    /// The service does this only with the caller's own rights, and the
+    /// caller connected in a way that does not let the service take them
+    /// on. Nothing was done instead. The connection goes on, for what
+    /// needs no rights of the caller's.
+    NotAllowed,
     /// A mistake in the service.
     Internal,
 }
@@ -325,6 +330,7 @@ impl ErrorCode {
             Self::NotFound => "not_found",
             Self::Busy => "busy",
             Self::Timeout => "timeout",
+            Self::NotAllowed => "not_allowed",
             Self::Internal => "internal",
         }
     }

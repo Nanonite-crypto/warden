@@ -11,13 +11,28 @@
 //! decided from the answer, who may stop which scan and who is told of
 //! it, is plain code that never asks the system anything, and is tested
 //! with identities that the tests make up.
+//!
+//! # With whose rights
+//!
+//! Knowing a caller is not yet scanning for it. A service that has more
+//! rights than its caller and scans with its own reads what the caller
+//! may not, and tells the caller. So the connection is asked a second
+//! thing: the caller's [`Rights`], for a scan to list and open with. On
+//! Windows a pipe hands them over if the caller, when it connected, let
+//! the other end act for it. A caller that only let itself be looked at
+//! gets no scan from a service that scans with its callers' rights. It
+//! is told why, and nothing is scanned with the service's rights
+//! instead.
 
 use std::io;
+use std::sync::Arc;
 
+use warden_engine::Rights;
 pub use warden_ipc::Identity;
 use warden_ipc::memory;
 
-/// A connection that can say who is at its other end.
+/// A connection that can say who is at its other end, and hand over
+/// that caller's rights.
 pub trait Known {
     /// Who is at the other end.
     ///
@@ -30,6 +45,46 @@ pub trait Known {
     /// If the system does not say. The service then ends the
     /// conversation: a caller that it cannot name gets nothing.
     fn who(&mut self) -> io::Result<Identity>;
+
+    /// The rights of whoever is at the other end, for a scan on that
+    /// caller's behalf to list and open with.
+    ///
+    /// Asked once for a caller, after [`who`](Self::who), and only by a
+    /// service that scans with its callers' rights. What is handed over
+    /// describes the same caller as `who` did, for as long as it is
+    /// kept: it does not go back to the connection to ask again.
+    ///
+    /// # Errors
+    ///
+    /// If the connection has none to give, and why: see [`Withheld`].
+    fn rights(&mut self) -> Result<Arc<dyn Rights>, Withheld>;
+}
+
+/// Why a connection does not hand over its caller's rights.
+#[derive(Debug)]
+pub enum Withheld {
+    /// The caller connected in a way that lets the other end see who it
+    /// is, and not act for it.
+    ByTheCaller,
+    /// The system did not hand them over.
+    BySystem(io::Error),
+}
+
+/// The rights of a caller that has the very rights the service runs
+/// with: there is nothing to take on, and nothing to lay down.
+///
+/// That is a caller in the service's own process, and on systems other
+/// than Windows every caller, because the socket lets in its owner and
+/// nobody else.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Own;
+
+impl Rights for Own {
+    fn take_on(&self) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn lay_down(&self) {}
 }
 
 /// The identity of everything that shares the service's process: the
@@ -47,5 +102,9 @@ pub fn this_process() -> Identity {
 impl Known for memory::Stream {
     fn who(&mut self) -> io::Result<Identity> {
         Ok(this_process())
+    }
+
+    fn rights(&mut self) -> Result<Arc<dyn Rights>, Withheld> {
+        Ok(Arc::new(Own))
     }
 }

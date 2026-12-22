@@ -12,7 +12,8 @@
 //! - [`request`] is the checks on what a caller asks for, before anything
 //!   is done with it.
 //! - [`Known`] is the question of who a caller is, which the service asks
-//!   of the connection and never of the caller.
+//!   of the connection and never of the caller, and the caller's rights
+//!   with it, for a scan on that caller's behalf.
 //! - [`Listener`] and [`serve`] are where callers arrive: a named pipe on
 //!   Windows, a Unix socket elsewhere.
 //!
@@ -23,9 +24,14 @@
 //! That is the user, or, if the service was started with an
 //! administrator's rights switched on, the administrators. It
 //! scans, reports progress while it does, and can be told to stop a scan.
-//! Nothing is installed and nothing is kept between two runs. Running as a
-//! Windows service for every user of a machine, and what that takes to be
-//! safe, is the next step and is not in this crate yet.
+//! Nothing is installed and nothing is kept between two runs.
+//!
+//! What a service for every user of a machine takes to be safe is here,
+//! and is not switched on by the program: a pipe that all users may call
+//! at and none of them may serve ([`Callers::Users`]), and scans that
+//! list and open with the caller's rights and never with the service's
+//! ([`ScansAs::Caller`]). Running under Windows' service manager, which
+//! is what makes use of the two, is the next step.
 //!
 //! # Every caller is a stranger
 //!
@@ -42,8 +48,11 @@
 //! - every wait for a caller has an end, so a caller that says nothing,
 //!   or that does not take what it is sent, loses its place;
 //! - a scan belongs to the user who asked for it, and nobody else but an
-//!   administrator can stop it or is told that it runs;
-//! - one user gets only so many of the places for callers.
+//!   administrator can stop it or is told whose it is;
+//! - one user can be held to a share of the places for callers and of
+//!   the scans that run at a time;
+//! - a service that has more rights than a caller reads with the
+//!   caller's, or not at all.
 
 pub mod jobs;
 pub mod request;
@@ -53,6 +62,6 @@ mod server;
 mod who;
 
 pub use jobs::{Job, Jobs, Refusal};
-pub use listen::{Caller, Listener, Stopper, serve};
-pub use server::{Config, Log, Patience, SERVICE_VERSION, Server};
-pub use who::{Identity, Known, this_process};
+pub use listen::{Caller, Callers, Listener, Stopper, serve};
+pub use server::{Config, Log, Patience, SERVICE_VERSION, ScansAs, Server};
+pub use who::{Identity, Known, Own, Withheld, this_process};

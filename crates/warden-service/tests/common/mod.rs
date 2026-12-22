@@ -11,14 +11,15 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use warden_engine::{
-    Detector, DetectorError, FileView, Finding, HashDetector, ScanOptions, Scanner, Session,
+    Detector, DetectorError, FileView, Finding, HashDetector, Rights, ScanOptions, Scanner, Session,
 };
 use warden_ipc::{Client, Identity, Timeouts, memory};
-use warden_service::{Config, Known, Server};
+use warden_service::{Config, Known, Own, Server, Withheld};
 use warden_sigdb::{Category, SigDb, SigDbBuilder};
 
 /// Deterministic, harmless file content.
@@ -190,12 +191,119 @@ pub fn administrator(name: &str) -> Identity {
     }
 }
 
+thread_local! {
+    /// Whether this thread has the stand-in rights on.
+    static RIGHTS_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the calling thread has a [`Counted`] on.
+pub fn rights_are_on() -> bool {
+    RIGHTS_ON.get()
+}
+
+/// Rights that change nothing about what a thread may open, and keep
+/// count: how often they were taken on and laid down. They can be told
+/// after how many times they stop letting themselves be taken on.
+pub struct Counted {
+    left: AtomicUsize,
+    taken: AtomicUsize,
+    laid_down: AtomicUsize,
+}
+
+impl Counted {
+    /// Rights that can be taken on as often as anybody likes.
+    pub fn new() -> Arc<Self> {
+        Self::that_last(usize::MAX)
+    }
+
+    /// Rights that can be taken on `times` times, and refuse after.
+    pub fn that_last(times: usize) -> Arc<Self> {
+        Arc::new(Self {
+            left: AtomicUsize::new(times),
+            taken: AtomicUsize::new(0),
+            laid_down: AtomicUsize::new(0),
+        })
+    }
+
+    /// How often they were taken on. Every time has to have been
+    /// followed by laying them down.
+    pub fn taken(&self) -> usize {
+        let taken = self.taken.load(Ordering::SeqCst);
+        assert_eq!(self.laid_down.load(Ordering::SeqCst), taken);
+        taken
+    }
+}
+
+impl Rights for Counted {
+    fn take_on(&self) -> io::Result<()> {
+        self.left
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .map_err(|_| io::Error::other("the stand-in refuses"))?;
+        assert!(!RIGHTS_ON.replace(true), "taken on twice on one thread");
+        self.taken.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn lay_down(&self) {
+        assert!(RIGHTS_ON.replace(false), "laid down without being on");
+        self.laid_down.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// A detector that finds nothing and insists on being run with the
+/// service's own rights.
+pub struct AsItself;
+
+impl Detector for AsItself {
+    fn id(&self) -> &'static str {
+        "as-itself"
+    }
+
+    fn session(&self) -> Box<dyn Session + '_> {
+        assert!(!rights_are_on(), "a detector was set up with the rights on");
+        Box::new(self)
+    }
+}
+
+impl Session for &AsItself {
+    fn inspect(&mut self, _file: &FileView<'_>) -> Result<Vec<Finding>, DetectorError> {
+        assert!(!rights_are_on(), "a detector ran with the rights on");
+        Ok(Vec::new())
+    }
+}
+
+/// A scanner that knows the threats, and whose detectors check that
+/// they run with the service's own rights.
+pub fn scanner_that_checks_its_rights() -> Scanner {
+    Scanner::builder()
+        .detector(hash_detector())
+        .detector(AsItself)
+        .build()
+}
+
+/// What a connection of a test says when the service asks for its
+/// caller's rights.
+#[derive(Clone)]
+pub enum Lends {
+    /// Rights that are the service's own: nothing to take on.
+    Own,
+    /// These.
+    These(Arc<dyn Rights>),
+    /// None: the caller only let itself be looked at.
+    Nothing,
+    /// None: the system did not hand them over.
+    Fails,
+}
+
 /// The service's end of a connection in memory whose caller is somebody
 /// in particular. The service asks its connection who is calling, and
 /// this one says what the test told it to.
 pub struct From {
     stream: memory::Stream,
     who: Identity,
+    lends: Lends,
 }
 
 impl Read for From {
@@ -228,16 +336,53 @@ impl Known for From {
     fn who(&mut self) -> io::Result<Identity> {
         Ok(self.who.clone())
     }
+
+    fn rights(&mut self) -> Result<Arc<dyn Rights>, Withheld> {
+        match &self.lends {
+            Lends::Own => Ok(Arc::new(Own)),
+            Lends::These(rights) => Ok(Arc::clone(rights)),
+            Lends::Nothing => Err(Withheld::ByTheCaller),
+            Lends::Fails => Err(Withheld::BySystem(io::Error::other(
+                "the stand-in for the system refuses",
+            ))),
+        }
+    }
 }
 
 /// One conversation with `server` in memory, with a caller that the
 /// service takes for `who`: the caller's end before `hello`, and the
 /// service's thread.
 pub fn connection_from(server: &Arc<Server>, who: Identity) -> (memory::Stream, JoinHandle<()>) {
+    connection_lending(server, who, Lends::Own)
+}
+
+/// The same, with a say in what the connection answers when the service
+/// asks for its caller's rights.
+pub fn connection_lending(
+    server: &Arc<Server>,
+    who: Identity,
+    lends: Lends,
+) -> (memory::Stream, JoinHandle<()>) {
     let (near, far) = memory::pair();
     let server = Arc::clone(server);
-    let stream = From { stream: far, who };
+    let stream = From {
+        stream: far,
+        who,
+        lends,
+    };
     (near, thread::spawn(move || server.handle(stream)))
+}
+
+/// One conversation with `server` in memory, after `hello`, with a
+/// caller that the service takes for `who` and whose connection lends
+/// what the test says.
+pub fn caller_lending(
+    server: &Arc<Server>,
+    who: Identity,
+    lends: Lends,
+) -> (Client<memory::Stream>, JoinHandle<()>) {
+    let (near, service) = connection_lending(server, who, lends);
+    (Client::connect(near, "test").unwrap(), service)
 }
 
 /// One conversation with `server` in memory, after `hello`, with a
