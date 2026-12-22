@@ -511,7 +511,10 @@ fn status(args: &StatusArgs) -> anyhow::Result<ExitCode> {
         .as_ref()
         .is_some_and(|caller| !caller.administrator)
     {
-        outln!("The scans are this user's own. Those of others are shown to administrators.")?;
+        outln!(
+            "These are the scans that this user asked for without administrator rights. Others \
+             are shown to administrators."
+        )?;
     }
     Ok(ExitCode::SUCCESS)
 }

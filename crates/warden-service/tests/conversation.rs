@@ -860,6 +860,51 @@ fn an_administrator_can_stop_anybodys_scan() {
     second.join().unwrap();
 }
 
+#[test]
+fn a_scan_asked_for_with_an_administrators_rights_is_not_the_same_users_without_them() {
+    // On Windows one user has programs with an administrator's rights
+    // and programs without at a time. Ann asks for a scan from a
+    // terminal that has them. A program of hers that has not is not
+    // told of it and cannot stop it, as if it were another user's.
+    let (_keep, dir) = folder();
+    tree(&dir, LASTING_FILES, 0);
+    let server = server(slow_scanner(NAP), Config::default());
+    let (mut with_rights, first) = caller_from(&server, administrator("ann"));
+    let (mut with_rights_again, second) = caller_from(&server, administrator("ann"));
+    let (mut without, third) = caller_from(&server, user("ann"));
+
+    let (job_known, job) = std::sync::mpsc::channel();
+    let root_of_scan = text(&dir);
+    let scan = thread::spawn(move || {
+        with_rights.scan(vec![root_of_scan], &mut |event| {
+            if let ScanEvent::Accepted { job } = event {
+                job_known.send(job).unwrap();
+            }
+        })
+    });
+    let job = job.recv_timeout(SOON).unwrap();
+
+    assert_eq!(with_rights_again.status().unwrap().jobs, [job]);
+    assert!(without.status().unwrap().jobs.is_empty());
+    assert!(!without.cancel(job).unwrap());
+    thread::sleep(NAP * 4);
+    assert_eq!(server.jobs().running(), [job]);
+
+    assert!(with_rights_again.cancel(job).unwrap());
+    let report: ScanReport = serde_json::from_value(scan.join().unwrap().unwrap().report).unwrap();
+    assert!(report.cancelled);
+    assert!(server.jobs().wait_until_idle(SOON));
+
+    // And it is not counted among hers without them.
+    assert_eq!(without.status().unwrap().scans_finished, 0);
+    assert_eq!(with_rights_again.status().unwrap().scans_finished, 1);
+
+    drop((with_rights_again, without));
+    for service in [first, second, third] {
+        service.join().unwrap();
+    }
+}
+
 /// What a caller is told that the service has no place for: the error at
 /// `hello`, as text.
 fn turned_away(server: &Arc<warden_service::Server>, who: warden_ipc::Identity) -> String {

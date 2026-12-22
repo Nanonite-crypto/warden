@@ -174,6 +174,18 @@ internet.
   on. `status` says the caller's own scans and who the service takes the
   caller for. What is kept from others is whose scans run, not that
   scans run: the numbers count up for everybody.
+- **What was asked for with an administrator's rights is the
+  administrators' alone.** To Windows an administrator's programs with
+  those rights and without them are one user, and the service tells
+  them apart. A scan that was asked for with the rights is not shown to
+  the same user's programs without them, and they cannot stop it: they
+  get the answer for a scan that is not there. The programs without the
+  rights are where one runs that its user did not mean to start, and
+  Windows does not let such a program reach into a program that has the
+  rights. The service must not be the way around that. The same will
+  hold for what a scan leaves behind: a history that named the files of
+  a scan with those rights to a program without them would tell it of
+  files that are closed to it.
 - **A share of the places, and of the scans.** One user can be held to
   so many of the places for callers and to so many of the scans that run
   at a time, and places can be kept for administrators, so that a

@@ -281,11 +281,12 @@ pub struct Status {
     pub engine: String,
     /// Seconds since the service started.
     pub uptime_seconds: u64,
-    /// The scans that run at the moment, by the number of their job: the
-    /// caller's own, or everybody's for an administrator.
+    /// The scans that run at the moment, by the number of their job:
+    /// everybody's for a caller with an administrator's rights, and for
+    /// one without them those that the same user asked for without them.
     pub jobs: Vec<u64>,
     /// Scans that have ended since the service started, cancelled ones
-    /// included: the caller's own, or everybody's for an administrator.
+    /// included, counted for the caller as the scans that run are.
     pub scans_finished: u64,
     /// Who the service takes the caller for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
