@@ -16,7 +16,9 @@ hardware and reviews it before the next one starts:
 > built.** The scan
 > engine has three detection layers: hash matching, YARA rules, and
 > heuristics that judge a Windows executable by its structure. It looks
-> inside zip archives. On Windows it checks who signed a file before it
+> inside zip archives, and it reads a path as it is written, so a file
+> cannot hide behind a name that Windows takes for another file or for a
+> device. On Windows it checks who signed a file before it
 > reports the match of a published rule. A file can be moved into a
 > quarantine and put back exactly as it was, and on Windows the entries
 > that start it go and come back with it. The service runs as a program
@@ -490,7 +492,9 @@ outlast a restart, and a quarantine that can take the file of a program
 that runs. Its first piece is built: the service as a program in a
 terminal, a scan through it with progress while it runs, and a cancel
 that reaches it. It is not installed yet and serves only the user who
-started it.
+started it. The service gives up on a caller that stops talking or stops
+listening, and [the second piece](docs/ROADMAP.md#the-second-piece-as-planned)
+is planned.
 
 ## How this project is built
 
