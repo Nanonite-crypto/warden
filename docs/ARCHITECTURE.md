@@ -153,6 +153,24 @@ internet.
   measured before it is sent. One that is larger than a frame has its
   weaker findings dropped and counted until it fits. The engine's limits
   keep an entry far below that, and the service measures anyway.
+- **Every wait for a caller has an end.** A caller takes one of the
+  service's places and a thread, so a caller that the service waited for
+  without limit would keep both for as long as it liked. There are four
+  waits, and each has its time:
+
+  | The service waits | For | Then |
+  |---|---|---|
+  | For `hello`, once a caller has connected | 10 s | The caller is told `timeout`, and the connection ends |
+  | For the rest of a message, from its first byte | 10 s | The same. The time is for the whole message: a byte now and then does not buy more |
+  | For the next request of a caller with nothing under way | 10 min | The same. A new connection can be made at once |
+  | For the caller to take one message | 30 s | The caller counts as gone. A scan of its that still runs is stopped, and a report that is not through is dropped |
+
+  On Windows a read from a pipe or a write to one has no time limit of
+  its own. The service's end of the pipe is opened for overlapped work:
+  an operation is started, waited for, and cancelled when its time is up.
+  What this does not stop is a caller that keeps asking. How many places
+  one user may take is for the installed service, which knows who its
+  callers are.
 
 The other direction gets the same care. Whoever has the endpoint's name
 first serves it, and a caller cannot know that this is the service. On
@@ -176,16 +194,12 @@ earlier service left behind is replaced only if nobody answers at it.
 
 ### What is not there yet
 
-- **A caller that says nothing.** One that connects and never says a word
-  keeps its connection for as long as it likes, and on Windows so does one
-  that stops reading its report. Each takes one of the connections that
-  the service has. It matters when callers are other users, and is for
-  the next piece.
 - **Who is calling.** In a terminal every caller is the user who started
   the service, or somebody with more rights. The installed service will
   look at each caller's Windows token, scan a user's files as that user,
   and keep what weakens protection for administrators:
-  [the plan](ROADMAP.md#phase-6-a-service-and-scans-on-a-schedule).
+  [the plan](ROADMAP.md#phase-6-a-service-and-scans-on-a-schedule). With
+  that comes a limit on the places that one user may take.
 - **State.** Nothing is kept between two runs: no history, no settings,
   no schedule.
 

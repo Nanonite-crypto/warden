@@ -485,10 +485,14 @@ the day that the log below has:
   included, because a caller cannot know that the program that answers is
   the service.
 
-Left open by the piece, and written down where the code is: a caller
-that connects and never says a word keeps its connection, and on Windows
-so does one that stops reading its report. Both are for the second
-piece, where callers are other users.
+Left open by the piece when it was built, and closed on 2026-12-22 as
+the first step towards the second: a caller that connected and never said
+a word kept its connection, and on Windows so did one that stopped
+reading its report. Every wait of the service for a caller has an end
+now, on every system
+([ARCHITECTURE.md](ARCHITECTURE.md#every-caller-is-a-stranger-and-so-is-the-service)).
+What is left for the second piece is the caller that keeps asking: how
+many places one user may take.
 
 **What it cannot show.** That the service holds against somebody who
 attacks it on purpose: the tests try the mistakes that are known by name,
@@ -666,6 +670,8 @@ like everything else.
 | 2026-12-22 | A report, a quarantine record and a message show a path the ordinary way wherever that names the same file, and with `\\?\` at its start where it would not. The command line prints such a path in quotes. Made by the agent, and open to the author's word. |
 | 2026-12-22 | How paths are made is a crate of its own, `warden-path`, with nothing in it but the standard library. The engine, the quarantine, the trust check, the service and the command line use it. Made by the agent, and open to the author's word. |
 | 2026-12-22 | Of the paths that begin with `\\?\`, Warden takes those on a drive or a share, and it takes no device. A file that can be named through a volume's or an object's name can be named in more ways than an exclusion or a guard can compare. |
+| 2026-12-22 | The service waits for a caller for so long and no longer: 10 seconds for `hello`, 10 seconds for a message from its first byte, 10 minutes for the next request, and 30 seconds for the caller to take a message. A caller that it gives up on is told so and can connect again. The times are the agent's, and open to the author's word; the app of phase 7 is the first caller that may want the ten minutes changed. |
+| 2026-12-22 | On Windows the service's end of the pipe is opened for overlapped work, so that a read or a write can be cancelled when its time is up. Windows has no time limit for either on a pipe. |
 
 ## Open decisions
 

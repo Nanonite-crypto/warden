@@ -599,7 +599,7 @@ the test's own process.
 
 | Where | What runs | What it shows |
 |---|---|---|
-| In memory, on every system | The service's side of a conversation, with the caller in the same process and two ends of a queue for a connection | What is answered to what. A scan through the service is the scan the engine makes. A report of four thousand detections comes in parts that each fit a frame. A caller of another protocol, a request before `hello`, a frame whose length lies, and a request that makes no sense each get their answer. Two callers that scan at once get their own detections and none of the other's |
+| In memory, on every system | The service's side of a conversation, with the caller in the same process and two ends of a queue for a connection, which can be given so little room that it is full | What is answered to what. A scan through the service is the scan the engine makes. A report of four thousand detections comes in parts that each fit a frame. A caller of another protocol, a request before `hello`, a frame whose length lies, and a request that makes no sense each get their answer. Two callers that scan at once get their own detections and none of the other's |
 | Behind a real endpoint | The same service, listening on a named pipe on Windows and a Unix socket elsewhere, under a name of the test's own | Callers reach it. A second service does not start where one listens. One caller more than the service takes is told that it is busy. Stopping the service ends the scan that runs, and the caller still gets its report |
 | As the programs | `warden-service run --console`, started by the test as a person starts it, with a caller in the test; and `warden service ...`, against a service in the test | What the two programs do as they are shipped: `warden service scan` prints what `warden scan` prints, line for line but the two lines with times; the exit codes; a second service at the same endpoint ends with an error; Ctrl-C |
 
@@ -644,6 +644,29 @@ reads its first bytes once before the watch runs. No test of the service
 writes the EICAR test file: what the scans find are harmless bytes that a
 throwaway database names.
 
+**Callers that hold on.** A caller takes one of the service's places,
+and the service gives up on one that it is not heard from, or that does
+not listen: [the four waits](ARCHITECTURE.md#every-caller-is-a-stranger-and-so-is-the-service).
+In memory, each wait is tried with a service whose patience is a few
+tenths of a second: a caller that says nothing, one that sends two of
+the four bytes of a length and stops, one that says `hello` and asks for
+nothing while a second caller keeps asking and stays, and one that asks
+for a scan with 600 detections and reads none of it. Each is told
+`timeout` and its connection ends, or for the last, its place is free
+again. That a message has one time as a whole is tried on the connection
+itself: a `hello` that arrives a byte every fiftieth of a second, each
+byte long before a wait for the next would give up, is given up after
+its fifth of a second.
+
+Behind a real endpoint the service has one place, and the test is
+whether the next caller gets it. On Windows this is where a read and a
+write on a pipe are cancelled, which nothing else in the tests does:
+
+| A caller that | Patience | Let go after, in the development container, five runs | On CI's Windows |
+|---|---|---|---|
+| Connects and says nothing | 0.5 s for `hello` | 511 ms to 536 ms | To be measured |
+| Asks for a scan with 1,500 detections and reads nothing | 0.5 s for each message | 537 ms to 549 ms | To be measured |
+
 **The other end as a stranger.** `warden service scan` is run against a
 stand-in that has the endpoint and is not the service. It answers with a
 report that has terminal escape sequences in every place that takes text,
@@ -667,11 +690,10 @@ turned down by its number.
   for the next piece, which needs one anyway.
 - **A caller on another computer**, which the pipe is created to turn
   away.
-- **Callers that hold on.** One that connects and says nothing, and on
-  Windows one that stops reading its report, keep their connections.
-  The architecture document lists both as not handled yet. What is
-  tested is the other half: a caller that stops reading does not hold up
-  its scan.
+- **A caller that keeps asking.** Every wait for a caller has an end,
+  and a caller that asks for something in time is served for as long as
+  it asks. How many places one user may take is for the piece that knows
+  who a caller is.
 
 ## Signatures
 
