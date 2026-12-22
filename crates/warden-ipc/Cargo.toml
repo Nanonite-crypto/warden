@@ -17,6 +17,15 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 
+# One question that only Windows can answer: who owns a pipe. Microsoft's
+# own bindings, and already part of the build.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+] }
+
 [dev-dependencies]
 proptest.workspace = true
 tempfile.workspace = true

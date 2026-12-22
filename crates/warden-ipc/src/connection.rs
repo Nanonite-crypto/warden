@@ -168,6 +168,13 @@ impl<S: Read + Write> Connection<S> {
     pub fn stream(&self) -> &S {
         &self.stream
     }
+
+    /// The stream underneath, for a question that changes it for a
+    /// moment: a pipe is asked who its caller is by taking on the
+    /// caller's identity and laying it down again.
+    pub fn stream_mut(&mut self) -> &mut S {
+        &mut self.stream
+    }
 }
 
 impl<S: Read + Write + Timeouts> Connection<S> {

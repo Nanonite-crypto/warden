@@ -649,6 +649,7 @@ mod tests {
                         uptime_seconds: 5,
                         jobs: vec![4],
                         scans_finished: 2,
+                        caller: None,
                     },
                 })
                 .unwrap();

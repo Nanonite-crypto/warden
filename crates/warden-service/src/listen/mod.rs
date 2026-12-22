@@ -16,9 +16,10 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use warden_ipc::{Endpoint, Timeouts};
+use warden_ipc::{Endpoint, Identity, Timeouts};
 
 use crate::server::Server;
+use crate::who::Known;
 
 #[cfg(unix)]
 mod unix;
@@ -96,6 +97,15 @@ impl Write for Caller {
 
     fn flush(&mut self) -> io::Result<()> {
         self.0.flush()
+    }
+}
+
+impl Known for Caller {
+    /// On Windows the pipe is asked with whose rights the caller
+    /// connected. Elsewhere the socket lets in its owner and nobody else,
+    /// so a caller is the owner.
+    fn who(&mut self) -> io::Result<Identity> {
+        self.0.who()
     }
 }
 

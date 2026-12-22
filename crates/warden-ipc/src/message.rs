@@ -254,7 +254,25 @@ pub struct Progress {
     pub elapsed_ms: u64,
 }
 
-/// How the service is doing.
+/// Who a caller is, as the system says it.
+///
+/// The service never takes this from the caller. It asks the connection:
+/// on Windows the pipe says with whose rights the caller connected.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Identity {
+    /// The user, in the form the system writes one in: `S-1-5-21-...` on
+    /// Windows, `uid 1000` elsewhere.
+    pub user: String,
+    /// Whether the caller has an administrator's rights, and has them
+    /// switched on: on Windows the administrators' group in a way that
+    /// counts, elsewhere the user root.
+    pub administrator: bool,
+}
+
+/// How the service is doing, as far as it is the caller's to know.
+///
+/// A caller is told of its own scans. Only a caller with an
+/// administrator's rights is told of everybody's.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
     /// The service's version.
@@ -263,11 +281,15 @@ pub struct Status {
     pub engine: String,
     /// Seconds since the service started.
     pub uptime_seconds: u64,
-    /// The scans that run at the moment, by the number of their job.
+    /// The scans that run at the moment, by the number of their job: the
+    /// caller's own, or everybody's for an administrator.
     pub jobs: Vec<u64>,
     /// Scans that have ended since the service started, cancelled ones
-    /// included.
+    /// included: the caller's own, or everybody's for an administrator.
     pub scans_finished: u64,
+    /// Who the service takes the caller for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<Identity>,
 }
 
 /// The kinds of failure a request can end in.
@@ -424,6 +446,10 @@ mod tests {
                     uptime_seconds: 5,
                     jobs: vec![4],
                     scans_finished: 2,
+                    caller: Some(Identity {
+                        user: "S-1-5-21-1-2-3-1001".to_owned(),
+                        administrator: false,
+                    }),
                 },
             },
             ServerMessage::Error {

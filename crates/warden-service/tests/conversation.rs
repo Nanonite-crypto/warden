@@ -23,7 +23,8 @@ use warden_ipc::{
 use warden_service::{Config, Patience, SERVICE_VERSION};
 
 use common::{
-    caller, connection, folder, scanner, server, server_with_log, slow_scanner, text, tree,
+    administrator, caller, caller_from, connection, connection_from, folder, scanner, server,
+    server_with_log, slow_scanner, text, tree, user,
 };
 
 /// Long enough for anything that should happen at once, on a machine that
@@ -485,7 +486,7 @@ fn no_more_scans_run_than_the_service_takes() {
         let server = Arc::clone(&server);
         move || {
             let job = second_job.recv_timeout(SOON).unwrap();
-            assert!(server.jobs().cancel(job));
+            assert!(server.jobs().cancel(job, &warden_service::this_process()));
         }
     });
     let again = other
@@ -759,6 +760,194 @@ fn a_caller_that_asks_for_nothing_is_let_go_and_one_that_asks_is_not() {
     assert!(asking.status().unwrap().jobs.is_empty());
     drop(asking);
     first.join().unwrap();
+}
+
+#[test]
+fn the_service_says_who_it_takes_a_caller_for() {
+    let server = server(scanner(), Config::default());
+    let (mut ann, first) = caller_from(&server, user("ann"));
+    let (mut root, second) = caller_from(&server, administrator("root"));
+    let (mut nobody, third) = caller(&server);
+    assert_eq!(ann.status().unwrap().caller, Some(user("ann")));
+    assert_eq!(root.status().unwrap().caller, Some(administrator("root")));
+    // A connection in memory without more: the service's own process.
+    assert_eq!(
+        nobody.status().unwrap().caller,
+        Some(warden_service::this_process())
+    );
+    drop((ann, root, nobody));
+    for service in [first, second, third] {
+        service.join().unwrap();
+    }
+}
+
+#[test]
+fn a_scan_is_its_callers_and_nobody_elses_but_an_administrators() {
+    // Ann scans. Bob, who is another user, is not told of it and cannot
+    // stop it. An administrator is, and can.
+    let (_keep, dir) = folder();
+    tree(&dir, LASTING_FILES, 0);
+    let server = server(slow_scanner(NAP), Config::default());
+    let (mut ann, first) = caller_from(&server, user("ann"));
+    let (mut ann_again, second) = caller_from(&server, user("ann"));
+    let (mut bob, third) = caller_from(&server, user("bob"));
+    let (mut root, fourth) = caller_from(&server, administrator("root"));
+
+    let (job_known, job) = std::sync::mpsc::channel();
+    let root_of_scan = text(&dir);
+    let scan = thread::spawn(move || {
+        ann.scan(vec![root_of_scan], &mut |event| {
+            if let ScanEvent::Accepted { job } = event {
+                job_known.send(job).unwrap();
+            }
+        })
+    });
+    let job = job.recv_timeout(SOON).unwrap();
+
+    // Who is told that it runs.
+    assert_eq!(ann_again.status().unwrap().jobs, [job]);
+    assert_eq!(root.status().unwrap().jobs, [job]);
+    assert!(bob.status().unwrap().jobs.is_empty());
+
+    // Bob asks to stop it, by its number, which he could have guessed:
+    // numbers count up from one. He gets the answer that he would get
+    // for a scan that is not there, and the scan goes on.
+    assert!(!bob.cancel(job).unwrap());
+    thread::sleep(NAP * 4);
+    assert_eq!(server.jobs().running(), [job]);
+
+    // Ann's second connection stops it. That is how Ctrl-C works.
+    assert!(ann_again.cancel(job).unwrap());
+    let report: ScanReport = serde_json::from_value(scan.join().unwrap().unwrap().report).unwrap();
+    assert!(report.cancelled);
+    assert!(server.jobs().wait_until_idle(SOON));
+
+    // What has ended is counted for whom it was.
+    assert_eq!(ann_again.status().unwrap().scans_finished, 1);
+    assert_eq!(bob.status().unwrap().scans_finished, 0);
+    assert_eq!(root.status().unwrap().scans_finished, 1);
+
+    drop((ann_again, bob, root));
+    for service in [first, second, third, fourth] {
+        service.join().unwrap();
+    }
+}
+
+#[test]
+fn an_administrator_can_stop_anybodys_scan() {
+    let (_keep, dir) = folder();
+    tree(&dir, LASTING_FILES, 0);
+    let server = server(slow_scanner(NAP), Config::default());
+    let (mut ann, first) = caller_from(&server, user("ann"));
+    let (mut root, second) = caller_from(&server, administrator("root"));
+
+    let (job_known, job) = std::sync::mpsc::channel();
+    let root_of_scan = text(&dir);
+    let scan = thread::spawn(move || {
+        ann.scan(vec![root_of_scan], &mut |event| {
+            if let ScanEvent::Accepted { job } = event {
+                job_known.send(job).unwrap();
+            }
+        })
+    });
+    let job = job.recv_timeout(SOON).unwrap();
+    assert!(root.cancel(job).unwrap());
+    let report: ScanReport = serde_json::from_value(scan.join().unwrap().unwrap().report).unwrap();
+    assert!(report.cancelled);
+
+    drop(root);
+    first.join().unwrap();
+    second.join().unwrap();
+}
+
+/// What a caller is told that the service has no place for: the error at
+/// `hello`, as text.
+fn turned_away(server: &Arc<warden_service::Server>, who: warden_ipc::Identity) -> String {
+    let (near, service) = connection_from(server, who);
+    let error = match warden_ipc::Client::connect(near, "test") {
+        Ok(_) => panic!("a caller was taken that there is no place for"),
+        Err(error) => error,
+    };
+    service.join().unwrap();
+    assert!(
+        matches!(
+            &error,
+            ClientError::Service {
+                code: ErrorCode::Busy,
+                ..
+            }
+        ),
+        "{error}"
+    );
+    error.to_string()
+}
+
+#[test]
+fn one_user_gets_only_so_many_of_the_places() {
+    let config = Config {
+        max_connections_per_user: 2,
+        ..Config::default()
+    };
+    let server = server(scanner(), config);
+    let (first, one) = caller_from(&server, user("ann"));
+    let (second, two) = caller_from(&server, user("ann"));
+
+    // A third of the same user is told why not, and another user is
+    // taken all the same.
+    let why = turned_away(&server, user("ann"));
+    assert!(why.contains("this user has 2 connections"), "{why}");
+    let (mut bob, three) = caller_from(&server, user("bob"));
+    assert!(bob.status().unwrap().jobs.is_empty());
+
+    // When one of them leaves, its place is the user's again.
+    drop(first);
+    one.join().unwrap();
+    let (mut third, four) = caller_from(&server, user("ann"));
+    assert!(third.status().unwrap().jobs.is_empty());
+
+    drop((second, third, bob));
+    for service in [two, three, four] {
+        service.join().unwrap();
+    }
+}
+
+#[test]
+fn places_that_are_kept_for_administrators_are_not_taken_by_others() {
+    // Three places, one of them kept: two users fill what is anybody's,
+    // and an administrator still gets in.
+    let config = Config {
+        max_connections: 3,
+        kept_for_administrators: 1,
+        ..Config::default()
+    };
+    let server = server(scanner(), config);
+    let (ann, one) = caller_from(&server, user("ann"));
+    let (bob, two) = caller_from(&server, user("bob"));
+    let why = turned_away(&server, user("cat"));
+    assert!(
+        why.contains("the 2 places for callers without administrator rights are taken"),
+        "{why}"
+    );
+    let (mut root, three) = caller_from(&server, administrator("root"));
+    assert!(root.status().unwrap().jobs.is_empty());
+
+    // A service that keeps more than it has still has a place for
+    // anybody.
+    let all_kept = common::server(
+        scanner(),
+        Config {
+            max_connections: 2,
+            kept_for_administrators: 5,
+            ..Config::default()
+        },
+    );
+    let (mut somebody, four) = caller_from(&all_kept, user("ann"));
+    assert!(somebody.status().unwrap().jobs.is_empty());
+
+    drop((ann, bob, root, somebody));
+    for service in [one, two, three, four] {
+        service.join().unwrap();
+    }
 }
 
 #[test]

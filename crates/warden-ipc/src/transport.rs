@@ -201,10 +201,29 @@ type Inner = std::fs::File;
 type Inner = std::os::unix::net::UnixStream;
 
 impl From<Inner> for Stream {
-    /// The service's end of a connection that it accepted. On Windows that
-    /// is the handle of a pipe, as a file.
+    /// A connection that was opened some other way. On Windows that is
+    /// the handle of a pipe, as a file.
     fn from(inner: Inner) -> Self {
         Self(inner)
+    }
+}
+
+#[cfg(windows)]
+impl Stream {
+    /// Who owns the pipe that this is a connection to, in the form that
+    /// Windows writes a user or a group in: `S-1-5-18` is the system,
+    /// `S-1-5-32-544` the administrators of the computer.
+    ///
+    /// Whoever takes a pipe's name first serves it, and a caller cannot
+    /// see the program at the other end. It can see who owns the pipe,
+    /// and that says with whose rights the pipe was made.
+    ///
+    /// # Errors
+    ///
+    /// If Windows does not say: the pipe's access rights have to let the
+    /// caller read them.
+    pub fn owner(&self) -> io::Result<String> {
+        crate::pipe::owner(&self.0)
     }
 }
 

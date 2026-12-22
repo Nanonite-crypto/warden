@@ -355,6 +355,16 @@ fn status_says_how_the_service_is_doing() {
     );
     assert!(said.contains("Scans running   none\n"), "{said}");
     assert!(said.contains("Scans finished  1\n"), "{said}");
+    // Who the service takes the caller for: the user that the service
+    // itself runs as, in these tests.
+    let calling_as = said
+        .lines()
+        .find_map(|line| line.strip_prefix("Calling as      "))
+        .unwrap_or_else(|| panic!("no line that says who is calling:\n{said}"));
+    assert!(
+        calling_as.starts_with(if cfg!(windows) { "S-1-5-" } else { "uid " }),
+        "{calling_as}"
+    );
 
     let json = stdout_of(warden().args([
         "service",
@@ -367,6 +377,8 @@ fn status_says_how_the_service_is_doing() {
     assert_eq!(status["service"], version);
     assert_eq!(status["jobs"], json!([]));
     assert_eq!(status["scans_finished"], 1);
+    assert!(status["caller"]["user"].is_string(), "{json}");
+    assert!(status["caller"]["administrator"].is_boolean(), "{json}");
 }
 
 /// A program that has the endpoint and is not the service: it answers
@@ -528,6 +540,10 @@ fn an_error_from_the_other_end_cannot_rewrite_the_terminal_either() {
                     uptime_seconds: u64::MAX,
                     jobs: vec![u64::MAX],
                     scans_finished: u64::MAX,
+                    caller: Some(warden_ipc::Identity {
+                        user: format!("S-1-5-21{ESCAPE}"),
+                        administrator: true,
+                    }),
                 },
             }]
         },
@@ -535,6 +551,10 @@ fn an_error_from_the_other_end_cannot_rewrite_the_terminal_either() {
     let said = stdout_of(warden().args(["service", "status", "--endpoint", &at.name]));
     serving.join().unwrap();
     assert!(said.contains("Warden service 1.0"), "{said}");
+    assert!(
+        said.contains("Calling as      S-1-5-21") && said.contains(", with administrator rights"),
+        "{said}"
+    );
     assert!(!said.contains('\u{1b}'), "{said:?}");
 }
 

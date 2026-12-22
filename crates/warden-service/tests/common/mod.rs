@@ -8,6 +8,7 @@
 #![allow(clippy::unwrap_used, dead_code)]
 
 use std::fs;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -16,8 +17,8 @@ use std::time::Duration;
 use warden_engine::{
     Detector, DetectorError, FileView, Finding, HashDetector, ScanOptions, Scanner, Session,
 };
-use warden_ipc::{Client, memory};
-use warden_service::{Config, Server};
+use warden_ipc::{Client, Identity, Timeouts, memory};
+use warden_service::{Config, Known, Server};
 use warden_sigdb::{Category, SigDb, SigDbBuilder};
 
 /// Deterministic, harmless file content.
@@ -168,6 +169,84 @@ pub fn connection(server: &Arc<Server>) -> (memory::Stream, JoinHandle<()>) {
 /// One conversation with `server` in memory, after `hello`.
 pub fn caller(server: &Arc<Server>) -> (Client<memory::Stream>, JoinHandle<()>) {
     let (near, service) = connection(server);
+    (Client::connect(near, "test").unwrap(), service)
+}
+
+/// A user without an administrator's rights, by a name that the test
+/// makes up.
+pub fn user(name: &str) -> Identity {
+    Identity {
+        user: name.to_owned(),
+        administrator: false,
+    }
+}
+
+/// A caller with an administrator's rights, by a name that the test
+/// makes up.
+pub fn administrator(name: &str) -> Identity {
+    Identity {
+        user: name.to_owned(),
+        administrator: true,
+    }
+}
+
+/// The service's end of a connection in memory whose caller is somebody
+/// in particular. The service asks its connection who is calling, and
+/// this one says what the test told it to.
+pub struct From {
+    stream: memory::Stream,
+    who: Identity,
+}
+
+impl Read for From {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.stream.read(buffer)
+    }
+}
+
+impl Write for From {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.stream.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
+}
+
+impl Timeouts for From {
+    fn set_read_timeout(&mut self, limit: Option<Duration>) -> io::Result<()> {
+        self.stream.set_read_timeout(limit)
+    }
+
+    fn set_write_timeout(&mut self, limit: Option<Duration>) -> io::Result<()> {
+        self.stream.set_write_timeout(limit)
+    }
+}
+
+impl Known for From {
+    fn who(&mut self) -> io::Result<Identity> {
+        Ok(self.who.clone())
+    }
+}
+
+/// One conversation with `server` in memory, with a caller that the
+/// service takes for `who`: the caller's end before `hello`, and the
+/// service's thread.
+pub fn connection_from(server: &Arc<Server>, who: Identity) -> (memory::Stream, JoinHandle<()>) {
+    let (near, far) = memory::pair();
+    let server = Arc::clone(server);
+    let stream = From { stream: far, who };
+    (near, thread::spawn(move || server.handle(stream)))
+}
+
+/// One conversation with `server` in memory, after `hello`, with a
+/// caller that the service takes for `who`.
+pub fn caller_from(
+    server: &Arc<Server>,
+    who: Identity,
+) -> (Client<memory::Stream>, JoinHandle<()>) {
+    let (near, service) = connection_from(server, who);
     (Client::connect(near, "test").unwrap(), service)
 }
 

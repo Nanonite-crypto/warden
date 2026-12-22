@@ -11,6 +11,8 @@
 //!   cancelled.
 //! - [`request`] is the checks on what a caller asks for, before anything
 //!   is done with it.
+//! - [`Known`] is the question of who a caller is, which the service asks
+//!   of the connection and never of the caller.
 //! - [`Listener`] and [`serve`] are where callers arrive: a named pipe on
 //!   Windows, a Unix socket elsewhere.
 //!
@@ -34,20 +36,21 @@
 //! - only so many scans run and only so many callers are connected at a
 //!   time;
 //! - a scan does not wait for its caller, so a caller that stops reading
-//!   cannot hold one up, and a caller that leaves has its scan stopped.
-//!
-//! Two things are not handled yet, and matter once callers are other
-//! users: a caller that connects and never says a word keeps its
-//! connection for as long as it likes, and on Windows so does one that
-//! stops reading its report. Both take up one of the connections that the
-//! service has to give.
+//!   cannot hold one up, and a caller that leaves has its scan stopped;
+//! - every wait for a caller has an end, so a caller that says nothing,
+//!   or that does not take what it is sent, loses its place;
+//! - a scan belongs to the user who asked for it, and nobody else but an
+//!   administrator can stop it or is told that it runs;
+//! - one user gets only so many of the places for callers.
 
 pub mod jobs;
 pub mod request;
 
 mod listen;
 mod server;
+mod who;
 
 pub use jobs::{Job, Jobs, Refusal};
 pub use listen::{Caller, Listener, Stopper, serve};
 pub use server::{Config, Log, Patience, SERVICE_VERSION, Server};
+pub use who::{Identity, Known, this_process};

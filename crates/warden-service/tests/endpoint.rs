@@ -229,6 +229,95 @@ fn more_callers_than_the_service_takes_are_told_that_it_is_busy() {
     service.stop();
 }
 
+/// Who the system says the tests run as, in the form the service writes
+/// a user in.
+fn this_user_as_the_service_writes_it() -> String {
+    #[cfg(windows)]
+    {
+        this_user()
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+
+        // A file that this process makes is this process's user's.
+        let file = tempfile::NamedTempFile::new().unwrap();
+        format!("uid {}", file.as_file().metadata().unwrap().uid())
+    }
+}
+
+#[test]
+fn the_service_knows_a_caller_by_what_the_system_says() {
+    // The caller says nothing about who it is. The service asks the
+    // connection, and here the caller is the user that the tests run as.
+    let mut service = run(scanner(), Config::default());
+    let mut client = service.caller();
+    let caller = client.status().unwrap().caller.unwrap();
+    let me = this_user_as_the_service_writes_it();
+    println!(
+        "the service takes the caller for {}, with administrator rights: {}; the tests run as {me}",
+        caller.user, caller.administrator
+    );
+    assert_eq!(caller.user, me);
+    drop(client);
+    service.stop();
+}
+
+/// What `whoami` prints for these arguments.
+#[cfg(windows)]
+fn whoami(arguments: &[&str]) -> String {
+    let output = std::process::Command::new("whoami")
+        .args(arguments)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// The user that the tests run as, the way Windows writes one.
+#[cfg(windows)]
+fn this_user() -> String {
+    // "computer\\name","S-1-5-21-..."
+    let user = whoami(&["/user", "/fo", "csv", "/nh"]);
+    let sid = user
+        .trim()
+        .rsplit(',')
+        .next()
+        .unwrap()
+        .trim_matches('"')
+        .to_owned();
+    assert!(sid.starts_with("S-1-5-"), "{user}");
+    sid
+}
+
+#[cfg(windows)]
+#[test]
+fn the_pipe_belongs_to_whoever_runs_the_service() {
+    // What a caller can find out about the program at the other end
+    // before it says a word: who owns the pipe.
+    const ADMINISTRATORS: &str = "S-1-5-32-544";
+    let mut service = run(scanner(), Config::default());
+    let stream = service.at.endpoint.connect().unwrap();
+    let owner = stream.owner().unwrap();
+    let me = this_user();
+    // What the user's own list of groups says about the administrators:
+    // whether the group is there, and whether it is switched on. In the
+    // words of this Windows, so only printed.
+    let groups = whoami(&["/groups", "/fo", "csv", "/nh"]);
+    let administrators = groups
+        .lines()
+        .find(|line| line.contains(ADMINISTRATORS))
+        .unwrap_or("not in the list of groups");
+    println!(
+        "the pipe's owner is {owner}; the tests run as {me}; administrators: {administrators}"
+    );
+    // The user, or the administrators as a group: what a program of an
+    // administrator makes, with those rights switched on, can belong to
+    // the group.
+    assert!(owner == me || owner == ADMINISTRATORS, "{owner}");
+    drop(stream);
+    service.stop();
+}
+
 #[test]
 fn a_caller_that_says_nothing_does_not_keep_its_place() {
     // One place for a caller, and half a second to say hello in.

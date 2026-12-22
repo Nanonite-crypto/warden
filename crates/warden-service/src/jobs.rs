@@ -6,12 +6,20 @@
 //! at a time: each brings its own worker threads, and a service that
 //! starts as many as it is asked for is one that anybody can bring to its
 //! knees.
+//!
+//! # A scan belongs to whoever asked for it
+//!
+//! Each scan is the scan of one user. That user may stop it and is told
+//! that it runs, and so is a caller with an administrator's rights.
+//! Anybody else gets the answer that fits a scan that is not there: the
+//! service does not say whose scans run.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use warden_engine::CancelToken;
+use warden_ipc::Identity;
 
 /// Why a scan was not started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,9 +45,20 @@ pub struct Jobs {
 #[derive(Debug)]
 struct State {
     next: u64,
-    running: BTreeMap<u64, CancelToken>,
+    running: BTreeMap<u64, Running>,
     finished: u64,
+    /// How many scans of each user have ended. One entry for each user
+    /// who ever had one, which is as many as the machine has users.
+    finished_of: HashMap<String, u64>,
     closing: bool,
+}
+
+/// A scan that runs, as the registry has it.
+#[derive(Debug)]
+struct Running {
+    cancel: CancelToken,
+    /// The user it belongs to.
+    owner: String,
 }
 
 /// A scan that runs. When this is dropped, the scan has ended, however it
@@ -51,6 +70,11 @@ pub struct Job<'a> {
     cancel: CancelToken,
 }
 
+/// Whether a scan of `owner` is this caller's to see and to stop.
+fn may_see(who: &Identity, owner: &str) -> bool {
+    who.administrator || who.user == owner
+}
+
 impl Jobs {
     /// A registry that lets `limit` scans run at a time, and at least one.
     #[must_use]
@@ -60,6 +84,7 @@ impl Jobs {
                 next: 1,
                 running: BTreeMap::new(),
                 finished: 0,
+                finished_of: HashMap::new(),
                 closing: false,
             }),
             ended: Condvar::new(),
@@ -74,12 +99,12 @@ impl Jobs {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Registers a scan that is about to start.
+    /// Registers a scan that is about to start, for the user `owner`.
     ///
     /// # Errors
     ///
     /// If too many scans run already, or the service is on its way out.
-    pub fn start(&self) -> Result<Job<'_>, Refusal> {
+    pub fn start(&self, owner: &str) -> Result<Job<'_>, Refusal> {
         let mut state = self.lock();
         if state.closing {
             return Err(Refusal::Closing);
@@ -90,7 +115,13 @@ impl Jobs {
         let number = state.next;
         state.next += 1;
         let cancel = CancelToken::new();
-        state.running.insert(number, cancel.clone());
+        state.running.insert(
+            number,
+            Running {
+                cancel: cancel.clone(),
+                owner: owner.to_owned(),
+            },
+        );
         Ok(Job {
             jobs: self,
             number,
@@ -98,16 +129,17 @@ impl Jobs {
         })
     }
 
-    /// Asks the scan with this number to stop. Returns whether such a scan
-    /// was running: one that has just ended is not there any more, and
-    /// that is no fault.
-    pub fn cancel(&self, number: u64) -> bool {
+    /// Asks the scan with this number to stop, on behalf of `who`. Returns
+    /// whether a scan that is `who`'s to stop was running. One that has
+    /// just ended is not there any more, and that is no fault; and a scan
+    /// of somebody else is, for this caller, not there either.
+    pub fn cancel(&self, number: u64, who: &Identity) -> bool {
         match self.lock().running.get(&number) {
-            Some(cancel) => {
-                cancel.cancel();
+            Some(scan) if may_see(who, &scan.owner) => {
+                scan.cancel.cancel();
                 true
             }
-            None => false,
+            _ => false,
         }
     }
 
@@ -115,8 +147,8 @@ impl Jobs {
     pub fn close(&self) {
         let mut state = self.lock();
         state.closing = true;
-        for cancel in state.running.values() {
-            cancel.cancel();
+        for scan in state.running.values() {
+            scan.cancel.cancel();
         }
     }
 
@@ -126,11 +158,34 @@ impl Jobs {
         self.lock().running.keys().copied().collect()
     }
 
+    /// The numbers of the scans that run and are `who`'s to see, lowest
+    /// first.
+    #[must_use]
+    pub fn running_of(&self, who: &Identity) -> Vec<u64> {
+        self.lock()
+            .running
+            .iter()
+            .filter(|(_, scan)| may_see(who, &scan.owner))
+            .map(|(&number, _)| number)
+            .collect()
+    }
+
     /// How many scans have ended since the service started, cancelled and
     /// failed ones included.
     #[must_use]
     pub fn finished(&self) -> u64 {
         self.lock().finished
+    }
+
+    /// How many of the scans that have ended were `who`'s to see.
+    #[must_use]
+    pub fn finished_of(&self, who: &Identity) -> u64 {
+        let state = self.lock();
+        if who.administrator {
+            state.finished
+        } else {
+            state.finished_of.get(&who.user).copied().unwrap_or(0)
+        }
     }
 
     /// Waits until no scan runs, for at most `patience`. Returns whether
@@ -170,7 +225,9 @@ impl Job<'_> {
 impl Drop for Job<'_> {
     fn drop(&mut self) {
         let mut state = self.jobs.lock();
-        state.running.remove(&self.number);
+        if let Some(scan) = state.running.remove(&self.number) {
+            *state.finished_of.entry(scan.owner).or_insert(0) += 1;
+        }
         state.finished += 1;
         drop(state);
         self.jobs.ended.notify_all();
@@ -184,15 +241,22 @@ mod tests {
 
     use super::*;
 
+    fn ann() -> Identity {
+        Identity {
+            user: "ann".to_owned(),
+            administrator: false,
+        }
+    }
+
     #[test]
     fn numbers_count_up_and_are_not_given_out_twice() {
         let jobs = Jobs::new(2);
-        let first = jobs.start().unwrap();
-        let second = jobs.start().unwrap();
+        let first = jobs.start("ann").unwrap();
+        let second = jobs.start("ann").unwrap();
         assert_eq!((first.number(), second.number()), (1, 2));
         assert_eq!(jobs.running(), [1, 2]);
         drop(first);
-        let third = jobs.start().unwrap();
+        let third = jobs.start("ann").unwrap();
         assert_eq!(third.number(), 3);
         assert_eq!(jobs.running(), [2, 3]);
         assert_eq!(jobs.finished(), 1);
@@ -201,40 +265,80 @@ mod tests {
     #[test]
     fn no_more_scans_start_than_may_run() {
         let jobs = Jobs::new(1);
-        let running = jobs.start().unwrap();
-        assert_eq!(jobs.start().unwrap_err(), Refusal::Busy { limit: 1 });
+        let running = jobs.start("ann").unwrap();
+        assert_eq!(jobs.start("ann").unwrap_err(), Refusal::Busy { limit: 1 });
         drop(running);
-        assert!(jobs.start().is_ok());
+        assert!(jobs.start("ann").is_ok());
     }
 
     #[test]
     fn a_limit_of_nothing_still_lets_one_scan_run() {
         let jobs = Jobs::new(0);
-        assert!(jobs.start().is_ok());
+        assert!(jobs.start("ann").is_ok());
     }
 
     #[test]
     fn cancel_reaches_the_scan_it_names_and_no_other() {
         let jobs = Jobs::new(2);
-        let first = jobs.start().unwrap();
-        let second = jobs.start().unwrap();
-        assert!(jobs.cancel(first.number()));
+        let first = jobs.start("ann").unwrap();
+        let second = jobs.start("ann").unwrap();
+        assert!(jobs.cancel(first.number(), &ann()));
         assert!(first.cancel_token().is_cancelled());
         assert!(!second.cancel_token().is_cancelled());
         // A scan that is not there: one that ended, or one that never was.
         let number = first.number();
         drop(first);
-        assert!(!jobs.cancel(number));
-        assert!(!jobs.cancel(99));
+        assert!(!jobs.cancel(number, &ann()));
+        assert!(!jobs.cancel(99, &ann()));
+    }
+
+    #[test]
+    fn a_scan_is_its_owners_and_an_administrators_and_nobody_elses() {
+        let jobs = Jobs::new(4);
+        let of_ann = jobs.start("ann").unwrap();
+        let of_bob = jobs.start("bob").unwrap();
+        let bob = Identity {
+            user: "bob".to_owned(),
+            administrator: false,
+        };
+        let root = Identity {
+            user: "root".to_owned(),
+            administrator: true,
+        };
+
+        // Each sees the own one, an administrator sees both.
+        assert_eq!(jobs.running_of(&ann()), [of_ann.number()]);
+        assert_eq!(jobs.running_of(&bob), [of_bob.number()]);
+        assert_eq!(jobs.running_of(&root), [of_ann.number(), of_bob.number()]);
+
+        // To stop the other's scan is to stop a scan that is not there,
+        // and it goes on.
+        assert!(!jobs.cancel(of_ann.number(), &bob));
+        assert!(!of_ann.cancel_token().is_cancelled());
+        assert!(jobs.cancel(of_bob.number(), &bob));
+        assert!(of_bob.cancel_token().is_cancelled());
+        // An administrator stops anybody's.
+        assert!(jobs.cancel(of_ann.number(), &root));
+        assert!(of_ann.cancel_token().is_cancelled());
+
+        // And what has ended is counted the same way.
+        drop(of_ann);
+        assert_eq!(jobs.finished_of(&ann()), 1);
+        assert_eq!(jobs.finished_of(&bob), 0);
+        assert_eq!(jobs.finished_of(&root), 1);
+        drop(of_bob);
+        assert_eq!(jobs.finished_of(&bob), 1);
+        assert_eq!(jobs.finished_of(&root), 2);
+        assert_eq!(jobs.finished(), 2);
     }
 
     #[test]
     fn closing_stops_what_runs_and_starts_nothing_new() {
         let jobs = Jobs::new(2);
-        let running = jobs.start().unwrap();
+        let running = jobs.start("ann").unwrap();
         jobs.close();
         assert!(running.cancel_token().is_cancelled());
-        assert_eq!(jobs.start().unwrap_err(), Refusal::Closing);
+        assert_eq!(jobs.start("ann").unwrap_err(), Refusal::Closing);
     }
 
     #[test]
@@ -242,7 +346,7 @@ mod tests {
         let jobs = Arc::new(Jobs::new(1));
         assert!(jobs.wait_until_idle(Duration::ZERO));
 
-        let job = jobs.start().unwrap();
+        let job = jobs.start("ann").unwrap();
         assert!(!jobs.wait_until_idle(Duration::from_millis(20)));
         let waiter = {
             let jobs = Arc::clone(&jobs);

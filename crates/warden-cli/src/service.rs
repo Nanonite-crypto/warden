@@ -312,6 +312,19 @@ fn status(args: &StatusArgs) -> anyhow::Result<ExitCode> {
         "Running for     {}",
         render::human_uptime(status.uptime_seconds)
     )?;
+    // Who the service takes this program for, which decides what it is
+    // told: a service older than this says nothing here.
+    if let Some(caller) = &status.caller {
+        outln!(
+            "Calling as      {}{}",
+            shown(&caller.user),
+            if caller.administrator {
+                ", with administrator rights"
+            } else {
+                ""
+            }
+        )?;
+    }
     let jobs: Vec<String> = status.jobs.iter().map(u64::to_string).collect();
     outln!(
         "Scans running   {}",
@@ -325,6 +338,13 @@ fn status(args: &StatusArgs) -> anyhow::Result<ExitCode> {
         "Scans finished  {}",
         render::group_digits(status.scans_finished)
     )?;
+    if status
+        .caller
+        .as_ref()
+        .is_some_and(|caller| !caller.administrator)
+    {
+        outln!("The scans are this user's own. Those of others are shown to administrators.")?;
+    }
     Ok(ExitCode::SUCCESS)
 }
 

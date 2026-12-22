@@ -32,10 +32,11 @@
 //! one user may take is a question for the installed service, which
 //! knows who its callers are.
 
+use std::collections::HashMap;
 use std::io::{self, Read, Write};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -53,6 +54,7 @@ use warden_ipc::{
 
 use crate::jobs::{Jobs, Refusal};
 use crate::request;
+use crate::who::{Identity, Known};
 
 /// The service's version, as it names it in `hello` and `status`.
 pub const SERVICE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -109,6 +111,15 @@ pub struct Config {
     /// How many callers are connected at a time. One more is told "busy"
     /// and let go.
     pub max_connections: usize,
+    /// How many of them may be one user's. One more of that user's is
+    /// told "busy" and let go, whoever else is connected. The default is
+    /// all of them: a service in a terminal has one user.
+    pub max_connections_per_user: usize,
+    /// How many of the places are kept for callers with an
+    /// administrator's rights, so that a service that is full of others
+    /// can still be asked how it is and told to stop a scan. None by
+    /// default.
+    pub kept_for_administrators: usize,
     /// How long a caller is waited for.
     pub patience: Patience,
 }
@@ -118,6 +129,8 @@ impl Default for Config {
         Self {
             max_scans: 2,
             max_connections: 32,
+            max_connections_per_user: 32,
+            kept_for_administrators: 0,
             patience: Patience::default(),
         }
     }
@@ -138,12 +151,23 @@ fn in_words(time: Duration) -> String {
 /// Where the service writes what it does, one line at a time.
 pub type Log = dyn Fn(&str) + Send + Sync;
 
+/// The places that callers have taken, once the service knows who they
+/// are.
+#[derive(Debug, Default)]
+struct Seats {
+    /// How many each user has.
+    of: HashMap<String, usize>,
+    /// How many are taken by callers without an administrator's rights.
+    common: usize,
+}
+
 /// What all connections of a service share.
 pub struct Server {
     scanner: Scanner,
     jobs: Jobs,
     config: Config,
     connections: AtomicUsize,
+    seats: Mutex<Seats>,
     stopping: AtomicBool,
     started: Instant,
     log: Box<Log>,
@@ -177,6 +201,7 @@ impl Server {
             jobs: Jobs::new(config.max_scans),
             config,
             connections: AtomicUsize::new(0),
+            seats: Mutex::new(Seats::default()),
             stopping: AtomicBool::new(false),
             started: Instant::now(),
             log,
@@ -221,6 +246,48 @@ impl Server {
             .map(|_| Admitted(Arc::clone(self)))
     }
 
+    fn seats(&self) -> std::sync::MutexGuard<'_, Seats> {
+        // Counts that are whole after every statement.
+        self.seats.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Gives a caller its place, now that the service knows who it is.
+    /// The place is given back when what this returns is dropped.
+    ///
+    /// # Errors
+    ///
+    /// Why there is none, as a sentence for the caller: its user has as
+    /// many as one user may have, or the places that are not kept for
+    /// administrators are taken.
+    fn seat(&self, who: &Identity) -> Result<Seat<'_>, String> {
+        let per_user = self.config.max_connections_per_user.max(1);
+        let all = self.config.max_connections.max(1);
+        // At least one place is anybody's, whatever is kept.
+        let common = all
+            .saturating_sub(self.config.kept_for_administrators)
+            .max(1);
+        let mut seats = self.seats();
+        let has = seats.of.get(&who.user).copied().unwrap_or(0);
+        if has >= per_user {
+            return Err(format!(
+                "this user has {has} connections to the service, which is as many as one user may have"
+            ));
+        }
+        if !who.administrator {
+            if seats.common >= common {
+                return Err(format!(
+                    "the {common} places for callers without administrator rights are taken"
+                ));
+            }
+            seats.common += 1;
+        }
+        *seats.of.entry(who.user.clone()).or_insert(0) += 1;
+        Ok(Seat {
+            server: self,
+            who: who.clone(),
+        })
+    }
+
     /// Tells a caller for whom there is no room that the service is busy.
     /// The caller's `hello` is not waited for: a caller that says nothing
     /// would keep everybody behind it waiting.
@@ -240,27 +307,59 @@ impl Server {
     /// Talks to one caller until the caller leaves, says something that
     /// ends the conversation, or is not heard from for longer than the
     /// service waits.
-    pub fn handle<S: Read + Write + Send + Timeouts>(&self, stream: S) {
+    pub fn handle<S: Read + Write + Send + Timeouts + Known>(&self, stream: S) {
         let mut caller = Line::new(stream, self.config.patience.answer);
-        if self.greet(&mut caller).is_err() {
+        let Ok((who, _seat)) = self.greet(&mut caller) else {
             return;
-        }
-        // Every way out of this loop is the end of the conversation.
-        while self.answer_one(&mut caller).is_ok() {}
+        };
+        // Every way out of this loop is the end of the conversation, and
+        // gives the caller's place back.
+        while self.answer_one(&mut caller, &who).is_ok() {}
     }
 
     /// The first exchange: the caller names its protocol, and the service
-    /// agrees or says which it speaks.
-    fn greet<S: Read + Write + Timeouts>(&self, caller: &mut Line<S>) -> Result<(), Gone> {
+    /// agrees or says which it speaks. Between the two the service finds
+    /// out who the caller is, and whether there is a place for it.
+    fn greet<S: Read + Write + Timeouts + Known>(
+        &self,
+        caller: &mut Line<S>,
+    ) -> Result<(Identity, Seat<'_>), Gone> {
         let patience = self.config.patience;
         match caller.hear(patience.hello, patience.message) {
             Ok(ClientMessage::Hello {
                 protocol: PROTOCOL, ..
-            }) => caller.say(&ServerMessage::Hello {
-                protocol: PROTOCOL,
-                service: SERVICE_VERSION.to_owned(),
-                engine: ENGINE_VERSION.to_owned(),
-            }),
+            }) => {
+                // Asked of the connection, now that the caller has
+                // spoken: a pipe does not say before.
+                let who = match caller.connection.stream_mut().who() {
+                    Ok(who) => who,
+                    Err(error) => {
+                        (self.log)(&format!(
+                            "a caller was let go: who it is could not be found out: {}",
+                            printable(&error.to_string(), LOGGED_CHARS)
+                        ));
+                        let _ = caller.refuse(
+                            0,
+                            ErrorCode::Internal,
+                            "the service could not find out who is calling",
+                        );
+                        return Err(Gone);
+                    }
+                };
+                let seat = match self.seat(&who) {
+                    Ok(seat) => seat,
+                    Err(why) => {
+                        let _ = caller.refuse(0, ErrorCode::Busy, &why);
+                        return Err(Gone);
+                    }
+                };
+                caller.say(&ServerMessage::Hello {
+                    protocol: PROTOCOL,
+                    service: SERVICE_VERSION.to_owned(),
+                    engine: ENGINE_VERSION.to_owned(),
+                })?;
+                Ok((who, seat))
+            }
             Ok(ClientMessage::Hello { protocol, .. }) => {
                 let _ = caller.say(&ServerMessage::Refused {
                     message: format!(
@@ -293,19 +392,22 @@ impl Server {
         }
     }
 
-    /// Reads one request and answers it.
+    /// Reads one request of the caller `who` and answers it.
     fn answer_one<S: Read + Write + Send + Timeouts>(
         &self,
         caller: &mut Line<S>,
+        who: &Identity,
     ) -> Result<(), Gone> {
         let patience = self.config.patience;
         match caller.hear(patience.idle, patience.message) {
             Ok(ClientMessage::Hello { .. }) => {
                 caller.refuse(0, ErrorCode::Protocol, "hello was said already")
             }
-            Ok(ClientMessage::Scan { id, roots }) => self.scan(caller, id, &roots),
+            Ok(ClientMessage::Scan { id, roots }) => self.scan(caller, id, &roots, who),
             Ok(ClientMessage::Cancel { id, job }) => {
-                let was_running = self.jobs.cancel(job);
+                // A scan of somebody else is, for this caller, a scan
+                // that is not there.
+                let was_running = self.jobs.cancel(job, who);
                 if was_running {
                     (self.log)(&format!("scan {job}: asked to stop"));
                 }
@@ -321,8 +423,9 @@ impl Server {
                     service: SERVICE_VERSION.to_owned(),
                     engine: ENGINE_VERSION.to_owned(),
                     uptime_seconds: self.started.elapsed().as_secs(),
-                    jobs: self.jobs.running(),
-                    scans_finished: self.jobs.finished(),
+                    jobs: self.jobs.running_of(who),
+                    scans_finished: self.jobs.finished_of(who),
+                    caller: Some(who.clone()),
                 },
             }),
             // A whole frame that is no request: one of a later version,
@@ -358,12 +461,13 @@ impl Server {
         caller: &mut Line<S>,
         id: u64,
         roots: &[String],
+        who: &Identity,
     ) -> Result<(), Gone> {
         let roots = match request::roots(roots) {
             Ok(roots) => roots,
             Err(why) => return caller.refuse(id, ErrorCode::BadRequest, &why),
         };
-        let job = match self.jobs.start() {
+        let job = match self.jobs.start(&who.user) {
             Ok(job) => job,
             Err(Refusal::Busy { limit }) => {
                 let why = format!(
@@ -450,6 +554,28 @@ impl Server {
                     return Err(Gone);
                 }
                 caller.refuse(id, code_of(&error), &why)
+            }
+        }
+    }
+}
+
+/// A place that a caller has, by who the caller is. Dropping it gives
+/// the place back.
+struct Seat<'a> {
+    server: &'a Server,
+    who: Identity,
+}
+
+impl Drop for Seat<'_> {
+    fn drop(&mut self) {
+        let mut seats = self.server.seats();
+        if !self.who.administrator {
+            seats.common = seats.common.saturating_sub(1);
+        }
+        if let Some(has) = seats.of.get_mut(&self.who.user) {
+            *has = has.saturating_sub(1);
+            if *has == 0 {
+                seats.of.remove(&self.who.user);
             }
         }
     }

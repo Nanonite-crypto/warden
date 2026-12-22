@@ -8,41 +8,53 @@
 
 use std::fs;
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use warden_ipc::Endpoint;
+use warden_ipc::{Endpoint, Identity};
 
 /// The service's end of a connection: a socket, which takes its limits
 /// from the system.
 #[derive(Debug)]
-pub(super) struct Caller(UnixStream);
+pub(super) struct Caller {
+    stream: UnixStream,
+    /// Who owns the socket that the caller connected to.
+    owner: Identity,
+}
 
 impl Caller {
     pub(super) fn set_read_timeout(&mut self, limit: Option<Duration>) -> io::Result<()> {
-        self.0.set_read_timeout(limit)
+        self.stream.set_read_timeout(limit)
     }
 
     pub(super) fn set_write_timeout(&mut self, limit: Option<Duration>) -> io::Result<()> {
-        self.0.set_write_timeout(limit)
+        self.stream.set_write_timeout(limit)
+    }
+
+    /// The socket is a file that only its owner may open, so whoever is
+    /// at the other end is the owner, or root, who may open anything and
+    /// is then taken for the owner and gets no more than the owner.
+    #[allow(clippy::unnecessary_wraps)]
+    pub(super) fn who(&mut self) -> io::Result<Identity> {
+        Ok(self.owner.clone())
     }
 }
 
 impl Read for Caller {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.0.read(buffer)
+        self.stream.read(buffer)
     }
 }
 
 impl Write for Caller {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.write(bytes)
+        self.stream.write(bytes)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.0.flush()
+        self.stream.flush()
     }
 }
 
@@ -50,6 +62,8 @@ impl Write for Caller {
 pub(super) struct Listener {
     inner: UnixListener,
     path: PathBuf,
+    /// Who owns the socket, and so who its callers are.
+    owner: Identity,
 }
 
 impl Listener {
@@ -79,12 +93,20 @@ impl Listener {
         // For the user who runs the service and nobody else: in a terminal
         // the service does what that user may do, for that user.
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-        Ok(Self { inner, path })
+        let uid = fs::metadata(&path)?.uid();
+        let owner = Identity {
+            user: format!("uid {uid}"),
+            administrator: uid == 0,
+        };
+        Ok(Self { inner, path, owner })
     }
 
     pub(super) fn accept(&self) -> io::Result<Caller> {
         let (stream, _) = self.inner.accept()?;
-        Ok(Caller(stream))
+        Ok(Caller {
+            stream,
+            owner: self.owner.clone(),
+        })
     }
 }
 
