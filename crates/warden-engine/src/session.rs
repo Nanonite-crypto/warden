@@ -16,6 +16,7 @@ use crate::cancel::CancelToken;
 use crate::detector::{DetectorError, FileView, Session};
 use crate::file;
 use crate::finding::{Finding, Member, Verdict};
+use crate::places::{Answer, LeaveOut};
 use crate::report::{Partial, PartialReason, SkipReason};
 use crate::rights::{self, Rights};
 use crate::scanner::Scanner;
@@ -61,6 +62,28 @@ pub struct FileResult {
     pub members_scanned: u64,
     /// Total size of those members after unpacking, in bytes.
     pub member_bytes: u64,
+}
+
+/// What became of a file that a scan opened.
+pub(crate) enum Looked {
+    /// It was read and checked. With it comes what the question where
+    /// the file is came to, when that is worth counting.
+    Scanned(Box<FileResult>, Option<Unanswered>),
+    /// The scan was cancelled while the file was being read, and the
+    /// file was left: it is neither scanned nor skipped.
+    Abandoned,
+    /// It was not read, because it lies in a folder that the scan
+    /// leaves out.
+    LeftOut,
+}
+
+/// Why a file was scanned although the scan asked where it is, with
+/// folders to leave out.
+pub(crate) enum Unanswered {
+    /// It lies in one of the folders, and has more than one name.
+    MoreNames,
+    /// The system did not say where it is, or how many names it has.
+    NotTold(String),
 }
 
 /// Everything gathered while one file is being checked.
@@ -149,6 +172,8 @@ pub struct ScanSession<'s> {
     /// The rights that files are opened with, if they are not the
     /// program's own.
     rights: Option<&'s dyn Rights>,
+    /// The folders that the scan leaves out, if it leaves any out.
+    leave_out: Option<LeaveOut<'s>>,
     /// Whether the file at hand was left because of that flag.
     abandoned: bool,
 }
@@ -167,20 +192,24 @@ impl<'s> ScanSession<'s> {
             members: Vec::new(),
             cancel: None,
             rights: None,
+            leave_out: None,
             abandoned: false,
         }
     }
 
-    /// A session for a worker of a scan that `cancel` stops and that
-    /// opens its files with `rights`, if there are any.
+    /// A session for a worker of a scan that `cancel` stops, that opens
+    /// its files with `rights`, if there are any, and that leaves out
+    /// what lies in the folders of `leave_out`, if there are any.
     pub(crate) fn for_scan(
         scanner: &'s Scanner,
         cancel: &CancelToken,
         rights: Option<&'s dyn Rights>,
+        leave_out: Option<LeaveOut<'s>>,
     ) -> Self {
         Self {
             cancel: Some(cancel.clone()),
             rights,
+            leave_out,
             ..Self::new(scanner)
         }
     }
@@ -204,36 +233,43 @@ impl<'s> ScanSession<'s> {
     /// for skipped files.
     pub fn scan_file(&mut self, path: &Path) -> Result<FileResult, (SkipReason, String)> {
         match self.scan_file_unless_cancelled(path)? {
-            Some(result) => Ok(result),
+            Looked::Scanned(result, _) => Ok(*result),
             // Only a session that works for a scan has a flag that can go
-            // up, and a scan does not come this way.
-            None => Err((
+            // up, or folders to leave out, and a scan does not come this
+            // way.
+            Looked::Abandoned => Err((
                 SkipReason::ReadError,
                 "the scan was cancelled while the file was being read".to_owned(),
+            )),
+            Looked::LeftOut => Err((
+                SkipReason::ReadError,
+                "the file lies in a folder that the scan leaves out".to_owned(),
             )),
         }
     }
 
-    /// [`scan_file`](Self::scan_file) for the worker of a scan. `None` if
-    /// the scan was cancelled before the file was done: a large file is
-    /// not read to its end and an archive is not unpacked to its last
-    /// member for a scan that nobody waits for. Such a file is neither
-    /// scanned nor skipped; the report of a cancelled scan says that it
-    /// did not get to everything.
+    /// [`scan_file`](Self::scan_file) for the worker of a scan.
+    ///
+    /// The file is left if the scan was cancelled before it was done: a
+    /// large file is not read to its end and an archive is not unpacked
+    /// to its last member for a scan that nobody waits for. Such a file
+    /// is neither scanned nor skipped; the report of a cancelled scan
+    /// says that it did not get to everything.
     ///
     /// What is not cut short is one pass of the detectors over one file
     /// or one member of an archive, which the limits on their sizes bound.
+    ///
+    /// And the file is left out, unread, if the scan has folders to
+    /// leave out and the file lies in one: see
+    /// [`places`](crate::places).
     pub(crate) fn scan_file_unless_cancelled(
         &mut self,
         path: &Path,
-    ) -> Result<Option<FileResult>, (SkipReason, String)> {
+    ) -> Result<Looked, (SkipReason, String)> {
         self.abandoned = false;
-        let cancel = self.cancel.clone();
-        let stopped = || cancel.as_ref().is_some_and(CancelToken::is_cancelled);
-        let failed = |error: io::Error| (file::classify_io_error(&error), error.to_string());
         // The one moment at which the rights of the scan count for this
         // file: what is open is read from with no further question.
-        let mut file = rights::with(self.rights, || file::open_for_scan(path))
+        let file = rights::with(self.rights, || file::open_for_scan(path))
             .map_err(|error| {
                 (
                     SkipReason::InternalError,
@@ -242,7 +278,32 @@ impl<'s> ScanSession<'s> {
                     ),
                 )
             })?
-            .map_err(failed)?;
+            .map_err(|error| (file::classify_io_error(&error), error.to_string()))?;
+        // Where the file is, is asked of what is open, with the
+        // program's own rights again, and before a byte of it is read:
+        // what is read below is read through the handle that was asked.
+        let unanswered = match self.leave_out.map(|leave_out| leave_out.file(&file)) {
+            None | Some(Answer::Elsewhere) => None,
+            Some(Answer::LeftOut) => return Ok(Looked::LeftOut),
+            Some(Answer::MoreNames) => Some(Unanswered::MoreNames),
+            Some(Answer::NotTold(why)) => Some(Unanswered::NotTold(why)),
+        };
+        Ok(match self.read_and_check(path, file)? {
+            Some(result) => Looked::Scanned(Box::new(result), unanswered),
+            None => Looked::Abandoned,
+        })
+    }
+
+    /// Reads a file that is open, once, and checks it. `None` if the
+    /// scan was cancelled before the file was done.
+    fn read_and_check(
+        &mut self,
+        path: &Path,
+        mut file: std::fs::File,
+    ) -> Result<Option<FileResult>, (SkipReason, String)> {
+        let cancel = self.cancel.clone();
+        let stopped = || cancel.as_ref().is_some_and(CancelToken::is_cancelled);
+        let failed = |error: io::Error| (file::classify_io_error(&error), error.to_string());
         let mut hasher = sha2::Sha256::new();
 
         if !self.scanner.needs_content {

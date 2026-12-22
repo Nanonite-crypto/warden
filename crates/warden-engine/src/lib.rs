@@ -31,6 +31,10 @@
 //! [`Scanner::scan_as`], and every folder is then listed and every file
 //! opened with those: see [`rights`].
 //!
+//! A scan can be told to leave folders out by where they really are, which
+//! a path does not say: [`Scanner::scan_leaving_out`], and see [`places`]
+//! for what it asks the system and when.
+//!
 //! # Example
 //!
 //! ```
@@ -66,6 +70,7 @@ mod hash_detector;
 mod observer;
 mod options;
 mod paths;
+pub mod places;
 mod report;
 pub mod rights;
 mod scanner;
@@ -81,9 +86,10 @@ pub use finding::{Confidence, Counts, Finding, Member, ThreatCategory, Verdict};
 pub use hash_detector::HashDetector;
 pub use observer::{NoObserver, Progress, ScanObserver};
 pub use options::{ArchiveOptions, ScanOptions};
+pub use places::{LeaveOut, Place, Places};
 pub use report::{
-    Detection, Partial, PartialReason, PartialScan, Recorded, ScanReport, ScanStats, SkipReason,
-    Skipped,
+    Detection, LeftOut, Partial, PartialReason, PartialScan, Recorded, ScanReport, ScanStats,
+    SkipReason, Skipped,
 };
 pub use rights::Rights;
 pub use scanner::{Scanner, ScannerBuilder};
@@ -131,7 +137,14 @@ pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Version 6 says whether archives were unpacked at all (`archives`). A
 /// scan that was told not to look inside them used to say nothing about
 /// it, and its report read like that of a scan that had looked.
-pub const REPORT_SCHEMA: u32 = 6;
+///
+/// Version 7 adds what a scan left out because of where it really is:
+/// the list `left_out`, with `left_out_truncated`, the counters
+/// `folders_left_out`, `files_left_out`, `scanned_with_more_names` and
+/// `places_not_told`, and `place_not_told_because`. A report of a
+/// version before it has none of them and is read as one of a scan that
+/// left nothing out, which is what every scan before it was.
+pub const REPORT_SCHEMA: u32 = 7;
 
 /// Computes the SHA-256 of a byte slice.
 #[must_use]

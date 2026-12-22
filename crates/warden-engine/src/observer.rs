@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use crate::report::{Detection, Recorded, Skipped};
+use crate::report::{Detection, LeftOut, Recorded, Skipped};
 
 /// A snapshot of a running scan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +32,10 @@ pub trait ScanObserver {
 
     /// A file could not be read, or a folder could not be opened.
     fn on_skipped(&mut self, _skipped: &Skipped) {}
+
+    /// A file or a folder was left out because of where it is: it lies
+    /// in a folder that the scan was told to leave out.
+    fn on_left_out(&mut self, _left_out: &LeftOut) {}
 
     /// Called a few times per second, and once more when the scan ends.
     fn on_progress(&mut self, _progress: &Progress) {}

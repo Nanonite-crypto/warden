@@ -23,6 +23,31 @@ pub(crate) fn open_for_scan(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
+/// Opens a folder to ask the system about it, and for nothing else:
+/// nothing is listed or read through what this returns.
+///
+/// A link at the end of `path` is followed, as it is when the folder is
+/// listed by that path.
+pub(crate) fn open_to_ask(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Windows opens a folder only for a caller that says it knows
+        // that it is one.
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        // And with no right to what is in it: what is asked is asked of
+        // the handle, and nobody needs the right to list a folder to be
+        // told where it is.
+        options
+            .access_mode(0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+    }
+    #[cfg(not(windows))]
+    options.read(true);
+    options.open(path)
+}
+
 /// Returns a reason not to read a file that exists, if there is one.
 ///
 /// On Windows, cloud storage providers such as OneDrive leave placeholder

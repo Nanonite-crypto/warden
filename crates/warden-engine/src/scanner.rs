@@ -1,4 +1,5 @@
 use std::any::Any;
+use std::ffi::OsStr;
 use std::io;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -19,9 +20,12 @@ use crate::finding::Verdict;
 use crate::observer::{Progress, ScanObserver};
 use crate::options::ScanOptions;
 use crate::paths::{self, ExcludeSet};
-use crate::report::{Detection, PartialScan, Recorded, ScanReport, ScanStats, SkipReason, Skipped};
+use crate::places::{LeaveOut, Place};
+use crate::report::{
+    Detection, LeftOut, PartialScan, Recorded, ScanReport, ScanStats, SkipReason, Skipped,
+};
 use crate::rights::{self, Rights, Taken};
-use crate::session::{FileResult, ScanSession};
+use crate::session::{FileResult, Looked, ScanSession, Unanswered};
 use crate::trust::{TrustCheck, TrustCheckInfo};
 use crate::verdict::VerdictPolicy;
 use crate::{ENGINE_VERSION, REPORT_SCHEMA};
@@ -235,7 +239,7 @@ impl Scanner {
         observer: &mut dyn ScanObserver,
         cancel: &CancelToken,
     ) -> Result<ScanReport, ScanError> {
-        self.scan_with(roots, observer, cancel, None)
+        self.scan_with(roots, observer, cancel, None, None)
     }
 
     /// [`scan`](Self::scan), reading with `rights` and not with those of
@@ -260,7 +264,36 @@ impl Scanner {
         cancel: &CancelToken,
         rights: &dyn Rights,
     ) -> Result<ScanReport, ScanError> {
-        self.scan_with(roots, observer, cancel, Some(rights))
+        self.scan_with(roots, observer, cancel, Some(rights), None)
+    }
+
+    /// A scan that leaves out what lies in the folders of `leave_out`,
+    /// by where it really is and whatever path the scan reaches it by,
+    /// and that reads with `rights` if there are any: as
+    /// [`scan_as`](Self::scan_as) with them, as [`scan`](Self::scan)
+    /// without.
+    ///
+    /// What is left out is not read. The report names it, as the path by
+    /// which the scan reached it: [`ScanReport::left_out`]. A scan that
+    /// left something out and read nothing has not found anything, and
+    /// has not looked either: [`ScanReport::nothing_was_scanned`].
+    ///
+    /// See [`places`](crate::places) for the rules. In short: a file is
+    /// left out only on the system's own answer about the open file,
+    /// and whatever the system does not answer is scanned.
+    ///
+    /// # Errors
+    ///
+    /// As [`scan_as`](Self::scan_as).
+    pub fn scan_leaving_out(
+        &self,
+        roots: &[PathBuf],
+        observer: &mut dyn ScanObserver,
+        cancel: &CancelToken,
+        rights: Option<&dyn Rights>,
+        leave_out: LeaveOut<'_>,
+    ) -> Result<ScanReport, ScanError> {
+        self.scan_with(roots, observer, cancel, rights, Some(leave_out))
     }
 
     fn scan_with(
@@ -269,10 +302,13 @@ impl Scanner {
         observer: &mut dyn ScanObserver,
         cancel: &CancelToken,
         rights: Option<&dyn Rights>,
+        leave_out: Option<LeaveOut<'_>>,
     ) -> Result<ScanReport, ScanError> {
         if roots.is_empty() {
             return Err(ScanError::NoRoots);
         }
+        // Without folders to leave out, nothing is asked of any file.
+        let leave_out = leave_out.filter(|leave_out| !leave_out.folders.is_empty());
         let mut exact_roots = Vec::with_capacity(roots.len());
         for root in roots {
             let root_error = |source| ScanError::Root {
@@ -301,7 +337,7 @@ impl Scanner {
 
         let started_at = OffsetDateTime::now_utc();
         let clock = Instant::now();
-        let mut tally = Tally::new(self.options.max_recorded_skips);
+        let mut tally = Tally::new(self.options.max_recorded_skips, &exact_roots);
 
         thread::scope(|scope| {
             let walker_outcomes = outcome_sender.clone();
@@ -311,6 +347,7 @@ impl Scanner {
                 walk_guarded(
                     roots,
                     excludes,
+                    leave_out,
                     &job_sender,
                     &walker_outcomes,
                     cancel,
@@ -320,7 +357,7 @@ impl Scanner {
             for _ in 0..threads {
                 let jobs = job_receiver.clone();
                 let outcomes = outcome_sender.clone();
-                scope.spawn(move || self.work(&jobs, &outcomes, cancel, rights));
+                scope.spawn(move || self.work(&jobs, &outcomes, cancel, rights, leave_out));
             }
             // Only the spawned threads may keep the channels open, otherwise
             // the loop below would never see them close.
@@ -348,7 +385,8 @@ impl Scanner {
             duration,
             cancelled: cancel.is_cancelled(),
             roots: exact_roots
-                .into_iter()
+                .iter()
+                .cloned()
                 .map(warden_path::into_shown)
                 .collect(),
             threads,
@@ -365,10 +403,11 @@ impl Scanner {
         outcomes: &Sender<Outcome>,
         cancel: &CancelToken,
         rights: Option<&dyn Rights>,
+        leave_out: Option<LeaveOut<'_>>,
     ) {
         // The detectors are set up with the program's own rights, before
         // any file is opened with others.
-        let mut session = ScanSession::for_scan(self, cancel, rights);
+        let mut session = ScanSession::for_scan(self, cancel, rights, leave_out);
         for path in jobs {
             if cancel.is_cancelled() {
                 // Keep draining so the walker is never blocked on a full queue.
@@ -380,13 +419,28 @@ impl Scanner {
                 session.scan_file_unless_cancelled(&path)
             }));
             let outcome = match attempt {
-                Ok(Ok(Some(result))) => Outcome::Scanned {
-                    path,
-                    result: Box::new(result),
-                },
+                Ok(Ok(Looked::Scanned(result, unanswered))) => {
+                    // The file was asked where it is and scanned all the
+                    // same: that is counted, next to the file itself.
+                    let counted = match unanswered {
+                        None => None,
+                        Some(Unanswered::MoreNames) => Some(Outcome::MoreNames),
+                        Some(Unanswered::NotTold(why)) => Some(Outcome::PlaceNotTold(why)),
+                    };
+                    if let Some(counted) = counted
+                        && outcomes.send(counted).is_err()
+                    {
+                        return;
+                    }
+                    Outcome::Scanned { path, result }
+                }
                 // The scan was cancelled while this file was being read.
                 // It is left, like the files that were never reached.
-                Ok(Ok(None)) => continue,
+                Ok(Ok(Looked::Abandoned)) => continue,
+                Ok(Ok(Looked::LeftOut)) => Outcome::LeftOut {
+                    path,
+                    folder: false,
+                },
                 Ok(Err((reason, detail))) => Outcome::Skipped(Skipped {
                     path,
                     folder: false,
@@ -396,7 +450,7 @@ impl Scanner {
                 Err(payload) => {
                     // Whatever the detectors were in the middle of is gone;
                     // start them afresh for the next file.
-                    session = ScanSession::for_scan(self, cancel, rights);
+                    session = ScanSession::for_scan(self, cancel, rights, leave_out);
                     Outcome::Skipped(Skipped {
                         path,
                         folder: false,
@@ -434,16 +488,30 @@ enum Outcome {
     Skipped(Skipped),
     LinkNotFollowed,
     Excluded,
+    /// A file or a folder that lies in a folder which the scan leaves
+    /// out, and was not read or listed for that.
+    LeftOut {
+        path: PathBuf,
+        folder: bool,
+    },
+    /// A file that lies in such a folder and was scanned, because it
+    /// has more than one name.
+    MoreNames,
+    /// A file or a folder about which the system did not say where it
+    /// is, with why.
+    PlaceNotTold(String),
 }
 
 /// Walker thread body, with the same panic isolation as the workers.
 ///
 /// With `rights`, the thread has them on for as long as it walks. It
-/// does nothing in that time but list folders, ask what an entry is, and
-/// pass on what it found.
+/// does nothing in that time but list folders, ask what an entry is,
+/// ask where a folder is that the scan may have to leave out, and pass
+/// on what it found.
 fn walk_guarded(
     roots: &[PathBuf],
     excludes: &ExcludeSet,
+    leave_out: Option<LeaveOut<'_>>,
     jobs: &Sender<PathBuf>,
     outcomes: &Sender<Outcome>,
     cancel: &CancelToken,
@@ -469,7 +537,7 @@ fn walk_guarded(
                 return;
             }
         };
-        walk(roots, excludes, jobs, outcomes, cancel);
+        walk(roots, excludes, leave_out, jobs, outcomes, cancel);
     }));
     if let Err(payload) = attempt {
         let _ = outcomes.send(Outcome::Skipped(Skipped {
@@ -510,10 +578,91 @@ fn about_a_folder(error: &walkdir::Error) -> bool {
     }
 }
 
+/// The places that the folders on the way from a path of the scan down
+/// to the folder that is being listed should have, the path's own
+/// first: what rule 4 of [`places`](crate::places) counts names from.
+///
+/// "Should have", because below the first they are put together from
+/// names and never asked: nothing is left out on the strength of one. A
+/// folder has none here if the system did not say where the folder
+/// above it is, or if a name on the way is not text.
+#[derive(Default)]
+struct ShouldBe {
+    places: Vec<Option<Place>>,
+}
+
+impl ShouldBe {
+    /// Rules 3 and 4, for a folder that the listing has come to, `depth`
+    /// names below a path of the scan: whether the folder is passed
+    /// over. If it is not, its place is kept for what is listed below
+    /// it. `not_told` hears why, when the system was asked and did not
+    /// say.
+    fn passes_over(
+        &mut self,
+        leave_out: LeaveOut<'_>,
+        path: &Path,
+        name: &OsStr,
+        depth: usize,
+        not_told: &mut dyn FnMut(String),
+    ) -> bool {
+        // One place for each folder on the way down to this one, and no
+        // more: what was kept for folders that the listing has left
+        // again goes. A level that was never seen has no place, and
+        // nothing below it has one.
+        self.places.resize(depth, None);
+        let mut asked = || -> Option<Place> {
+            let told = file::open_to_ask(path)
+                .map_err(|error| {
+                    format!("where it is: it could not be opened to be asked: {error}")
+                })
+                .and_then(|open| {
+                    leave_out
+                        .places
+                        .place_of(&open)
+                        .map_err(|error| format!("where it is: {error}"))
+                });
+            match told {
+                Ok(place) => Some(place),
+                Err(why) => {
+                    not_told(why);
+                    None
+                }
+            }
+        };
+        let place = if depth == 0 {
+            // Rule 3: a folder that the scan was given is asked.
+            asked()
+        } else {
+            let guess = self.places[depth - 1]
+                .as_ref()
+                .and_then(|above| name.to_str().map(|name| above.of(name)));
+            match guess {
+                // Rule 4: only a folder that should lie in a folder to
+                // leave out is asked, and what counts is the answer.
+                Some(guess) if leave_out.holds(&guess) => asked(),
+                // No other folder is asked. It keeps the place that it
+                // should have, right or not: a wrong one makes the
+                // listing ask too often or not at all, and either way
+                // every file below is asked for its own.
+                guess => {
+                    self.places.push(guess);
+                    return false;
+                }
+            }
+        };
+        if place.as_ref().is_some_and(|place| leave_out.holds(place)) {
+            return true;
+        }
+        self.places.push(place);
+        false
+    }
+}
+
 /// Enumerates the roots and queues every regular file.
 fn walk(
     roots: &[PathBuf],
     excludes: &ExcludeSet,
+    leave_out: Option<LeaveOut<'_>>,
     jobs: &Sender<PathBuf>,
     outcomes: &Sender<Outcome>,
     cancel: &CancelToken,
@@ -523,6 +672,7 @@ fn walk(
 
     for root in roots {
         let mut entries = WalkDir::new(root).follow_links(false).into_iter();
+        let mut should_be = ShouldBe::default();
         loop {
             if cancel.is_cancelled() {
                 return;
@@ -558,6 +708,42 @@ fn walk(
                     return;
                 }
                 continue;
+            }
+            // Rules 3 and 4, for what is listed: a folder, and a path of
+            // the scan that is a link to a folder, which is the one link
+            // that a scan follows.
+            if let Some(leave_out) = leave_out
+                && (file_type.is_dir()
+                    || (entry.depth() == 0
+                        && file_type.is_symlink()
+                        && std::fs::metadata(entry.path()).is_ok_and(|metadata| metadata.is_dir())))
+            {
+                let mut whys = Vec::new();
+                let passed_over = should_be.passes_over(
+                    leave_out,
+                    entry.path(),
+                    entry.file_name(),
+                    entry.depth(),
+                    &mut |why| whys.push(why),
+                );
+                if passed_over {
+                    entries.skip_current_dir();
+                }
+                let outcomes = whys
+                    .into_iter()
+                    .map(Outcome::PlaceNotTold)
+                    .chain(passed_over.then(|| Outcome::LeftOut {
+                        path: entry.path().to_path_buf(),
+                        folder: true,
+                    }));
+                for outcome in outcomes {
+                    if !report(outcome) {
+                        return;
+                    }
+                }
+                if passed_over {
+                    continue;
+                }
             }
             if file_type.is_dir() {
                 continue;
@@ -607,7 +793,9 @@ fn walk(
 }
 
 /// Everything the collecting thread accumulates.
-struct Tally {
+struct Tally<'a> {
+    /// The paths that the scan was given, as it walks them.
+    roots: &'a [PathBuf],
     stats: ScanStats,
     detections: Vec<Detection>,
     recorded: Vec<Recorded>,
@@ -616,6 +804,9 @@ struct Tally {
     skipped_truncated: bool,
     partially_scanned: Vec<PartialScan>,
     partially_scanned_truncated: bool,
+    left_out: Vec<LeftOut>,
+    left_out_truncated: bool,
+    place_not_told_because: Option<String>,
     max_recorded: usize,
 }
 
@@ -630,9 +821,10 @@ struct ReportContext {
     archives: bool,
 }
 
-impl Tally {
-    fn new(max_recorded: usize) -> Self {
+impl<'a> Tally<'a> {
+    fn new(max_recorded: usize, roots: &'a [PathBuf]) -> Self {
         Self {
+            roots,
             stats: ScanStats::default(),
             detections: Vec::new(),
             recorded: Vec::new(),
@@ -641,6 +833,9 @@ impl Tally {
             skipped_truncated: false,
             partially_scanned: Vec::new(),
             partially_scanned_truncated: false,
+            left_out: Vec::new(),
+            left_out_truncated: false,
+            place_not_told_because: None,
             max_recorded,
         }
     }
@@ -739,6 +934,32 @@ impl Tally {
             }
             Outcome::LinkNotFollowed => self.stats.links_not_followed += 1,
             Outcome::Excluded => self.stats.excluded += 1,
+            Outcome::LeftOut { path, folder } => {
+                let root = self.roots.contains(&path);
+                if folder {
+                    self.stats.folders_left_out += 1;
+                } else {
+                    self.stats.files_left_out += 1;
+                }
+                let left_out = LeftOut {
+                    path: warden_path::into_shown(path),
+                    folder,
+                    root,
+                };
+                observer.on_left_out(&left_out);
+                // A path that somebody asked for by name is always
+                // named: there are no more of them than were given.
+                if root || self.left_out.len() < self.max_recorded {
+                    self.left_out.push(left_out);
+                } else {
+                    self.left_out_truncated = true;
+                }
+            }
+            Outcome::MoreNames => self.stats.scanned_with_more_names += 1,
+            Outcome::PlaceNotTold(why) => {
+                self.stats.places_not_told += 1;
+                self.place_not_told_because.get_or_insert(why);
+            }
         }
     }
 
@@ -763,6 +984,8 @@ impl Tally {
             .sort_by(|left, right| left.path.cmp(&right.path));
         self.partially_scanned
             .sort_by(|left, right| (&left.path, left.reason).cmp(&(&right.path, right.reason)));
+        self.left_out
+            .sort_by(|left, right| left.path.cmp(&right.path));
 
         let seconds = context.duration.as_secs_f64();
         if seconds > 0.0 {
@@ -791,6 +1014,9 @@ impl Tally {
             skipped_truncated: self.skipped_truncated,
             partially_scanned: self.partially_scanned,
             partially_scanned_truncated: self.partially_scanned_truncated,
+            left_out: self.left_out,
+            left_out_truncated: self.left_out_truncated,
+            place_not_told_because: self.place_not_told_because,
         }
     }
 }

@@ -129,6 +129,27 @@ pub struct Skipped {
     pub detail: String,
 }
 
+/// A file or a folder that the scan left out, because it lies in a
+/// folder that the scan was told to leave out: see
+/// [`places`](crate::places).
+///
+/// It is named as the scan reached it, which is not what it was left
+/// out for: that was the place where it really is, and which of the
+/// folders to leave out that place lies in is not said here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftOut {
+    /// The path that was left out, as the scan reached it.
+    #[serde(serialize_with = "lossy_path", deserialize_with = "path_from_text")]
+    pub path: PathBuf,
+    /// Whether this is a folder. A folder that was left out was not
+    /// listed: nothing says how many files are in it, and one such
+    /// entry can stand for any number of them.
+    pub folder: bool,
+    /// Whether this is one of the paths that the scan was given, and
+    /// not something found below one.
+    pub root: bool,
+}
+
 /// A file whose verdict is not clean.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Detection {
@@ -210,8 +231,31 @@ pub struct ScanStats {
     /// Symbolic links and junctions that were not followed. Their targets
     /// are scanned if they lie inside the scan roots themselves.
     pub links_not_followed: u64,
-    /// Files and directories left out by an exclusion.
+    /// Files and directories left out by an exclusion that names a path:
+    /// the scan did not go where the path leads.
     pub excluded: u64,
+    /// Folders that were passed over because of where they really are:
+    /// they lie in a folder that the scan was told to leave out. What is
+    /// in them was not listed, so this is not a number of files: one
+    /// folder can hold any number of them.
+    #[serde(default)]
+    pub folders_left_out: u64,
+    /// Files that were opened and not read because of where they really
+    /// are: they lie in a folder that the scan was told to leave out, and
+    /// have no second name. These are the files that were asked one by
+    /// one. What is in a folder that was passed over is not among them.
+    #[serde(default)]
+    pub files_left_out: u64,
+    /// Files that lie in a folder which the scan was told to leave out
+    /// and were scanned all the same, because they have more than one
+    /// name.
+    #[serde(default)]
+    pub scanned_with_more_names: u64,
+    /// Files and folders about which the system did not say where they
+    /// are, or how many names they have. None of them was left out: the
+    /// files were scanned and the folders were walked.
+    #[serde(default)]
+    pub places_not_told: u64,
     /// Files that were scanned only in part.
     pub files_partially_scanned: u64,
     /// How often each reason for a partial scan occurred. A file with two
@@ -288,13 +332,47 @@ pub struct ScanReport {
     /// Whether `partially_scanned` was cut short. The counters are always
     /// complete.
     pub partially_scanned_truncated: bool,
+    /// What was left out because of where it really is, sorted by path.
+    /// Empty for a scan that was told to leave nothing out, and in a
+    /// report from before this list.
+    #[serde(default)]
+    pub left_out: Vec<LeftOut>,
+    /// Whether `left_out` was cut short. The paths that the scan was
+    /// given are never the ones that are missing, and the counters are
+    /// always complete.
+    #[serde(default)]
+    pub left_out_truncated: bool,
+    /// Why the system did not say where a file or a folder is, for the
+    /// first of them that the scan came upon, if there was one: see
+    /// `places_not_told` among the counters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place_not_told_because: Option<String>,
 }
 
 impl ScanReport {
     /// Whether no file received a verdict other than clean.
+    ///
+    /// That is not yet a clean result: see
+    /// [`nothing_was_scanned`](Self::nothing_was_scanned).
     #[must_use]
     pub fn is_clean(&self) -> bool {
         self.detections.is_empty()
+    }
+
+    /// Whether the scan read no file at all, and left something out
+    /// because of where it is.
+    ///
+    /// Such a scan found nothing, and that says nothing: nobody looked.
+    /// Whoever shows its result must not show it as that of a scan which
+    /// looked and found nothing.
+    ///
+    /// This goes by what was read and not by which of the scan's paths
+    /// were left out. A folder whose place the system does not tell is
+    /// walked, and its files are left out one by one: no path of the
+    /// scan was left out then, and still nothing was read.
+    #[must_use]
+    pub fn nothing_was_scanned(&self) -> bool {
+        self.stats.files_scanned == 0 && self.stats.folders_left_out + self.stats.files_left_out > 0
     }
 }
 

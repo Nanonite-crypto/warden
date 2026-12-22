@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use warden_engine::{
     CancelToken, Confidence, Detection, Detector, DetectorError, FileView, Finding, HashDetector,
-    NoObserver, PartialReason, Progress, ScanError, ScanObserver, ScanOptions, ScanReport, Scanner,
-    Session, SkipReason, ThreatCategory, Verdict, eicar,
+    LeftOut, NoObserver, PartialReason, Progress, ScanError, ScanObserver, ScanOptions, ScanReport,
+    Scanner, Session, SkipReason, ThreatCategory, Verdict, eicar,
 };
 use warden_sigdb::{Category, SigDb, SigDbBuilder};
 
@@ -912,7 +912,7 @@ fn the_report_serialises_to_the_documented_json_shape() {
     let report = scan(&scanner, dir.path());
     let json = serde_json::to_value(&report).unwrap();
 
-    assert_eq!(json["schema"], 6);
+    assert_eq!(json["schema"], 7);
     assert_eq!(json["archives"], true);
     assert_eq!(json["engine_version"], env!("CARGO_PKG_VERSION"));
     assert!(json["started_at"].as_str().unwrap().contains('T'));
@@ -957,6 +957,17 @@ fn the_report_serialises_to_the_documented_json_shape() {
     assert_eq!(json["stats"]["files_trusted"], 0);
     assert!(detection.get("trust").is_none());
     assert!(detection["findings"][0].get("yields_to_trust").is_none());
+
+    // And this scan was told to leave nothing out. The list and the
+    // counters are there all the same, and empty.
+    assert_eq!(json["left_out"], serde_json::json!([]));
+    assert_eq!(json["left_out_truncated"], false);
+    assert_eq!(json["stats"]["folders_left_out"], 0);
+    assert_eq!(json["stats"]["files_left_out"], 0);
+    assert_eq!(json["stats"]["scanned_with_more_names"], 0);
+    assert_eq!(json["stats"]["places_not_told"], 0);
+    assert!(json.get("place_not_told_because").is_none());
+    assert!(!report.nothing_was_scanned());
 
     assert_eq!(json["stats"]["files_recorded"], 0);
     assert_eq!(json["recorded"], serde_json::json!([]));
@@ -1011,14 +1022,15 @@ fn a_report_that_is_read_back_is_the_report_that_was_written() {
     assert_eq!(serde_json::to_string(&read).unwrap(), written);
 }
 
-#[test]
-fn a_report_with_everything_in_it_survives_the_trip() {
-    // Written by hand, with every field that a report leaves out when it
-    // is empty: an answer about the signature, a file inside an archive, a
-    // finding that leans on another, omitted findings, a folder that could
-    // not be opened, a file that was scanned in part.
+/// A report as layout 6 wrote it, by hand, with every field that a
+/// report leaves out when it is empty: an answer about the signature, a
+/// file inside an archive, a finding that leans on another, omitted
+/// findings, a folder that could not be opened, a file that was scanned
+/// in part. `more` goes in after the counters and `rest` at the end,
+/// each with the comma that it needs.
+fn a_report_by_hand(schema: u32, more_counters: &str, rest: &str) -> String {
     let text = r#"{
-        "schema": 6, "engine_version": "9.9.9",
+        "schema": SCHEMA, "engine_version": "9.9.9",
         "started_at": "2026-12-17T10:00:00Z", "finished_at": "2026-12-17T10:00:02.5Z",
         "duration_ms": 2500, "cancelled": true, "roots": ["C:\\Users\\a"], "threads": 4,
         "detectors": [{"id": "hash", "details": {"builtin_signatures": 1, "database_digest": "ab"}}],
@@ -1030,7 +1042,7 @@ fn a_report_with_everything_in_it_survives_the_trip() {
             "skipped_by_reason": {"access_denied": 2}, "links_not_followed": 3, "excluded": 0,
             "files_partially_scanned": 1, "partial_by_reason": {"too_large": 1},
             "archives_unpacked": 1, "archive_members_scanned": 2, "archive_member_bytes": 136,
-            "files_per_second": 4.0, "megabytes_per_second": 0.5
+            "files_per_second": 4.0, "megabytes_per_second": 0.5 MORE_COUNTERS
         },
         "detections": [{
             "path": "C:\\Users\\a\\x.zip", "size": 184, "sha256": "00", "verdict": "malicious",
@@ -1052,8 +1064,30 @@ fn a_report_with_everything_in_it_survives_the_trip() {
         "skipped": [{"path": "C:\\Users\\a\\closed", "folder": true, "reason": "access_denied", "detail": "os error 5"}],
         "skipped_truncated": false,
         "partially_scanned": [{"path": "C:\\Users\\a\\huge.bin", "reason": "too_large", "detail": "5 GB"}],
-        "partially_scanned_truncated": false
+        "partially_scanned_truncated": false REST
     }"#;
+    text.replace("SCHEMA", &schema.to_string())
+        .replace("MORE_COUNTERS", more_counters)
+        .replace("REST", rest)
+}
+
+#[test]
+fn a_report_with_everything_in_it_survives_the_trip() {
+    // With what layout 7 added: a folder and a file that were left out
+    // for where they are, a file that was scanned for its second name,
+    // and why the system did not say where something is.
+    let text = a_report_by_hand(
+        7,
+        r#", "folders_left_out": 1, "files_left_out": 1, "scanned_with_more_names": 1,
+            "places_not_told": 2"#,
+        r#", "left_out": [
+                {"path": "C:\\Users\\a\\Games", "folder": true, "root": false},
+                {"path": "C:\\Users\\a\\one.bin", "folder": false, "root": true}
+            ],
+            "left_out_truncated": true,
+            "place_not_told_because": "where it is: os error 1""#,
+    );
+    let text = text.as_str();
     let report: ScanReport = serde_json::from_str(text).unwrap();
 
     assert_eq!(report.engine_version, "9.9.9");
@@ -1071,11 +1105,80 @@ fn a_report_with_everything_in_it_survives_the_trip() {
     assert!(report.recorded[0].trust.as_ref().unwrap().is_trusted());
     assert!(report.skipped[0].folder);
 
+    assert_eq!(
+        report.left_out,
+        [
+            LeftOut {
+                path: r"C:\Users\a\Games".into(),
+                folder: true,
+                root: false
+            },
+            LeftOut {
+                path: r"C:\Users\a\one.bin".into(),
+                folder: false,
+                root: true
+            },
+        ]
+    );
+    assert!(report.left_out_truncated);
+    assert_eq!(report.stats.folders_left_out, 1);
+    assert_eq!(report.stats.files_left_out, 1);
+    assert_eq!(report.stats.scanned_with_more_names, 1);
+    assert_eq!(report.stats.places_not_told, 2);
+    assert_eq!(
+        report.place_not_told_because.as_deref(),
+        Some("where it is: os error 1")
+    );
+    // Ten files were read, so something was scanned.
+    assert!(!report.nothing_was_scanned());
+
     // And nothing was lost on the way in: what is written again is the
     // same data.
     let again: serde_json::Value = serde_json::to_value(&report).unwrap();
     let original: serde_json::Value = serde_json::from_str(text).unwrap();
     assert_eq!(again, original);
+}
+
+#[test]
+fn a_report_from_before_anything_could_be_left_out_reads_as_one_that_left_nothing_out() {
+    // Layout 6 has none of the fields that layout 7 added.
+    let text = a_report_by_hand(6, "", "");
+    let report: ScanReport = serde_json::from_str(&text).unwrap();
+    assert_eq!(report.schema, 6);
+    assert!(report.left_out.is_empty());
+    assert!(!report.left_out_truncated);
+    assert_eq!(report.stats.folders_left_out, 0);
+    assert_eq!(report.stats.files_left_out, 0);
+    assert_eq!(report.stats.scanned_with_more_names, 0);
+    assert_eq!(report.stats.places_not_told, 0);
+    assert_eq!(report.place_not_told_because, None);
+    assert!(!report.nothing_was_scanned());
+    // What it did have is all there.
+    assert_eq!(report.stats.files_scanned, 10);
+    assert_eq!(report.stats.links_not_followed, 3);
+    assert_eq!(report.detections.len(), 1);
+    assert!(report.skipped[0].folder);
+}
+
+#[test]
+fn a_scan_that_read_nothing_and_left_something_out_did_not_scan() {
+    let read = |files_scanned: u64, folders: u64, files: u64| {
+        let mut report: ScanReport = serde_json::from_str(&a_report_by_hand(7, "", "")).unwrap();
+        report.stats.files_scanned = files_scanned;
+        report.stats.folders_left_out = folders;
+        report.stats.files_left_out = files;
+        report.nothing_was_scanned()
+    };
+    // It goes by what was read, whatever was left out: a folder, or
+    // files one by one.
+    assert!(read(0, 1, 0));
+    assert!(read(0, 0, 3));
+    assert!(read(0, 2, 5));
+    // One file read is a scan, and so is a scan of nothing at all: an
+    // empty folder was looked at, and there was nothing in it.
+    assert!(!read(1, 1, 0));
+    assert!(!read(1, 0, 3));
+    assert!(!read(0, 0, 0));
 }
 
 /// Cancels the scan the first time it is told how the scan is going, a

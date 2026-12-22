@@ -94,6 +94,11 @@ yara-x = { version = "1.23.0", default-features = false, features = [
 # through yara-x. Warden refuses document types and limits the number of
 # elements.
 roxmltree = "0.21.2"
+# Says whether two open files are the same file, on every system. Only
+# for tests: a stand-in for the system's answer about an open file has
+# to know which file it is asked about. Already part of the build
+# through walkdir.
+same-file = "1.0.6"
 # yara-x 1.23.0 was released against a pre-release of rsa. The final rsa
 # 0.10.0 moved the PKCS#1 v1.5 types behind a feature that yara-x does not
 # ask for, so Warden asks for it. To be removed when yara-x does.
