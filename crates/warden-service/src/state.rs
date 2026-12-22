@@ -68,7 +68,10 @@
 //! the service could do on CI's Windows, to a file that leaves the
 //! system out and to one that refuses it by name. Windows documents a
 //! right on a folder to delete what is in it, and the service has
-//! every right on its folder.
+//! every right on its folder. It could not do so to a file like that
+//! which is marked read-only besides: Windows puts no file in the
+//! place of one that is marked so, and taking the mark off asks for a
+//! right on that file.
 //!
 //! The service does not do that by itself to a part of the state. It
 //! has not read what that file holds, and it may be what somebody set.
@@ -76,9 +79,11 @@
 //! and a note that says so at every start, and the next time somebody
 //! who may changes the part, the new file takes the place of the one
 //! that was in the way: that somebody has then said what the part is to
-//! be. A file that is only busy, or one that a newer program wrote, is
-//! never replaced like that. For a file of lines, a log or a record,
-//! see [`open_lines`].
+//! be. If the new file is refused too, the change is refused, with what
+//! is to be done about the file ([`NotChanged::InTheWay`]). A file that
+//! is only busy, or one that a newer program wrote, is never replaced
+//! like that. For a file of lines, a log or a record, see
+//! [`open_lines`].
 //!
 //! # When a layout changes
 //!
@@ -751,6 +756,14 @@ pub enum NotOpened {
 ///   the data is not being kept, and what ends that.
 /// - **The file before it**, of either kind, is left where it is.
 ///   Nothing is added to it, and it is not read back.
+///
+/// A file that another program holds at this moment is not in the
+/// way. A log is tried as often as a look is, and is an error after
+/// that. A file of data is opened without its file, and every line
+/// tries again: see [`FileLog::not_opened`]. And a file that passed
+/// the look and is refused the writing may be marked read-only, on
+/// Windows: the mark is taken off, once, before the file is given up
+/// on.
 ///
 /// What comes back is the open file, and what was done about what was
 /// found.

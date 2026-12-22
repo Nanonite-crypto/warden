@@ -1343,6 +1343,17 @@ no privilege taken back to read such a file, nothing below the
 interface that programs use, and who made the last change not kept in
 the file of the settings.
 
+**The review then read what came of that**, the code at `d15aa11` and
+the documents at `4da4ec9`, and found that both promised too much:
+
+| The review found | Now |
+|---|---|
+| On another Windows, a new file was refused the place of a file that is marked read-only, with rights to that file and without. One without rights that is marked so could not be removed either. So a log like that still keeps the service from starting, and settings like that cannot be set again by a change | The documents say so. The note about settings that are in the way says "tries to", a change that is refused there says what an administrator has to do, and the words for the service's number 1 name such a file again. [CI's Windows](TESTING.md#a-file-that-the-service-itself-is-refused) showed the same for a file without rights that is marked so, through the installed service, in both ways of leaving the system out |
+| A file of the service's own that is marked read-only could be read and never written: every change of a setting failed | On Windows the mark is taken off such a file when it is to be written. On CI the service did that to its own settings and its own log |
+| A record that could not be opened at the moment the service started, or whose last line could not be closed then, was not kept for that whole run | A file of data is opened without its file when the reason is no refusal, and every line tries the file again. A log is tried five times at the start |
+| The line about a replaced file of settings did not say what the settings are, and what the old file had said about them is not known | It has all the settings as they are from then on, and says that the defaults were in use while the file was there |
+| If somebody removed the file by hand while the service ran, the next change still said that it had replaced one | It looks before it says so |
+
 **What the review asks of the second step**, which builds on this one:
 the history gets a file type of its own, because its cut keeps the
 start of a scan that still runs and the record's does not; a lock of
@@ -1390,7 +1401,11 @@ Commit `972286a`, where the test asks for what was seen: 793 and 863,
 the rehearsal as before, and the fuzz targets. Commit `d15aa11`, with
 what the second review asked for: 805 and 875, the installed service's
 test with five of its files in the way, each in both ways of leaving
-the system out, the rehearsal as before, and the fuzz targets.
+the system out, the rehearsal as before, and the fuzz targets. Commit
+`944d1b2`, with what the review found after that: 808 and 881, the
+installed service's test with files that are marked read-only, the
+service's own and ones that it is refused, three unit tests that run
+on Windows alone, the rehearsal as before, and the fuzz targets.
 
 ## Decisions
 
@@ -1548,6 +1563,8 @@ the system out, the rehearsal as before, and the fuzz targets.
 | 2026-12-22 | The protocol between the service and its callers is at version 2, and the number goes up with every step that adds requests. A caller and a service of different versions do not talk: the two programs are installed together. |
 | 2026-12-22 | A file of the installed service's state that is not the service's to use and that cannot be moved away is dealt with by what it is. A log is replaced by a new one, which says so, and the service starts. Settings are not replaced by the service: the defaults hold, and the next change by an administrator puts a new file in their place, with a line in the record. A record of changes is never replaced by the service, and is not kept while such a file is in its place. Asked for by a review, after CI had shown that such a file cannot be moved; made by the agent, and open to the author's word. |
 | 2026-12-22 | A line of the record of changes is written as it is or not at all, and the file decides. Its longest line has 2,042 bytes. A reason is the one field that is shortened to fit, with a mark. Asked for by the same review. |
+| 2026-12-22 | On Windows the service takes the mark "read-only" off a file of its own that it has to write. The mark is not what says who may change the service's files, and a file that is marked so could be read and never changed. A file that is not the service's to use and is marked so is beyond it: it can be neither moved away nor replaced, and the service says what an administrator has to do. Asked for by the same review. |
+| 2026-12-22 | A record of changes whose file cannot be opened when the service starts, for a reason that is no refusal, is tried again with every change and not given up for the run. Asked for by the same review. |
 
 ## Open decisions
 

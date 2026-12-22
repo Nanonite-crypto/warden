@@ -657,7 +657,7 @@ and which the command line puts into words:
 
 | Number | The service stopped because |
 |---|---|
-| 1 | The folder for its state is not closed to the users of the computer, or its log cannot be written |
+| 1 | The folder for its state is not closed to the users of the computer, or its log cannot be written: a file may be in its place that the service can neither use nor replace |
 | 2 | The rule bundle or the signature database in the folder of its programs cannot be used: it is not what it should be, or a user could have written it |
 | 3 | The name of its pipe was taken by another program |
 | 4 | Taking callers failed again and again |
@@ -769,7 +769,8 @@ Otherwise:
 | has an older layout | Reads it as the program that wrote it meant it. There is one layout so far; a file of it is kept among the tests, for the day when there are two |
 | could have been changed by a user (the installed service only, see below) | As for one that is not what it should be |
 | is one that the service itself is refused, the look at it or the opening (the installed service only) | Tries five times, then puts it aside in the same way |
-| is one of those two and cannot be put aside either: it is [in the way](#a-file-that-is-in-the-way) | Uses the defaults and says why at every start. It does not replace the file by itself. The next change by an administrator puts a new file in its place, and the record says who did that |
+| is one of those two and cannot be put aside either: it is [in the way](#a-file-that-is-in-the-way) | Uses the defaults and says why at every start. It does not replace the file by itself. The next change by an administrator tries to put a new file in its place, and the record says who did that. If the new file is refused too, so is the change, with what is to be done |
+| is the service's own and marked read-only, on Windows | Reads it, and takes the mark off when the file is to be written: the mark is not what says who may change the service's files |
 
 In each case `status`, `settings` and the log say so for as long as it
 is so. For a file that was put aside that is until an administrator
@@ -806,7 +807,8 @@ put aside, with the reason. And setting the settings after one of
 their files was put aside leaves a line too, also when nothing was
 changed by it: that is how the note about the file goes away, and the
 record says who made it go. So does a change that put a new file in
-the place of settings that were in the way.
+the place of settings that were in the way, and that line has all the
+settings as they are from then on.
 
 A line is written as it is, or not at all. The file refuses a line
 that it would have to cut, because a line of JSON that was cut is no
@@ -828,6 +830,12 @@ What the record lacks, it says:
   that cannot be done, because another program holds that file, the
   record is not emptied, as the log is in that case. It grows on, the
   next line tries again, and whoever reads it is told.
+- A record whose file cannot be opened when the service starts,
+  because another program holds it at that moment, is not given up
+  for the run. Every change tries the file again, the lines that
+  cannot be written meanwhile are counted like any others, and
+  administrators are told for as long as it is so. A file that cannot
+  even be looked at then, in five tries, is not kept for that run.
 - A file of the record that is there and cannot be read when somebody
   asks is named in the answer. An empty list that was really a file
   that a backup held would read as "nobody changed anything". The
@@ -856,7 +864,8 @@ it by name. That fits what Windows documents:
 [a right on a folder](https://learn.microsoft.com/en-us/windows/win32/fileio/file-access-rights-constants)
 to delete what is in it, `FILE_DELETE_CHILD`, and the service has
 every right on its folder. The test did not take that right off the
-folder to see the other side.
+folder to see the other side. The review of this step did, on another
+Windows, and the new file was refused there.
 
 The new file takes what the old one held with it, so whether the
 service does this depends on what the file is:
@@ -865,7 +874,7 @@ service does this depends on what the file is:
 |---|---|
 | `service.log` | Puts a new log in its place and starts. The new log says so in its first line. A log's lines are worth less than a service that runs and says what it found |
 | `service.log.1` | Leaves it where it is, until the current log is full and takes its place |
-| `settings.json` | Nothing by itself: it has not read what the file holds, and that may be what somebody set. The defaults hold and every caller is told. The next change by an administrator puts a new file in its place, and the record says who did that and what was the matter with the old one |
+| `settings.json` | Nothing by itself: it has not read what the file holds, and that may be what somebody set. The defaults hold and every caller is told. The next change by an administrator tries to put a new file in its place. If that works, the record says who did it, what was the matter with the old file, and all the settings as they are from then on: what the old file said about each of them is not known |
 | `changes.jsonl` | Does not replace it, and keeps no record for this run. Changes are made and go to the log, and administrators are told to remove the file |
 | `changes.jsonl.1` | Leaves it where it is and keeps the record. Its lines are not read back, also where they could be, and whoever reads the record is told that they are missing. When the current record is full it is not put over this file: it grows on and says so, until the file is gone |
 
@@ -873,6 +882,16 @@ The same goes for a file that the look finds open to other users and
 that cannot be moved. A file of the service's own making that is only
 held by another program, and one that a newer Warden wrote, are never
 replaced like this: each may be what somebody set.
+
+**Marked read-only besides, such a file cannot be replaced either.**
+Windows does not put a file in the place of one that is marked so, and
+the service may not take the mark off a file that gives it nothing.
+On CI's Windows settings like that stayed the defaults, and an
+administrator's change was refused with a sentence that says what is
+to be done: remove the file, which may be marked read-only. A log like
+that kept the service from starting, with its number 1. This is where
+the service's reach ends, and it says so. The mark alone is no such
+case: from a file of its own the service takes it off.
 
 What an administrator can do to the service's files belongs to the
 phase about a service that protects itself. What this step sees to is
@@ -1450,12 +1469,13 @@ looked at again here: a file in the service's own folder whose access
 rights give the system nothing. The service can neither read such a file
 nor move it out of the way, [as CI showed](TESTING.md#a-file-that-the-service-itself-is-refused).
 It can put a new file in its place, and [does that](#a-file-that-is-in-the-way)
-for its log, so such a file no longer keeps it from starting. It does
-not do that to a record of changes, which it would be destroying
-unread: while such a file is in the record's place, changes are
-written to the log only. Whether that is the right price, and whether
-the service should take back a privilege to read such a file instead,
-is this phase's question.
+for its log, so such a file no longer keeps it from starting, unless
+it is marked read-only besides: that one the service can do nothing
+about. And it does not replace a record of changes, which it would be
+destroying unread: while such a file is in the record's place, changes
+are written to the log only. Whether that is the right price, and
+whether the service should take back a privilege to deal with such
+files instead, is this phase's question.
 
 ## References
 

@@ -568,9 +568,11 @@ refused, which takes an administrator to make, does not keep it from
 starting either: it begins a new log in the place of such a log, and
 leaves settings and a record like that as they are, the settings until
 an administrator changes one and the record until an administrator
-removes it. On CI's Windows the setting was still there after Windows
-had stopped the service and started it again. Two reviews of the step
-are [written up](docs/ROADMAP.md#the-third-pieces-first-step-as-built)
+removes it. Its reach ends at a file like that which is marked
+read-only besides: that one an administrator has to remove, and the
+service says so. On CI's Windows the setting was still there after
+Windows had stopped the service and started it again. The reviews of
+the step are [written up](docs/ROADMAP.md#the-third-pieces-first-step-as-built)
 with what was done about each point.
 
 ## How this project is built

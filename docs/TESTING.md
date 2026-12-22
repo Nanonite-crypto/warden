@@ -1409,10 +1409,10 @@ It is tested in the same four places as the rest of the service.
 
 | Where | What runs | What it shows |
 |---|---|---|
-| In memory, on every system: `tests/settings.rs`, 27 tests | The service's side with a folder for its state in the test's temporary folder, and callers that the test names: a user of the computer, an administrator | An administrator changes the setting, a user reads it and is refused the change and the record, with the code for it, on a connection that goes on. What was set is there for a second service with the same folder. A scan unpacks archives or leaves them closed as the setting says, and one that was running when the setting changed goes on as it began. Settings that cannot be understood, that are of a newer layout, that could have been written by a caller, or that cannot be looked at: what the service does with each, and what it says for how long. The record: the newest changes, how many were left out, lines that cannot be read, a record that cannot be opened, one that a caller could have written. A change that cannot be written is refused and changes nothing. One that was made and that the record cannot take is said to be missing there, in the answers and by a line in the record itself, which is still there after a restart. A record that is full and cannot be put aside loses nothing and says so. Setting the settings after a file of them was put aside leaves a line with who did it. The file of the settings' one layout so far, kept as it was written, is read. Four callers that change the setting at the same time. A setting that the service does not know. Every file that the state can leave is on the list for whoever removes it. What the record lacks is said once for each line, also when two lines in a row could not be written. The line about files that were seen to names the newest ten and counts the older. Settings that are [in the way](#a-file-that-the-service-itself-is-refused) are left as they are until an administrator's change puts a new file in their place, which the record then says; a user's request does not. A record in the way is not replaced, and administrators are told what ends that. The record before the current one, in the way, is neither read back nor written over when the current one is full, and is read again once it is gone |
-| Unit tests of the modules: 22 for the state, one of them on Unix only, 12 for the file of lines, and one for a line of the record | One part of the state with a made-up layout, the file that the log and the record are written to, and the making of a line of the record | The file is replaced whole and says its layout. Six ways for a file not to be what it should be. A file of the layout before is read, and one of a layout that the program has no way to read is put aside. A second file put aside does not take the place of the first, and only the newest three that were seen to are kept. A new file that was left half written changes nothing. A file that is in the way under the new file's name is not what takes the part's place. A file that the service is refused in its own folder is put aside after the tries, and without a look at the files it is left where it is. A line of data is written as it is and through to the disk, the two files of a log never pass their limit, lines of data are not dropped when the file cannot be put aside, and a line that was cut off, at the start or in the middle of a run, does not take the next one with it. A line of data is written as it is or not at all: the longest that is taken has 2,042 bytes, and the lengths after it, a line break and a character that a log would lose are refused, with nothing of them in the file. A file that is in the way, in both ways of not being the service's: a part's file is replaced by the next change and by nothing else, while a file that is busy, one of a newer layout and a broken one of the service's own are not; a log is replaced and a file of data is not; the file before the current one is left alone, not read back though it could be, and not written over by a full file of data. A reason that is too long for a line of the record is cut to the longest beginning that fits, between two characters, with characters of one to four bytes and with ones that JSON writes longer than they are |
+| In memory, on every system: `tests/settings.rs`, 28 tests | The service's side with a folder for its state in the test's temporary folder, and callers that the test names: a user of the computer, an administrator | An administrator changes the setting, a user reads it and is refused the change and the record, with the code for it, on a connection that goes on. What was set is there for a second service with the same folder. A scan unpacks archives or leaves them closed as the setting says, and one that was running when the setting changed goes on as it began. Settings that cannot be understood, that are of a newer layout, that could have been written by a caller, or that cannot be looked at: what the service does with each, and what it says for how long. The record: the newest changes, how many were left out, lines that cannot be read, a record that cannot be opened, one that a caller could have written. A change that cannot be written is refused and changes nothing. One that was made and that the record cannot take is said to be missing there, in the answers and by a line in the record itself, which is still there after a restart. A record that is full and cannot be put aside loses nothing and says so. Setting the settings after a file of them was put aside leaves a line with who did it. The file of the settings' one layout so far, kept as it was written, is read. Four callers that change the setting at the same time. A setting that the service does not know. Every file that the state can leave is on the list for whoever removes it. What the record lacks is said once for each line, also when two lines in a row could not be written. The line about files that were seen to names the newest ten and counts the older. Settings that are [in the way](#a-file-that-the-service-itself-is-refused) are left as they are until an administrator's change puts a new file in their place, which the record then says; a user's request does not. A record in the way is not replaced, and administrators are told what ends that. The record before the current one, in the way, is neither read back nor written over when the current one is full, and is read again once it is gone. A change that cannot replace settings in the way is refused with what is to be done, and changes nothing. A record whose file another program holds when the service starts is opened by the first change after that program lets go, with a line for what was missed; one that cannot even be looked at is not kept for that run |
+| Unit tests of the modules: 24 for the state, one of them on Unix only and one on Windows only, 15 for the file of lines, two of them on Windows only, and one for a line of the record | One part of the state with a made-up layout, the file that the log and the record are written to, and the making of a line of the record | The file is replaced whole and says its layout. Six ways for a file not to be what it should be. A file of the layout before is read, and one of a layout that the program has no way to read is put aside. A second file put aside does not take the place of the first, and only the newest three that were seen to are kept. A new file that was left half written changes nothing. A file that is in the way under the new file's name is not what takes the part's place. A file that the service is refused in its own folder is put aside after the tries, and without a look at the files it is left where it is. A line of data is written as it is and through to the disk, the two files of a log never pass their limit, lines of data are not dropped when the file cannot be put aside, and a line that was cut off, at the start or in the middle of a run, does not take the next one with it. A line of data is written as it is or not at all: the longest that is taken has 2,042 bytes, and the lengths after it, a line break and a character that a log would lose are refused, with nothing of them in the file. A file that is in the way, in both ways of not being the service's: a part's file is replaced by the next change and by nothing else, while a file that is busy, one of a newer layout and a broken one of the service's own are not; a log is replaced and a file of data is not; the file before the current one is left alone, not read back though it could be, and not written over by a full file of data. A reason that is too long for a line of the record is cut to the longest beginning that fits, between two characters, with characters of one to four bytes and with ones that JSON writes longer than they are. A file that another program holds: a log is tried again and opened by one of the tries, and a file of data is opened without its file and tries again with every line. The stand-in for the other program is the file opened for nobody else on Windows, and a folder in the file's place elsewhere. If somebody removed the file that was in the way, a change replaces nothing and does not say that it did. On Windows: a file that is marked read-only is replaced all the same, one of the service's own is opened and added to, and a file of data that the program is refused is an error for whoever opens it |
 | As the programs | `warden-service run --console --state <folder>`, started by the test, and `warden service settings`, `set` and `changes` against a service in the test | The folder is made if it is not there, on Unix for the user alone. The program is ended without a word right after it answered a change, and the next one has the setting. Without `--state` a change is refused and says why. A folder that cannot be one is an error at the start. What the command line prints, its exit codes, that a value other than `on` and `off` is refused before anybody is asked, and that nothing the other end sends can rewrite the terminal |
-| [Installed](#the-settings-with-two-real-users), on CI's Windows only | The installed service as the system, the test as an administrator, and a second user as a thread of the test and as a program that Windows starts | The same with two real users of a Windows and the service's own folder: who is refused, what is on the disk, that the second user can neither read nor write the file, that the setting is there after Windows stopped the service and started it, what the service does with settings and with a log that users could change or that belong to one account, what it does with each of five files that the system is refused, and that the uninstaller removes all of it |
+| [Installed](#the-settings-with-two-real-users), on CI's Windows only | The installed service as the system, the test as an administrator, and a second user as a thread of the test and as a program that Windows starts | The same with two real users of a Windows and the service's own folder: who is refused, what is on the disk, that the second user can neither read nor write the file, that the setting is there after Windows stopped the service and started it, what the service does with settings and with a log that users could change or that belong to one account, what it does with each of five files that the system is refused, with files that are marked read-only, and that the uninstaller removes all of it |
 
 **Ten ways of breaking the code** were tried against these tests before
 they were trusted, and each made tests fail: a change that is open to
@@ -1439,6 +1439,19 @@ file not marked as somebody else's; no line in the record about a
 file that was replaced; no advice about a record in the way; a long
 reason not shortened; and a reason cut one character shorter than it
 has to be.
+
+**Ten more** against what came of the review after that. Nine made a
+test fail on Linux: a file of data that is held at the start taken for
+an error; a log in the same place opened without its file; the note
+that a file was not opened never taken back; a log not tried again; a
+file that somebody removed by hand said to have been replaced; a
+replacement that fails reported like any other error; the line about a
+replaced file without the settings; no note about a record that is not
+open yet; and a replacement that fails kept out of the log. The tenth,
+a refusal taken for a reason of the moment, is seen by no test on
+Linux: none there makes a file that refuses the test's own program.
+One of the tests that run on Windows alone asks for it, with a file
+that is marked read-only, and passed on CI.
 
 #### The settings, with two real users
 
@@ -1595,8 +1608,10 @@ The second review proposed to put a new file in the place of one that
 cannot be moved, where that destroys nothing that somebody may want,
 and went through the service's files one by one. Whether Windows lets
 the service do that was asked of CI's Windows in the run of commit
-`d15aa11` on 2026-12-22. What follows is what the test printed in that
-run, in the order of how likely the case is.
+`d15aa11`, and it does. The review then found the case in which it
+does not: a file that is marked read-only besides. What follows is
+what the test printed in the run of commit `944d1b2` on 2026-12-22,
+which has both, in the order of how likely the case is.
 
 **A file that belongs to one account, and that the system can read.**
 The kind of file that is there when an administrator has moved one in
@@ -1608,9 +1623,9 @@ whose it is, and it is put aside for that, the settings and the log:
 ```text
 the test's own account owns it now, and icacls says: C:\ProgramData\Warden\settings.json NT AUTHORITY\SYSTEM:(F) | BUILTIN\Administrators:(F)
 the test's own account owns it now, and icacls says: C:\ProgramData\Warden\service.log NT AUTHORITY\SYSTEM:(F) | BUILTIN\Administrators:(F)
-started with settings and a log that belong to one account: Registered { state: Running, stopped_with: None, windows_error: 0, process: 1976 }
+started with settings and a log that belong to one account: Registered { state: Running, stopped_with: None, windows_error: 0, process: 5208 }
 the settings are Settings { archives: true }, and the service says: ["a file of the settings that could not be used was put aside as settings.json.broken-2: what it held is not in use, and this is said until an administrator has set the settings again"]
-its new log begins: 2026-12-22T18:41:02Z a log that was here was put aside as service.log.broken-2 and is not added to: it is not closed to the users of this computer: it belongs to S-1-5-21-1326781838-1725453237-3268527573-500, and not to the system or the administrators
+its new log begins: 2026-12-22T19:16:48Z a log that was here was put aside as service.log.broken-2 and is not added to: it is not closed to the users of this computer: it belongs to S-1-5-21-1326781838-1725453237-3268527573-500, and not to the system or the administrators
 ```
 
 **A file whose access rights give the system nothing.** The look is
@@ -1623,12 +1638,12 @@ one:
 
 ```text
 the test's own account owns it now, and icacls says: C:\ProgramData\Warden\settings.json runnervm8z2it\runneradmin:(F)
-started with a file of settings that leaves the system out: Registered { state: Running, stopped_with: None, windows_error: 0, process: 9560 }
-the settings are Settings { archives: true }, and the service says: ["the file of the settings could not be used (the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)): the defaults are in use. The next change that an administrator makes to the settings puts a new file in the place of settings.json, and what that file holds is then gone"]
+started with a file of settings that leaves the system out: Registered { state: Running, stopped_with: None, windows_error: 0, process: 3136 }
+the settings are Settings { archives: true }, and the service says: ["the file of the settings could not be used (the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)): the defaults are in use. The next change that an administrator makes to the settings tries to put a new file in the place of settings.json, and what that file holds is then gone"]
 the test, with an administrator's rights, switches archives off: Ok((Settings { archives: false }, []))
 which adds to the record:
-  {"at":"2026-12-22T18:41:03Z","by":"user","who":"S-1-5-21-1326781838-1725453237-3268527573-500","what":"settings.replaced","reason":"the file of the settings was one that the service could not use (the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)); a new file was put in its place, and what the old one held is gone"}
-  {"at":"2026-12-22T18:41:03Z","by":"user","who":"S-1-5-21-1326781838-1725453237-3268527573-500","what":"settings.archives","from":true,"to":false}
+  {"at":"2026-12-22T19:16:49Z","by":"user","who":"S-1-5-21-1326781838-1725453237-3268527573-500","what":"settings.replaced","to":{"archives":false},"reason":"the file of the settings was one that the service could not use (the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)), and the defaults were in use while it was there; a new file was put in its place, and what the old one held is gone"}
+  {"at":"2026-12-22T19:16:49Z","by":"user","who":"S-1-5-21-1326781838-1725453237-3268527573-500","what":"settings.archives","from":true,"to":false}
 ```
 
 The record of changes, which is not replaced, and the record before
@@ -1636,12 +1651,12 @@ the current one, which is left where it is and not read:
 
 ```text
 the test's own account owns it now, and icacls says: C:\ProgramData\Warden\changes.jsonl runnervm8z2it\runneradmin:(F)
-started with a record of changes that leaves the system out: Registered { state: Running, stopped_with: None, windows_error: 0, process: 5156 }
+started with a record of changes that leaves the system out: Registered { state: Running, stopped_with: None, windows_error: 0, process: 1904 }
 an administrator is told: ["the record of who changed what could not be opened (the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)): changes are made all the same, and are written to the service's log only. The service does not replace a record that it cannot read: once an administrator has removed changes.jsonl, the next start of the service begins a new one"]
 the test's own account owns it now, and icacls says: C:\ProgramData\Warden\changes.jsonl.1 runnervm8z2it\runneradmin:(F)
-started with a record before the current one that leaves the system out: Registered { state: Running, stopped_with: None, windows_error: 0, process: 7120 }
+started with a record before the current one that leaves the system out: Registered { state: Running, stopped_with: None, windows_error: 0, process: 2484 }
 the record has 1 change(s), and the service says: ["a file of the record could not be read (changes.jsonl.1: the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)): the changes in it are missing here"]
-its log says: 2026-12-22T18:41:05Z changes.jsonl.1, the record of changes before the current one, is left as it is: the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)
+its log says: 2026-12-22T19:16:51Z changes.jsonl.1, the record of changes before the current one, is left as it is: the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)
 ```
 
 The log, which is replaced, and the log before the current one, which
@@ -1649,36 +1664,67 @@ is left where it is:
 
 ```text
 the test's own account owns it now, and icacls says: C:\ProgramData\Warden\service.log runnervm8z2it\runneradmin:(F)
-started with a log that leaves the system out: Registered { state: Running, stopped_with: None, windows_error: 0, process: 1084 }
-its new log begins: 2026-12-22T18:41:06Z a log that was here could be neither used nor put aside, and this one was put in its place. What it held is gone: the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)
+started with a log that leaves the system out: Registered { state: Running, stopped_with: None, windows_error: 0, process: 8040 }
+its new log begins: 2026-12-22T19:16:52Z a log that was here could be neither used nor put aside, and this one was put in its place. What it held is gone: the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)
 the test's own account owns it now, and icacls says: C:\ProgramData\Warden\service.log.1 runnervm8z2it\runneradmin:(F)
-started with a log before the current one that leaves the system out: Registered { state: Running, stopped_with: None, windows_error: 0, process: 2224 }
-its log says: 2026-12-22T18:41:08Z service.log.1, the log before this one, is left as it is until this one is full and takes its place: the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)
+started with a log before the current one that leaves the system out: Registered { state: Running, stopped_with: None, windows_error: 0, process: 1408 }
+its log says: 2026-12-22T19:16:54Z service.log.1, the log before this one, is left as it is until this one is full and takes its place: the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)
 ```
 
-**The same with an entry that refuses the system by name:**
+**Such a file, marked read-only besides.** The settings are in the way
+as before, and now the administrator's change is refused too, with
+what is to be done. A log like that keeps the service from starting:
+
+```text
+the test's own account owns it now, and icacls says: C:\ProgramData\Warden\settings.json runnervm8z2it\runneradmin:(F)
+started with a file of settings that leaves the system out and is marked read-only: Registered { state: Running, stopped_with: None, windows_error: 0, process: 956 }
+the test, with an administrator's rights, switches archives off: Err(Service { code: Unavailable, message: "the settings were not changed: the file settings.json is one that the service can neither use nor replace (the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5); and a new file could not be put in its place: Access is denied. (os error 5)). An administrator has to remove that file, which may be marked read-only, and the defaults are in use until then" })
+the test's own account owns it now, and icacls says: C:\ProgramData\Warden\service.log runnervm8z2it\runneradmin:(F)
+started with a log that leaves the system out and is marked read-only: Registered { state: Stopped, stopped_with: Some(1), windows_error: 0, process: 0 }
+which means: the folder for its state is not closed to the users of this computer, or its log cannot be written: a file may be in its place that the service can neither use nor replace
+```
+
+**The same with an entry that refuses the system by name**, all of it:
 
 ```text
 the test's own account owns it now, and icacls says: C:\ProgramData\Warden\settings.json NT AUTHORITY\SYSTEM:(N) | runnervm8z2it\runneradmin:(F)
-started with a file of settings that refuses the system by name: Registered { state: Running, stopped_with: None, windows_error: 0, process: 9868 }
-the settings are Settings { archives: true }, and the service says: ["the file of the settings could not be used (the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)): the defaults are in use. The next change that an administrator makes to the settings puts a new file in the place of settings.json, and what that file holds is then gone"]
+started with a file of settings that refuses the system by name: Registered { state: Running, stopped_with: None, windows_error: 0, process: 1820 }
+the settings are Settings { archives: true }, and the service says: ["the file of the settings could not be used (the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)): the defaults are in use. The next change that an administrator makes to the settings tries to put a new file in the place of settings.json, and what that file holds is then gone"]
 the test, with an administrator's rights, switches archives off: Ok((Settings { archives: false }, []))
 which adds to the record:
-  {"at":"2026-12-22T18:41:09Z","by":"user","who":"S-1-5-21-1326781838-1725453237-3268527573-500","what":"settings.replaced","reason":"the file of the settings was one that the service could not use (the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)); a new file was put in its place, and what the old one held is gone"}
-  {"at":"2026-12-22T18:41:09Z","by":"user","who":"S-1-5-21-1326781838-1725453237-3268527573-500","what":"settings.archives","from":true,"to":false}
+  {"at":"2026-12-22T19:16:58Z","by":"user","who":"S-1-5-21-1326781838-1725453237-3268527573-500","what":"settings.replaced","to":{"archives":false},"reason":"the file of the settings was one that the service could not use (the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)), and the defaults were in use while it was there; a new file was put in its place, and what the old one held is gone"}
+  {"at":"2026-12-22T19:16:58Z","by":"user","who":"S-1-5-21-1326781838-1725453237-3268527573-500","what":"settings.archives","from":true,"to":false}
 the test's own account owns it now, and icacls says: C:\ProgramData\Warden\changes.jsonl NT AUTHORITY\SYSTEM:(N) | runnervm8z2it\runneradmin:(F)
-started with a record of changes that refuses the system by name: Registered { state: Running, stopped_with: None, windows_error: 0, process: 6444 }
+started with a record of changes that refuses the system by name: Registered { state: Running, stopped_with: None, windows_error: 0, process: 7664 }
 an administrator is told: ["the record of who changed what could not be opened (the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)): changes are made all the same, and are written to the service's log only. The service does not replace a record that it cannot read: once an administrator has removed changes.jsonl, the next start of the service begins a new one"]
 the test's own account owns it now, and icacls says: C:\ProgramData\Warden\changes.jsonl.1 NT AUTHORITY\SYSTEM:(N) | runnervm8z2it\runneradmin:(F)
-started with a record before the current one that refuses the system by name: Registered { state: Running, stopped_with: None, windows_error: 0, process: 1748 }
+started with a record before the current one that refuses the system by name: Registered { state: Running, stopped_with: None, windows_error: 0, process: 5144 }
 the record has 1 change(s), and the service says: ["a file of the record could not be read (changes.jsonl.1: the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)): the changes in it are missing here"]
-its log says: 2026-12-22T18:41:11Z changes.jsonl.1, the record of changes before the current one, is left as it is: the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)
+its log says: 2026-12-22T19:17:00Z changes.jsonl.1, the record of changes before the current one, is left as it is: the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)
 the test's own account owns it now, and icacls says: C:\ProgramData\Warden\service.log NT AUTHORITY\SYSTEM:(N) | runnervm8z2it\runneradmin:(F)
-started with a log that refuses the system by name: Registered { state: Running, stopped_with: None, windows_error: 0, process: 5644 }
-its new log begins: 2026-12-22T18:41:13Z a log that was here could be neither used nor put aside, and this one was put in its place. What it held is gone: the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)
+started with a log that refuses the system by name: Registered { state: Running, stopped_with: None, windows_error: 0, process: 9964 }
+its new log begins: 2026-12-22T19:17:01Z a log that was here could be neither used nor put aside, and this one was put in its place. What it held is gone: the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)
 the test's own account owns it now, and icacls says: C:\ProgramData\Warden\service.log.1 NT AUTHORITY\SYSTEM:(N) | runnervm8z2it\runneradmin:(F)
-started with a log before the current one that refuses the system by name: Registered { state: Running, stopped_with: None, windows_error: 0, process: 5532 }
-its log says: 2026-12-22T18:41:14Z service.log.1, the log before this one, is left as it is until this one is full and takes its place: the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)
+started with a log before the current one that refuses the system by name: Registered { state: Running, stopped_with: None, windows_error: 0, process: 1880 }
+its log says: 2026-12-22T19:17:03Z service.log.1, the log before this one, is left as it is until this one is full and takes its place: the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)
+the test's own account owns it now, and icacls says: C:\ProgramData\Warden\settings.json NT AUTHORITY\SYSTEM:(N) | runnervm8z2it\runneradmin:(F)
+started with a file of settings that refuses the system by name and is marked read-only: Registered { state: Running, stopped_with: None, windows_error: 0, process: 8536 }
+the test, with an administrator's rights, switches archives off: Err(Service { code: Unavailable, message: "the settings were not changed: the file settings.json is one that the service can neither use nor replace (the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5); and a new file could not be put in its place: Access is denied. (os error 5)). An administrator has to remove that file, which may be marked read-only, and the defaults are in use until then" })
+the test's own account owns it now, and icacls says: C:\ProgramData\Warden\service.log NT AUTHORITY\SYSTEM:(N) | runnervm8z2it\runneradmin:(F)
+started with a log that refuses the system by name and is marked read-only: Registered { state: Stopped, stopped_with: Some(1), windows_error: 0, process: 0 }
+which means: the folder for its state is not closed to the users of this computer, or its log cannot be written: a file may be in its place that the service can neither use nor replace
+```
+
+**Files of the service's own that somebody marked read-only.** The
+mark is not what says who may change the service's files, and the
+service takes it off: from the settings when they are changed, and
+from the log when it is opened. The test then looks that the log was
+added to and not begun anew, and that neither file has the mark:
+
+```text
+started with its own settings and its own log marked read-only: Registered { state: Running, stopped_with: None, windows_error: 0, process: 7928 }
+the test switches archives on: Ok((Settings { archives: true }, []))
+both were written, and neither is marked read-only any more
 ```
 
 **What that shows.**
@@ -1694,20 +1740,34 @@ its log says: 2026-12-22T18:41:14Z service.log.1, the log before this one, is le
   with such a log, where at `972286a` it ended with its number 1, and
   settings like that can be set again without anybody removing a file
   by hand.
-- Why the one works where the other does not is not something that a
-  run shows. It fits what Windows documents, a right on a folder to
+- Not if the file is marked read-only besides. Then the new file was
+  refused as well, with the same words. The settings stayed the
+  defaults, the change was refused with a sentence that says what an
+  administrator has to do, and the service did not start with a log
+  like that. This is where its reach ends: such a file in the place of
+  its log keeps it down until an administrator removes it.
+- The mark alone, on a file of the service's own, changes nothing: the
+  service took it off and wrote.
+- Why a new file can be put over one that cannot be moved away, and
+  not over one that is marked read-only, is not something that a run
+  shows. The first fits what Windows documents, a right on a folder to
   delete what is in it, which the service has on its own folder. The
   test did not take that right off the folder to see the other side.
+  The review did, on another Windows and as an administrator's
+  program, where the new file was then refused; it is also where the
+  four cases of a file with and without rights, with and without the
+  mark, were first tried.
 - The service replaced nothing that it is not to replace by itself.
   The file of settings was as the test had written it until the
   administrator's change. The record of changes was not written: the
-  answer had no changes in it and the note said why. The record and
-  the log before the current ones were where they were when the
-  service had stopped, with what the test had written into them.
+  answer had no changes in it, the note said why, and the test
+  compares the file before and after. The record and the log before
+  the current ones were where they were when the service had stopped,
+  with what the test had written into them.
 - Each of these files took an administrator to make, here the test
   with its own account, and the test removed those that the service
   left.
-- The run had 805 tests on Linux and 875 on Windows.
+- The run had 808 tests on Linux and 881 on Windows.
 
 ### What of the service is not tested
 
@@ -1768,9 +1828,16 @@ its log says: 2026-12-22T18:41:14Z service.log.1, the log before this one, is le
 - **A folder that does not let the service delete what is in it.**
   That a new file can take the place of one that refuses the system
   was seen in the service's own folder, where the system has every
-  right. A new file that cannot be put in place is an error to the one
-  who asked for the change, and a log like that keeps the service from
-  starting, as before; neither was tried on a Windows.
+  right. The review tried the other side on another Windows, and the
+  new file was refused there. CI has not, and the service's folder is
+  made with that right and looked at each time the service starts.
+- **A file that cannot be looked at when the service starts, for a
+  reason of the moment.** The look is tried five times in a second.
+  After that the settings are the defaults with changes refused, and
+  the record of changes is not kept, each for that run and with a
+  note. Only the opening of the record is tried again later. Another
+  program that holds a file on a real Windows for longer than that
+  second, in a way that keeps the look out too, has not been tried.
 - **A settings file of an older layout.** There is one layout so far.
   That a newer one is left alone is tried; reading an older one comes
   with the first change of the layout.
