@@ -602,7 +602,10 @@ the scan begins, and one when it ends. `warden service history` shows
 a user that user's own scans and an administrator everybody's, a scan
 that the end of the service cut off is there as one that did not
 finish, and one user's many scans do not push another's few out of
-the file.
+the file. On CI's Windows the installed service's process was ended
+from outside in the middle of a scan, and the next start had the scan
+as not finished; the second user was shown that user's own six scans
+of ten, and could not read the files.
 
 ## How this project is built
 

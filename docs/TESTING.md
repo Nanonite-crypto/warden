@@ -1465,7 +1465,7 @@ What the service scanned, for whom, and how each scan ended:
 | Unit tests of the module: 23, in `src/history.rs` | The making of a line, the reading of one, the cut of a full file and one file of the history, as plain functions with small limits passed in, so that no test has to write half a mebibyte; and the two files together, without a service | A long text keeps its beginning and its end. The line about a start and the line about an end are never longer than a line may be, whatever was asked for or found: 64 paths of 32,000 bytes, made of backslashes, of quotes, of control characters, of plain letters and of characters of four bytes, come out as one line of valid JSON that accounts for every path by name or by count; with plain letters as many are named as a line ever names. A line that cannot be read is one of three things. The two lines of a scan are one entry, and so is a line alone. A cut keeps the newest scans, says how many went, and a second cut adds to the count of the first. One user's two thousand scans do not push out another user's five, through more than ten cuts, and a cut leaves no more than there is room for and no less than fits. A cut keeps what is held open, takes a scan with both lines or not at all, and does not hold an old scan open for having the name of one that runs. A cut writes no line anew, drops the old lines that are not about a scan, keeps the new ones, and carries on what a dropped line said about missing lines. A file is made by its first line, never passes its size, and is added to by the next service. A line that cannot be written is counted, and the next one says how many are missing, once. A file that another program holds is tried again with every line. A file that cannot be cut grows, is not cut at with every line, is cut when the way is clear, and stops growing at four times its size. A cut that makes no room, because of what is held open, is not made again with every line either. A caller is told of its own scans and an administrator of everybody's, in the order in which they ran, with all times the same. Between two files the names decide and each file keeps its own order. A scan without an end runs, was cut off, or lost its last line. An answer is bounded by bytes and by a count, and what it leaves out is counted among the caller's own. A line that does not say the rights is shown to administrators only. A file that cannot be read at the moment is said to be missing from the answer. Each file stands for itself. What a file says about itself is told to administrators with numbers and to its user without |
 | In memory, on every system: `tests/history.rs`, 10 tests, and two of the server's own unit tests | The service's side with a folder for its state in the test's temporary folder, and callers that the test names: two users of the computer and an administrator | A scan is in the history while it runs and when it has ended, with what the report says and the first eight files of it. The line about its start is on the disk at the moment the service tells the caller that the scan began: the test looks at the file from inside the service's own write of that message. Seven scans of four callers, one of them a user once more with an administrator's rights: each user is told of the scans that the user asked for without those rights, a caller with them of all seven in the order in which they ran, and a second service with the same folder has them all. A scan that was stopped, one of a path that is not there, and one that ran with archives switched off are each there as that. A scan whose caller is gone at the moment it would be told is there as stopped, with why, and does not go on being counted as running. A service that is told to stop has the end of its scan in the file when its wait for the scans is over. A service without a folder answers with an error. A file that another program holds when the service starts costs no scan, is said to be so to administrators with the file's name and to the user in general words, and is written to by the first scan after the other program lets go. A file of four kilobytes through sixty-two scans: it never passes its size, one user's two scans outlast the other's sixty, and the callers are told that older scans went, the administrator how many. Every file that the history can leave is on the list for whoever removes the state. Only four callers are answered out of the history at a time; the count is set by the test, since callers that really are cannot be had on demand. A scan that leaves without an end is given one |
 | As the programs | `warden-service run --console --state <folder>`, started by the test, and `warden service history` against a service in the test | The program is ended from outside in the middle of a scan of a file of four gigabytes, and the next program with the same folder has the scan as one that did not finish, with what was asked for and nothing about an end. What the command line prints for a finished and for a failed scan, with and without the names of who asked, depending on whether the test runs with an administrator's rights; `--limit` and `--json`; that the history is there after another service took the folder over; the error of a service that keeps nothing; and that nothing the other end sends can rewrite the terminal, with the escape in every text of an answer, texts of a hundred thousand characters and the largest counts there are |
-| Installed, on CI's Windows only | The installed service as the system, the test as an administrator, and a second user as a thread of the test and as a program that Windows starts | Written into the [installed service's test](#the-installed-service) with this step: what an administrator and a user are each told of, that the user cannot read the files, that the scans are there after Windows stopped the service and started it, a scan that ran when the service's process was ended from outside, and one that ran when Windows stopped the service in good order |
+| [Installed](#the-history-with-two-real-users), on CI's Windows only | The installed service as the system, the test as an administrator, and a second user as a thread of the test and as a program that Windows starts | What an administrator and a user are each told of, that the user cannot read the files, that the scans are there after Windows stopped the service and started it, a scan that ran when the service's process was ended from outside, and one that ran when Windows stopped the service in good order |
 
 **Forty-eight ways of breaking the code** were tried against these
 tests, one at a time. Forty-three made a test fail as the tests were.
@@ -1486,6 +1486,127 @@ written after its place is given back. The test asks for the line at
 the moment the wait for the scans is over, and with the two in the
 wrong order the line is not there yet in that moment. It failed in
 both runs that were made with the mutation.
+
+#### The history, with two real users
+
+Part of the [installed service's test](#the-installed-service), on
+CI's Windows, in the run of commit `1a84e47` on 2026-12-22. It passed
+as it stood, in the test job and once more in the rehearsal of the
+kit, which runs the same test from a release build. The user ending
+in `-500` is the test itself, an administrator; the one ending in
+`-1004` is the second user, made for the run and removed after it.
+What follows is what the test printed about the history, line for
+line and in its order. Four lines about the settings stood between
+and are with [the settings](#the-settings-with-two-real-users).
+
+Ten scans had got a number by then, four of the test's and six of the
+second user's. The administrator is told of all of them in the order
+of their jobs, which is across the two files, and all within two
+seconds: the times alone would not have said which came first.
+
+```
+the history of scans, as an administrator is told of it: 10 scans, 0 left out; the service says about it: []
+  2026-12-22T21:05:10Z  Finished  S-1-5-21-1326781838-1725453237-3268527573-500, with administrator rights  20261222T210510.202Z-1
+  2026-12-22T21:05:10Z  Finished  S-1-5-21-1326781838-1725453237-3268527573-1004  20261222T210510.202Z-2
+  2026-12-22T21:05:10Z  Failed  S-1-5-21-1326781838-1725453237-3268527573-1004  20261222T210510.202Z-3
+  2026-12-22T21:05:10Z  Stopped  S-1-5-21-1326781838-1725453237-3268527573-500, with administrator rights  20261222T210510.202Z-4
+  2026-12-22T21:05:11Z  Stopped  S-1-5-21-1326781838-1725453237-3268527573-1004  20261222T210510.202Z-5
+  2026-12-22T21:05:11Z  Finished  S-1-5-21-1326781838-1725453237-3268527573-1004  20261222T210510.202Z-6
+  2026-12-22T21:05:11Z  Failed  S-1-5-21-1326781838-1725453237-3268527573-1004  20261222T210510.202Z-7
+  2026-12-22T21:05:11Z  Finished  S-1-5-21-1326781838-1725453237-3268527573-500, with administrator rights  20261222T210510.202Z-8
+  2026-12-22T21:05:11Z  Finished  S-1-5-21-1326781838-1725453237-3268527573-500, with administrator rights  20261222T210510.202Z-9
+  2026-12-22T21:05:11Z  Finished  S-1-5-21-1326781838-1725453237-3268527573-1004  20261222T210510.202Z-10
+C:\ProgramData\Warden\scans-administrators.jsonl has 8 lines
+the second user is told of 6 scans, 0 left out; the service says about it: []; and of scans that have ended, the user is told 6
+```
+
+The test asks that the ten are as many as the service counts as ended
+since it started, and that the user's six are, to the letter, the six
+that the administrator is told of as that user's, without their
+names. Then the command line as it was installed, started by Windows
+for the second user. Nobody is named in what it prints, and its last
+line says whose scans these are. The scan of the file in the closed
+folder is the user's own request, so the path that the user typed is
+there; the scans of the folder name nothing in the closed folder.
+
+```
+`warden service history --limit 0`, started by the second user (exit code 0):
+2026-12-22T21:05:10Z  finished  7 files, 1 detected, 2.0 ms
+    C:\Users\RUNNER~1\AppData\Local\Temp\.tmpDoQjke
+    malicious  C:\Users\RUNNER~1\AppData\Local\Temp\.tmpDoQjke\open\found\00000.bin  (Test.Service)
+2026-12-22T21:05:10Z  failed: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\.tmpDoQjke\closed\kept-from-users.bin: Access is denied. (os error 5)
+    C:\Users\RUNNER~1\AppData\Local\Temp\.tmpDoQjke\closed\kept-from-users.bin
+2026-12-22T21:05:11Z  stopped  48 files, 0 detected, 111 ms
+    C:\Windows\System32
+2026-12-22T21:05:11Z  finished  7 files, 1 detected, 1.0 ms
+    C:\Users\RUNNER~1\AppData\Local\Temp\.tmpDoQjke
+    malicious  C:\Users\RUNNER~1\AppData\Local\Temp\.tmpDoQjke\open\found\00000.bin  (Test.Service)
+2026-12-22T21:05:11Z  failed: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\.tmpDoQjke\closed\kept-from-users.bin: Access is denied. (os error 5)
+    C:\Users\RUNNER~1\AppData\Local\Temp\.tmpDoQjke\closed\kept-from-users.bin
+2026-12-22T21:05:11Z  finished  3 files, 0 detected, 1.0 ms
+    C:\Users\RUNNER~1\AppData\Local\Temp\.tmpjWBw6y
+    archives were not unpacked
+These are the scans that this user asked for without administrator rights. Others are shown to administrators.
+
+C:\ProgramData\Warden\scans-users.jsonl has 12 lines
+the second user tried to read C:\ProgramData\Warden\scans-users.jsonl: Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." })
+the second user tried to read C:\ProgramData\Warden\scans-administrators.jsonl: Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." })
+```
+
+Windows stops the service and starts it, and the history is what it
+was: the test compares the two answers as wholes.
+
+```
+stopped through the service manager: Registered { state: Stopped, stopped_with: None, windows_error: 0, process: 0 }
+a caller while it is stopped: The system cannot find the file specified. (os error 2)
+started again through the service manager: Registered { state: Running, stopped_with: None, windows_error: 0, process: 7896 }
+after the stop and the start, the history has 10 scans, and the service has counted 0 since it started
+```
+
+**A scan that the end of the service cut off.** The test asks for a
+scan of the folder in which Windows keeps its own programs, which
+lasts, and ends the service's process from outside while it runs,
+with Windows' own tool for that and the number of the process as the
+service manager gave it. Nothing is asked of the service, and it
+writes nothing. The service manager finds its service gone, with
+Windows' error 1067, which is its number for a process that ended
+unexpectedly. The next start has the scan as one that did not
+finish.
+
+```
+the newest scan of this run is called 20261222T210511.963Z-2
+the service's process 7896 was ended from outside while scan 3 ran: SUCCESS: The process with PID 7896 has been terminated.
+the caller of that scan was told: the connection was closed
+what the service manager says of it then: Registered { state: Stopped, stopped_with: None, windows_error: 1067, process: 0 }
+the history has it as: PastScan { scan: "20261222T210511.963Z-3", started: "2026-12-22T21:05:12Z", ended: "", who: "S-1-5-21-1326781838-1725453237-3268527573-500", administrator: true, ending: Unfinished, start: Some(ScanStart { asked: User, read_as: Caller, archives: true, roots: ["C:\\Windows\\System32"], roots_more: 0 }), end: None }
+`warden service history --limit 1`, started by the test:
+12 older scans are in the history and not shown (--limit)
+2026-12-22T21:05:12Z  not finished: the service ended while it ran
+    by S-1-5-21-1326781838-1725453237-3268527573-500, with administrator rights; scan 20261222T210511.963Z-3
+    C:\Windows\System32
+```
+
+**A scan that ran when Windows stopped the service in good order.**
+The same scan once more, and this time the service manager is asked
+to stop the service. The service tells its scans to end, waits for
+them, and writes how each one ended before its program ends. The
+caller still got its report, and after the next start the scan is
+there as stopped, with an end, and not as one that was cut off.
+
+```
+the service was stopped while scan 1 ran, and the caller of that scan was told: a report, cancelled: true
+the history has it as: PastScan { scan: "20261222T210512.919Z-1", started: "2026-12-22T21:05:12Z", ended: "2026-12-22T21:05:13Z", who: "S-1-5-21-1326781838-1725453237-3268527573-500", administrator: true, ending: Stopped, start: Some(ScanStart { asked: User, read_as: Caller, archives: true, roots: ["C:\\Windows\\System32"], roots_more: 0 }), end: Some(ScanEnd { files: 0, detected: 0, milliseconds: 6, found: [], found_more: 0, why: None }) }
+```
+
+At the end of the test the uninstaller removes the folder of the
+state, with the two files of the history in it: the test asks that
+one of them is there before, and that nothing is left after.
+
+What this does not show: the computer being switched off while a scan
+runs, a file of the history that is full, and a file of the history
+that is in the way or marked read-only. The first has not been
+tried anywhere. The other two are tried in memory, on CI's Windows
+too, and not with the installed service.
 
 #### The settings, with two real users
 

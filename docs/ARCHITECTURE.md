@@ -872,6 +872,12 @@ stops in good order, which waits for its scans, has written how each
 one ended before its program ends. If something takes a scan's thread
 down without an end, an end is written for it that says so.
 
+[On CI's Windows](TESTING.md#the-history-with-two-real-users) the
+installed service's process was ended from outside in the middle of a
+scan, and the next start had the scan as one that did not finish. The
+same scan, running when the service manager stopped the service, was
+there as stopped after the next start, and its caller had its report.
+
 | A scan reads as | When |
 |---|---|
 | running | It has a start and no end, and the service holds it as one that runs |
@@ -921,8 +927,9 @@ number of the job in that run; a time is written to the second, and
 two scans of one second would come out in the wrong order by it.
 
 Both files are in the folder that is closed to the users of the
-computer, and the installed service looks at each before it uses it,
-as at every file of its state. A file that does not pass is put aside
+computer: on CI's Windows the second user was refused the reading of
+either. The installed service looks at each before it uses it, as at
+every file of its state. A file that does not pass is put aside
 and a new one begun, and administrators are told for as long as the
 file that was put aside is there: the scans in it are not shown.
 

@@ -1427,8 +1427,8 @@ how it is tested.
 | The plan asked for | What was built | Where it is shown |
 |---|---|---|
 | Every scan leaves a line when it starts and one when it ends, with who asked, with which rights, for what, and what was found | Two lines of JSON for each scan that got a number, in `scans-users.jsonl` or `scans-administrators.jsonl` by the rights it was asked for with. The start is written through before the caller is told that the scan began; the end while the scan still has its place. The end has the counts and the first eight files that were reported | Unit tests of the lines; in memory, with the test looking at the file at the moment the service says that the scan began |
-| `warden service history` shows a user that user's own scans and an administrator everybody's | The protocol's version 3: `history`, for every caller, answered by who the caller is. The answer says whether it has everybody's scans or the caller's own, and the command line ends a user's list with that | In memory with callers that the test names; with the two programs; and in the installed service's test with the second user, as a thread and as a program |
-| A scan that was cut off by the end of the service is there as one that did not finish | Nobody writes that down. A start without an end, of a run that is over, reads so. Of this run it reads as running if the service holds it, and otherwise as ended with its end not written | The service's program ended from outside in the middle of a scan, on every system; and in the installed service's test the process of the installed service |
+| `warden service history` shows a user that user's own scans and an administrator everybody's | The protocol's version 3: `history`, for every caller, answered by who the caller is. The answer says whether it has everybody's scans or the caller's own, and the command line ends a user's list with that | In memory with callers that the test names; with the two programs; and on CI's Windows with the installed service and the second user, as a thread and as a program |
+| A scan that was cut off by the end of the service is there as one that did not finish | Nobody writes that down. A start without an end, of a run that is over, reads so. Of this run it reads as running if the service holds it, and otherwise as ended with its end not written | The service's program ended from outside in the middle of a scan, on every system; and on CI's Windows the process of the installed service |
 
 **What the plan said of the history, and what became of it.** Two
 lines for a scan, the first written through before the scan begins,
@@ -1506,6 +1506,21 @@ thing that every caller is to be told about them: with the fourth
 step. A way to see to a file of the history that was put aside,
 other than removing it. And a history that is kept when the service
 was given no folder: it keeps none, and says so.
+
+**What CI ran.** Commit `1a84e47`, the step: 849 tests on Linux and
+922 on Windows, forty more on each than before it, and the fuzz
+targets. The installed service's test, with its part for the history,
+passed as it stood, in the test job and in the rehearsal of the kit,
+which ended as before: 31 checks, of which the three that need a
+restart did not hold. [What it printed](TESTING.md#the-history-with-two-real-users):
+ten scans of two real users in the order in which they ran, across
+the two files and within two seconds; the second user's six, and that
+user refused the reading of both files; the history as it was after
+Windows had stopped the service and started it; the service's process
+ended from outside in the middle of a scan, with the scan there as
+not finished after the next start; and a scan that ran when Windows
+stopped the service, there as stopped. Everything of the step that is
+Windows' own ran there for the first time.
 
 ## Decisions
 
