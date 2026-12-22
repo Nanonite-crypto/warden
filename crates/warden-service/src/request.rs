@@ -117,43 +117,13 @@ fn read_as_something_else(path: &Path) -> Option<&'static str> {
         if name.ends_with('.') || name.ends_with(' ') {
             return Some("Windows drops a dot or a space at the end of a name");
         }
-        if is_device_name(&name) {
+        // Which names those are is known in one place, for everything
+        // of Warden that reads a path.
+        if !warden_path::windows_reads_as_written(&name) {
             return Some("one of its names is a device's to Windows, such as NUL or COM1");
         }
     }
     None
-}
-
-/// Whether Windows takes a file name for a device, whatever folder it is
-/// said to be in: `NUL`, `con`, `COM1.txt`.
-#[cfg(any(windows, test))]
-fn is_device_name(name: &str) -> bool {
-    // What counts is the name up to its first dot, without spaces at its
-    // end, in either case.
-    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
-    let stem = stem.to_ascii_uppercase();
-    if matches!(
-        stem.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    ) {
-        return true;
-    }
-    // COM and LPT with one digit, also one of the three superscript
-    // digits that Windows takes for it.
-    let mut rest = None;
-    for port in ["COM", "LPT"] {
-        if let Some(found) = stem.strip_prefix(port) {
-            rest = Some(found);
-        }
-    }
-    let Some(rest) = rest else {
-        return false;
-    };
-    let mut digits = rest.chars();
-    matches!(
-        (digits.next(), digits.next()),
-        (Some('0'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'), None)
-    )
 }
 
 /// Whether a path is a full path to a place on this computer.
@@ -277,36 +247,6 @@ mod tests {
         }
         for text in [r"C:\", r"D:\a", "c:/Users/me", r"C:\Users\me\file.txt"] {
             assert!(one(text).is_ok(), "{text:?} was turned down");
-        }
-    }
-
-    #[test]
-    fn names_that_windows_takes_for_devices_are_known() {
-        for name in [
-            "NUL",
-            "nul",
-            "Con",
-            "PRN",
-            "AUX",
-            "COM1",
-            "com9",
-            "LPT0",
-            "lpt3",
-            "NUL.txt",
-            "com1.tar.gz",
-            "AUX ",
-            "CONIN$",
-            "conout$",
-            "COM\u{b9}",
-            "LPT\u{b3}",
-        ] {
-            assert!(is_device_name(name), "{name:?}");
-        }
-        for name in [
-            "NULL", "CONSOLE", "COM", "COM10", "LPT", "LPT12", "COMA", "a.NUL", "xCON", "file.txt",
-            "", "COM1x",
-        ] {
-            assert!(!is_device_name(name), "{name:?}");
         }
     }
 

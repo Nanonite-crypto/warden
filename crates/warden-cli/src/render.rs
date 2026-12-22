@@ -27,8 +27,18 @@ pub fn shown(text: &str) -> String {
 }
 
 /// A path, made safe to print.
+///
+/// A path in the form that begins with `\\?\` is printed in quotes. It
+/// is in that form because one of its names is one that Windows would
+/// read as something else, and what makes a name so can be a space at its
+/// end, which nobody sees without them.
 pub fn shown_path(path: &std::path::Path) -> String {
-    shown(&path.to_string_lossy())
+    let text = shown(&path.to_string_lossy());
+    if warden_path::is_literal(path) {
+        format!("\"{text}\"")
+    } else {
+        text
+    }
 }
 
 /// Formats an integer with thousands separators: `1234567` becomes `1,234,567`.
@@ -578,6 +588,24 @@ impl ScanObserver for ProgressLine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_in_the_literal_form_is_printed_in_quotes() {
+        // What makes a name one that Windows reads as something else can
+        // be a space at its end.
+        assert_eq!(
+            shown_path(std::path::Path::new(r"\\?\C:\dir\invoice.exe ")),
+            r#""\\?\C:\dir\invoice.exe ""#
+        );
+        assert_eq!(
+            shown_path(std::path::Path::new(r"C:\dir\invoice.exe")),
+            r"C:\dir\invoice.exe"
+        );
+        assert_eq!(
+            shown_path(std::path::Path::new("/home/me/a file")),
+            "/home/me/a file"
+        );
+    }
 
     #[test]
     fn digits_are_grouped_in_threes() {

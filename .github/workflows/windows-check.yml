@@ -6,9 +6,9 @@ name: Windows check
 # the whole of CI is spent on it. Start it by hand, or push a branch named
 # win-check/<anything>.
 #
-# The engine, the quarantine and the autostart entries are here. The crates
-# that need the rule engine are not: building it takes most of the time CI
-# takes.
+# How paths are written, the engine, the quarantine and the autostart
+# entries are here. The crates that need the rule engine are not: building
+# it takes most of the time CI takes.
 on:
   workflow_dispatch:
   push:
@@ -47,12 +47,12 @@ jobs:
           pwsh -NoProfile -File scripts\win\parse-check.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Lint
-        run: cargo clippy -p warden-engine -p warden-quarantine -p warden-autostart --all-targets --locked -- -D warnings
+        run: cargo clippy -p warden-path -p warden-engine -p warden-quarantine -p warden-autostart --all-targets --locked -- -D warnings
       # All of them, also after one has failed: a round trip through CI
       # should say everything it can. From PowerShell, the default shell
       # here, for the reason given in ci.yml.
       - name: Test
-        run: cargo test -p warden-engine -p warden-quarantine -p warden-autostart --locked --no-fail-fast
+        run: cargo test -p warden-path -p warden-engine -p warden-quarantine -p warden-autostart --locked --no-fail-fast
         env:
           WARDEN_REQUIRE_ACCESS_TESTS: "1"
       # The tests above left out the ones that change the machine. Here

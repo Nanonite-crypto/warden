@@ -408,7 +408,9 @@ impl Verifier {
         };
         let vouched_for = || Found::Valid {
             signer: signer.clone(),
-            place: Some(folder.display().to_string()),
+            // The folder as it is written for people: the file was
+            // found by the form of its path that a scan walks by.
+            place: Some(warden_path::shown(folder).display().to_string()),
         };
         // One of the files that describe the package: the signature names
         // it whole.

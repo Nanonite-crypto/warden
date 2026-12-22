@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/warden-path",
     "crates/warden-sigdb",
     "crates/warden-engine",
     "crates/warden-yara",
@@ -26,6 +27,7 @@ repository = "https://github.com/Nanonite-crypto/warden"
 publish = false
 
 [workspace.dependencies]
+warden-path = { path = "crates/warden-path" }
 warden-engine = { path = "crates/warden-engine" }
 warden-pe = { path = "crates/warden-pe" }
 warden-yara = { path = "crates/warden-yara" }

@@ -195,15 +195,18 @@ impl Scanner {
         if roots.is_empty() {
             return Err(ScanError::NoRoots);
         }
-        let mut absolute_roots = Vec::with_capacity(roots.len());
+        let mut exact_roots = Vec::with_capacity(roots.len());
         for root in roots {
             let root_error = |source| ScanError::Root {
                 path: root.clone(),
                 source,
             };
-            let absolute = paths::absolute(root).map_err(root_error)?;
-            std::fs::metadata(&absolute).map_err(root_error)?;
-            absolute_roots.push(absolute);
+            // The form in which every name is taken as it is written:
+            // what is walked and opened from here on is what a listing
+            // shows, whatever Windows would make of its name.
+            let exact = paths::exact(root).map_err(root_error)?;
+            std::fs::metadata(&exact).map_err(root_error)?;
+            exact_roots.push(exact);
         }
         let excludes = ExcludeSet::new(&self.options.exclude)
             .map_err(|(path, source)| ScanError::Root { path, source })?;
@@ -219,7 +222,7 @@ impl Scanner {
 
         thread::scope(|scope| {
             let walker_outcomes = outcome_sender.clone();
-            let roots = &absolute_roots;
+            let roots = &exact_roots;
             let excludes = &excludes;
             scope.spawn(move || {
                 walk_guarded(roots, excludes, &job_sender, &walker_outcomes, cancel);
@@ -254,7 +257,10 @@ impl Scanner {
             started_at,
             duration,
             cancelled: cancel.is_cancelled(),
-            roots: absolute_roots,
+            roots: exact_roots
+                .into_iter()
+                .map(warden_path::into_shown)
+                .collect(),
             threads,
             detectors: self
                 .detectors
@@ -356,6 +362,20 @@ fn walk_guarded(
     }
 }
 
+/// What an error of the traversal says, with the path in it written the
+/// way the report writes paths.
+fn detail_of(error: &walkdir::Error) -> String {
+    let detail = error.to_string();
+    let Some(path) = error.path() else {
+        return detail;
+    };
+    let shown = warden_path::shown(path);
+    if shown == path {
+        return detail;
+    }
+    detail.replace(&*path.to_string_lossy(), &shown.to_string_lossy())
+}
+
 /// Whether an error of the traversal is about a folder.
 ///
 /// The usual case is a folder that may not be listed. What it is can still
@@ -401,7 +421,7 @@ fn walk(
                         path: error.path().map(Path::to_path_buf).unwrap_or_default(),
                         folder: about_a_folder(&error),
                         reason,
-                        detail: error.to_string(),
+                        detail: detail_of(&error),
                     };
                     if !report(Outcome::Skipped(skipped)) {
                         return;
@@ -509,6 +529,16 @@ impl Tally {
         match outcome {
             Outcome::Scanned { path, result } => {
                 let result = *result;
+                // A path goes into the report in the form for people. Most
+                // files are clean and are not named anywhere.
+                let named = !result.partial.is_empty()
+                    || result.verdict != Verdict::Clean
+                    || !result.findings.is_empty();
+                let path = if named {
+                    warden_path::into_shown(path)
+                } else {
+                    path
+                };
                 self.stats.files_scanned += 1;
                 self.stats.bytes_scanned += result.size;
                 self.stats.archives_unpacked += u64::from(result.unpacked);
@@ -568,7 +598,8 @@ impl Tally {
                     }
                 }
             }
-            Outcome::Skipped(skipped) => {
+            Outcome::Skipped(mut skipped) => {
+                skipped.path = warden_path::into_shown(skipped.path);
                 if skipped.folder {
                     self.stats.folders_skipped += 1;
                 } else {

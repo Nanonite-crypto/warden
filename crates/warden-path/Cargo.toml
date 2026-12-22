@@ -1,0 +1,17 @@
+[package]
+name = "warden-path"
+description = "How Warden writes the path of a file so that it names that file and no other: Windows reads some names as something else than they say."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# Nothing but the standard library: every program of Warden that touches a
+# file by its name builds on this.
+[dependencies]

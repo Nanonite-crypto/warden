@@ -1,12 +1,16 @@
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-/// Makes a path absolute without touching the file system or resolving links.
+/// Makes a path full, in the form that names exactly what it says, without
+/// touching the file system or resolving links.
 ///
-/// Reports therefore show paths the way the user wrote them, not the
-/// `\\?\`-prefixed or link-resolved form that canonicalisation would produce.
-pub(crate) fn absolute(path: &Path) -> io::Result<PathBuf> {
-    std::path::absolute(path)
+/// On Windows that is the `\\?\` form, in which a name is taken as it is
+/// written. A scan walks and opens by it, so that a file whose name Windows
+/// would read as something else is read as itself. Reports show the
+/// ordinary form again wherever that names the same file: see
+/// [`warden_path`].
+pub(crate) fn exact(path: &Path) -> io::Result<PathBuf> {
+    warden_path::exact(path)
 }
 
 /// A set of paths to leave out of a scan.
@@ -20,7 +24,9 @@ impl ExcludeSet {
     pub fn new(paths: &[PathBuf]) -> Result<Self, (PathBuf, io::Error)> {
         let mut prefixes = Vec::with_capacity(paths.len());
         for path in paths {
-            prefixes.push(absolute(path).map_err(|error| (path.clone(), error))?);
+            // The same form as the paths of a scan, which these are
+            // compared with.
+            prefixes.push(exact(path).map_err(|error| (path.clone(), error))?);
         }
         Ok(Self { prefixes })
     }
@@ -63,7 +69,7 @@ mod tests {
     }
 
     fn root(relative: &str) -> PathBuf {
-        absolute(Path::new(relative)).unwrap()
+        exact(Path::new(relative)).unwrap()
     }
 
     #[test]
@@ -91,7 +97,22 @@ mod tests {
     #[test]
     fn matching_ignores_case_on_windows() {
         let excludes = set(&[r"C:\Data\Skip"]);
-        assert!(excludes.excludes(Path::new(r"c:\data\SKIP\file.bin")));
+        assert!(excludes.excludes(&root(r"c:\data\SKIP\file.bin")));
+        assert!(!excludes.excludes(&root(r"c:\data\SKIPPED\file.bin")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_exclusion_is_for_the_name_as_it_is_written() {
+        // "Skip." and "Skip" are two folders, and so are "NUL" the file
+        // and whatever else Windows would read the name as.
+        let excludes = set(&[r"C:\Data\Skip."]);
+        assert!(excludes.excludes(&root(r"C:\Data\Skip.\file.bin")));
+        assert!(!excludes.excludes(&root(r"C:\Data\Skip\file.bin")));
+        // However it was written when it was given.
+        let excludes = set(&[r"\\?\C:\Data\Skip", "C:/Data/Other/"]);
+        assert!(excludes.excludes(&root(r"C:\Data\Skip\file.bin")));
+        assert!(excludes.excludes(&root(r"\\?\C:\Data\Other\file.bin")));
     }
 
     #[cfg(not(windows))]

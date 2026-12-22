@@ -423,9 +423,16 @@ impl Quarantine {
         reason: Reason,
         options: &AddOptions,
     ) -> Result<Entry, QuarantineError> {
-        let path = std::path::absolute(path)
+        // The file that has exactly this name. On Windows that takes the
+        // form of a path in which a name is not read as something else: a
+        // file is not taken in place of another because the two are named
+        // alike.
+        let path = warden_path::exact(path)
             .map_err(failed(format!("cannot tell where {} is", path.display())))?;
-        let shown = path.display().to_string();
+        // What is said and kept about where the file was: the ordinary way
+        // of writing its path, wherever that names the same file.
+        let named = warden_path::shown(&path).into_owned();
+        let shown = named.display().to_string();
 
         // Without following a link: what gets quarantined is what has this
         // name, not what it points to.
@@ -449,7 +456,7 @@ impl Quarantine {
         // The guard looks before anything is written, so that a file that
         // stays leaves no trace in the quarantine.
         let looked_at = match &self.guard {
-            Some(guard) if !options.overrule_guard => match guard.look_at(&path) {
+            Some(guard) if !options.overrule_guard => match guard.look_at(&named) {
                 Verdict::Take { sha256 } => sha256,
                 Verdict::Leave { why } => {
                     return Err(QuarantineError::Guarded { path: shown, why });
@@ -468,7 +475,7 @@ impl Quarantine {
             &self.journal,
             &Note::Add {
                 id: id.clone(),
-                original: NotedPath::of(&path),
+                original: NotedPath::of(&named),
             },
         )
         .map_err(failed("cannot write to the quarantine's journal"))?;
@@ -481,8 +488,8 @@ impl Quarantine {
                 EntryInfo {
                     id: id.clone(),
                     quarantined_unix_ms: now_unix_ms(),
-                    original_path: path.to_string_lossy().into_owned(),
-                    original_exact: ExactPath::needed_for(&path),
+                    original_path: named.to_string_lossy().into_owned(),
+                    original_exact: ExactPath::needed_for(&named),
                     size,
                     sha256: hex::encode(&sha256),
                     cipher: Cipher {
@@ -695,9 +702,12 @@ impl Quarantine {
                 .original()
                 .ok_or_else(|| QuarantineError::NoTarget(info.id.clone()))?,
         };
-        let target = std::path::absolute(&target)
+        // As when a file is taken: the place that has exactly this name,
+        // and the ordinary way of writing it for what is said and kept.
+        let target = warden_path::exact(&target)
             .map_err(failed(format!("cannot tell where {} is", target.display())))?;
-        let shown = target.display().to_string();
+        let named = warden_path::shown(&target).into_owned();
+        let shown = named.display().to_string();
 
         let existing = match fs::symlink_metadata(&target) {
             Ok(metadata) => Some(metadata),
@@ -719,7 +729,7 @@ impl Quarantine {
             .parent()
             .filter(|parent| parent.is_dir())
             .ok_or_else(|| QuarantineError::NoTargetFolder {
-                path: target
+                path: named
                     .parent()
                     .map_or_else(|| shown.clone(), |parent| parent.display().to_string()),
             })?;
@@ -732,8 +742,8 @@ impl Quarantine {
             &self.journal,
             &Note::Restore {
                 id: info.id.clone(),
-                target: NotedPath::of(&target),
-                partial: NotedPath::of(&partial),
+                target: NotedPath::of(&named),
+                partial: NotedPath::of(&warden_path::shown(&partial)),
             },
         )
         .map_err(failed("cannot write to the quarantine's journal"))?;
@@ -794,7 +804,7 @@ impl Quarantine {
         if partial.exists() && fs::remove_file(&partial).is_err() {
             notes.push(format!(
                 "A second name of the file was left behind and can be deleted: {}",
-                partial.display()
+                warden_path::shown(&partial).display()
             ));
         }
         notes.extend(meta::apply_after_commit(&file, &info));
@@ -809,7 +819,7 @@ impl Quarantine {
             .map_err(failed("cannot clear the quarantine's journal"))?;
         Ok(Restored {
             info,
-            path: target,
+            path: named,
             notes,
         })
     }
@@ -1039,7 +1049,7 @@ impl Quarantine {
 
     fn recover_add(&self, id: &str, original: &NotedPath) -> Recovered {
         let _ = fs::remove_file(self.partial_path(id));
-        let outcome = match (self.read_entry(id), original.to_path()) {
+        let outcome = match (self.read_entry(id), exact_of(original)) {
             // The copy never got its name: the file is where it was.
             (None, _) => Outcome::Undone,
             (Some(_), None) => Outcome::LeftAlone(
@@ -1074,10 +1084,10 @@ impl Quarantine {
     }
 
     fn recover_restore(&self, id: &str, target: &NotedPath, partial: &NotedPath) -> Recovered {
-        if let Some(partial) = partial.to_path() {
+        if let Some(partial) = exact_of(partial) {
             let _ = fs::remove_file(partial);
         }
-        let outcome = match (self.read_entry(id), target.to_path()) {
+        let outcome = match (self.read_entry(id), exact_of(target)) {
             (None, _) if self.entry_path(id).exists() => {
                 Outcome::LeftAlone(format!("entry {id} cannot be read"))
             }
@@ -1171,6 +1181,12 @@ fn make_private_dir(path: &Path) -> io::Result<()> {
         builder.mode(0o700);
     }
     builder.create(path)
+}
+
+/// The path of a note, in the form that names exactly the file it says.
+/// A note holds a path the way it is written for people.
+fn exact_of(noted: &NotedPath) -> Option<PathBuf> {
+    warden_path::exact(&noted.to_path()?).ok()
 }
 
 fn kind_of(metadata: &fs::Metadata) -> &'static str {

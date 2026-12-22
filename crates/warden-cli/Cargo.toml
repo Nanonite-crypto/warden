@@ -21,6 +21,7 @@ warden-autostart.workspace = true
 warden-engine.workspace = true
 warden-ipc.workspace = true
 warden-layers = { workspace = true, features = ["clap"] }
+warden-path.workspace = true
 warden-pe.workspace = true
 warden-quarantine.workspace = true
 warden-sigdb.workspace = true

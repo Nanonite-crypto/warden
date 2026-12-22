@@ -18,6 +18,7 @@ path = "src/main.rs"
 
 [dependencies]
 warden-engine.workspace = true
+warden-path.workspace = true
 warden-ipc.workspace = true
 warden-layers = { workspace = true, features = ["clap"] }
 
