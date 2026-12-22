@@ -1005,10 +1005,10 @@ It is built in five steps, and each ends with something that runs.
 
 | Step | Ends with | Where it runs |
 |---|---|---|
-| 1. State on disk, and the first setting | The service keeps a file of settings in its folder, replaced as a whole or not at all. An administrator changes a setting, a user reads it and is refused the change, and it is still there when the service was stopped and started. `status` says which rules and signatures the service runs with | Every system, with the service in a terminal and a folder that it is given. CI's Windows with the installed service and the second user |
+| 1. State on disk, and the first setting | The service keeps a file of settings in its folder, replaced as a whole or not at all. An administrator changes a setting, a user reads it and is refused the change, and it is still there when the service was stopped and started. Who changed what, and when, is written down for administrators to read. `status` says which rules and signatures the service runs with | Every system, with the service in a terminal and a folder that it is given. CI's Windows with the installed service and the second user |
 | 2. The history | Every scan leaves a line when it starts and one when it ends, with who asked, with which rights, for what, and what was found. `warden service history` shows a user that user's own scans and an administrator everybody's. A scan that was cut off by the end of the service is there as one that did not finish | The same |
-| 3. Exclusions, by where a file really is | An administrator names folders that scans through the service leave out. A file is left out if the place where it really is, asked of the open file, lies in one of them, whatever path it was reached by. The report says what was left out. A user is refused the change and is not shown the list | The same, and on Windows with a link that a user puts where an excluded folder was |
-| 4. Scans on a schedule | An administrator sets a scan for a time of day, daily or weekly, for named folders or for everything. It runs at its time with the service's own rights and nobody logged on, and one whose time passed while the computer was off runs once after the start. Windows starts the service again if it fails | Every system with a clock that the test turns. CI's Windows with a schedule a minute ahead |
+| 3. Exclusions, by where a file really is. **Needs the author's word first**, because it changes the phase's table | An administrator names folders that scans through the service leave out. A file is left out if the place where it really is, asked of the open file, lies in one of them, whatever path it was reached by. The report says what was left out, and a scan of which everything was left out does not end like a clean one. A user is refused the change and is not shown the list | The same, and on Windows with a link that a user puts where an excluded folder was |
+| 4. Scans on a schedule. **After the second piece's run in the virtual machine**, because this step changes how the service is registered | An administrator sets a scan for a time of day, daily or weekly, for named folders or for everything. It runs at its time with the service's own rights and nobody logged on, and one whose time passed while the computer was off runs once after the start. Windows starts the service again if it fails, and a scheduled scan that was cut off is tried once more and no more | Every system with a clock that the test turns. CI's Windows with a schedule a minute ahead |
 | 5. The criterion, whole | The third criterion from a kit in the virtual machine, through a restart: settings, exclusions, a schedule and the history as they were, and the scheduled scan in the history with nobody having asked for it. The result is in the repository | The virtual machine, tried with one processor first |
 
 **What it takes.**
@@ -1022,17 +1022,36 @@ It is built in five steps, and each ends with something that runs.
   has already, closed to users and looked at each time the service
   starts; the service in a terminal is given a folder with `--state`,
   and without one it keeps nothing, as now.
-- **A file that cannot be read is put aside, and said.** Missing means
-  the defaults. One that is there and cannot be read is renamed, the
-  service starts with the defaults for it, and the log and `status`
-  say so until an administrator has set it again. The defaults are the
-  safe side for settings and for exclusions. For schedules they are
-  not, because no schedule is no scan, and that is why it has to be
-  said where somebody looks.
+- **A file that cannot be used does not stop the service, and is not
+  passed over in silence.** Missing means the defaults. There are
+  three other cases, and they are not the same. A file that cannot be
+  opened at this moment, because a backup has it or the disk fails, is
+  tried again for a while; then the service starts with the defaults,
+  leaves the file where it is, and refuses changes to that part of the
+  state, so that a file which was only busy is not written over. A
+  file that opens and whose content is not what it should be is put
+  aside under another name, never over one that was put aside before.
+  And a file whose layout is newer than the program is left alone and
+  said to be that. In each case the log and `status` say so, for as
+  long as it is so: for a file that was put aside, until an
+  administrator has set that part of the state again, which is told
+  from the file put aside still being there and not from a note in
+  memory that the next start would forget. The defaults are the safe
+  side for settings and for exclusions. For schedules they are not,
+  because no schedule is no scan, and that is why it has to be said
+  where somebody looks.
+- **Who changed what.** Every change to a setting, an exclusion or a
+  schedule leaves a line: who, when, and from what to what. For
+  administrators to read, and kept to a size like the log. An
+  exclusion that somebody added is the first thing to look for after
+  something went wrong.
 - **The first setting is a real one.** Whether archives are unpacked.
   It changes what a scan finds, so a test can see it, and switching it
   off weakens the protection, so it is an administrator's to change.
-  More come with the app and with protection that watches files.
+  A scan reads it once, when it starts, the history has it with the
+  scan, and a report of a scan that ran with it switched off says that
+  archives were not unpacked. More settings come with the app and with
+  protection that watches files.
 - **Who may ask for what.** As the phase's table has it, with what the
   second piece added: reading the settings is for every caller, and
   changing them, the exclusions and the schedules for a caller with an
@@ -1049,7 +1068,14 @@ It is built in five steps, and each ends with something that runs.
   is told how many there are. What a user does learn is in the report
   of a scan of the user's own: a folder that was left out is named
   there as left out, because a report that passed over it in silence
-  would say "nothing found" about files that nobody looked at.
+  would say "nothing found" about files that nobody looked at. It is
+  named as the path that the scan reached and the caller may list
+  itself, never as the exclusion that it fell under, and what the
+  caller may not list is a count. That leaves a way to find out
+  whether one given folder is left out, by asking for a scan of it,
+  and the documents will say so. A scan of which every root was left
+  out ends as "nothing was scanned", with an exit code of its own, and
+  not as a scan that found nothing.
 - **Where a file really is.** An exclusion is stored as the place
   where the folder really is at the moment it is added, asked of the
   open folder, and a folder that is not there cannot be excluded. In a
@@ -1061,25 +1087,56 @@ It is built in five steps, and each ends with something that runs.
   scanned, a drive letter that a caller makes up changes nothing, and
   a file is never left out for the path it was reached by. The engine
   gets the question "where is this open file" for it, which Windows
-  answers for a handle.
+  answers for a handle, and the file is read through the same handle
+  that was asked.
+- **What the real place does not settle, and what is done about it.**
+  A file can have several names, and Windows answers with one of
+  them: a file with more than one name is never left out. The passing
+  over of a folder is decided from a path, and a folder above it can
+  be swapped while the scan runs: before a folder is passed over it is
+  opened and asked for its own place, and passed over only if that
+  agrees. Places are compared by the volume they are on and not by a
+  drive letter, which another disk can get, and name by name as they
+  are written, so that a folder in which upper and lower case are
+  different names is not taken for its neighbour; what does not match
+  is scanned. A place that cannot be asked cannot be excluded, and a
+  file whose place cannot be asked is scanned. And none of this helps
+  where a user may write into the excluded folder, or may make it
+  again after it was deleted: whoever can write there can hide there.
+  So when an exclusion is added, the service looks whether anybody
+  but an administrator can write to the folder or put another in its
+  place, takes the exclusion all the same, and says so then and in the
+  administrators' list for as long as it is so. A whole drive, or the
+  folder of Windows itself, is warned about in the same way.
 - **Exclusions hold for every scan through the service**, a user's own
   included, and not for `warden scan`, which is the engine in the
   caller's own process and has its own `--exclude`.
 - **The history is lines, two for each scan.** One when it starts: a
-  number of its own, the time, who asked, whether with an
-  administrator's rights, whether it was asked for or scheduled, and
-  what was to be scanned. One when it ends: how it ended, the counts,
-  and what was found, up to a bound for each scan with the count of
-  the rest. A scan with a start and no end is one that the end of the
-  service cut off. A last line that is not whole is skipped. The file
-  is cut at a size by writing its newer half to a new file and putting
-  that in its place.
+  number of its own, the time, who asked, as Windows writes a user,
+  whether with an administrator's rights, whether it was asked for or
+  scheduled, and what was to be scanned. It is written through to the
+  disk before the scan begins; if it cannot be written, the scan runs
+  all the same and `status` says that the history is not being kept.
+  One when it ends: the same number and the same word about the
+  rights, how it ended, the counts, and what was found, up to a bound
+  for each scan with the count of the rest. A scan with a start and no
+  end is one that the end of the service cut off. A last line that is
+  not whole is skipped, and the next entry begins on a line of its
+  own.
+- **Two histories, each cut at its own size.** One for the scans that
+  users asked for without an administrator's rights, one for the
+  administrators' and the scheduled ones. In one file, a user who asks
+  for a few thousand small scans would push out the scheduled scan
+  that found something. A file is cut by writing its newer half to a
+  new file and putting that in its place, and the start of a scan that
+  still runs is kept whatever its age.
 - **The rule of the second piece holds for the history.** Whether a
   scan was asked for with an administrator's rights is written when it
   starts. An entry that does not say is the administrators', and so is
   every scheduled scan. What a caller may not see is left out before
   anything is counted, paged or shown as the last scan. Every caller
-  is told when the last scheduled scan ran, and nothing else about it.
+  is told when the last scheduled scan ran and whether it came to its
+  end, and nothing else about it.
 - **Time is the computer's own.** A schedule names a time of day in
   the computer's local time, and for a weekly one a day. The service
   looks at the clock at least once a minute and asks whether the last
@@ -1087,28 +1144,64 @@ It is built in five steps, and each ends with something that runs.
   question has the same answer after a night in which the clocks were
   changed, after the computer slept, and after it was off, so there is
   one rule for all three: a time that was missed is made up once, and
-  a time that comes twice counts once. After a start the service waits
-  a short while before it makes one up.
+  a time that comes twice counts once. A time of day that a night with
+  a change of the clocks does not have is the first moment after it.
+  After a start, and after the computer has slept, the service waits a
+  short while before it makes one up.
+- **What a schedule remembers.** For each schedule the last moment
+  that was served, kept with the schedules and not read out of the
+  history, which is cut. It is kept as a moment that does not depend
+  on the clock's zone. A schedule that is new or was changed counts as
+  served up to now, or one set at three for two o'clock would run at
+  once. A moment far in the future, left from a clock that was wrong,
+  is set back to now and logged. A moment counts as served when its
+  scan starts, not when it ends: a file that ends the service every
+  time it is read would otherwise be scanned again after every start.
+  A scheduled scan that was cut off is tried once more and then left
+  until its next time, and `status` says that the last one did not
+  come to its end.
 - **A scheduled scan is the service's own.** It runs with the service's
   rights, which is why only an administrator may set one. "Everything"
   is every drive that is built into the computer. It takes one of the
-  places for scans, and waits if all are taken. It is in the history
-  as scheduled, with the schedule that it belongs to.
+  places for scans, and if all are taken, the next that becomes free
+  is its own: several users together must not be able to keep it
+  waiting. It is in the history as scheduled, with the schedule that
+  it belongs to. Files that are only in the cloud are not fetched for
+  it, as for any scan, and a test with the service's own account holds
+  that.
 - **Started again after a failure.** The registration tells Windows to
   start the service again when it ended without being asked to, a few
   times and with a pause that grows, so that a fault in a scan does
-  not end the schedules for good.
-- **A second version of the protocol.** The new requests make it
-  version 2. The two programs are installed together, and a caller of
-  the other version is told so at the first exchange, as now.
+  not end the schedules for good. It is built together with the rule
+  that a scan which was cut off is tried once more and no more, and
+  not before it: the two together are what keeps a fault from turning
+  into a loop.
+- **A version of the protocol for each step.** Every step that adds
+  requests raises the version, so that two builds from different
+  steps never both say the same number and mean different things. The
+  two programs are installed together, and a caller of another
+  version is told so at the first exchange, as now.
 
 **Decisions in this plan**, made by the agent and open to the author's
 word: exclusions are not readable by users, which changes the phase's
-table; exclusions hold for a user's own scans through the service; the
-history has two lines for a scan; a file of state that cannot be read
-is put aside and the service starts without it; the first setting is
-whether archives are unpacked; a missed scheduled scan starts a short
-while after the service and not at once.
+table and is asked of the author before the third step is built;
+exclusions hold for a user's own scans through the service; the
+history has two lines for a scan, in two files; a file of state that
+cannot be used does not stop the service; the first setting is whether
+archives are unpacked; a missed scheduled scan starts a short while
+after the service and not at once, and one that was cut off is tried
+once more.
+
+**A review read this plan before anything was built**, with the code
+it rests on, and the plan above has what it asked for. It kept the
+order of the steps and the decisions, and added: that a scan of which
+everything was left out must not end like a clean one; the file with
+several names, the folder that is passed over on the strength of a
+path, and the excluded folder that a user can write to; that a
+warning about a file put aside must outlast a restart, and that a file
+which was only busy is not one to put aside; what a schedule has to
+remember, and the scan that is tried once more; the second history;
+the record of changes; and a version of the protocol for each step.
 
 **Not in this piece.** The quarantine through the service: the fourth
 piece. Slowing a scheduled scan down while somebody works at the
@@ -1119,7 +1212,10 @@ any of this: phase 7.
 
 **What it cannot show.** That a scheduled scan runs at its time over
 weeks, and through a real change of the clocks: the tests turn a clock
-of their own, and the virtual machine shows one restart.
+of their own, and the virtual machine shows one restart. And a user
+can usually change the computer's time zone, and with it the local
+time that a schedule names: that moves a scan, and does not take it
+away or make it run twice.
 
 ## Decisions
 
