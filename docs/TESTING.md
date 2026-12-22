@@ -1409,17 +1409,20 @@ It is tested in the same four places as the rest of the service.
 
 | Where | What runs | What it shows |
 |---|---|---|
-| In memory, on every system: `tests/settings.rs`, 20 tests | The service's side with a folder for its state in the test's temporary folder, and callers that the test names: a user of the computer, an administrator | An administrator changes the setting, a user reads it and is refused the change and the record, with the code for it, on a connection that goes on. What was set is there for a second service with the same folder. A scan unpacks archives or leaves them closed as the setting says, and one that was running when the setting changed goes on as it began. Settings that cannot be understood, that are of a newer layout, that could have been written by a caller, or that cannot be looked at: what the service does with each, and what it says for how long. The record: the newest changes, how many were left out, lines that cannot be read, a record that cannot be opened, one that a caller could have written. A change that cannot be written is refused and changes nothing, and one that was made and that the record cannot take is said to be missing there. Four callers that change the setting at the same time. A setting that the service does not know. Every file that the state can leave is on the list for whoever removes it |
-| Unit tests of the two modules: 15 for the state, one of them on Unix only, and 8 for the file of lines | One part of the state with a made-up layout, and the file that the log and the record are written to | The file is replaced whole and says its layout. Six ways for a file not to be what it should be. A second file put aside does not take the place of the first, and only the newest three that were seen to are kept. A new file that was left half written changes nothing. A file that is in the way under the new file's name is not what takes the part's place. A line of data is written as it is and through to the disk, the two files never pass their limit, and a last line that was cut off does not take the next one with it |
+| In memory, on every system: `tests/settings.rs`, 22 tests | The service's side with a folder for its state in the test's temporary folder, and callers that the test names: a user of the computer, an administrator | An administrator changes the setting, a user reads it and is refused the change and the record, with the code for it, on a connection that goes on. What was set is there for a second service with the same folder. A scan unpacks archives or leaves them closed as the setting says, and one that was running when the setting changed goes on as it began. Settings that cannot be understood, that are of a newer layout, that could have been written by a caller, or that cannot be looked at: what the service does with each, and what it says for how long. The record: the newest changes, how many were left out, lines that cannot be read, a record that cannot be opened, one that a caller could have written. A change that cannot be written is refused and changes nothing. One that was made and that the record cannot take is said to be missing there, in the answers and by a line in the record itself, which is still there after a restart. A record that is full and cannot be put aside loses nothing and says so. Setting the settings after a file of them was put aside leaves a line with who did it. The file of the settings' one layout so far, kept as it was written, is read. Four callers that change the setting at the same time. A setting that the service does not know. Every file that the state can leave is on the list for whoever removes it |
+| Unit tests of the two modules: 18 for the state, one of them on Unix only, and 10 for the file of lines | One part of the state with a made-up layout, and the file that the log and the record are written to | The file is replaced whole and says its layout. Six ways for a file not to be what it should be. A file of the layout before is read, and one of a layout that the program has no way to read is put aside. A second file put aside does not take the place of the first, and only the newest three that were seen to are kept. A new file that was left half written changes nothing. A file that is in the way under the new file's name is not what takes the part's place. A file that the service is refused in its own folder is put aside after the tries, and without a look at the files it is left where it is. A line of data is written as it is and through to the disk, the two files of a log never pass their limit, lines of data are not dropped when the file cannot be put aside, and a line that was cut off, at the start or in the middle of a run, does not take the next one with it |
 | As the programs | `warden-service run --console --state <folder>`, started by the test, and `warden service settings`, `set` and `changes` against a service in the test | The folder is made if it is not there, on Unix for the user alone. The program is ended without a word right after it answered a change, and the next one has the setting. Without `--state` a change is refused and says why. A folder that cannot be one is an error at the start. What the command line prints, its exit codes, that a value other than `on` and `off` is refused before anybody is asked, and that nothing the other end sends can rewrite the terminal |
 | [Installed](#the-settings-with-two-real-users), on CI's Windows only | The installed service as the system, the test as an administrator, and a second user as a thread of the test and as a program that Windows starts | The same with two real users of a Windows and the service's own folder: who is refused, what is on the disk, that the second user can neither read nor write the file, that the setting is there after Windows stopped the service and started it, what the service does with settings and with a log that users could change, and that the uninstaller removes all of it |
 
-**Six ways of breaking the code** were tried against these tests before
+**Ten ways of breaking the code** were tried against these tests before
 they were trusted, and each made tests fail: a change that is open to
 everybody; a scan that does not go by the setting; a scan that never
 reads it; the note about a file that was put aside kept in memory only;
-and the look at the settings and the look at the record skipped, one at
-a time.
+the look at the settings and the look at the record skipped, one at a
+time; a full record emptied as a log is; a file that is opened again
+in the middle of a run not looked at for a line that was cut off; no
+line in the record about what is missing from it; and no line for the
+seeing to of a file that was put aside.
 
 #### The settings, with two real users
 
@@ -1551,6 +1554,83 @@ and with what it kept: Removed { was_registered: false, layout: Layout { program
   folder is left after `warden service uninstall --remove-state`, now
   also says that the command removes the record of changes, which
   every start of the service makes.
+
+#### A file that the service itself is refused
+
+The review of the first step asked what the service does with a file in
+its folder that the system may not open, and expected that it could put
+such a file aside with its rights on the folder. Three runs on CI's
+Windows went looking, with tests that printed what happened before
+they asked for anything, because the first attempts to make such a
+file did not make one: `icacls` left the entries that a file has from
+its folder, so the system could read every file that the test thought
+it had closed. What the runs showed, in the order of how likely the
+case is.
+
+**A file that belongs to one account, and that the system can read.**
+The kind of file that is there when an administrator has moved one in
+from a place of that administrator's own: a move on the same disk
+keeps what the file had. Here it was made by giving a file in the
+folder such an owner, not by moving one. The look at the file finds
+whose it is, and it is put aside for that. In the run of `690d53d`,
+for a log (whose second line says "leaves the system out", which is
+what the test meant to do and, as the line before it shows, had not
+done):
+
+```text
+the test's own account owns it now, and icacls says: C:\ProgramData\Warden\service.log runnervm8z2it\runneradmin:(F) | NT AUTHORITY\SYSTEM:(I)(F) | BUILTIN\Administrators:(I)(F)
+started with a log that leaves the system out: Registered { state: Running, stopped_with: None, windows_error: 0, process: 8720 }
+its log begins: 2026-12-22T17:31:11Z a log that was here was put aside as service.log.broken-2 and is not added to: it is not closed to the users of this computer: it belongs to S-1-5-21-1326781838-1725453237-3268527573-500, and not to the system or the administrators
+```
+
+**A file whose access rights give the system nothing.** The owner and
+the list were written as one this time, in Windows' own notation, so
+that the file takes nothing from its folder. The look is refused, and
+so is the move out of the way. In the run of `cc9238c`, for the
+settings:
+
+```text
+the test's own account owns it now, and icacls says: C:\ProgramData\Warden\settings.json runnervm8z2it\runneradmin:(F)
+started with settings that leave the system out: Registered { state: Running, stopped_with: None, windows_error: 0, process: 7196 }
+the settings are Settings { archives: true }, and the service says: ["the settings could not be read (the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)): the defaults are in use, the file settings.json is left as it is, and nothing can be changed here until the service has read it"]
+the test sets the settings: Err(Service { code: Unavailable, message: "the settings could not be read when the service started (the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)), and are not changed before they were read: the file may hold what somebody set" })
+```
+
+The same with an entry that refuses the system by name, for the record
+of changes, which is then not written:
+
+```text
+the test's own account owns it now, and icacls says: C:\ProgramData\Warden\changes.jsonl NT AUTHORITY\SYSTEM:(N) | runnervm8z2it\runneradmin:(F)
+started with a record of changes that refuses the system by name: Registered { state: Running, stopped_with: None, windows_error: 0, process: 8152 }
+an administrator is told: ["the record of who changed what could not be opened (Access is denied. (os error 5)): changes are made all the same, and are written to the service's log only"]
+the test switches archives off: Ok((Settings { archives: false }, []))
+and asks who changed what: Ok(Record { changes: [], omitted: 0, notes: ["the record of who changed what could not be opened (Access is denied. (os error 5)): changes are made all the same, and are written to the service's log only"] })
+```
+
+And for the log, both ways. The service has no log to say anything in,
+and does not start:
+
+```text
+the test's own account owns it now, and icacls says: C:\ProgramData\Warden\service.log runnervm8z2it\runneradmin:(F)
+started with a log that leaves the system out: Registered { state: Stopped, stopped_with: Some(1), windows_error: 0, process: 0 }
+the test's own account owns it now, and icacls says: C:\ProgramData\Warden\service.log NT AUTHORITY\SYSTEM:(N) | runnervm8z2it\runneradmin:(F)
+started with a log that refuses the system by name: Registered { state: Stopped, stopped_with: Some(1), windows_error: 0, process: 0 }
+it stopped with its number Some(1): the folder for its state is not closed to the users of this computer, or its log cannot be written
+```
+
+**What that shows.** A file that somebody else owns is dealt with, and
+the service runs. A file that the system has no right to at all is
+beyond the service: it can neither look at it nor move it, although it
+has every right on the folder, because the standard way to move a file
+opens it first and that takes rights on the file itself. For the
+settings and the record the service runs, uses no such file, and says
+what is the matter, to everybody for the settings and to administrators
+for the record. For the log it does not start. Each of these files
+took an administrator to make, here the test with its own account, and
+the test removed them as their owner. The test of the installed
+service asks for all of this now: a start with settings and a log that
+belong to one account, and then each of the three files closed in each
+of the two ways.
 
 ### What of the service is not tested
 

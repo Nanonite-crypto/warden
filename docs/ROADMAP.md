@@ -1284,9 +1284,49 @@ word, each also in [the list](#decisions):
 - What there is to know about the record of changes is told to those
   who may read the record, and what there is to know about the
   settings to everybody.
+- A file of state that cannot be used is a note and never a reason
+  for the service to stop: the number that a service ends with says
+  why it does not run, and this one runs.
 - The command line's exit code for a refusal stays 2, the code for an
   error, with words that say what to do. A code of its own comes when
   a script needs to tell the two apart.
+
+**A review read the step as it was built**, the code and not a run of
+it, on 2026-12-22. It found the state fit to carry the next step, and
+the file of lines under the record not yet. What it asked for before
+the second step, and what was done:
+
+| The review found | Now |
+|---|---|
+| A record that was full and could not be put aside was emptied, as the log is: the newest evidence gone, and the caller told that its line was written | Lines of data are not dropped. The file grows past its size, the next line tries again, and whoever reads the record is told for as long as it is so |
+| A write that failed halfway left half a line, and the next line was glued to it and lost with it | A line that was cut off is closed wherever the file is opened, and not only when the service starts |
+| A file of the record that was there and could not be read was left out of the answer in silence, which reads as "nobody changed anything" | It is named in the answer |
+| A file that the service itself may not open was taken for one that is busy. Settings like that stayed the defaults at every start, with changes refused, and a log like that kept the service from starting. The review expected that the service could put such a file aside with its rights on the folder | The look at the file comes first, so a file that belongs to somebody else is put aside for that, which CI showed for the settings and the log. A file that gives the system no rights at all is tried five times, and then the service tries to put it aside. On CI's Windows it could not: the move was refused like the look. So for such a file nothing has changed but what is said: the note has the whole reason, and the documents say where the service's reach ends. To move a file like that takes a privilege that the service gave up, or Windows' own interface below the one that programs use, and neither is taken for a case that only an administrator can make |
+| The promise to read the files of an older layout had no code | A part says how a file of an older layout is read, and one that it has no way to read is put aside. The one layout of the settings has its file among the tests, byte for byte what the service writes |
+| Seeing to a file that was put aside left no trace in the record | A line, by the user who set the settings again, with the file's name |
+| The service's own lines were dropped when they could not be written, and the count of what the record lacks was gone with the next start | Every line goes through one place, a failure is counted, and the next line that can be written is preceded by one that says how many are missing before it |
+| A line of the record had the words "the service" where a user's name stands, and a sentence where a value stands | A field for who it is by, a caller or the service, and one for the service's reason |
+| Replacing the file was tried once, and on Windows a program that looks at every new file can hold it for a moment | Tried five times |
+| If the folder could not be written through after the file was replaced, the change was reported as failed while the new file was on the disk | Taken over and reported as made, with a line in the log |
+| The comment said that the rename is all that Windows offers for the change of a name to be written through. It offers more, and the standard library does not use it | The documents do not promise that an answered change outlasts the power going at that moment |
+
+Not done: keeping who made the last change in the file of the settings
+itself, so that a record which lacks that line can be mended at the
+next start. It closes the gap between the two writes, and it means
+that the file is no longer exactly what a caller is told. It is
+written down for the day the file's layout changes for another
+reason.
+
+**What the review asks of the second step**, which builds on this one:
+the history gets a file type of its own, because its cut keeps the
+start of a scan that still runs and the record's does not; a lock of
+its own, so that a scan's two lines do not make every caller wait for
+the disk behind the settings; counts that are made after the lines
+that a caller may not see were taken out, so that nobody learns from
+a number how many scans others ran; a line that cannot be read told
+to administrators only, since it has no owner; and a bound on how
+much one request reads and on how many are answered at a time,
+because every user may ask for the history.
 
 **Not built, and written down.** The folder that `--state` names for a
 service in a terminal is taken as it is found: on Windows the program

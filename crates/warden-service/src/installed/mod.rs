@@ -146,7 +146,7 @@ pub mod exit {
         match code {
             0 => "it was stopped",
             STATE => {
-                "the folder for its state is not closed to the users of this computer, or its log cannot be written"
+                "the folder for its state is not closed to the users of this computer, or its log cannot be written: a file may be in its place that the system has no right to"
             }
             SCANNER => {
                 "the rule bundle or the signature database in the folder of its programs cannot be used: it is not what it should be, or a user could have written it"
@@ -198,9 +198,13 @@ fn as_the_manager_runs_it(running: &control::Running) -> Result<(), u32> {
     // looked at before it is read or added to, the log first. One that
     // a user could have changed is put aside, and a new one is begun
     // that says so.
-    // The same goes for a file there that the service itself is
-    // refused: it is not one that the service made, and left where it
-    // is, a log like that would keep the service from starting.
+    // A file there that the service itself is refused is not one that
+    // the service made either. If it can be put aside, it is. On CI's
+    // Windows it could not be: a log whose access rights give the
+    // system nothing keeps the service from starting, with the number
+    // for its state, until an administrator removes the file. That is
+    // one of the things that an administrator can do to a service, and
+    // belongs with the others in the phase about that.
     let closed = |file: &std::path::Path| folders::examine_file(file, folders::Kind::State);
     let (log, logs_put_aside) = crate::state::open_lines(
         &layout.log(),

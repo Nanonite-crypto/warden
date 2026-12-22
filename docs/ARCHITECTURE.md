@@ -657,7 +657,7 @@ and which the command line puts into words:
 
 | Number | The service stopped because |
 |---|---|
-| 1 | The folder for its state is not closed to the users of the computer, or its log cannot be written, or a log is there that users could change and that cannot be put aside |
+| 1 | The folder for its state is not closed to the users of the computer, or its log cannot be written: a file may be in its place that the system has no right to |
 | 2 | The rule bundle or the signature database in the folder of its programs cannot be used: it is not what it should be, or a user could have written it |
 | 3 | The name of its pipe was taken by another program |
 | 4 | Taking callers failed again and again |
@@ -768,7 +768,7 @@ Otherwise:
 | has a newer layout than the program | Leaves it alone, uses the defaults, refuses changes |
 | has an older layout | Reads it as the program that wrote it meant it. There is one layout so far; a file of it is kept among the tests, for the day when there are two |
 | could have been changed by a user (the installed service only, see below) | As for one that is not what it should be |
-| is one that the service itself may not open or look at (the installed service only) | Tries five times, then as for one that is not what it should be: in its own folder that is not a file that the service made, and left where it is it would hold this part at its defaults at every start |
+| is one that the service itself is refused, the look at it or the opening (the installed service only) | Tries five times, then tries to put it aside. On Windows that fails too, as below: the defaults, the file left where it is, changes refused, and the whole reason said at every start |
 
 In each case `status`, `settings` and the log say so for as long as it
 is so. For a file that was put aside that is until an administrator
@@ -793,6 +793,20 @@ well formed as they may be. A record of changes or a log that does not
 pass is not added to, since its lines would stand among lines that
 anybody could have written. Each is put aside, and the new file begins
 by saying so.
+
+**Where that ends.** A file in the folder whose access rights give the
+system nothing, or refuse it by name, is one that the service can
+neither look at nor move. Its rights on the folder do not reach into
+such a file, and it has kept none of the system's privileges that
+would. No user can make such a file there; it takes an administrator.
+[On CI's Windows](TESTING.md#a-file-that-the-service-itself-is-refused)
+settings like that were not read, the defaults held, changes were
+refused, and the service said why. A record like that was not written,
+and administrators were told. And a log like that kept the service
+from starting: it ended with its number 1, as it does whenever it has
+no log, until the file was removed. That an administrator can keep the
+service down is not news, and the ways to it belong to the phase
+about a service that protects itself.
 
 **Who changed what** is written down when a setting changes: when, who
 as Windows writes a user, which setting, from what, to what. The

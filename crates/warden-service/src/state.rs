@@ -53,14 +53,18 @@
 //! should be, and for the same reason: what it holds is not known to
 //! be what somebody who may set it.
 //!
-//! The same holds for a file there that the service itself may not
-//! open or look at. In its own folder that is not a file that the
-//! service made, and it is not a file that is only busy: left where it
-//! is, it would keep that part of the state at its defaults at every
-//! start, and a log like it would keep the service from starting. It is
-//! tried a few times, as a file that is busy is, and put aside then.
-//! Putting a file aside takes a right on the folder and none on the
-//! file.
+//! A file there that the service itself is refused, the look at it or
+//! the opening, is not a file that the service made either, and it is
+//! not a file that is only busy. It is tried a few times, as a busy one
+//! is, and then the service tries to put it aside. Whether it can is
+//! the system's to say, and on Windows it usually says no: a file whose
+//! access rights give the system nothing can be neither looked at nor
+//! moved by a service that has kept none of the system's privileges for
+//! that, whatever its rights on the folder are. CI's Windows showed
+//! that. The part then stands as one whose file cannot be read: the
+//! defaults, changes refused, and a note with the whole reason, at
+//! every start, until an administrator removes the file. Nobody else
+//! can have put it there.
 //!
 //! # When a layout changes
 //!
@@ -372,7 +376,8 @@ impl<T: Stored> Part<T> {
             Standing::Sound | Standing::NotKept => {}
             Standing::Unreadable(reason) => notes.push(format!(
                 "{} could not be read ({reason}): the defaults are in use, the file {} is left \
-                 as it is, and nothing can be changed here until the service has read it",
+                 as it is, and nothing can be changed here until a start of the service has \
+                 read it",
                 T::CALLED,
                 T::FILE
             )),
@@ -566,8 +571,14 @@ pub fn put_aside_unless_closed(
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => not_the_services(&error),
         Err(error) => return Err(error),
     };
-    let name = put_aside(path)?;
-    Ok(Some((name, why)))
+    match put_aside(path) {
+        Ok(name) => Ok(Some((name, why))),
+        // Not to be used, and still where it was: the error says both.
+        Err(error) => Err(io::Error::new(
+            error.kind(),
+            format!("{why}, and the file could not be put aside: {error}"),
+        )),
+    }
 }
 
 /// Opens the file of lines at `path`, in a folder that the users of the
@@ -582,7 +593,9 @@ pub fn put_aside_unless_closed(
 /// # Errors
 ///
 /// If the file can be neither made nor opened, or one of the two
-/// could not be looked at or put aside.
+/// could not be looked at or put aside. A file that the service is
+/// refused altogether is such a one on Windows: see the top of this
+/// file.
 pub fn open_lines(
     path: &Path,
     limit: u64,
@@ -609,8 +622,14 @@ pub fn open_lines(
     match open(path) {
         Ok(lines) => Ok((lines, aside)),
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-            let name = put_aside(path)?;
-            aside.push((name, not_the_services(&error)));
+            let why = not_the_services(&error);
+            let name = put_aside(path).map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("{why}, and the file could not be put aside: {error}"),
+                )
+            })?;
+            aside.push((name, why));
             Ok((open(path)?, aside))
         }
         Err(error) => Err(error),
