@@ -193,12 +193,27 @@ fn a_caller_that_only_lets_itself_be_looked_at_gets_no_scan_and_is_told_so() {
 /// The command line takes two looks at a pipe that it lets act for it,
 /// so a listener sees two callers. The tests below are about one.
 fn opened_by_hand(endpoint: &Endpoint, how: u32) -> Stream {
-    let opened = std::fs::OpenOptions::new()
-        .access_mode(READ_WRITE_AND_SEE_THE_OWNER)
-        .security_qos_flags(how)
-        .open(endpoint.pipe())
-        .unwrap();
-    Stream::from(opened)
+    // Between two callers there is a moment in which a pipe has no end
+    // free, and Windows says "busy" then. The command line waits that
+    // out, and so does this.
+    const ERROR_PIPE_BUSY: i32 = 231;
+    let started = std::time::Instant::now();
+    loop {
+        let opened = std::fs::OpenOptions::new()
+            .access_mode(READ_WRITE_AND_SEE_THE_OWNER)
+            .security_qos_flags(how)
+            .open(endpoint.pipe());
+        match opened {
+            Ok(opened) => return Stream::from(opened),
+            Err(error)
+                if error.raw_os_error() == Some(ERROR_PIPE_BUSY)
+                    && started.elapsed() < std::time::Duration::from_secs(5) =>
+            {
+                thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(error) => panic!("opening {}: {error}", endpoint.pipe()),
+        }
+    }
 }
 
 /// What the service's listener makes of a caller that has opened the

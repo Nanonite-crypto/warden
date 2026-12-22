@@ -934,6 +934,14 @@ fn a_caller_has_one_of_its_users_places_from_the_moment_it_connects() {
     };
     let server = server(scanner(), config);
     let (silent, one) = connection_from(&server, user("ann"));
+    // The service's thread for it runs beside this one. Once it has
+    // looked at who connected, the place is taken, and nothing was said
+    // on the connection to bring that about.
+    let started = Instant::now();
+    while server.places_of("ann") == 0 {
+        assert!(started.elapsed() < SOON, "the caller was never counted");
+        thread::sleep(Duration::from_millis(1));
+    }
     let why = turned_away(&server, user("ann"));
     assert!(why.contains("this user has 1 connections"), "{why}");
     let (mut bob, two) = caller_from(&server, user("bob"));
@@ -942,6 +950,7 @@ fn a_caller_has_one_of_its_users_places_from_the_moment_it_connects() {
     // When the silent one leaves, its place is free.
     drop(silent);
     one.join().unwrap();
+    assert_eq!(server.places_of("ann"), 0);
     let (mut ann, three) = caller_from(&server, user("ann"));
     assert!(ann.status().unwrap().jobs.is_empty());
 

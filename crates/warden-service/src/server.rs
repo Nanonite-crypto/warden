@@ -274,6 +274,15 @@ impl Server {
         self.config
     }
 
+    /// How many places callers of `user` have at this moment: its
+    /// connections, from the moment each was made, without those that
+    /// came with an administrator's rights, which are in no user's
+    /// share.
+    #[must_use]
+    pub fn places_of(&self, user: &str) -> usize {
+        self.seats().of.get(user).copied().unwrap_or(0)
+    }
+
     /// Begins the end: no scan starts from here on, and every scan that
     /// runs is asked to stop. Each still sends its report, which says that
     /// it was cut short.
