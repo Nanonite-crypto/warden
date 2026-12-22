@@ -85,12 +85,18 @@ fn run() -> Running {
 }
 
 fn run_at(at: TestEndpoint) -> Running {
+    run_for(at, Callers::Users)
+}
+
+/// The same, with a pipe for the users of the computer or for its
+/// owner alone.
+fn run_for(at: TestEndpoint, callers: Callers) -> Running {
     let config = Config {
         scans_as: ScansAs::Caller,
         ..Config::default()
     };
     let (server, log) = common::server_with_log(scanner(), config);
-    let listener = Listener::bind_for(&at.endpoint, Callers::Users).unwrap();
+    let listener = Listener::bind_for(&at.endpoint, callers).unwrap();
     let stopper = Stopper::new(&server, &at.endpoint);
     let serving = {
         let server = Arc::clone(&server);
@@ -209,6 +215,12 @@ fn a_caller_that_only_lets_itself_be_looked_at_gets_no_scan_and_is_told_so() {
 /// The command line takes two looks at a pipe that it lets act for it,
 /// so a listener sees two callers. The tests below are about one.
 fn opened_by_hand(endpoint: &Endpoint, how: u32) -> Stream {
+    try_to_open_by_hand(endpoint, how)
+        .unwrap_or_else(|error| panic!("opening {}: {error}", endpoint.pipe()))
+}
+
+/// The same, with what Windows said if it did not open the pipe.
+fn try_to_open_by_hand(endpoint: &Endpoint, how: u32) -> std::io::Result<Stream> {
     // Between two callers there is a moment in which a pipe has no end
     // free, and Windows says "busy" then. The command line waits that
     // out, and so does this.
@@ -220,14 +232,14 @@ fn opened_by_hand(endpoint: &Endpoint, how: u32) -> Stream {
             .security_qos_flags(how)
             .open(endpoint.pipe());
         match opened {
-            Ok(opened) => return Stream::from(opened),
+            Ok(opened) => return Ok(Stream::from(opened)),
             Err(error)
                 if error.raw_os_error() == Some(ERROR_PIPE_BUSY)
                     && started.elapsed() < std::time::Duration::from_secs(5) =>
             {
                 thread::sleep(std::time::Duration::from_millis(10));
             }
-            Err(error) => panic!("opening {}: {error}", endpoint.pipe()),
+            Err(error) => return Err(error),
         }
     }
 }
@@ -382,6 +394,59 @@ fn the_service_turns_away_a_caller_that_is_nobody_when_it_connects() {
         "{log:?}"
     );
     service.stop();
+}
+
+#[test]
+fn a_program_at_the_low_level_is_turned_away_at_the_opening() {
+    // Windows gives every program a level and lets none write to what
+    // is above its own, whatever the access rights say. A pipe that
+    // says nothing about its level counts as medium, which is the
+    // level of an ordinary program. So a program at the low level,
+    // such as the part of a browser that reads web pages, cannot open
+    // the service's pipe: to call the service is to write to it.
+    //
+    // That is Windows' rule and none of this program's code. It is
+    // held here because two things rest on it. A user's programs at
+    // the low level cannot ask for scans, and cannot see or stop the
+    // user's. And the service takes a caller for an administrator by
+    // the administrators' group and not by the level: a program with
+    // that group at the low level, which an administrator's program
+    // can start, must not get as far as being asked.
+    //
+    // The caller is this program itself, on a thread that takes on a
+    // copy of its own identity at the low level. Nothing on the
+    // machine is changed by that.
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    for callers in [Callers::Users, Callers::Owner] {
+        let mut service = run_for(endpoint(), callers);
+        // As it is, this program gets in.
+        drop(service.caller());
+
+        let low = second::itself_at_the_low_level();
+        let by_hand =
+            low.act(|| try_to_open_by_hand(&service.at.endpoint, SECURITY_IDENTIFICATION));
+        let as_the_command_line = low.act(|| service.at.endpoint.connect_trusting(&service.owner));
+        let by_hand = match by_hand {
+            Ok(_) => panic!("a program at the low level opened a pipe for {callers:?}"),
+            Err(error) => error,
+        };
+        let as_the_command_line = match as_the_command_line {
+            Ok(_) => panic!("a program at the low level connected to a pipe for {callers:?}"),
+            Err(error) => error,
+        };
+        println!(
+            "this program at the low level, at a pipe for {callers:?}: {by_hand}; and \
+             connecting as the command line does: {as_the_command_line}"
+        );
+        assert_eq!(by_hand.raw_os_error(), Some(ERROR_ACCESS_DENIED));
+        assert_eq!(
+            as_the_command_line.raw_os_error(),
+            Some(ERROR_ACCESS_DENIED)
+        );
+        // And as it is, it still gets in: the pipe was not used up.
+        drop(service.caller());
+        service.stop();
+    }
 }
 
 #[test]

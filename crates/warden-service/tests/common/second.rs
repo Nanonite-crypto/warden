@@ -28,9 +28,11 @@ use windows_sys::Win32::NetworkManagement::NetManagement::{
 };
 use windows_sys::Win32::Security::Cryptography::ProcessPrng;
 use windows_sys::Win32::Security::{
-    CheckTokenMembership, CreateWellKnownSid, ImpersonateLoggedOnUser, LOGON32_LOGON_INTERACTIVE,
-    LOGON32_PROVIDER_DEFAULT, LogonUserW, LookupAccountSidW, RevertToSelf,
-    WinBuiltinAdministratorsSid, WinBuiltinUsersSid,
+    CheckTokenMembership, CreateWellKnownSid, DuplicateTokenEx, ImpersonateLoggedOnUser,
+    LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, LogonUserW, LookupAccountSidW,
+    RevertToSelf, SID_AND_ATTRIBUTES, SecurityImpersonation, SetTokenInformation, TOKEN_ALL_ACCESS,
+    TOKEN_DUPLICATE, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenImpersonation, TokenIntegrityLevel,
+    WinBuiltinAdministratorsSid, WinBuiltinUsersSid, WinLowLabelSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DDD_EXACT_MATCH_ON_REMOVE, DDD_REMOVE_DEFINITION, DefineDosDeviceW,
@@ -41,8 +43,8 @@ use windows_sys::Win32::System::Pipes::{
     PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CreateProcessWithLogonW, GetExitCodeProcess, PROCESS_INFORMATION,
-    STARTUPINFOW, WaitForSingleObject,
+    CREATE_NO_WINDOW, CreateProcessWithLogonW, GetCurrentProcess, GetExitCodeProcess,
+    OpenProcessToken, PROCESS_INFORMATION, STARTUPINFOW, WaitForSingleObject,
 };
 
 /// What the variable has to say for this module to be used at all.
@@ -489,6 +491,120 @@ impl LoggedOn {
         let _itself = Itself;
         what()
     }
+
+    /// The same user at the low level: see [`at_the_low_level`].
+    pub fn at_the_low_level(&self) -> AtTheLowLevel {
+        AtTheLowLevel(LoggedOn(
+            at_the_low_level(self.0.as_raw_handle()).expect("a copy at the low level"),
+        ))
+    }
+}
+
+/// An identity at the low level, for a thread to take on.
+pub struct AtTheLowLevel(LoggedOn);
+
+impl AtTheLowLevel {
+    /// Does `what` with that identity, on this thread.
+    pub fn act<T>(&self, what: impl FnOnce() -> T) -> T {
+        self.0.act(what)
+    }
+}
+
+/// This program's own identity at the low level. It changes nothing on
+/// the machine and takes no rights: it is a copy for one thread to take
+/// on, and a program may always lower the level of what it does.
+pub fn itself_at_the_low_level() -> AtTheLowLevel {
+    let mut token: HANDLE = ptr::null_mut();
+    // SAFETY: the handle of this process is always valid, and `token`
+    // is a place for one handle.
+    let opened = unsafe {
+        OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_DUPLICATE | TOKEN_QUERY,
+            &raw mut token,
+        )
+    };
+    assert_ne!(opened, 0, "{}", io::Error::last_os_error());
+    // SAFETY: the function succeeded, so this is an open handle that
+    // nothing else owns.
+    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    AtTheLowLevel(LoggedOn(
+        at_the_low_level(token.as_raw_handle()).expect("a copy at the low level"),
+    ))
+}
+
+/// In what describes a program to Windows, the mark of the entry that
+/// says its level: `SE_GROUP_INTEGRITY` in Windows' headers.
+const THE_ENTRY_IS_A_LEVEL: u32 = 0x20;
+
+/// A copy of an identity at the low level.
+///
+/// Windows gives every program a level and lets none write to what is
+/// above its own, whatever the access rights say. Ordinary programs
+/// are at the medium level, those with an administrator's rights at the
+/// high one, and the low one is for programs that are trusted least:
+/// the part of a browser that reads web pages runs there. What says
+/// nothing about its own level, as the service's pipe does, counts as
+/// medium.
+fn at_the_low_level(identity: HANDLE) -> io::Result<OwnedHandle> {
+    let mut copy: HANDLE = ptr::null_mut();
+    // SAFETY: `identity` is an open handle that may be copied, no
+    // access rights of its own are given, and `copy` is a place for
+    // one handle. The copy is of the kind that a thread takes on.
+    let copied = unsafe {
+        DuplicateTokenEx(
+            identity,
+            TOKEN_ALL_ACCESS,
+            ptr::null(),
+            SecurityImpersonation,
+            TokenImpersonation,
+            &raw mut copy,
+        )
+    };
+    if copied == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the function succeeded, so this is an open handle that
+    // nothing else owns.
+    let copy = unsafe { OwnedHandle::from_raw_handle(copy) };
+
+    let mut low = [0_u32; 17];
+    let mut size = size_of_val(&low) as u32;
+    // SAFETY: `low` is writable for `size` bytes, which is as many as
+    // any such name takes, and `size` is a place for one number.
+    let made = unsafe {
+        CreateWellKnownSid(
+            WinLowLabelSid,
+            ptr::null_mut(),
+            low.as_mut_ptr().cast::<c_void>(),
+            &raw mut size,
+        )
+    };
+    if made == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let level = TOKEN_MANDATORY_LABEL {
+        Label: SID_AND_ATTRIBUTES {
+            Sid: low.as_mut_ptr().cast::<c_void>(),
+            Attributes: THE_ENTRY_IS_A_LEVEL,
+        },
+    };
+    // SAFETY: `copy` is an open handle with the right to change it.
+    // `level` points at `low`, which holds the name that was just
+    // written into it and lives through the call, and the length is
+    // that of the two together, as Windows asks for it.
+    let set = unsafe {
+        SetTokenInformation(
+            copy.as_raw_handle(),
+            TokenIntegrityLevel,
+            (&raw const level).cast::<c_void>(),
+            size_of::<TOKEN_MANDATORY_LABEL>() as u32 + size,
+        )
+    };
+    if set == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(copy)
 }
 
 /// What Windows answers when it is asked, without being handed a

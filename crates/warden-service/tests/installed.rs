@@ -113,6 +113,14 @@ fn lasting_scan(
     (job, scan)
 }
 
+/// What Windows said to an opening of the pipe that must not work.
+fn turned_away(opening: std::io::Result<Stream>, who: &str) -> std::io::Error {
+    match opening {
+        Ok(_) => panic!("{who} opened the installed service's pipe"),
+        Err(error) => error,
+    }
+}
+
 /// What the service has written into its log so far.
 fn log_of(layout: &installed::Layout) -> String {
     fs::read_to_string(layout.log()).unwrap()
@@ -216,6 +224,19 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
     );
     assert!(caller.administrator);
 
+    // A program at the low level does not get as far as being asked
+    // who it is. This test has the administrators' group, and a copy of
+    // its identity at the low level still has it; the service takes a
+    // caller for an administrator by that group. Windows turns such a
+    // caller away at the opening, because the pipe counts as medium
+    // and nothing writes upwards.
+    let low = turned_away(
+        second::itself_at_the_low_level().act(|| endpoint.connect()),
+        "the test at the low level",
+    );
+    println!("the test at the low level, at the installed service's pipe: {low}");
+    assert_eq!(low.raw_os_error(), Some(5));
+
     // What it writes about itself when it starts: who it runs as, and
     // what it holds of the system's privileges.
     let log = log_of(&layout);
@@ -288,6 +309,15 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
         );
         assert_eq!(caller.user, user.sid);
         assert!(!caller.administrator);
+
+        // And not at the low level, where the part of a browser runs
+        // that reads web pages.
+        let low = turned_away(
+            logged_on.at_the_low_level().act(|| endpoint.connect()),
+            "the second user at the low level",
+        );
+        println!("the second user at the low level, at the pipe: {low}");
+        assert_eq!(low.raw_os_error(), Some(5));
 
         let report = report_of(&mut second_user, &dir);
         println!(

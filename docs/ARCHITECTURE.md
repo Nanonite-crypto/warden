@@ -185,7 +185,29 @@ internet.
   rights. The service must not be the way around that. The same will
   hold for what a scan leaves behind: a history that named the files of
   a scan with those rights to a program without them would tell it of
-  files that are closed to it.
+  files that are closed to it. The price is that a scan which was
+  started from a terminal with the rights is stopped from one that has
+  them, or by Ctrl-C where it runs. And one case is odd and harmless: a
+  service that an ordinary user runs in a terminal does not show that
+  user a scan which the same user asked it for from a terminal with the
+  rights. The user can end the whole service.
+- **The group counts, and not the level.** Windows also gives every
+  program a level: low for what it trusts least, medium for ordinary
+  programs, high for those with an administrator's rights. The service
+  does not ask for the level. A caller is an administrator's if the
+  administrators' group counts in what describes it, and is not if the
+  group does not count, at whatever level: a program that
+  `runas /trustlevel` starts from one with the rights has the group
+  switched off and still runs at the high level, and it is a caller
+  without the rights. Below medium nobody calls at all. A pipe that
+  says nothing about its level counts as medium, and Windows lets
+  nothing write to what is above it, so a program at the low level,
+  such as the part of a browser that reads web pages, is turned away at
+  the opening. That is Windows' rule and none of the service's code. A
+  test holds it, for a user's program and for one that has the
+  administrators' group, because the first rule here rests on it: a
+  program with the group at the low level must not get as far as being
+  asked.
 - **A share of the places, and of the scans.** One user can be held to
   so many of the places for callers and to so many of the scans that run
   at a time, and places can be kept for administrators, so that a
