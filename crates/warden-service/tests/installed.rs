@@ -1059,16 +1059,40 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
     // the service made. Left where it is, settings like that would be
     // the defaults at every start with changes refused, and a log like
     // that would keep the service from starting.
-    let close_to_the_system = |file: &Path| {
+    //
+    // Two ways of leaving the system out, one for each file. The
+    // settings: nothing in the list of access rights names the system.
+    // The log: the list also refuses the system by name, which counts
+    // for more than anything that allows.
+    let rights_of = |file: &Path| {
+        let output = std::process::Command::new("icacls")
+            .arg(file)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with("Successfully"))
+            .collect::<Vec<_>>()
+            .join(" | ")
+    };
+    let close_to_the_system = |file: &Path, refuse_by_name: bool| {
         icacls(file, &["/setowner", &own_account]);
         icacls(
             file,
             &["/inheritance:r", "/grant:r", &format!("{own_account}:(F)")],
         );
+        if refuse_by_name {
+            icacls(file, &["/deny", &format!("{THE_SYSTEM}:(F)")]);
+        }
+        println!(
+            "closed to the system; its owner is the test's own account, and icacls says: {}",
+            rights_of(file)
+        );
     };
     fs::write(&settings_file, weaker).unwrap();
-    close_to_the_system(&settings_file);
-    close_to_the_system(&layout.log());
+    close_to_the_system(&settings_file, false);
+    close_to_the_system(&layout.log(), true);
     let started = installed::start(PATIENCE).unwrap();
     println!("started with settings and a log that the system itself may not open: {started:?}");
     assert_eq!(started.state, State::Running);
@@ -1083,18 +1107,26 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
     );
     let log = log_of(&layout);
     println!("its new log:\n{log}");
+    // Why each was put aside is one of two things, and both are true
+    // of these files: the look at the file found that it belongs to
+    // somebody who is neither the system nor the administrators, or
+    // the service was refused the look itself.
+    let either = |line: &str| {
+        line.contains("the service itself may not open it")
+            || line.contains("it is not closed to the users of this computer: it belongs to ")
+    };
     let first = log.lines().next().unwrap();
     assert!(
         first.contains(
-            "a log that was here was put aside as service.log.broken-2 and is not added to: \
-             the service itself may not open it"
-        ),
+            "a log that was here was put aside as service.log.broken-2 and is not added to: "
+        ) && either(first),
         "{log}"
     );
     assert!(
-        log.lines().any(|line| line.contains(
-            "the settings that were found could not be used: the service itself may not open it"
-        )),
+        log.lines().any(
+            |line| line.contains("the settings that were found could not be used: ")
+                && either(line)
+        ),
         "{log}"
     );
     for name in ["settings.json.broken-2", "service.log.broken-2"] {
