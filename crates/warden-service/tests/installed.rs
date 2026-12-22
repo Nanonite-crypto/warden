@@ -1054,40 +1054,55 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
     // The other side of the same case: a file in the folder that the
     // service itself may not open. Such a file is not one that the
     // service made. What the service can do about one depends on how
-    // the system is left out, so three files are closed to it in two
-    // ways, one start after the other, and what happens is printed.
+    // the system is left out, so files are closed to it in two ways,
+    // one start after the other, and what happens is printed.
     //
     // Left out: the file belongs to the test's own account, and its
-    // list of access rights names that account and nobody else. The
-    // entries for the system and for the administrators are taken out
-    // by name: `icacls /inheritance:r` leaves them in, because a file
-    // that is made in the service's folder gets them as entries of its
-    // own, and not marked as inherited.
+    // list of access rights names that account and nobody else, and
+    // takes nothing from the folder.
     //
-    // Refused by name: the same, and an entry that denies the system
-    // everything, which counts for more than anything that allows.
-    let rights_of = |file: &Path| {
-        let output = std::process::Command::new("icacls")
+    // Refused by name: the same, with an entry before it that denies
+    // the system everything, which counts for more than anything that
+    // allows.
+    //
+    // The owner and the list are written as one, in the notation that
+    // Windows has for them. `icacls` was tried first and did not do
+    // it: it left the entries that the file has from its folder.
+    let own_sid = own_account.trim_start_matches('*').to_owned();
+    let left_out = format!("O:{own_sid}D:P(A;;FA;;;{own_sid})");
+    let refused_by_name = format!("O:{own_sid}D:P(D;;FA;;;SY)(A;;FA;;;{own_sid})");
+    let close = |file: &Path, security: &str| {
+        let done = std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$acl = New-Object System.Security.AccessControl.FileSecurity; \
+                 $acl.SetSecurityDescriptorSddlForm($env:WARDEN_TEST_SECURITY); \
+                 [System.IO.File]::SetAccessControl($env:WARDEN_TEST_FILE, $acl)",
+            ])
+            .env("WARDEN_TEST_SECURITY", security)
+            .env("WARDEN_TEST_FILE", file)
+            .output()
+            .unwrap();
+        assert!(
+            done.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&done.stdout),
+            String::from_utf8_lossy(&done.stderr)
+        );
+        let said = std::process::Command::new("icacls")
             .arg(file)
             .output()
             .unwrap();
-        String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty() && !line.starts_with("Successfully"))
-            .collect::<Vec<_>>()
-            .join(" | ")
-    };
-    let leave_the_system_out = |file: &Path, refuse_by_name: bool| {
-        icacls(file, &["/setowner", &own_account]);
-        icacls(file, &["/grant:r", &format!("{own_account}:(F)")]);
-        icacls(file, &["/remove:g", THE_SYSTEM, ADMINISTRATORS]);
-        if refuse_by_name {
-            icacls(file, &["/deny", &format!("{THE_SYSTEM}:(F)")]);
-        }
         println!(
             "the test's own account owns it now, and icacls says: {}",
-            rights_of(file)
+            String::from_utf8_lossy(&said.stdout)
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty() && !line.starts_with("Successfully"))
+                .collect::<Vec<_>>()
+                .join(" | ")
         );
     };
     let names_now = || {
@@ -1099,43 +1114,52 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
         names
     };
 
-    // 1. Settings that leave the system out.
-    fs::write(&settings_file, weaker).unwrap();
-    leave_the_system_out(&settings_file, false);
-    let started = installed::start(PATIENCE).unwrap();
-    println!("started with settings that leave the system out: {started:?}");
-    assert_eq!(started.state, State::Running);
-    let mut caller = Client::connect(endpoint.connect().unwrap(), "test").unwrap();
-    let (settings, notes) = caller.settings().unwrap();
-    println!("the settings are {settings:?}, and the service says: {notes:?}");
-    println!("the folder of the state has: {:?}", names_now());
-    let log = log_of(&layout);
-    for line in log.lines().filter(|line| line.contains("settings")) {
-        println!("its log: {line}");
-    }
-    // Whatever the service could do about the file, it does not go by
-    // it, and it says that something is the matter.
-    assert_eq!(settings, on);
-    assert_eq!(notes.len(), 1, "{notes:?}");
-    let set = caller.set(Setting::Archives(true));
-    println!("the test sets the settings: {set:?}");
-    println!(
-        "after that the service says: {:?}",
-        caller.status().unwrap().notes
-    );
-    drop(caller);
-    assert_eq!(installed::stop(PATIENCE).unwrap().state, State::Stopped);
-    println!("the folder of the state has: {:?}", names_now());
-    // If the service could not move the file out of the way, it is
-    // still under its own name, and the test's own account removes it.
-    if set.is_err() {
-        println!("the test removes settings.json, which the service could not use or move");
-        fs::remove_file(&settings_file).unwrap();
+    // Settings, closed in each of the two ways.
+    for (how, security) in [
+        ("leave the system out", &left_out),
+        ("refuse the system by name", &refused_by_name),
+    ] {
+        fs::write(&settings_file, weaker).unwrap();
+        close(&settings_file, security);
+        let started = installed::start(PATIENCE).unwrap();
+        println!("started with settings that {how}: {started:?}");
+        // Whatever the service can do about the file, it runs, does
+        // not go by the file, and says that something is the matter.
+        assert_eq!(started.state, State::Running);
+        let mut caller = Client::connect(endpoint.connect().unwrap(), "test").unwrap();
+        let (settings, notes) = caller.settings().unwrap();
+        println!("the settings are {settings:?}, and the service says: {notes:?}");
+        println!("the folder of the state has: {:?}", names_now());
+        for line in log_of(&layout)
+            .lines()
+            .rev()
+            .take_while(|line| !line.contains(" starts as "))
+            .filter(|line| line.contains("settings"))
+        {
+            println!("its log: {line}");
+        }
+        assert_eq!(settings, on);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        let set = caller.set(Setting::Archives(true));
+        println!("the test sets the settings: {set:?}");
+        println!(
+            "after that the service says: {:?}",
+            caller.status().unwrap().notes
+        );
+        drop(caller);
+        assert_eq!(installed::stop(PATIENCE).unwrap().state, State::Stopped);
+        // If the service could not move the file out of the way, it is
+        // still under its own name, and the test's own account, whose
+        // file it is, removes it.
+        if set.is_err() {
+            println!("the test removes settings.json, which the service could not use or move");
+            fs::remove_file(&settings_file).unwrap();
+        }
     }
 
-    // 2. A record that refuses the system by name.
+    // A record that refuses the system by name.
     let record_file = layout.state.join(RECORD_FILE);
-    leave_the_system_out(&record_file, true);
+    close(&record_file, &refused_by_name);
     let started = installed::start(PATIENCE).unwrap();
     println!("started with a record of changes that refuses the system by name: {started:?}");
     assert_eq!(started.state, State::Running);
@@ -1158,19 +1182,14 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
         }
     }
 
-    // 3. A log that leaves the system out, and then one that refuses it
-    // by name.
-    for refuse_by_name in [false, true] {
-        leave_the_system_out(&layout.log(), refuse_by_name);
+    // A log, closed in each of the two ways.
+    for (how, security) in [
+        ("leaves the system out", &left_out),
+        ("refuses the system by name", &refused_by_name),
+    ] {
+        close(&layout.log(), security);
         let started = installed::start(PATIENCE).unwrap();
-        println!(
-            "started with a log that {}: {started:?}",
-            if refuse_by_name {
-                "refuses the system by name"
-            } else {
-                "leaves the system out"
-            }
-        );
+        println!("started with a log that {how}: {started:?}");
         println!("the folder of the state has: {:?}", names_now());
         if started.state == State::Running {
             let log = log_of(&layout);
@@ -1187,14 +1206,6 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
             fs::remove_file(layout.log()).unwrap();
             assert_eq!(installed::start(PATIENCE).unwrap().state, State::Running);
             assert_eq!(installed::stop(PATIENCE).unwrap().state, State::Stopped);
-        }
-    }
-    // What is left of those logs under other names is the test's own
-    // to remove.
-    for name in names_now() {
-        if name.starts_with("service.log.broken-") && name != "service.log.broken-1" {
-            println!("the test removes {name}");
-            let _ = fs::remove_file(layout.state.join(&name));
         }
     }
 
