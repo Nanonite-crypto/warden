@@ -333,7 +333,7 @@ pub struct Server {
     history: History,
     /// How many callers are being answered out of the history at this
     /// moment.
-    reading_history: AtomicUsize,
+    reading_history: Mutex<Vec<Option<String>>>,
     started: Instant,
     log: Box<Log>,
 }
@@ -574,6 +574,11 @@ const RECORD_BYTES: u64 = 256 * 1024;
 /// Every user may ask, and an answer reads up to two files.
 const HISTORY_READERS: usize = 4;
 
+/// How many of them may be one user's, so that one user who asks
+/// without end does not make the others hear "busy". A caller with an
+/// administrator's rights is not held to this, as with the scans.
+const HISTORY_READERS_OF_ONE_USER: usize = 2;
+
 /// The most changes in one answer. A line of the record is no longer
 /// than a line of the log may be, so these fit into one frame with as
 /// much room again for what is around them.
@@ -637,7 +642,7 @@ impl Server {
                 unmarked: 0,
             }),
             history: History::not_kept(),
-            reading_history: AtomicUsize::new(0),
+            reading_history: Mutex::new(Vec::new()),
             started: Instant::now(),
             log,
         }
@@ -1230,26 +1235,17 @@ impl Server {
             );
         }
         // Every user may ask, and an answer reads a file: only so many
-        // are made at a time. The count is taken before the look at it,
-        // so two callers cannot both be the last one in.
-        let reading = self.reading_history.fetch_add(1, Ordering::SeqCst);
-        let answer = if reading < HISTORY_READERS {
-            Ok(self
+        // are made at a time, and only so many of them for one user.
+        let answer = match Asking::begin(&self.reading_history, who) {
+            Ok(_place) => self
                 .history
-                .read(who, usize::try_from(limit).unwrap_or(usize::MAX)))
-        } else {
-            Err(())
+                .read(who, usize::try_from(limit).unwrap_or(usize::MAX)),
+            Err(why) => return caller.refuse(id, ErrorCode::Busy, why),
         };
-        self.reading_history.fetch_sub(1, Ordering::SeqCst);
-        match answer {
-            Ok(history) => caller.say(&ServerMessage::History { id, history }),
-            Err(()) => caller.refuse(
-                id,
-                ErrorCode::Busy,
-                "the service is answering as many questions about its history as it answers at \
-                 a time; asking again in a moment can work",
-            ),
-        }
+        caller.say(&ServerMessage::History {
+            id,
+            history: answer,
+        })
     }
 
     /// Changes one setting, for a caller that may.
@@ -1702,33 +1698,97 @@ impl Server {
     }
 }
 
+/// A place among the callers that are being answered out of the
+/// history. Dropping it gives the place back.
+struct Asking<'a> {
+    readers: &'a Mutex<Vec<Option<String>>>,
+    /// The user whose place it is. None for a caller with an
+    /// administrator's rights, who is in no user's share.
+    user: Option<String>,
+}
+
+impl<'a> Asking<'a> {
+    /// Takes a place for `who`, or says why there is none.
+    fn begin(
+        readers: &'a Mutex<Vec<Option<String>>>,
+        who: &Identity,
+    ) -> Result<Self, &'static str> {
+        let user = (!who.administrator).then(|| who.user.clone());
+        // The look and the taking are one step, so two callers cannot
+        // both be the last one in.
+        let mut reading = readers.lock().unwrap_or_else(PoisonError::into_inner);
+        if reading.len() >= HISTORY_READERS {
+            return Err(
+                "the service is answering as many questions about its history as it answers at \
+                 a time; asking again in a moment can work",
+            );
+        }
+        if user.is_some()
+            && reading.iter().filter(|reader| **reader == user).count()
+                >= HISTORY_READERS_OF_ONE_USER
+        {
+            return Err(
+                "the service is answering as many questions about its history for this user as \
+                 it answers for one user at a time; asking again in a moment can work",
+            );
+        }
+        reading.push(user.clone());
+        Ok(Self { readers, user })
+    }
+}
+
+impl Drop for Asking<'_> {
+    fn drop(&mut self) {
+        let mut reading = self.readers.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(place) = reading.iter().position(|reader| *reader == self.user) {
+            reading.swap_remove(place);
+        }
+    }
+}
+
 /// What the history has about the end of a scan that came to a report:
-/// its counts, and the first few files that it reported.
+/// its counts, and a few of the files that it reported.
 fn as_an_end(report: &ScanReport) -> ScanEnd {
+    let (found, found_more) = named_in_the_history(&report.detections);
     ScanEnd {
         files: report.stats.files_scanned,
         detected: report.stats.detections,
         milliseconds: u64::try_from(report.duration.as_millis()).unwrap_or(u64::MAX),
-        found: report
-            .detections
-            .iter()
-            .take(history::NAMED)
-            .map(|detection| Found {
-                path: detection.path.to_string_lossy().into_owned(),
-                verdict: serde_json::to_value(detection.verdict)
-                    .ok()
-                    .and_then(|word| word.as_str().map(str::to_owned))
-                    .unwrap_or_default(),
-                name: detection
-                    .findings
-                    .first()
-                    .map(|finding| finding.name.clone())
-                    .unwrap_or_default(),
-            })
-            .collect(),
-        found_more: (report.detections.len().saturating_sub(history::NAMED)) as u64,
+        found,
+        found_more,
         why: None,
     }
+}
+
+/// The files of a report that the history names, and how many it does
+/// not name: the worst first, and among files of one verdict in the
+/// order of the report, which is by their paths. A report has them by
+/// path alone, and the one file that is malicious, after eight that
+/// are only suspicious, is the file that somebody opens the history
+/// for.
+fn named_in_the_history(detections: &[Detection]) -> (Vec<Found>, u64) {
+    let mut worst_first: Vec<&Detection> = detections.iter().collect();
+    worst_first.sort_by_key(|detection| std::cmp::Reverse(detection.verdict));
+    let found = worst_first
+        .iter()
+        .take(history::NAMED)
+        .map(|detection| Found {
+            path: detection.path.to_string_lossy().into_owned(),
+            verdict: serde_json::to_value(detection.verdict)
+                .ok()
+                .and_then(|word| word.as_str().map(str::to_owned))
+                .unwrap_or_default(),
+            name: detection
+                .findings
+                .first()
+                .map(|finding| finding.name.clone())
+                .unwrap_or_default(),
+        })
+        .collect();
+    (
+        found,
+        detections.len().saturating_sub(history::NAMED) as u64,
+    )
 }
 
 /// What the history has about the end of a scan of which nothing ran.
@@ -2250,45 +2310,120 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let server = keeping(dir.path());
         let who = somebody();
-
-        // As many as are answered at a time are being answered. The
-        // test says so: callers that really are cannot be had when a
-        // test wants them. One more is turned away, and told that
-        // asking again can work.
-        server
-            .reading_history
-            .store(HISTORY_READERS, Ordering::SeqCst);
-        let messages = sent(|caller| {
-            assert!(server.history(caller, 7, 0, &who).is_ok());
-        });
-        let [ServerMessage::Error { id, code, message }] = messages.as_slice() else {
-            panic!("{messages:?}");
+        let other = |number: usize| Some(format!("S-1-5-21-7-7-7-{}", 2000 + number));
+        // The callers that are being answered at this moment. The test
+        // says who they are: callers that really are in the middle of
+        // an answer cannot be had when a test wants them.
+        let set = |readers: Vec<Option<String>>| {
+            *server.reading_history.lock().unwrap() = readers;
         };
-        assert_eq!((*id, *code), (7, ErrorCode::Busy));
-        assert!(message.contains("asking again in a moment can work"));
-        // Whoever was turned away is not counted any more.
-        assert_eq!(
-            server.reading_history.load(Ordering::SeqCst),
-            HISTORY_READERS
+        let now = || {
+            let mut readers = server.reading_history.lock().unwrap().clone();
+            readers.sort();
+            readers
+        };
+        let ask = |who: &Identity| {
+            let mut messages = sent(|caller| {
+                assert!(server.history(caller, 7, 0, who).is_ok());
+            });
+            assert_eq!(messages.len(), 1, "{messages:?}");
+            messages.remove(0)
+        };
+
+        // As many as are answered at a time, each another user: one
+        // more is turned away, and told that asking again can work.
+        let full: Vec<Option<String>> = (0..HISTORY_READERS).map(other).collect();
+        set(full.clone());
+        let ServerMessage::Error { id, code, message } = ask(&who) else {
+            panic!("answered");
+        };
+        assert_eq!((id, code), (7, ErrorCode::Busy));
+        assert!(
+            message.contains("as it answers at a time; asking again in a moment can work"),
+            "{message}"
         );
-
-        // With one of them gone, the next is answered, and is not
-        // counted any more after that either.
-        server
-            .reading_history
-            .store(HISTORY_READERS - 1, Ordering::SeqCst);
-        let messages = sent(|caller| {
-            assert!(server.history(caller, 8, 0, &who).is_ok());
-        });
-        let [ServerMessage::History { id: 8, history }] = messages.as_slice() else {
-            panic!("{messages:?}");
+        // Whoever was turned away has no place, and nobody lost one.
+        assert_eq!(now(), full);
+        // Not a caller with an administrator's rights either: the
+        // places are all there are.
+        let administrator = Identity {
+            user: SOMEBODY.to_owned(),
+            administrator: true,
         };
-        assert_eq!(*history, warden_ipc::History::default());
+        assert!(matches!(ask(&administrator), ServerMessage::Error { .. }));
+
+        // With one of them gone, the next is answered, and has given
+        // its place back after that.
+        let three: Vec<Option<String>> = (0..HISTORY_READERS - 1).map(other).collect();
+        set(three.clone());
+        let ServerMessage::History { id: 7, history } = ask(&who) else {
+            panic!("turned away");
+        };
+        assert_eq!(history, warden_ipc::History::default());
         assert!(!history.of_everybody);
-        assert_eq!(
-            server.reading_history.load(Ordering::SeqCst),
-            HISTORY_READERS - 1
-        );
+        assert_eq!(now(), three);
+
+        // One user has as many places as one user gets. That user's
+        // next question is turned away, with words of its own, while
+        // another user and an administrator are answered: one user who
+        // asks without end does not make the others hear "busy".
+        let own: Vec<Option<String>> = (0..HISTORY_READERS_OF_ONE_USER)
+            .map(|_| Some(SOMEBODY.to_owned()))
+            .collect();
+        set(own.clone());
+        let ServerMessage::Error { code, message, .. } = ask(&who) else {
+            panic!("answered");
+        };
+        assert_eq!(code, ErrorCode::Busy);
+        assert!(message.contains("for this user"), "{message}");
+        assert_eq!(now(), own);
+        let somebody_else = Identity {
+            user: "S-1-5-21-7-7-7-1002".to_owned(),
+            administrator: false,
+        };
+        assert!(matches!(ask(&somebody_else), ServerMessage::History { .. }));
+        // The same user with an administrator's rights is in no user's
+        // share.
+        assert!(matches!(ask(&administrator), ServerMessage::History { .. }));
+        assert_eq!(now(), own);
+    }
+
+    #[test]
+    fn of_what_a_scan_reported_the_history_names_the_worst() {
+        let at = |path: &str, verdict: Verdict| Detection {
+            path: PathBuf::from(path),
+            verdict,
+            ..detection(vec![finding(Confidence::High, 10)])
+        };
+        // Eight files that are suspicious, and after them by their
+        // paths, as a report has them, two that are malicious.
+        let mut detections: Vec<Detection> = (0..8)
+            .map(|number| at(&format!("/a/{number}.bin"), Verdict::Suspicious))
+            .collect();
+        detections.push(at("/z/1.bin", Verdict::Malicious));
+        detections.push(at("/z/2.bin", Verdict::Malicious));
+
+        let (found, more) = named_in_the_history(&detections);
+        assert_eq!(found.len(), history::NAMED);
+        assert_eq!(more, 2);
+        let named: Vec<(&str, &str)> = found
+            .iter()
+            .map(|found| (found.path.as_str(), found.verdict.as_str()))
+            .collect();
+        // The malicious ones first, and each kind in the order of the
+        // report.
+        assert_eq!(named[0], ("/z/1.bin", "malicious"));
+        assert_eq!(named[1], ("/z/2.bin", "malicious"));
+        let rest: Vec<String> = (0..6).map(|number| format!("/a/{number}.bin")).collect();
+        for (named, expected) in named[2..].iter().zip(&rest) {
+            assert_eq!(*named, (expected.as_str(), "suspicious"));
+        }
+        assert_eq!(found[0].name, "Test.Large");
+
+        // A few are all named, and nothing is counted beside them.
+        let (found, more) = named_in_the_history(&detections[..3]);
+        assert_eq!((found.len(), more), (3, 0));
+        assert_eq!(named_in_the_history(&[]), (Vec::new(), 0));
     }
 
     #[test]

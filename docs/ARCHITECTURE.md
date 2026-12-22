@@ -893,15 +893,26 @@ that moment; and what was to be scanned, as the caller wrote it. The
 end: who and with which rights once more, so that an end whose start
 is gone can still be shown to the right caller and to nobody else; how
 it ended; how many files were read and how many reported; how long it
-took; and the first eight files that were reported, each with its
-verdict and the name of the first finding about it.
+took; and eight of the files that were reported, each with its
+verdict and the name of the first finding about it. They are the
+worst eight, and among files of one verdict the first by their paths:
+a report has its files by path alone, and the one malicious file
+after eight that are only suspicious is the file that somebody opens
+the history for.
 
 No line is refused for its length, and none is cut. What can be long
-is shortened before the line is made: a path keeps its beginning and
-its end, where the file's name is, with a mark between them; the first
-eight paths are named and the rest counted. Then the finished line is
-measured, because JSON writes a backslash with two bytes and a control
-character with six, and names are taken off its end until it fits.
+is shortened before the line is made. The first eight paths are named
+and the rest counted. A path is whole if the line has room for it:
+a path of the 260 characters that Windows ordinarily allows is, in
+any script, when the line names one or a few. If the line has not,
+the path keeps its beginning and its end, where the file's name is,
+with a mark between them, and less of its middle the less room there
+is. With its middle gone a path does not lead to its file
+any more, so that is the last thing to give up but one. The finished
+line is what is measured, because JSON writes a backslash with two
+bytes and a control character with six, and when every path is as
+short as a path gets, names are taken off the line's end until it
+fits.
 
 **Who is told of which scans** is the rule for the scans that run. A
 caller with an administrator's rights is told of everybody's, in the
@@ -924,7 +935,12 @@ lock of the settings: a scan's two lines do not wait behind somebody's
 change. Between the two files, the names of the scans decide the
 order, which are the moment at which the service started and the
 number of the job in that run; a time is written to the second, and
-two scans of one second would come out in the wrong order by it.
+two scans of one second would come out in the wrong order by it. A
+clock that was set back between two runs gives the later run the
+earlier name. Each file keeps its own order then, and between the
+files a scan of the later run can come before scans of the earlier
+one. Nothing is done about that: it would take a count that outlasts
+the service.
 
 Both files are in the folder that is closed to the users of the
 computer: on CI's Windows the second user was refused the reading of
@@ -956,7 +972,10 @@ its size, and the cut is tried again when the file has grown by an
 eighth of its size: a cut reads and writes the whole file, and must
 not be paid for with every scan. A file that has grown to four times
 its size is not added to any more. Its lines are counted as missing
-from then on, and administrators are told why.
+from then on, and administrators are told why. Such a file has no
+size left to grow by, so there the cut is tried again with every 64th
+line that is refused: what kept the file from being cut may be gone,
+and a service runs for months without being started anew.
 
 **What the history lacks, it says.**
 
@@ -988,8 +1007,11 @@ from then on, and administrators are told why.
 
 An answer has at most 256 scans and about 256 KiB, the newest, and
 says how many of the caller's own it leaves out. Four callers are
-answered out of the history at a time, and one more is told to ask
-again: every user may ask, and an answer reads a file.
+answered out of the history at a time, two of them at most for one
+user, and one more is told to ask again: every user may ask, an
+answer reads a file, and one user who asks without end must not make
+the others hear "busy". A caller with an administrator's rights is in
+no user's share, as with the scans.
 
 The history is for knowing what the service did. It keeps the newest
 and not everything, and like the record it is no protection against

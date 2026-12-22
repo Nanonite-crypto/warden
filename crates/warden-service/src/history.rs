@@ -37,12 +37,14 @@
 //! not there can still be shown to the right caller and to nobody else.
 //!
 //! What can be long is shortened before a line is made, so that no line
-//! is refused for its length: a path keeps its beginning and its end,
-//! where the file's name is, with a mark between them; the first few
-//! paths and files are named and the rest counted; and then the
-//! finished line is measured, since JSON writes some characters with
-//! more bytes than they have, and names are taken off its end until it
-//! fits.
+//! is refused for its length. The first few paths and files are named
+//! and the rest counted. A path is whole if the line has room for
+//! that; if not, it keeps its beginning and its end, where the file's
+//! name is, with a mark between them, and less of its middle the less
+//! room there is. The finished line is what is measured, since JSON
+//! writes some characters with more bytes than they have, and when
+//! every path is as short as a path gets, names are taken off the
+//! line's end until it fits.
 //!
 //! # A line that cannot be read
 //!
@@ -97,7 +99,9 @@
 //! reads and writes the whole file, and must not be paid for with every
 //! scan. A file that has grown to several times its size is not added
 //! to any more: its lines are counted as missing from then on, and
-//! administrators are told why.
+//! administrators are told why. It has no size left to grow by, so
+//! there the cut is tried again with every so-many-th line that is
+//! refused: what kept the file from being cut may be gone.
 //!
 //! Putting the new file in place, and opening it after that, are each
 //! tried a few times where another program holds the file for a
@@ -153,6 +157,11 @@ pub const NAMED: usize = 8;
 /// Longest path in a line, in bytes, before the line is measured.
 const PATH_BYTES: usize = 256;
 
+/// How many bytes a path is given, from the most to the least: as much
+/// of each path as the line has room for. A path on Windows can take
+/// some 780 bytes, in a script whose characters take three bytes each.
+const PATH_ROOM: [usize; 3] = [1024, 512, PATH_BYTES];
+
 /// Longest name of a finding in a line.
 const NAME_BYTES: usize = 96;
 
@@ -169,6 +178,13 @@ const CUT_AGAIN_AFTER_ONE_IN: u64 = 8;
 /// A file that could not be cut is added to until it is this many
 /// times its size, and not after that.
 const MOST_TIMES_ITS_SIZE: u64 = 4;
+
+/// A file that is as large as it gets has no size left to grow by
+/// before the cut is tried again. There the cut is tried with every
+/// line of this many that it would have to refuse: what kept it from
+/// being cut may be gone, and a service runs for months. Not with every
+/// line, because a try reads the whole file.
+const AT_ITS_LARGEST_TRY_EVERY: u64 = 64;
 
 /// How many characters of a reason go into a note.
 const REASON_CHARS: usize = 300;
@@ -291,7 +307,7 @@ fn as_json(line: &Line) -> String {
 /// to be scanned, and the line has as much of it as fits.
 fn start_line(scan: &str, at: &str, who: &Identity, start: &ScanStart) -> String {
     let named = start.roots.len().min(NAMED);
-    let mut line = Line {
+    let made = |room: usize| Line {
         v: LAYOUT,
         scan: scan.to_owned(),
         at: at.to_owned(),
@@ -304,14 +320,25 @@ fn start_line(scan: &str, at: &str, who: &Identity, start: &ScanStart) -> String
                 archives: start.archives,
                 roots: start.roots[..named]
                     .iter()
-                    .map(|root| shortened(root, PATH_BYTES))
+                    .map(|root| shortened(root, room))
                     .collect(),
                 roots_more: start.roots_more + (start.roots.len() - named) as u64,
             },
         }),
     };
-    // The finished line is what is measured: JSON writes a backslash
-    // as two bytes, and a control character as six.
+    // Each path whole, if the line has room for that, and with less of
+    // its middle if it has not. The finished line is what is measured:
+    // JSON writes a backslash as two bytes, and a control character as
+    // six.
+    let mut line = made(PATH_BYTES);
+    for room in PATH_ROOM {
+        line = made(room);
+        let text = as_json(&line);
+        if text.len() <= MAX_LINE {
+            return text;
+        }
+    }
+    // With every path as short as a path gets, fewer of them are named.
     let mut text = as_json(&line);
     while text.len() > MAX_LINE {
         let Kind::Start(inner) = &mut line.kind else {
@@ -330,7 +357,7 @@ fn start_line(scan: &str, at: &str, who: &Identity, start: &ScanStart) -> String
 /// were reported, and the line has as many of them as fit.
 fn end_line(scan: &str, at: &str, who: &Identity, how: How, end: &ScanEnd) -> String {
     let named = end.found.len().min(NAMED);
-    let mut line = Line {
+    let made = |room: usize| Line {
         v: LAYOUT,
         scan: scan.to_owned(),
         at: at.to_owned(),
@@ -345,7 +372,7 @@ fn end_line(scan: &str, at: &str, who: &Identity, how: How, end: &ScanEnd) -> St
                 found: end.found[..named]
                     .iter()
                     .map(|found| Found {
-                        path: shortened(&found.path, PATH_BYTES),
+                        path: shortened(&found.path, room),
                         verdict: shortened(&found.verdict, NAME_BYTES),
                         name: shortened(&found.name, NAME_BYTES),
                     })
@@ -355,6 +382,16 @@ fn end_line(scan: &str, at: &str, who: &Identity, how: How, end: &ScanEnd) -> St
             },
         }),
     };
+    // As for a start: with the middle of a path gone, nobody finds the
+    // file, so a path loses it only if the line has no room.
+    let mut line = made(PATH_BYTES);
+    for room in PATH_ROOM {
+        line = made(room);
+        let text = as_json(&line);
+        if text.len() <= MAX_LINE {
+            return text;
+        }
+    }
     let mut text = as_json(&line);
     while text.len() > MAX_LINE {
         let Kind::End(inner) = &mut line.kind else {
@@ -722,6 +759,9 @@ struct Kept {
     not_cut: Option<String>,
     /// The size from which the cut is tried again.
     cut_again_from: u64,
+    /// How many lines were refused for the file's size since the cut
+    /// was last tried.
+    refused: u64,
     /// How long is waited between two tries to put a new file in the
     /// place of this one, while another program holds it for a moment.
     pause: Duration,
@@ -744,6 +784,7 @@ impl Kept {
             unmarked: 0,
             not_cut: None,
             cut_again_from: 0,
+            refused: 0,
             pause: Duration::ZERO,
         }
     }
@@ -893,8 +934,15 @@ impl Kept {
         text.push('\n');
         let more = text.len() as u64;
 
+        let most = self.limit.saturating_mul(MOST_TIMES_ITS_SIZE);
+        // When the file has grown by a piece of its size since the last
+        // try, or, where it cannot grow any more, when enough lines
+        // were refused since then.
+        let due = self.bytes >= self.cut_again_from
+            || (self.bytes + more > most && self.refused >= AT_ITS_LARGEST_TRY_EVERY);
         let mut tries = 1;
-        if self.bytes > 0 && self.bytes + more > self.limit && self.bytes >= self.cut_again_from {
+        if self.bytes > 0 && self.bytes + more > self.limit && due {
+            self.refused = 0;
             match self.cut(at) {
                 Ok(()) => {
                     self.not_cut = None;
@@ -915,7 +963,8 @@ impl Kept {
                 0
             };
         }
-        if self.bytes + more > self.limit.saturating_mul(MOST_TIMES_ITS_SIZE) {
+        if self.bytes + more > most {
+            self.refused += 1;
             return Err(format!(
                 "the file is {MOST_TIMES_ITS_SIZE} times as large as it is meant to get and \
                  could not be cut"
@@ -1028,7 +1077,8 @@ impl Kept {
             notes.push(format!(
                 "{name}, of the history of scans, is longer than it is meant to get: it could \
                  not be cut ({}). It is added to until it is {MOST_TIMES_ITS_SIZE} times its \
-                 size, and the cut is tried again as it grows",
+                 size. The cut is tried again as it grows, and after that with every \
+                 {AT_ITS_LARGEST_TRY_EVERY}th line that it has to refuse",
                 printable(why, REASON_CHARS)
             ));
         }
@@ -1519,6 +1569,14 @@ impl Shown {
     /// everybody. A time is written to the second, and two scans of one
     /// second would come out in the wrong order by it; it decides only
     /// where a name does not say.
+    ///
+    /// A clock that was set back between two runs gives the later run
+    /// the earlier name. Each file still keeps its own order, but
+    /// between the files a scan of the later run can then come before
+    /// scans of the earlier one, and be among those that an answer
+    /// leaves out for being older. Nothing is done about that: it
+    /// would take a count that outlasts the service, for a case that
+    /// is rare and costs an order.
     fn goes_before(&self, other: &Self) -> bool {
         match (self.place(), other.place()) {
             (Some(one), Some(other)) => one <= other,
@@ -1703,6 +1761,48 @@ mod tests {
             }
             assert_eq!(start.who, ANN);
         }
+
+        // A path that is longer than the least a path is given, in a
+        // script whose characters take three bytes each: it is whole,
+        // because the line has room for it. With its middle gone,
+        // nobody would find the folder.
+        let japanese = format!(
+            "C:\\Users\\{}\\{}",
+            "\u{65e5}\u{672c}\u{8a9e}".repeat(35),
+            "\u{30d5}\u{30a9}\u{30eb}\u{30c0}"
+        );
+        assert!(japanese.len() > PATH_BYTES && japanese.chars().count() < 130);
+        let line = start_line("run-7", AT, &who, &asked_for(&[&japanese]));
+        let Kind::Start(start) = parsed(&line).kind else {
+            panic!("{line}");
+        };
+        assert_eq!(start.start.roots, std::slice::from_ref(&japanese));
+        // Eight of them are whole too.
+        let eight: Vec<&str> = (0..NAMED).map(|_| japanese.as_str()).collect();
+        let line = start_line("run-7", AT, &who, &asked_for(&eight));
+        assert!(line.len() <= MAX_LINE);
+        let Kind::Start(start) = parsed(&line).kind else {
+            panic!("{line}");
+        };
+        assert_eq!(start.start.roots.len(), NAMED);
+        assert!(start.start.roots.iter().all(|root| *root == japanese));
+        // A path that no line has room for keeps as much as the most
+        // that a path is given, with both its ends.
+        let endless = format!("C:\\{}\\the-folder", "d".repeat(5000));
+        let line = start_line("run-7", AT, &who, &asked_for(&[&endless]));
+        let Kind::Start(start) = parsed(&line).kind else {
+            panic!("{line}");
+        };
+        let [root] = start.start.roots.as_slice() else {
+            panic!("{line}");
+        };
+        assert!(
+            root.len() > PATH_BYTES && root.len() <= PATH_ROOM[0],
+            "{}",
+            root.len()
+        );
+        assert!(root.starts_with("C:\\ddd") && root.ends_with("d\\the-folder"));
+        assert!(root.contains(MARK));
     }
 
     #[test]
@@ -1761,6 +1861,28 @@ mod tests {
                 why.len()
             );
         }
+
+        // The path of a file that was found is whole if the line has
+        // room for it, also when it is longer than the least that a
+        // path is given.
+        let japanese = format!(
+            "C:\\Users\\{}\\{}.exe",
+            "\u{65e5}\u{672c}\u{8a9e}".repeat(35),
+            "\u{30d5}\u{30a1}\u{30a4}\u{30eb}"
+        );
+        assert!(japanese.len() > PATH_BYTES);
+        let line = end_line(
+            "run-7",
+            AT,
+            &who,
+            How::Finished,
+            &came_to(9, &[(&japanese, "A.Name"), (&japanese, "A.Name")]),
+        );
+        let Kind::End(end) = parsed(&line).kind else {
+            panic!("{line}");
+        };
+        assert_eq!(end.end.found.len(), 2);
+        assert!(end.end.found.iter().all(|found| found.path == japanese));
     }
 
     #[test]
@@ -2323,18 +2445,58 @@ mod tests {
         // and counted, and nobody is told that the history is whole.
         fs::create_dir(&in_the_way).unwrap();
         fs::write(in_the_way.join("something"), "").unwrap();
-        let mut refused = 0;
+        let mut refused = 0_u64;
+        let mut longest_without_a_try = 0;
         for _ in 0..200 {
             if kept.add(&line, AT).is_err() {
                 refused += 1;
+                // The cut is not tried with every line that is
+                // refused: a try reads the whole file.
+                longest_without_a_try = longest_without_a_try.max(kept.refused);
             }
         }
         assert!(refused > 100, "{refused}");
+        assert_eq!(longest_without_a_try, AT_ITS_LARGEST_TRY_EVERY);
         let size = fs::metadata(&kept.path).unwrap().len();
         assert!(size <= limit * MOST_TIMES_ITS_SIZE, "{size}");
         assert!(size > limit * (MOST_TIMES_ITS_SIZE - 1), "{size}");
         assert!(kept.lacks_something());
         assert!(kept.unwritten >= refused);
+
+        // What was in the way is gone. The file has no size left to
+        // grow by, so nothing but a refused line can set the next try
+        // off: one of every so many does, the file is cut, and lines
+        // go in again without the service having been started anew.
+        fs::remove_file(in_the_way.join("something")).unwrap();
+        fs::remove_dir(&in_the_way).unwrap();
+        let mut went_in = false;
+        for _ in 0..=AT_ITS_LARGEST_TRY_EVERY {
+            if kept.add(&line, AT).is_ok() {
+                went_in = true;
+                break;
+            }
+            refused += 1;
+        }
+        assert!(went_in, "{refused} lines refused, and none went in");
+        assert!(kept.bytes <= limit, "{}", kept.bytes);
+        assert_eq!(kept.not_cut, None);
+        // The line that went in comes after one that says how many are
+        // missing before it.
+        let text = fs::read_to_string(&kept.path).unwrap();
+        let last_two: Vec<&str> = text.lines().rev().take(2).collect();
+        assert_eq!(last_two[0], line);
+        let Kind::Gap(gap) = parsed(last_two[1]).kind else {
+            panic!("{}", last_two[1]);
+        };
+        assert_eq!(gap.lines, refused);
+        // And the note about a file that is too long is gone.
+        let notes = kept.notes_for_administrators(USERS_FILE);
+        assert!(
+            !notes
+                .iter()
+                .any(|note| note.contains("longer than it is meant to get")),
+            "{notes:?}"
+        );
     }
 
     #[test]

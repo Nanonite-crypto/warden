@@ -1522,6 +1522,24 @@ not finished after the next start; and a scan that ran when Windows
 stopped the service, there as stopped. Everything of the step that is
 Windows' own ran there for the first time.
 
+**A review read the step as it was built**, at `a70e7f2`, the same
+day: the module without most of its tests, and what changed around
+it. It ran the module's tests on another Windows, and three of its
+own. It found that the step holds, and asked for two things before
+the next step and three smaller ones:
+
+| The review found | Now |
+|---|---|
+| A file that had grown to four times its size stayed shut until the service was started anew, also when what kept it from being cut was gone. Each try that failed set the next one a piece of the file's size further on, the last of them beyond the size at which the file stops growing, so no try ever came. The review saw it: after the way was clear, none of five thousand lines went in | Where the file cannot grow any more, the cut is tried with every 64th line that is refused. Not with every line, because a try reads the whole file. The test clears the way and asks that lines go in again, after one that says how many are missing. The note says how the cut is tried there |
+| The files that a line names were the first eight of a report, which has them by path. One malicious file after eight suspicious ones was "1 more file" | The worst eight, and among files of one verdict the first by their paths |
+| A path was cut to 256 bytes although the line had room: a path of 107 Japanese characters lost its middle in a line of 426 bytes, and with the middle gone nobody finds the file | A path is given 1,024 bytes, then 512, then 256, whichever is the most with which the line fits. A path of the 260 characters that Windows ordinarily allows is whole when the line names one or a few |
+| Four callers are answered out of the history at a time, and one user could be all four | Two of the four at most for one user. A caller with an administrator's rights is in no user's share |
+| If the clock was set back between two runs, the later run has the earlier name, and between the two files a new scan can come before old ones | Nothing is built for it, as the review advised. The code and the documents say so |
+
+The review agreed with the decisions of the step, and with what was
+found while building it. It did not read the tests in `tests/` or the
+documents.
+
 ## Decisions
 
 | Date | Decision |
@@ -1683,6 +1701,8 @@ Windows' own ran there for the first time.
 | 2026-12-22 | The order of scans across the two files of the history goes by their names, which are the moment at which the service started and the number of the job, and not by the time, which is written to the second. |
 | 2026-12-22 | The line about a scan's end is written while the scan still has its place among those that run, so that a service which is stopped in good order has written how its scans ended. A scan whose caller is gone before it began, and one that a fault takes down, are given an end that says so. |
 | 2026-12-22 | The protocol is at version 3 with the history. |
+| 2026-12-22 | Of the files that a scan reported, the history names the worst eight, not the first eight. And a path in a line of the history is whole if the line has room for it. Asked for by the review of the step. |
+| 2026-12-22 | Of the four callers that are answered out of the history at a time, two at most are one user's. Asked for by the review of the step. |
 | 2026-12-22 | A record of changes whose file cannot be opened when the service starts, for a reason that is no refusal, is tried again with every change and not given up for the run. Asked for by the same review. |
 
 ## Open decisions
