@@ -102,7 +102,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use warden_engine::text::printable;
 
-use crate::log::FileLog;
+use crate::log::{FileLog, not_read_only, put_in_place};
 
 /// The largest file of state that is read. One that is larger is not
 /// what the service wrote.
@@ -253,6 +253,24 @@ pub enum NotChanged {
         found: u32,
         /// The layout that this program reads.
         known: u32,
+    },
+    /// The part's file is in the way ([`Standing::InTheWay`]), and the
+    /// new file could not be put in its place either.
+    #[error(
+        "{called} were not changed: the file {file} is one that the service can neither use \
+         nor replace ({reason}; and a new file could not be put in its place: {source}). An \
+         administrator has to remove that file, which may be marked read-only, and the \
+         defaults are in use until then"
+    )]
+    InTheWay {
+        /// What the part is called.
+        called: &'static str,
+        /// The name of the part's file.
+        file: &'static str,
+        /// What was the matter with the file.
+        reason: String,
+        /// What the system said to the new file.
+        source: io::Error,
     },
     /// The new file could not be written or put in place.
     #[error("{called} could not be written: {source}")]
@@ -422,8 +440,8 @@ impl<T: Stored> Part<T> {
             )),
             Standing::InTheWay(reason) => notes.push(format!(
                 "the file of {} could not be used ({reason}): the defaults are in use. The \
-                 next change that an administrator makes to {} puts a new file in the place \
-                 of {}, and what that file holds is then gone",
+                 next change that an administrator makes to {} tries to put a new file in \
+                 the place of {}, and what that file holds is then gone",
                 T::CALLED,
                 T::CALLED,
                 T::FILE
@@ -474,15 +492,33 @@ impl<T: Stored> Part<T> {
             }
             (Some(folder), Standing::Sound | Standing::InTheWay(_)) => folder.clone(),
         };
-        let replaced = match &self.standing {
-            Standing::InTheWay(reason) => Some(reason.clone()),
+        // The file that is in the way, if it still is: somebody may
+        // have removed it since the service started, and then nothing
+        // is replaced by this.
+        let in_the_way = match &self.standing {
+            Standing::InTheWay(reason) if fs::symlink_metadata(folder.join(T::FILE)).is_ok() => {
+                Some(reason.clone())
+            }
             _ => None,
         };
-        let not_through =
-            write_whole(&folder, &value, self.pause).map_err(|source| NotChanged::Write {
-                called: T::CALLED,
-                source,
-            })?;
+        let written = write_whole(&folder, &value, self.pause);
+        let (not_through, replaced) = match (written, in_the_way) {
+            (Ok(not_through), replaced) => (not_through, replaced),
+            (Err(source), Some(reason)) => {
+                return Err(NotChanged::InTheWay {
+                    called: T::CALLED,
+                    file: T::FILE,
+                    reason,
+                    source,
+                });
+            }
+            (Err(source), None) => {
+                return Err(NotChanged::Write {
+                    called: T::CALLED,
+                    source,
+                });
+            }
+        };
         self.value = value;
         self.standing = Standing::Sound;
         // Somebody who may has set the part again: what was put aside
@@ -771,7 +807,33 @@ pub fn open_lines(
             if let Looked::PutAside { name, why } = looked {
                 cleared.push(Cleared::PutAside { name, why });
             }
-            match open(path) {
+            // A file that another program holds at this moment is
+            // tried as often as a look that fails. A file of data does
+            // not come here with that: it is opened without its file
+            // and tries again with every line.
+            let mut tries = 0;
+            let opened = loop {
+                tries += 1;
+                match open(path) {
+                    Err(error)
+                        if tries < TRIES
+                            && !matches!(
+                                error.kind(),
+                                io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound
+                            ) =>
+                    {
+                        thread::sleep(pause);
+                    }
+                    // It passed the look, so it is the service's own,
+                    // and the service may not write to it: it may be
+                    // marked read-only. The mark is taken off, once.
+                    Err(error) if tries == 1 && error.kind() == io::ErrorKind::PermissionDenied => {
+                        not_read_only(path);
+                    }
+                    opened => break opened,
+                }
+            };
+            match opened {
                 Ok(lines) => lines,
                 // It passed the look, and the service may not write to
                 // it all the same.
@@ -826,7 +888,7 @@ fn put_new_in_place_of(path: &Path) -> io::Result<()> {
             .create_new(true)
             .open(&new)?,
     );
-    let replaced = fs::rename(&new, path);
+    let replaced = put_in_place(&new, path);
     if replaced.is_err() {
         let _ = fs::remove_file(&new);
     }
@@ -911,7 +973,7 @@ fn replace(new: &Path, path: &Path, pause: Duration) -> io::Result<()> {
     let mut tries = 0;
     loop {
         tries += 1;
-        match fs::rename(new, path) {
+        match put_in_place(new, path) {
             Err(error) if tries < TRIES && is_held(&error) => thread::sleep(pause),
             done => return done,
         }
@@ -1525,6 +1587,94 @@ mod tests {
     }
 
     #[test]
+    fn a_file_of_lines_that_cannot_be_opened_at_this_moment_is_tried_again() {
+        use crate::log::held::Held;
+
+        let passes = |_: &Path| -> io::Result<Result<(), String>> { Ok(Ok(())) };
+        // Another program holds the file, and lets go a moment later.
+        let held_for_a_moment = |path: &Path| {
+            let holder = Held::at(path);
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(150));
+                drop(holder);
+            })
+        };
+
+        // A log is tried a few times before the service gives up on
+        // it, and is opened by one of the tries.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("service.log");
+        let let_go = held_for_a_moment(&path);
+        let (log, done) = open_lines(
+            &path,
+            1024,
+            false,
+            Some(&passes),
+            Duration::from_millis(200),
+        )
+        .unwrap();
+        let_go.join().unwrap();
+        assert_eq!(done, []);
+        log.line("a line");
+        assert!(fs::read_to_string(&path).unwrap().ends_with(" a line\n"));
+        // And is an error if it stays so.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("service.log");
+        let holder = Held::at(&path);
+        assert!(matches!(
+            open_lines(&path, 1024, false, Some(&passes), Duration::ZERO),
+            Err(NotOpened::Failed(_))
+        ));
+
+        // A file of data is opened without its file, at once, and
+        // every line tries again. A line that cannot be written is
+        // refused, and the first one after the other program has let
+        // go is written.
+        let (data, done) = open_lines(&path, 1024, true, Some(&passes), Duration::ZERO).unwrap();
+        assert_eq!(done, []);
+        assert!(data.not_opened().is_some());
+        assert!(data.entry("a line").is_err());
+        drop(holder);
+        data.entry("the next line").unwrap();
+        assert_eq!(data.not_opened(), None);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "the next line\n");
+    }
+
+    /// On Windows a file of the service's own can be marked read-only,
+    /// by whoever looked after the folder last. It passes the look and
+    /// cannot be written to. The mark is taken off, and the file is
+    /// what it was: neither put aside nor replaced.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_of_lines_that_is_marked_read_only_is_opened_all_the_same() {
+        let passes = |_: &Path| -> io::Result<Result<(), String>> { Ok(Ok(())) };
+        for data in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("lines");
+            fs::write(&path, "a line from before\n").unwrap();
+            let mut marked = fs::metadata(&path).unwrap().permissions();
+            marked.set_readonly(true);
+            fs::set_permissions(&path, marked).unwrap();
+
+            let (lines, cleared) =
+                open_lines(&path, 1024, data, Some(&passes), Duration::ZERO).unwrap();
+            assert_eq!(cleared, []);
+            if data {
+                lines.entry("a new line").unwrap();
+            } else {
+                lines.line("a new line");
+            }
+            let now = fs::read_to_string(&path).unwrap();
+            assert!(
+                now.starts_with("a line from before\n") && now.ends_with("a new line\n"),
+                "{now}"
+            );
+            assert!(!fs::metadata(&path).unwrap().permissions().readonly());
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
     fn a_part_whose_file_is_in_the_way_is_changed_by_putting_a_new_file_in_its_place() {
         // The file is not the service's to use, because the service is
         // refused the look or because the look finds it open to others,
@@ -1573,14 +1723,38 @@ mod tests {
                 notes[0],
                 format!(
                     "the file of the samples could not be used ({reason}): the defaults are \
-                     in use. The next change that an administrator makes to the samples puts \
-                     a new file in the place of sample.json, and what that file holds is then \
-                     gone"
+                     in use. The next change that an administrator makes to the samples \
+                     tries to put a new file in the place of sample.json, and what that file \
+                     holds is then gone"
                 )
             );
             assert!(notes[1].contains(&stand_in), "{notes:?}");
             // The same at the next start: the file is still there.
             assert_eq!(load_it().notes(), notes);
+
+            // A change whose new file cannot be put in place says what
+            // is to be done about the file that is in the way, and
+            // changes nothing. A folder where the new file is to be
+            // made stands in for a file that cannot be replaced either.
+            fs::create_dir(dir.path().join("sample.json.new")).unwrap();
+            let refused = part.set(changed()).unwrap_err();
+            assert!(matches!(refused, NotChanged::InTheWay { .. }), "{refused}");
+            let said = refused.to_string();
+            assert!(
+                said.starts_with(&format!(
+                    "the samples were not changed: the file sample.json is one that the \
+                     service can neither use nor replace ({reason}; and a new file could not \
+                     be put in its place: "
+                )) && said.ends_with(
+                    "An administrator has to remove that file, which may be marked \
+                     read-only, and the defaults are in use until then"
+                ),
+                "{said}"
+            );
+            assert_eq!(part.get(), &Sample::default());
+            assert!(matches!(part.standing(), Standing::InTheWay(_)));
+            assert_eq!(fs::read(dir.path().join("sample.json")).unwrap(), as_it_was);
+            fs::remove_dir(dir.path().join("sample.json.new")).unwrap();
 
             let done = part.set(Sample::default()).unwrap();
             assert_eq!(done.replaced, Some(reason));
@@ -1593,6 +1767,20 @@ mod tests {
             assert_eq!(again.standing(), &Standing::Sound);
             assert!(again.notes().is_empty());
         }
+
+        // If somebody removes the file that is in the way while the
+        // service runs, the next change replaces nothing, and does not
+        // say that it did.
+        let dir = tempfile::tempdir().unwrap();
+        load(dir.path()).set(changed()).unwrap();
+        nothing_more_can_be_put_aside(dir.path(), "sample.json");
+        let mut part = Part::<Sample>::load_with(dir.path(), Duration::ZERO, Some(&refused));
+        assert!(matches!(part.standing(), Standing::InTheWay(_)));
+        fs::remove_file(dir.path().join("sample.json")).unwrap();
+        let done = part.set(changed()).unwrap();
+        assert_eq!(done.replaced, None);
+        assert_eq!(part.standing(), &Standing::Sound);
+        assert_eq!(load(dir.path()).get(), &changed());
 
         // A part whose file was written by a newer program, one whose
         // file could not be looked at for a reason of the moment, and

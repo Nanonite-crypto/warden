@@ -1080,6 +1080,10 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
     // - The log is replaced by a new one, which says so first.
     // - The log before the current one is left where it is.
     //
+    // Marked read-only besides, such a file cannot be replaced either.
+    // Then the settings stay the defaults and say what is to be done,
+    // and a log like that keeps the service from starting.
+    //
     // The owner and the list are written as one, in the notation that
     // Windows has for them. `icacls` was tried first and left the
     // entries that the file has from its folder.
@@ -1173,6 +1177,11 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
     assert_eq!(installed::stop(PATIENCE).unwrap().state, State::Stopped);
 
     let not_moved = "and the file could not be put aside: Access is denied.";
+    let mark_read_only = |file: &Path| {
+        let mut permissions = fs::metadata(file).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(file, permissions).unwrap();
+    };
     let theirs = "a line that is not the service's\n";
     for (how, security) in ways {
         // The settings.
@@ -1191,8 +1200,8 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
                 "the file of the settings could not be used ({refused}"
             )) && notes[0].contains(not_moved)
                 && notes[0].ends_with(
-                    "puts a new file in the place of settings.json, and what that file holds \
-                     is then gone"
+                    "tries to put a new file in the place of settings.json, and what that \
+                     file holds is then gone"
                 ),
             "{notes:?}"
         );
@@ -1222,6 +1231,8 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
             (replaced.by, replaced.who.as_str(), replaced.what.as_str()),
             (By::User, own_sid.as_str(), "settings.replaced")
         );
+        // All the settings as they are from here on.
+        assert_eq!(replaced.to, serde_json::json!({"archives": false}));
         assert!(
             replaced.reason.as_deref().is_some_and(|reason| {
                 reason.starts_with(&format!(
@@ -1385,7 +1396,102 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
         assert_eq!(installed::stop(PATIENCE).unwrap().state, State::Stopped);
         assert_eq!(fs::read_to_string(&log_before).unwrap(), theirs);
         fs::remove_file(&log_before).unwrap();
+
+        // The same two files once more, marked read-only besides.
+        // Windows does not put a file in the place of one that is
+        // marked so, and the service may not take the mark off a file
+        // that gives it nothing. Here its reach ends, and it says so.
+        //
+        // The settings are in the way as before. An administrator's
+        // change is refused, with what is to be done about the file.
+        fs::write(&settings_file, weaker).unwrap();
+        close(&settings_file, security);
+        mark_read_only(&settings_file);
+        let started = installed::start(PATIENCE).unwrap();
+        println!("started with a file of settings that {how} and is marked read-only: {started:?}");
+        assert_eq!(started.state, State::Running);
+        let mut caller = Client::connect(endpoint.connect().unwrap(), "test").unwrap();
+        let (settings, notes) = caller.settings().unwrap();
+        assert_eq!(settings, on);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(
+            notes[0].starts_with(&format!(
+                "the file of the settings could not be used ({refused}"
+            )),
+            "{notes:?}"
+        );
+        let unchanged = caller.set(Setting::Archives(false));
+        println!("the test, with an administrator's rights, switches archives off: {unchanged:?}");
+        let unchanged = unchanged.unwrap_err();
+        assert_eq!(unchanged.code(), Some(ErrorCode::Unavailable));
+        assert!(
+            unchanged.to_string().contains(
+                "An administrator has to remove that file, which may be marked read-only"
+            ),
+            "{unchanged}"
+        );
+        assert_eq!(caller.settings().unwrap().0, on);
+        drop(caller);
+        assert_eq!(installed::stop(PATIENCE).unwrap().state, State::Stopped);
+        // It is where it was, as it was, and its owner removes it.
+        assert_eq!(fs::read_to_string(&settings_file).unwrap(), weaker);
+        fs::remove_file(&settings_file).unwrap();
+
+        // The log like that keeps the service from starting, and the
+        // number that it ends with says why.
+        close(&layout.log(), security);
+        mark_read_only(&layout.log());
+        let started = installed::start(PATIENCE).unwrap();
+        println!("started with a log that {how} and is marked read-only: {started:?}");
+        assert_eq!(started.state, State::Stopped);
+        assert_eq!(started.stopped_with, Some(exit::STATE));
+        println!("which means: {}", exit::meaning(exit::STATE));
+        // Its owner removes it, and the service starts, with a log of
+        // its own making.
+        fs::remove_file(layout.log()).unwrap();
+        assert_eq!(installed::start(PATIENCE).unwrap().state, State::Running);
+        let mut caller = Client::connect(endpoint.connect().unwrap(), "test").unwrap();
+        assert!(caller.status().unwrap().notes.is_empty());
+        drop(caller);
+        assert_eq!(installed::stop(PATIENCE).unwrap().state, State::Stopped);
     }
+
+    // Files of the service's own that somebody marked read-only. The
+    // mark is nothing that keeps the service from a file that is its
+    // own: it takes the mark off, from the settings when they are
+    // changed and from the log when it is opened, and loses nothing.
+    assert_eq!(installed::start(PATIENCE).unwrap().state, State::Running);
+    let mut caller = Client::connect(endpoint.connect().unwrap(), "test").unwrap();
+    assert_eq!(caller.set(Setting::Archives(false)).unwrap(), (off, vec![]));
+    drop(caller);
+    assert_eq!(installed::stop(PATIENCE).unwrap().state, State::Stopped);
+    mark_read_only(&settings_file);
+    mark_read_only(&layout.log());
+    let log_before_the_start = log_of(&layout);
+    let started = installed::start(PATIENCE).unwrap();
+    println!("started with its own settings and its own log marked read-only: {started:?}");
+    assert_eq!(started.state, State::Running);
+    let mut caller = Client::connect(endpoint.connect().unwrap(), "test").unwrap();
+    assert_eq!(caller.settings().unwrap(), (off, vec![]));
+    let answered = caller.set(Setting::Archives(true));
+    println!("the test switches archives on: {answered:?}");
+    assert_eq!(answered.unwrap(), (on, vec![]));
+    assert!(caller.status().unwrap().notes.is_empty());
+    drop(caller);
+    assert_eq!(installed::stop(PATIENCE).unwrap().state, State::Stopped);
+    let log = log_of(&layout);
+    assert!(
+        log.len() > log_before_the_start.len() && log.starts_with(&log_before_the_start),
+        "the log was not added to:\n{log}"
+    );
+    for file in [&settings_file, &layout.log()] {
+        assert!(
+            !fs::metadata(file).unwrap().permissions().readonly(),
+            "{} is still marked read-only",
+            file.display()
+        );
+    }
+    println!("both were written, and neither is marked read-only any more");
 
     // A program that has the name of the pipe first keeps the service
     // from starting. In this part of the pipe names that takes an

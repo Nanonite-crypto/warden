@@ -825,25 +825,35 @@ fn the_record_gives_the_newest_changes_and_says_what_it_leaves_out() {
 }
 
 #[test]
-fn a_record_that_cannot_be_opened_is_said_to_administrators_and_stops_no_change() {
+fn a_record_that_cannot_be_opened_at_the_start_is_tried_again_with_every_change() {
+    // Another program holds the file of the record when the service
+    // starts. That is no refusal, and it may be over in a moment.
     let (_keep, state) = folder();
-    // Something is in the way where the record's file should be.
-    fs::create_dir(state.join(RECORD_FILE)).unwrap();
+    let holder = common::Held::at(&state.join(RECORD_FILE));
     let (server, log) = server_keeping(scanner(), Config::installed(), &state);
     let (mut user_, user_service) = caller_from(&server, user(USER));
     let (mut admin, admin_service) = caller_from(&server, administrator(ADMINISTRATOR));
 
-    let says_so = |notes: &[String]| {
-        notes.len() == 1 && notes[0].contains("the record of who changed what could not be opened")
+    let not_opened = |notes: &[String]| {
+        notes.iter().any(|note| {
+            note.starts_with("the file of the record of who changed what could not be opened (")
+                && note.ends_with(
+                    "It is tried again with every change, and until it opens, changes are made \
+                     all the same and are written to the service's log only",
+                )
+        })
     };
-    assert!(says_so(&lines(&log)), "{:?}", lines(&log));
-    assert!(says_so(&admin.status().unwrap().notes));
+    let lacks_one = "1 line since the service started could not be written to the record of who \
+                     changed what: the service's log has it";
+    assert!(not_opened(&lines(&log)), "{:?}", lines(&log));
+    assert!(not_opened(&admin.status().unwrap().notes));
     // The record is the administrators' to read, and so is what there is
     // to know about it. The settings themselves are as they should be.
     assert_eq!(user_.status().unwrap().notes, Vec::<String>::new());
     assert_eq!(admin.settings().unwrap().1, Vec::<String>::new());
 
-    // The change is made all the same, and the log has it.
+    // A change is made all the same, and the log has it. The record
+    // cannot take its line, and says so.
     assert_eq!(
         admin.set(Setting::Archives(false)).unwrap().0,
         Settings { archives: false }
@@ -854,7 +864,72 @@ fn a_record_that_cannot_be_opened_is_said_to_administrators_and_stops_no_change(
     )));
     let record = admin.changes(0).unwrap();
     assert_eq!(record.changes, []);
+    assert!(not_opened(&record.notes), "{:?}", record.notes);
+    assert!(
+        record.notes.iter().any(|note| note == lacks_one),
+        "{:?}",
+        record.notes
+    );
+
+    // The other program lets go. The next change opens the file: the
+    // record begins with a line that says one is missing, and nothing
+    // says any more that it could not be opened.
+    drop(holder);
+    admin.set(Setting::Archives(true)).unwrap();
+    let record = admin.changes(0).unwrap();
+    let whats: Vec<&str> = record
+        .changes
+        .iter()
+        .map(|change| change.what.as_str())
+        .collect();
+    assert_eq!(whats, ["record.gap", "settings.archives"]);
+    assert_eq!(record.notes, [lacks_one]);
+    assert_eq!(admin.status().unwrap().notes, [lacks_one]);
+
+    drop((user_, admin));
+    user_service.join().unwrap();
+    admin_service.join().unwrap();
+}
+
+#[test]
+fn a_record_that_cannot_be_looked_at_is_not_kept_for_this_run() {
+    // The look at the file of the record fails, for a reason that is
+    // no refusal, each of the times that it is tried. Then nothing is
+    // known about the file, it is neither added to nor read, and
+    // administrators are told.
+    let (_keep, state) = folder();
+    let there = "a line that nobody has looked at\n";
+    fs::write(state.join(RECORD_FILE), there).unwrap();
+    let vet = |file: &Path| -> std::io::Result<Result<(), String>> {
+        if file.ends_with(RECORD_FILE) {
+            Err(std::io::Error::other("the stand-in cannot look"))
+        } else {
+            Ok(Ok(()))
+        }
+    };
+    let (server, log) = common::server_keeping_closed(scanner(), Config::installed(), &state, &vet);
+    let (mut user_, user_service) = caller_from(&server, user(USER));
+    let (mut admin, admin_service) = caller_from(&server, administrator(ADMINISTRATOR));
+
+    let says_so = |notes: &[String]| {
+        notes
+            == [
+                "the record of who changed what could not be opened (the stand-in cannot look): \
+                 changes are made all the same, and are written to the service's log only",
+            ]
+    };
+    assert!(says_so(&lines(&log)), "{:?}", lines(&log));
+    assert!(says_so(&admin.status().unwrap().notes));
+    assert_eq!(user_.status().unwrap().notes, Vec::<String>::new());
+
+    assert_eq!(
+        admin.set(Setting::Archives(false)).unwrap().0,
+        Settings { archives: false }
+    );
+    let record = admin.changes(0).unwrap();
+    assert_eq!(record.changes, []);
     assert!(says_so(&record.notes), "{:?}", record.notes);
+    assert_eq!(fs::read_to_string(state.join(RECORD_FILE)).unwrap(), there);
 
     drop((user_, admin));
     user_service.join().unwrap();
@@ -1195,8 +1270,8 @@ fn settings_that_are_in_the_way_are_replaced_by_an_administrators_change_and_by_
                  it (",
             ) && note.ends_with(
                 "the defaults are in use. The next change that an administrator makes to the \
-                 settings puts a new file in the place of settings.json, and what that file \
-                 holds is then gone",
+                 settings tries to put a new file in the place of settings.json, and what \
+                 that file holds is then gone",
             )
         })
     };
@@ -1231,6 +1306,33 @@ fn settings_that_are_in_the_way_are_replaced_by_an_administrators_change_and_by_
             there
         );
 
+        // An administrator's change whose new file cannot be put in the
+        // place either: a folder where the new file is to be made
+        // stands in for a file that Windows does not let the service
+        // replace, one that is marked read-only besides. Nothing is
+        // changed, and the answer says what is to be done.
+        fs::create_dir(state.join(format!("{SETTINGS_FILE}.new"))).unwrap();
+        let (code, message) = refusal(admin.set(Setting::Archives(false)));
+        assert_eq!(code, ErrorCode::Unavailable);
+        assert!(
+            message.starts_with(
+                "the settings were not changed: the file settings.json is one that the \
+                 service can neither use nor replace (the service itself may not open it ("
+            ) && message.ends_with(
+                "An administrator has to remove that file, which may be marked read-only, \
+                 and the defaults are in use until then"
+            ),
+            "{message}"
+        );
+        assert!(lines(&log).contains(&message), "{:?}", lines(&log));
+        assert_eq!(admin.settings().unwrap().0, Settings::default());
+        assert_eq!(
+            fs::read_to_string(state.join(SETTINGS_FILE)).unwrap(),
+            there
+        );
+        assert_eq!(admin.changes(0).unwrap().changes, []);
+        fs::remove_dir(state.join(format!("{SETTINGS_FILE}.new"))).unwrap();
+
         // An administrator says what the settings are to be: here, what
         // they are. The new file takes the place of the one in the way.
         let (settings, notes) = admin.set(Setting::Archives(true)).unwrap();
@@ -1250,14 +1352,21 @@ fn settings_that_are_in_the_way_are_replaced_by_an_administrators_change_and_by_
             (replaced.by, replaced.who.as_str(), replaced.what.as_str()),
             (By::User, ADMINISTRATOR, "settings.replaced")
         );
-        assert_eq!((&replaced.from, &replaced.to), (&Value::Null, &Value::Null));
+        // It has all the settings as they are from here on: what the
+        // old file said about them is not known.
+        assert_eq!(
+            (&replaced.from, &replaced.to),
+            (&Value::Null, &json!({"archives": true}))
+        );
         let reason = replaced.reason.as_deref().unwrap();
         assert!(
             reason.starts_with(
                 "the file of the settings was one that the service could not use (the service \
                  itself may not open it ("
-            ) && reason
-                .ends_with("; a new file was put in its place, and what the old one held is gone"),
+            ) && reason.ends_with(
+                ", and the defaults were in use while it was there; a new file was put in its \
+                 place, and what the old one held is gone"
+            ),
             "{reason}"
         );
         // The stand-in for what keeps the file from being moved counts

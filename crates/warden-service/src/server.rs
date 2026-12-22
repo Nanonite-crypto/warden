@@ -347,6 +347,13 @@ impl Kept {
                 }
             ));
         }
+        if let Some(why) = self.record.as_ref().and_then(FileLog::not_opened) {
+            notes.push(format!(
+                "the file of the record of who changed what could not be opened ({why}). It \
+                 is tried again with every change, and until it opens, changes are made all \
+                 the same and are written to the service's log only"
+            ));
+        }
         if self.unrecorded > 0 {
             notes.push(format!(
                 "{} {} since the service started could not be written to the record of who \
@@ -1201,7 +1208,11 @@ impl Server {
                     // First, a file that was in the way, and that this
                     // change has put a new file in the place of. What
                     // it held is gone, and the record says who made it
-                    // go and what was the matter with it.
+                    // go and what was the matter with it. It also says
+                    // all the settings as they are from here on: what
+                    // the old file said about each of them is not
+                    // known, so every one that this change did not
+                    // name has just become its default for good.
                     if let Some(why) = &done.replaced {
                         let replaced = Change {
                             at: now(),
@@ -1209,12 +1220,13 @@ impl Server {
                             who: who.user.clone(),
                             what: "settings.replaced".to_owned(),
                             from: Value::Null,
-                            to: Value::Null,
+                            to: json!(after),
                             reason: Some(printable(
                                 &format!(
                                     "the file of the settings was one that the service could \
-                                     not use ({why}); a new file was put in its place, and \
-                                     what the old one held is gone"
+                                     not use ({why}), and the defaults were in use while it \
+                                     was there; a new file was put in its place, and what \
+                                     the old one held is gone"
                                 ),
                                 SAID_CHARS,
                             )),
@@ -1295,6 +1307,14 @@ impl Server {
             Err(error @ NotChanged::Write { .. }) => {
                 (self.log)(&printable(&error.to_string(), LOGGED_CHARS));
                 caller.refuse(id, ErrorCode::Internal, &error.to_string())
+            }
+            // A file in the way that could not be replaced either:
+            // nothing is wrong with the service, and nothing changes
+            // until somebody has removed the file. The log has it too.
+            Err(error @ NotChanged::InTheWay { .. }) => {
+                let said = printable(&error.to_string(), SAID_CHARS);
+                (self.log)(&said);
+                caller.refuse(id, ErrorCode::Unavailable, &said)
             }
             Err(error) => caller.refuse(id, ErrorCode::Unavailable, &error.to_string()),
         }

@@ -386,7 +386,7 @@ pub enum By {
 /// |---|---|---|
 /// | `settings.<name>` | a user | The setting before and after |
 /// | `settings.seen_to` | a user | From: the files of settings that were put aside, by their names, which that user's setting of the settings has seen to. The newest ten are named; if there were more, `reason` says how many older ones |
-/// | `settings.replaced` | a user | Nothing: that user's setting of the settings put a new file in the place of one that the service could not use and could not move away. `reason` says what was the matter with that file. What it held is gone |
+/// | `settings.replaced` | a user | To: all the settings as they are since. That user's setting of the settings put a new file in the place of one that the service could not use and could not move away, and the defaults had been in use while it was there. `reason` says what was the matter with that file. What it held is gone, so each setting that the user did not name is its default from here on |
 /// | `settings` | the service | To: the defaults, which hold since the file of the settings could not be used. `reason` says why and under which name the file was put aside |
 /// | `record` | the service | Nothing: a file of the record could not be used and was put aside, and the record goes on in a new one. `reason` has why and the name |
 /// | `record.gap` | the service | Nothing: `reason` says how many changes before this line could not be written here |

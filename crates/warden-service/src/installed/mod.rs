@@ -121,7 +121,9 @@ pub const PRIVILEGES: [&str; 2] = ["SeChangeNotifyPrivilege", "SeImpersonatePriv
 /// `SERVICE_EXIT_CODE`.
 pub mod exit {
     /// The folder for its state is not one that only the system and
-    /// the administrators can write to, or its log cannot be written.
+    /// the administrators can write to, or its log cannot be written:
+    /// a file can be in the log's place that the service can neither
+    /// use nor move away nor replace.
     pub const STATE: u32 = 1;
     /// The scanner could not be put together: a rule bundle or a
     /// signature database in the folder of the programs is not what it
@@ -144,7 +146,7 @@ pub mod exit {
         match code {
             0 => "it was stopped",
             STATE => {
-                "the folder for its state is not closed to the users of this computer, or its log cannot be written"
+                "the folder for its state is not closed to the users of this computer, or its log cannot be written: a file may be in its place that the service can neither use nor replace"
             }
             SCANNER => {
                 "the rule bundle or the signature database in the folder of its programs cannot be used: it is not what it should be, or a user could have written it"

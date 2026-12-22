@@ -22,7 +22,7 @@
 //! writes it sees to it that it is not longer than a line may be: one
 //! that was cut is no JSON any more.
 //!
-//! Four things are different for a file of data, which is opened with
+//! Five things are different for a file of data, which is opened with
 //! [`FileLog::open_for_data`]:
 //!
 //! - **Nothing is dropped to keep the size.** A log that cannot be put
@@ -49,6 +49,15 @@
 //! - **What cannot be read back is said too.** [`FileLog::lines`] names
 //!   a file that is there and could not be read, so that a list which
 //!   lacks lines is not taken for a whole one.
+//! - **A file that cannot be opened at this moment is tried again with
+//!   every line.** Another program can hold a file for a moment, and a
+//!   disk can be full for one. A log that cannot be opened is an error
+//!   at once, because a service without its log does not start. A file
+//!   of data is opened all the same, without its file:
+//!   [`FileLog::not_opened`] says so, every line tries the file again,
+//!   and a line that still cannot be written is refused like any other.
+//!   Not so for a file that the program is refused, which is for
+//!   whoever opens it to deal with.
 //!
 //! And for every file: one whose last line was cut off, by the end of
 //! the program or by a write that failed halfway, gets a line break
@@ -103,6 +112,9 @@ struct Inner {
     /// It holds until that file is gone, or a log has put its own in
     /// its place.
     before_is_not_ours: Option<String>,
+    /// Why a file of data could not be opened when it was to be, until
+    /// a line has opened it.
+    not_opened: Option<String>,
 }
 
 /// How a line of data got into its file.
@@ -141,27 +153,50 @@ impl FileLog {
     ///
     /// # Errors
     ///
-    /// If the file can be neither made nor opened.
+    /// If the program is refused the file. A file that can be neither
+    /// made nor opened for another reason is no error here: see
+    /// [`not_opened`](Self::not_opened).
     pub fn open_for_data(path: &Path, limit: u64) -> io::Result<Self> {
         Self::open_as(path, limit, true)
     }
 
     fn open_as(path: &Path, limit: u64, data: bool) -> io::Result<Self> {
-        let (file, bytes) = at_the_start_of_a_line(path, data)?;
+        let (file, bytes, not_opened) = match at_the_start_of_a_line(path, data) {
+            Ok((file, bytes)) => (Some(file), bytes, None),
+            // Lines of data, and a reason that may be gone with the
+            // next line: the file is tried again then.
+            Err(error) if data && error.kind() != io::ErrorKind::PermissionDenied => {
+                (None, 0, Some(error.to_string()))
+            }
+            Err(error) => return Err(error),
+        };
         let mut aside = path.as_os_str().to_owned();
         aside.push(".1");
         Ok(Self {
             inner: Mutex::new(Inner {
                 path: path.to_path_buf(),
                 aside: PathBuf::from(aside),
-                file: Some(file),
+                file,
                 bytes,
                 limit,
                 data,
                 held: None,
                 before_is_not_ours: None,
+                not_opened,
             }),
         })
+    }
+
+    /// Why a file of data could not be opened, if it has not been
+    /// opened since: when it was to be opened first, or at the last
+    /// line that tried. Its lines are refused until one opens it.
+    #[must_use]
+    pub fn not_opened(&self) -> Option<String> {
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .not_opened
+            .clone()
     }
 
     /// Says that the file before this one, the one with `.1` at its
@@ -222,7 +257,12 @@ impl FileLog {
         let line = format!("{text}\n");
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if !inner.write(&line) {
-            return Err(io::Error::other("the line could not be written"));
+            return Err(io::Error::other(match &inner.not_opened {
+                Some(why) => {
+                    format!("the line could not be written: the file cannot be opened ({why})")
+                }
+                None => "the line could not be written".to_owned(),
+            }));
         }
         Ok(match inner.file.as_ref().map(File::sync_data) {
             Some(Ok(())) => Entered::Through,
@@ -312,11 +352,20 @@ impl Inner {
         // Opened again after a write that failed: how much of that line
         // is in the file is not known, so the file is asked how long it
         // is, and a line that was cut off is closed before the next.
-        if self.file.is_none()
-            && let Ok((file, bytes)) = at_the_start_of_a_line(&self.path, self.data)
-        {
-            self.bytes = bytes;
-            self.file = Some(file);
+        if self.file.is_none() {
+            match at_the_start_of_a_line(&self.path, self.data) {
+                Ok((file, bytes)) => {
+                    self.bytes = bytes;
+                    self.file = Some(file);
+                    self.not_opened = None;
+                }
+                // Still not, for a file that was never opened: the
+                // reason is the newest one.
+                Err(error) if self.not_opened.is_some() => {
+                    self.not_opened = Some(error.to_string());
+                }
+                Err(_) => {}
+            }
         }
         match &mut self.file {
             Some(file) => match file.write_all(line.as_bytes()) {
@@ -359,7 +408,7 @@ impl Inner {
                 return;
             }
         }
-        match fs::rename(&self.path, &self.aside) {
+        match put_in_place(&self.path, &self.aside) {
             Ok(()) => {
                 self.held = None;
                 self.bytes = 0;
@@ -387,6 +436,43 @@ impl Inner {
 fn append_to(path: &Path) -> io::Result<File> {
     OpenOptions::new().append(true).create(true).open(path)
 }
+
+/// Puts the file at `new` in the place of the one at `old`, which goes.
+///
+/// On Windows a rename does not replace a file that is marked
+/// read-only. The mark is taken off first, where the program may do
+/// that, which asks for a right on that file. Where it may not, the
+/// rename is tried all the same and comes back with what the system
+/// says.
+pub(crate) fn put_in_place(new: &Path, old: &Path) -> io::Result<()> {
+    not_read_only(old);
+    fs::rename(new, old)
+}
+
+/// Takes the mark "read-only" off the file at `path`, if it has the
+/// mark and the program may. On Windows the mark keeps a file from
+/// being written to and from being replaced, also for one who has
+/// every right to the file. Elsewhere there is no such mark: what may
+/// be done to a file is in its access rights and its folder's, and
+/// those are not touched here.
+#[cfg(windows)]
+pub(crate) fn not_read_only(path: &Path) {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return;
+    };
+    let mut permissions = metadata.permissions();
+    if permissions.readonly() {
+        // On Windows this is the one mark, and nothing about who may
+        // write: the lint is about Unix, where it would be.
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        let _ = fs::set_permissions(path, permissions);
+    }
+}
+
+/// See the Windows side of this: there is no such mark here.
+#[cfg(not(windows))]
+pub(crate) fn not_read_only(_path: &Path) {}
 
 /// Opens the file at `path` to add to it, and makes sure that what is
 /// added begins a line: a last line without its end is one that a write
@@ -446,8 +532,64 @@ fn one_line(text: &str) -> String {
     line
 }
 
+/// For the tests of this crate: something that keeps a file from being
+/// opened for a reason that is no refusal, until it is dropped.
+#[cfg(test)]
+pub(crate) mod held {
+    use std::fs;
+    use std::path::Path;
+    #[cfg(not(windows))]
+    use std::path::PathBuf;
+
+    /// On Windows the file itself, opened so that nobody else may open
+    /// it, as a program does that wants a file to itself for a moment.
+    /// Elsewhere there is no such opening, and a folder where the file
+    /// is to be does the same to whoever wants to open the file. On
+    /// Windows a folder there would be a refusal.
+    pub(crate) struct Held {
+        #[cfg(windows)]
+        _file: fs::File,
+        #[cfg(not(windows))]
+        folder: PathBuf,
+    }
+
+    impl Held {
+        /// Holds the file at `path`, which need not be there.
+        pub(crate) fn at(path: &Path) -> Self {
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                Self {
+                    _file: fs::OpenOptions::new()
+                        .write(true)
+                        .create(true)
+                        .truncate(false)
+                        .share_mode(0)
+                        .open(path)
+                        .unwrap(),
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                fs::create_dir(path).unwrap();
+                Self {
+                    folder: path.to_path_buf(),
+                }
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    impl Drop for Held {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir(&self.folder);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::held::Held;
     use super::*;
 
     /// 2026-12-22, 07:11:05 and three quarters of a second, in UTC.
@@ -810,5 +952,101 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let nowhere = dir.path().join("not-there").join("service.log");
         assert!(FileLog::open(&nowhere, 1024).is_err());
+    }
+
+    /// On Windows a rename does not replace a file that is marked
+    /// read-only, and the mark is taken off first.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_is_marked_read_only_is_replaced_all_the_same() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("settings.json");
+        let new = dir.path().join("settings.json.new");
+        fs::write(&old, "old").unwrap();
+        fs::write(&new, "new").unwrap();
+        let mut marked = fs::metadata(&old).unwrap().permissions();
+        marked.set_readonly(true);
+        fs::set_permissions(&old, marked).unwrap();
+
+        put_in_place(&new, &old).unwrap();
+        assert_eq!(fs::read_to_string(&old).unwrap(), "new");
+        assert!(!new.exists());
+
+        // And a log that is full takes the place of the one before it
+        // when that one is marked.
+        let path = dir.path().join("service.log");
+        let aside = dir.path().join("service.log.1");
+        fs::write(&aside, "marked\n").unwrap();
+        let mut marked = fs::metadata(&aside).unwrap().permissions();
+        marked.set_readonly(true);
+        fs::set_permissions(&aside, marked).unwrap();
+        let log = FileLog::open(&path, 60).unwrap();
+        for number in 0..10 {
+            log.line_at(when(), &format!("line {number}"));
+        }
+        assert!(!fs::read_to_string(&aside).unwrap().contains("marked"));
+    }
+
+    /// A refusal is not a reason of the moment: a file of data that the
+    /// program may not write to is an error for whoever opens it, who
+    /// knows what the file is and what may be done about it.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_of_data_that_the_program_is_refused_is_an_error_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("changes.jsonl");
+        fs::write(&path, "{\"change\":0}\n").unwrap();
+        let mut marked = fs::metadata(&path).unwrap().permissions();
+        marked.set_readonly(true);
+        fs::set_permissions(&path, marked).unwrap();
+
+        let refused = match FileLog::open_for_data(&path, 1024) {
+            Err(refused) => refused,
+            Ok(_) => panic!("opened"),
+        };
+        assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied, "{refused}");
+        // With the mark off it is opened and added to.
+        not_read_only(&path);
+        let data = FileLog::open_for_data(&path, 1024).unwrap();
+        assert_eq!(data.not_opened(), None);
+        data.entry("{\"change\":1}").unwrap();
+        assert_eq!(data.lines().lines.len(), 2);
+    }
+
+    #[test]
+    fn a_file_of_data_that_cannot_be_opened_at_this_moment_is_tried_with_every_line() {
+        // Another program holds the file when it is to be opened. That
+        // is no error for a file of data and no refusal: there are no
+        // lines until the other program lets go, and then the next line
+        // is written.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("changes.jsonl");
+        let holder = Held::at(&path);
+        let data = FileLog::open_for_data(&path, 1024).unwrap();
+        assert!(data.not_opened().is_some());
+        let refused = data.entry("{\"change\":0}").unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .starts_with("the line could not be written: the file cannot be opened ("),
+            "{refused}"
+        );
+        assert!(data.entry("{\"change\":1}").is_err());
+        assert!(data.not_opened().is_some());
+        // What cannot be opened cannot be read back, and that is said.
+        let read = data.lines();
+        assert_eq!(read.lines, Vec::<String>::new());
+        assert_eq!(read.unread.len(), 1, "{read:?}");
+
+        drop(holder);
+        assert_eq!(data.entry("{\"change\":2}").unwrap(), Entered::Through);
+        assert_eq!(data.not_opened(), None);
+        assert_eq!(data.lines().lines, ["{\"change\":2}"]);
+
+        // A log is not opened like that: a service without its log
+        // does not start.
+        let path = dir.path().join("service.log");
+        let _holder = Held::at(&path);
+        assert!(FileLog::open(&path, 1024).is_err());
     }
 }

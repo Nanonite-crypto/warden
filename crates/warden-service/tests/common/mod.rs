@@ -141,6 +141,54 @@ pub fn folder() -> (tempfile::TempDir, PathBuf) {
     (dir, path)
 }
 
+/// Something that keeps a file from being opened for a reason that is
+/// no refusal, until it is dropped: what another program does that
+/// holds a file for a moment.
+///
+/// On Windows it is the file itself, opened so that nobody else may
+/// open it. Elsewhere there is no such opening, and a folder where the
+/// file is to be does the same to whoever wants to open the file. On
+/// Windows a folder there would be a refusal.
+pub struct Held {
+    #[cfg(windows)]
+    _file: fs::File,
+    #[cfg(not(windows))]
+    folder: PathBuf,
+}
+
+impl Held {
+    /// Holds the file at `path`, which need not be there.
+    pub fn at(path: &Path) -> Self {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            Self {
+                _file: fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(false)
+                    .share_mode(0)
+                    .open(path)
+                    .unwrap(),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            fs::create_dir(path).unwrap();
+            Self {
+                folder: path.to_path_buf(),
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+impl Drop for Held {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir(&self.folder);
+    }
+}
+
 /// A service with `scanner` that says nothing of what it does.
 pub fn server(scanner: Scanner, config: Config) -> Arc<Server> {
     Arc::new(Server::new(scanner, config, Box::new(|_| {})))
