@@ -344,6 +344,14 @@ function Get-ServiceStart {
     }
 }
 
+# How many scans a status says have ended, or -1 if it does not say.
+function Get-Finished([string]$Status) {
+    if ($Status -match '(?m)^Scans finished\s+([0-9][0-9,. ]*?)\s*$') {
+        return [int]($Matches[1] -replace '[^0-9]', '')
+    }
+    return -1
+}
+
 # --- The checks that both runs make -------------------------------------------------
 # Asks the service how it is and for a scan, with and without administrator
 # rights. $When is a word for the name of each check: "after the install" or
@@ -359,21 +367,33 @@ function Invoke-Questions([string]$When) {
     # What the program is that Windows starts without those rights, asked
     # from inside it: whether Windows counts it among the administrators,
     # and its groups by their numbers, which read the same in every language
-    # of Windows. S-1-16-8192 among them is the level of an ordinary
-    # program, and S-1-5-4 stands for somebody who is logged on at the
-    # keyboard, which is whom the service's pipe lets in. A pass or a
+    # of Windows. S-1-5-4 among them stands for somebody who is logged on at
+    # the keyboard, which is whom the service's pipe lets in. A pass or a
     # refusal after this is then not for some other reason.
+    #
+    # Its level is written down and not asked for. `runas /trustlevel`
+    # switches the administrators' group off and does no more: started from
+    # a program with those rights, as this script is, the program kept the
+    # level of one on the machine of the continuous integration, S-1-16-12288
+    # and not the S-1-16-8192 of a program that a user starts. What is open
+    # and closed to it follows from its groups, which is what this kit asks
+    # about. The automated test has the other kind of caller: a second user,
+    # whose programs are ordinary in every respect.
     $slug = $When -replace ' ', '-'
     $role = Invoke-WithoutRights "powershell.exe -NoProfile -Command `"(New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)`"" "role-$slug"
     $groups = Invoke-WithoutRights 'whoami /groups /fo csv /nh' "groups-$slug"
     $level = @([regex]::Matches($groups.said, 'S-1-16-[0-9]+') | ForEach-Object { $_.Value }) -join ','
     $atTheKeyboard = ($groups.said -match '"S-1-5-4"')
-    $held = $role.ran -and ($role.code -eq 0) -and ($role.said -eq 'False') -and $groups.ran -and ($level -eq 'S-1-16-8192')
-    Add-Check "$When, the program that Windows starts without administrator rights has none: Windows does not count it among the administrators, and it runs at the level of an ordinary program" $held "among the administrators: $($role.said); level: $level; logged on at the keyboard: $atTheKeyboard"
+    $held = $role.ran -and ($role.code -eq 0) -and ($role.said -eq 'False') -and $groups.ran -and ($groups.code -eq 0)
+    Add-Check "$When, the program that Windows starts without administrator rights has none: Windows does not count it among the administrators" $held "among the administrators: $($role.said); its level: $level; logged on at the keyboard: $atTheKeyboard"
 
     $asked = Invoke-WithoutRights "`"$installed`" service status" "status-$slug"
     $held = $asked.ran -and ($asked.code -eq 0) -and ($asked.said -match 'Installed\s+for all users') -and ($asked.said -match '(?m)^Calling as\s+S-1-5-21-[0-9-]+\s*$') -and ($asked.said -notmatch 'with administrator rights')
     Add-Check "$When, asked without administrator rights: the installed service answers, and takes its caller for one without them" $held "exit code $($asked.code): $($asked.said)"
+    # How many scans each of the two callers is told have ended, before
+    # the two scans that follow.
+    $endedWithRights = Get-Finished $said
+    $endedWithout = Get-Finished $asked.said
 
     $report = Join-Path $OutDir "service-kit-scan-with-rights-$slug.json"
     $said = Invoke-Warden "service scan `"$scanned`" --no-progress --report `"$report`""
@@ -404,6 +424,19 @@ function Invoke-Questions([string]$When) {
     }
     Add-Check "$When, a scan without administrator rights finds the file that is open to it, and reports the closed folder as closed" $held $detail
     Add-Check "$When, that scan names the file in the closed folder nowhere" (-not $named) ''
+
+    # Whose scans a caller is told of. The two scans were asked for by one
+    # user, once with administrator rights and once without. The caller
+    # with them is told of both. The caller without them is told of its own
+    # and not of the other, as if that were another user's: a program that
+    # runs without those rights is not to learn of, or to stop, what its
+    # user does with them.
+    $said = Invoke-Warden 'service status'
+    $asked = Invoke-WithoutRights "`"$installed`" service status" "status-after-the-scans-$slug"
+    $moreWithRights = (Get-Finished $said) - $endedWithRights
+    $moreWithout = (Get-Finished $asked.said) - $endedWithout
+    $held = $asked.ran -and ($asked.code -eq 0) -and ($endedWithRights -ge 0) -and ($endedWithout -ge 0) -and ($moreWithRights -eq 2) -and ($moreWithout -eq 1)
+    Add-Check "$When, of the two scans the caller with administrator rights is told of both, and the caller without them of its own only" $held "scans that have ended, as the caller with administrator rights is told: $moreWithRights more than before the two; as the caller without them is told: $moreWithout more"
 }
 
 # --- Run 1 -------------------------------------------------------------------------
