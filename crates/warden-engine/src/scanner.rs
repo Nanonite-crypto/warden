@@ -155,6 +155,23 @@ impl Scanner {
         &self.options
     }
 
+    /// What each detector says about itself, in the order in which the
+    /// detectors run: what a scan's report has under `detectors`.
+    #[must_use]
+    pub fn detectors(&self) -> Vec<crate::detector::DetectorInfo> {
+        self.detectors
+            .iter()
+            .map(|detector| detector.describe())
+            .collect()
+    }
+
+    /// What the check of who signed a file says about itself, if this
+    /// scanner has one: what a scan's report has under `trust_check`.
+    #[must_use]
+    pub fn trust_check(&self) -> Option<&TrustCheckInfo> {
+        self.trust_info.as_ref()
+    }
+
     /// The same scanner with other options.
     ///
     /// The detectors, the check of who signed a file and the verdict
@@ -335,11 +352,7 @@ impl Scanner {
                 .map(warden_path::into_shown)
                 .collect(),
             threads,
-            detectors: self
-                .detectors
-                .iter()
-                .map(|detector| detector.describe())
-                .collect(),
+            detectors: self.detectors(),
             trust_check: self.trust_info.clone(),
             archives: self.options.archives.unpacks(),
         }))

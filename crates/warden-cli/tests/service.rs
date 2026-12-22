@@ -129,8 +129,18 @@ struct Service {
 }
 
 fn service_with(scanner: Scanner, config: Config) -> Service {
+    serving(Server::new(scanner, config, Box::new(|_| {})))
+}
+
+/// A service that keeps its state in `folder`, as `warden-service run
+/// --console --state <folder>` does.
+fn service_keeping(scanner: Scanner, folder: &Path) -> Service {
+    serving(Server::new(scanner, Config::default(), Box::new(|_| {})).keeping_state_in(folder))
+}
+
+fn serving(server: Server) -> Service {
     let at = unused_endpoint();
-    let server = Arc::new(Server::new(scanner, config, Box::new(|_| {})));
+    let server = Arc::new(server);
     let listener = Listener::bind(&at.endpoint).unwrap();
     let stopper = Stopper::new(&server, &at.endpoint);
     let serving = {
@@ -147,14 +157,7 @@ fn service_with(scanner: Scanner, config: Config) -> Service {
 
 /// A service that scans as `warden scan --sigdb <database>` does.
 fn service(database: &Path) -> Service {
-    let layers = Layers {
-        sigdb: Some(database.to_path_buf()),
-        ..Layers::default()
-    };
-    service_with(
-        warden_layers::scanner(&layers, 0, Vec::new()).unwrap(),
-        Config::default(),
-    )
+    service_with(scanner_with(database), Config::default())
 }
 
 impl Drop for Service {
@@ -437,6 +440,314 @@ fn status_says_how_the_service_is_doing() {
     assert_eq!(status["scans_finished"], 1);
     assert!(status["caller"]["user"].is_string(), "{json}");
     assert!(status["caller"]["administrator"].is_boolean(), "{json}");
+
+    // What the service scans with, in the words of a scan's report, and
+    // what it is set to.
+    let report = stdout_of(
+        warden()
+            .args(["service", "scan", "--endpoint", &service.at.name])
+            .arg(&fixture.clean),
+    );
+    for label in ["Signatures", "Rules", "Heuristics", "Trust"] {
+        let of_the_report = report
+            .lines()
+            .find_map(|line| line.strip_prefix(label))
+            .unwrap_or_else(|| panic!("the report has no line {label}:\n{report}"))
+            .trim_start();
+        let of_the_status = said
+            .lines()
+            .find_map(|line| line.strip_prefix(label))
+            .unwrap_or_else(|| panic!("the status has no line {label}:\n{said}"))
+            .trim_start();
+        // The report's line about signatures of files goes on to say
+        // how many files of this scan were checked. The status has the
+        // part before that.
+        assert!(
+            of_the_report.starts_with(of_the_status),
+            "{label}: {of_the_status:?} is not how {of_the_report:?} begins"
+        );
+    }
+    assert!(
+        said.contains("Signatures      1 built-in, 1 from database"),
+        "{said}"
+    );
+    assert!(
+        said.contains("Archives        on: scans look inside zip archives\n"),
+        "{said}"
+    );
+    assert_eq!(status["settings"], json!({"archives": true}));
+    assert_eq!(status["runs_with"]["detectors"][0]["id"], "hash");
+    assert!(status.get("notes").is_none(), "{json}");
+}
+
+/// A zip archive with one member, as bytes.
+fn zip_with(name: &str, bytes: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    writer
+        .start_file(name, zip::write::SimpleFileOptions::default())
+        .unwrap();
+    writer.write_all(bytes).unwrap();
+    writer.finish().unwrap().into_inner()
+}
+
+/// A scanner as `warden scan --sigdb <database>` has it.
+fn scanner_with(database: &Path) -> Scanner {
+    let layers = Layers {
+        sigdb: Some(database.to_path_buf()),
+        ..Layers::default()
+    };
+    warden_layers::scanner(&layers, 0, Vec::new()).unwrap()
+}
+
+#[test]
+fn a_setting_is_shown_changed_and_kept_through_the_command_line() {
+    let fixture = fixture();
+    let state = tempfile::tempdir().unwrap();
+    // A folder whose one threat is inside an archive.
+    let packed = tempfile::tempdir().unwrap();
+    fs::write(
+        packed.path().join("packed.zip"),
+        zip_with("inside/fixture.bin", THREAT),
+    )
+    .unwrap();
+    let on = "Archives        on: scans look inside zip archives\n";
+    let off =
+        "Archives        off: scans do not look inside zip archives, and their reports say so\n";
+
+    {
+        let service = service_keeping(scanner_with(&fixture.database), state.path());
+        let at = &service.at.name;
+        let ask = |words: &[&str]| {
+            let mut command = warden();
+            command.arg("service").args(words).args(["--endpoint", at]);
+            command
+        };
+
+        assert_eq!(stdout_of(&mut ask(&["settings"])), on);
+        // As it is, the threat in the archive is found.
+        ask(&["scan"]).arg(packed.path()).assert().code(1);
+
+        // Switched off: the answer is the settings as they are now.
+        ask(&["set", "archives", "off"])
+            .assert()
+            .success()
+            .stdout(off)
+            .stderr("");
+        assert_eq!(stdout_of(&mut ask(&["settings"])), off);
+        assert_eq!(
+            serde_json::from_str::<Value>(&stdout_of(&mut ask(&["settings", "--json"]))).unwrap(),
+            json!({"settings": {"archives": false}, "notes": []})
+        );
+        assert!(stdout_of(&mut ask(&["status"])).ends_with(off));
+
+        // The same scan finds nothing now, and its report says that
+        // nobody looked into the archive.
+        let output = ask(&["scan"])
+            .arg(packed.path())
+            .assert()
+            .code(0)
+            .get_output()
+            .clone();
+        let report = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            report.contains("Archives    not unpacked: that was switched off for this scan\n"),
+            "{report}"
+        );
+        assert!(report.contains("No threats found."), "{report}");
+
+        // Who changed what: one line, with the two values.
+        let changes = stdout_of(&mut ask(&["changes"]));
+        let [line] = changes.lines().collect::<Vec<_>>()[..] else {
+            panic!("not one line:\n{changes}");
+        };
+        assert!(
+            line.ends_with("  settings.archives: true -> false"),
+            "{line}"
+        );
+        let record: Value =
+            serde_json::from_str(&stdout_of(&mut ask(&["changes", "--json"]))).unwrap();
+        assert_eq!(record["changes"].as_array().unwrap().len(), 1);
+        assert_eq!(record["changes"][0]["what"], "settings.archives");
+        assert_eq!(record["changes"][0]["to"], false);
+        assert!(
+            line.starts_with(&format!(
+                "{}  {}  ",
+                record["changes"][0]["at"].as_str().unwrap(),
+                record["changes"][0]["who"].as_str().unwrap()
+            )),
+            "{line}"
+        );
+    }
+
+    // Another service with the same folder, as after a restart: the
+    // setting is as it was left, and so is the record.
+    let service = service_keeping(scanner_with(&fixture.database), state.path());
+    let at = &service.at.name;
+    let ask = |words: &[&str]| {
+        let mut command = warden();
+        command.arg("service").args(words).args(["--endpoint", at]);
+        command
+    };
+    assert_eq!(stdout_of(&mut ask(&["settings"])), off);
+    ask(&["scan"]).arg(packed.path()).assert().code(0);
+    ask(&["set", "archives", "on"])
+        .assert()
+        .success()
+        .stdout(on);
+    ask(&["scan"]).arg(packed.path()).assert().code(1);
+    let changes = stdout_of(&mut ask(&["changes"]));
+    assert_eq!(changes.lines().count(), 2, "{changes}");
+    assert!(
+        changes.ends_with("  settings.archives: false -> true\n"),
+        "{changes}"
+    );
+    // The newest only, with a word about the rest.
+    let newest = stdout_of(&mut ask(&["changes", "--limit", "1"]));
+    assert_eq!(
+        newest.lines().collect::<Vec<_>>(),
+        [
+            "1 older change is in the record and not shown (--limit)",
+            changes.lines().last().unwrap()
+        ]
+    );
+}
+
+#[test]
+fn a_service_that_keeps_nothing_says_that_nothing_can_be_changed() {
+    let fixture = fixture();
+    let service = service(&fixture.database);
+    let at = &service.at.name;
+    // It can be asked what it is set to: the defaults.
+    assert_eq!(
+        stdout_of(warden().args(["service", "settings", "--endpoint", at])),
+        "Archives        on: scans look inside zip archives\n"
+    );
+    for words in [&["set", "archives", "off"][..], &["changes"][..]] {
+        let output = warden()
+            .arg("service")
+            .args(words)
+            .args(["--endpoint", at])
+            .assert()
+            .code(2)
+            .stdout("")
+            .get_output()
+            .clone();
+        let remarked = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            remarked.contains("started without a folder for its state"),
+            "{remarked}"
+        );
+    }
+    // And nothing was.
+    assert_eq!(
+        stdout_of(warden().args(["service", "settings", "--endpoint", at])),
+        "Archives        on: scans look inside zip archives\n"
+    );
+}
+
+#[test]
+fn only_a_setting_that_there_is_can_be_set_and_only_to_on_or_off() {
+    // Refused by the command line itself, before anybody is asked: no
+    // service listens here.
+    let at = unused_endpoint();
+    for words in [
+        &["set", "archives", "perhaps"][..],
+        &["set", "cloud", "on"][..],
+        &["set", "archives"][..],
+        &["set"][..],
+    ] {
+        let output = warden()
+            .arg("service")
+            .args(words)
+            .args(["--endpoint", &at.name])
+            .assert()
+            .code(2)
+            .stdout("")
+            .get_output()
+            .clone();
+        let remarked = String::from_utf8(output.stderr).unwrap();
+        assert!(!remarked.contains("no service listens"), "{remarked}");
+    }
+}
+
+#[test]
+fn a_refusal_for_want_of_an_administrators_rights_is_an_error_with_the_services_words() {
+    for words in [&["set", "archives", "off"][..], &["changes"][..]] {
+        let (at, serving) = stand_in(honest_hello(), |id| {
+            vec![ServerMessage::Error {
+                id,
+                code: warden_ipc::ErrorCode::NeedsAdministrator,
+                message: format!("this takes an administrator's rights{ESCAPE}"),
+            }]
+        });
+        let output = warden()
+            .arg("service")
+            .args(words)
+            .args(["--endpoint", &at.name])
+            .assert()
+            .code(2)
+            .stdout("")
+            .get_output()
+            .clone();
+        serving.join().unwrap();
+        let remarked = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            remarked.contains("refuses: this takes an administrator's rights"),
+            "{remarked}"
+        );
+        assert!(!remarked.contains('\u{1b}'), "{remarked:?}");
+    }
+}
+
+#[test]
+fn settings_and_changes_from_the_other_end_cannot_rewrite_the_terminal() {
+    // The settings, with a note that carries the escape.
+    let (at, serving) = stand_in(honest_hello(), |id| {
+        vec![ServerMessage::Settings {
+            id,
+            settings: warden_ipc::Settings { archives: false },
+            notes: vec![format!("a file was put aside{ESCAPE}"), "x".repeat(100_000)],
+        }]
+    });
+    let said = stdout_of(warden().args(["service", "settings", "--endpoint", &at.name]));
+    serving.join().unwrap();
+    assert!(said.contains("Note: a file was put aside"), "{said}");
+    assert!(!said.contains('\u{1b}'), "{said:?}");
+    // A note without an end is cut.
+    assert!(said.len() < 10_000, "{} bytes", said.len());
+
+    // The record, with the escape in every place that takes text and a
+    // value that has no end.
+    let (at, serving) = stand_in(honest_hello(), |id| {
+        vec![ServerMessage::Changes {
+            id,
+            record: warden_ipc::Record {
+                changes: vec![warden_ipc::Change {
+                    at: format!("2026-12-22{ESCAPE}"),
+                    who: format!("S-1-5-21{ESCAPE}"),
+                    what: format!("settings.archives{ESCAPE}"),
+                    from: json!(format!("on{ESCAPE}")),
+                    to: json!({"deep": [format!("off{ESCAPE}"), "y".repeat(100_000)]}),
+                }],
+                omitted: u64::MAX,
+                notes: vec![format!("3 lines could not be read{ESCAPE}")],
+            },
+        }]
+    });
+    let said = stdout_of(warden().args(["service", "changes", "--endpoint", &at.name]));
+    serving.join().unwrap();
+    for expected in [
+        "18,446,744,073,709,551,615 older changes are in the record and not shown",
+        "2026-12-22",
+        "S-1-5-21",
+        "settings.archives",
+        "Note: 3 lines could not be read",
+    ] {
+        assert!(said.contains(expected), "{expected:?} is missing in {said}");
+    }
+    assert!(!said.contains('\u{1b}'), "{said:?}");
+    assert!(said.len() < 10_000, "{} bytes", said.len());
 }
 
 /// A program that has the endpoint and is not the service: it answers
@@ -455,7 +766,13 @@ fn stand_in(
         ));
         connection.send(&hello).unwrap();
         let id = match connection.receive::<ClientMessage>() {
-            Ok(ClientMessage::Scan { id, .. } | ClientMessage::Status { id }) => id,
+            Ok(
+                ClientMessage::Scan { id, .. }
+                | ClientMessage::Status { id }
+                | ClientMessage::Settings { id }
+                | ClientMessage::Set { id, .. }
+                | ClientMessage::Changes { id, .. },
+            ) => id,
             // The caller did not like the `hello` and has hung up.
             Err(error) if error.is_closed() => return,
             other => panic!("{other:?}"),
@@ -598,6 +915,14 @@ fn an_error_from_the_other_end_cannot_rewrite_the_terminal_either() {
                     uptime_seconds: u64::MAX,
                     jobs: vec![u64::MAX],
                     scans_finished: u64::MAX,
+                    runs_with: Some(json!({
+                        "detectors": [{"id": format!("hash{ESCAPE}"), "details": {
+                            "builtin_signatures": 1, "database_digest": format!("ab{ESCAPE}")
+                        }}],
+                        "trust_check": null,
+                    })),
+                    settings: None,
+                    notes: vec![format!("the settings{ESCAPE} were put aside")],
                     caller: Some(warden_ipc::Identity {
                         user: format!("S-1-5-21{ESCAPE}"),
                         administrator: true,

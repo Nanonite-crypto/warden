@@ -162,6 +162,61 @@ pub fn server_with_log(
     (server, lines)
 }
 
+/// A service with `scanner` that keeps its state in `folder`, and
+/// writes what it does into the list that is returned with it.
+pub fn server_keeping(
+    scanner: Scanner,
+    config: Config,
+    folder: &Path,
+) -> (Arc<Server>, Arc<std::sync::Mutex<Vec<String>>>) {
+    let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = Arc::clone(&lines);
+    let server = Arc::new(
+        Server::new(
+            scanner,
+            config,
+            Box::new(move |line| sink.lock().unwrap().push(line.to_owned())),
+        )
+        .keeping_state_in(folder),
+    );
+    (server, lines)
+}
+
+/// A service with `scanner` that keeps its state in `folder` as one
+/// does that runs with more rights than its callers: every file is
+/// shown to `vet` before it is used. What the service does goes into
+/// the list that is returned with it.
+pub fn server_keeping_closed(
+    scanner: Scanner,
+    config: Config,
+    folder: &Path,
+    vet: &warden_service::state::Vetting<'_>,
+) -> (Arc<Server>, Arc<std::sync::Mutex<Vec<String>>>) {
+    let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = Arc::clone(&lines);
+    let server = Arc::new(
+        Server::new(
+            scanner,
+            config,
+            Box::new(move |line| sink.lock().unwrap().push(line.to_owned())),
+        )
+        .keeping_closed_state_in(folder, vet),
+    );
+    (server, lines)
+}
+
+/// A zip archive with these members, as bytes.
+pub fn zip_of(members: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut writer = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    for (name, bytes) in members {
+        writer.start_file(*name, options).unwrap();
+        writer.write_all(bytes).unwrap();
+    }
+    writer.finish().unwrap().into_inner()
+}
+
 /// One conversation with `server` in memory: the service's side runs on a
 /// thread of its own, and the caller's end is returned before `hello`.
 pub fn connection(server: &Arc<Server>) -> (memory::Stream, JoinHandle<()>) {

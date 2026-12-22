@@ -46,6 +46,7 @@
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -53,19 +54,23 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 use warden_engine::text::printable;
 use warden_engine::{
     Detection, ENGINE_VERSION, Finding, PartialScan, Progress, Recorded, Rights, ScanError,
     ScanObserver, ScanReport, Scanner, Skipped,
 };
 use warden_ipc::{
-    ClientMessage, Connection, Error, ErrorCode, MAX_ENTRY, PART_BYTES, PROTOCOL, ReportList,
-    ServerMessage, Status, Timeouts,
+    Change, ClientMessage, Connection, Error, ErrorCode, MAX_ENTRY, PART_BYTES, PROTOCOL, Record,
+    ReportList, ServerMessage, Setting, Settings, Status, Timeouts,
 };
 
 use crate::jobs::{Jobs, Refusal};
+use crate::log::{FileLog, MAX_LINE};
 use crate::request;
+use crate::state::{self, NotChanged, Part, Standing, Vetting};
 use crate::who::{BelowOrdinary, Identity, Known, Withheld};
 
 /// The service's version, as it names it in `hello` and `status`.
@@ -86,6 +91,12 @@ const PROGRESS_BYTES: usize = 128;
 /// How much of a text that came from a caller is put into one line of the
 /// log.
 const LOGGED_CHARS: usize = 300;
+
+/// How much of what the service itself has to say about its state is
+/// put into one line of the log. These are its own sentences, with a
+/// reason in them that is bounded where it is made, so this is room
+/// for all of one and a bound all the same.
+const SAID_CHARS: usize = 1000;
 
 /// How long a service that was stopped waits for its scans to end.
 pub(crate) const STOP_PATIENCE: Duration = Duration::from_secs(10);
@@ -159,6 +170,13 @@ pub struct Config {
     pub kept_for_administrators: usize,
     /// With whose rights a scan reads.
     pub scans_as: ScansAs,
+    /// Whether changing the service's state, and reading who changed
+    /// it, takes an administrator's rights. Not at a service in a
+    /// terminal, whose callers are its owner and nobody else: whoever
+    /// runs it may set it. At a service for all users of a computer it
+    /// does: a setting that is switched off weakens what the service
+    /// does for everybody.
+    pub changes_need_administrator: bool,
     /// How long a caller is waited for.
     pub patience: Patience,
 }
@@ -172,6 +190,7 @@ impl Default for Config {
             max_connections_per_user: 32,
             kept_for_administrators: 0,
             scans_as: ScansAs::default(),
+            changes_need_administrator: false,
             patience: Patience::default(),
         }
     }
@@ -198,9 +217,31 @@ impl Config {
             max_connections_per_user: 8,
             kept_for_administrators: 2,
             scans_as: ScansAs::Caller,
+            changes_need_administrator: true,
             patience: Patience::default(),
         }
     }
+}
+
+/// The settings as a line of the log has them.
+fn as_a_line(settings: Settings) -> String {
+    format!(
+        "archives are {}",
+        if settings.archives {
+            "unpacked"
+        } else {
+            "not unpacked"
+        }
+    )
+}
+
+/// This moment in UTC, to the second, as a record writes a time.
+fn now() -> String {
+    OffsetDateTime::now_utc()
+        .replace_nanosecond(0)
+        .ok()
+        .and_then(|now| now.format(&Rfc3339).ok())
+        .unwrap_or_else(|| "at an unknown time".to_owned())
 }
 
 /// Whether `count` is 1, 10, 100 and so on: the counts at which
@@ -260,9 +301,98 @@ pub struct Server {
     /// How many callers were let go because the connection did not
     /// say who they are.
     unnamed: AtomicU64,
+    /// What the service keeps from one run to the next.
+    kept: Mutex<Kept>,
     started: Instant,
     log: Box<Log>,
 }
+
+/// What the service keeps from one run to the next: see
+/// [`state`](crate::state).
+struct Kept {
+    settings: Part<Settings>,
+    /// Who changed what. None at a service that keeps nothing, and if
+    /// the file could not be opened.
+    record: Option<FileLog>,
+    /// Why there is no record, if there should be one.
+    record_closed: Option<String>,
+    /// How many changes since the service started were made and could
+    /// not be written to the record.
+    unrecorded: u64,
+}
+
+impl Kept {
+    /// What a caller who may read the record of changes is told about
+    /// the record itself.
+    fn record_notes(&self) -> Vec<String> {
+        let mut notes = Vec::new();
+        if let Some(why) = &self.record_closed {
+            notes.push(format!(
+                "the record of who changed what could not be opened ({why}): changes are made \
+                 all the same, and are written to the service's log only"
+            ));
+        }
+        if self.unrecorded > 0 {
+            notes.push(format!(
+                "{} {} since the service started could not be written to the record of who \
+                 changed what: the service's log has {}",
+                self.unrecorded,
+                if self.unrecorded == 1 {
+                    "change"
+                } else {
+                    "changes"
+                },
+                if self.unrecorded == 1 { "it" } else { "them" }
+            ));
+        }
+        notes
+    }
+}
+
+/// Who a change in the record is by, if the service made it itself: it
+/// put a file of its state aside that it could not use, and went on
+/// with the defaults or with a new file.
+pub const THE_SERVICE: &str = "the service";
+
+/// The file with the record of who changed what, in the folder of the
+/// state. One line of JSON for each change, the newest last.
+///
+/// A line is at most as long as a line of the log may be. A change of
+/// a setting is far shorter. Whoever adds a kind of change whose values
+/// can be long has to cut them before they are written: a line that
+/// was cut by the file is not read back.
+///
+/// The record is for knowing what happened, among callers who may
+/// change the state. It is no protection against one of them: whoever
+/// may change the state can also fill the record until what is old
+/// falls out of it, and on an installed service an administrator can
+/// change the file itself.
+pub const RECORD_FILE: &str = "changes.jsonl";
+
+/// Every file that a service which keeps its state in `folder` may
+/// have left there, for whoever removes it: the settings, what was put
+/// aside of them, and the record of changes.
+#[must_use]
+pub fn kept_files(folder: &Path) -> Vec<std::path::PathBuf> {
+    let mut files = state::files_of::<Settings>(folder);
+    files.extend(state::with_those_put_aside(folder, RECORD_FILE));
+    files.extend(state::with_those_put_aside(
+        folder,
+        &format!("{RECORD_FILE}.1"),
+    ));
+    files
+}
+
+/// How large the record of changes gets before it is put aside, in place
+/// of the one put aside before.
+const RECORD_BYTES: u64 = 256 * 1024;
+
+/// The most changes in one answer. A line of the record is no longer
+/// than a line of the log may be, so these fit into one frame with as
+/// much room again for what is around them.
+const MAX_CHANGES: usize = 256;
+
+const _: () = assert!(MAX_CHANGES * MAX_LINE * 2 <= warden_ipc::MAX_FRAME);
 
 impl std::fmt::Debug for Server {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -312,9 +442,175 @@ impl Server {
             ),
             below_ordinary: AtomicU64::new(0),
             unnamed: AtomicU64::new(0),
+            kept: Mutex::new(Kept {
+                settings: Part::not_kept(),
+                record: None,
+                record_closed: None,
+                unrecorded: 0,
+            }),
             started: Instant::now(),
             log,
         }
+    }
+
+    /// The same service, keeping its state in `folder`: what was set
+    /// there before is read now, and what is set from here on is still
+    /// there for the next service that is given the folder. Without
+    /// this a service keeps nothing, and its settings are the defaults
+    /// and stay the defaults.
+    ///
+    /// This is for a service whose folder is its user's own, as that of
+    /// a service in a terminal is: the files in it are taken as they
+    /// are found.
+    ///
+    /// This does not fail. A file that cannot be used is dealt with as
+    /// [`state`](crate::state) describes, and the log, `status` and
+    /// `settings` say so for as long as it is so.
+    #[must_use]
+    pub fn keeping_state_in(self, folder: &Path) -> Self {
+        self.keeping(folder, None)
+    }
+
+    /// [`keeping_state_in`](Self::keeping_state_in) for a service that
+    /// runs with more rights than its callers, in a folder that they
+    /// are kept out of. Every file of the state is shown to `vet`
+    /// before it is read or added to, and one that a caller could have
+    /// changed is put aside and not used: see
+    /// [`Vetting`](crate::state::Vetting).
+    #[must_use]
+    pub fn keeping_closed_state_in(self, folder: &Path, vet: &Vetting<'_>) -> Self {
+        self.keeping(folder, Some(vet))
+    }
+
+    fn keeping(mut self, folder: &Path, vet: Option<&Vetting<'_>>) -> Self {
+        let settings = Part::<Settings>::load_with(folder, state::PAUSE, vet);
+
+        // The record of changes, and the one before it. Neither is
+        // added to or read back if a caller could have written it: it
+        // is put aside, and a new record says that there was one.
+        let mut records_put_aside = Vec::new();
+        let mut record_closed = None;
+        if let Some(vet) = vet {
+            for name in [RECORD_FILE.to_owned(), format!("{RECORD_FILE}.1")] {
+                match state::put_aside_unless_closed(&folder.join(&name), vet) {
+                    Ok(None) => {}
+                    Ok(Some(aside)) => records_put_aside.push(aside),
+                    Err(error) => {
+                        record_closed = Some(format!(
+                            "{name} is not known to be closed to the users of this computer: \
+                             {error}"
+                        ));
+                    }
+                }
+            }
+        }
+        let record = match &record_closed {
+            Some(_) => None,
+            None => match FileLog::open(&folder.join(RECORD_FILE), RECORD_BYTES) {
+                Ok(record) => Some(record),
+                Err(error) => {
+                    record_closed = Some(error.to_string());
+                    None
+                }
+            },
+        };
+        let kept = Kept {
+            settings,
+            record,
+            record_closed,
+            unrecorded: 0,
+        };
+        for note in self
+            .notes_for_all(&kept)
+            .into_iter()
+            .chain(kept.record_notes())
+        {
+            (self.log)(&printable(&note, SAID_CHARS));
+        }
+
+        // What the service did to its own state just now is in the
+        // record with the changes that callers made, so that whoever
+        // reads the record sees when the settings stopped holding, and
+        // that the record itself begins anew. If a line cannot be
+        // written, the log has it, and for the settings the note about
+        // the file that was put aside is said at every start.
+        let mut by_the_service = Vec::new();
+        for (name, what) in &records_put_aside {
+            (self.log)(&printable(
+                &format!("a record of changes was put aside as {name}: {what}"),
+                SAID_CHARS,
+            ));
+            by_the_service.push(Change {
+                at: now(),
+                who: THE_SERVICE.to_owned(),
+                what: "record".to_owned(),
+                from: json!(format!(
+                    "a file that could not be used ({what}), put aside as {name}"
+                )),
+                to: json!("a new record"),
+            });
+        }
+        if let Some((name, what)) = kept.settings.just_put_aside() {
+            (self.log)(&printable(
+                &format!("the settings that were found could not be used: {what}"),
+                SAID_CHARS,
+            ));
+            by_the_service.push(Change {
+                at: now(),
+                who: THE_SERVICE.to_owned(),
+                what: "settings".to_owned(),
+                from: json!(format!(
+                    "a file that could not be used ({what}), put aside as {name}"
+                )),
+                to: json!(Settings::default()),
+            });
+        }
+        if let Some(record) = &kept.record {
+            for change in by_the_service {
+                if let Ok(line) = serde_json::to_string(&change)
+                    && line.len() < MAX_LINE
+                {
+                    let _ = record.entry(&line);
+                }
+            }
+        }
+
+        // What is not the default is said at the start: whoever reads
+        // the log of a service that found nothing in an archive sees
+        // why.
+        let settings = *kept.settings.get();
+        if settings != Settings::default() {
+            (self.log)(&format!("settings: {}", as_a_line(settings)));
+        }
+        self.kept = Mutex::new(kept);
+        self
+    }
+
+    /// What every caller is told about the settings, a sentence for
+    /// each thing: how their file stands, and whether the service was
+    /// started in a way that a setting does not change.
+    fn notes_for_all(&self, kept: &Kept) -> Vec<String> {
+        let mut notes = kept.settings.notes();
+        if !self.scanner.options().archives.unpacks() {
+            notes.push(
+                "this service was started without the unpacking of archives: its scans do \
+                 not unpack them, whatever the setting says"
+                    .to_owned(),
+            );
+        }
+        notes
+    }
+
+    fn kept(&self) -> std::sync::MutexGuard<'_, Kept> {
+        // What the lock guards is whole after every statement: a value
+        // that was written to the disk before it was put here.
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The settings as they are at this moment.
+    #[must_use]
+    pub fn settings(&self) -> Settings {
+        *self.kept().settings.get()
     }
 
     /// The scans that run.
@@ -636,17 +932,46 @@ impl Server {
                     was_running,
                 })
             }
-            Ok(ClientMessage::Status { id }) => caller.say(&ServerMessage::Status {
-                id,
-                status: Status {
-                    service: SERVICE_VERSION.to_owned(),
-                    engine: ENGINE_VERSION.to_owned(),
-                    uptime_seconds: self.started.elapsed().as_secs(),
-                    jobs: self.jobs.running_of(who),
-                    scans_finished: self.jobs.finished_of(who),
-                    caller: Some(who.clone()),
-                },
-            }),
+            Ok(ClientMessage::Settings { id }) => {
+                let answer = {
+                    let kept = self.kept();
+                    ServerMessage::Settings {
+                        id,
+                        settings: *kept.settings.get(),
+                        notes: self.notes_for_all(&kept),
+                    }
+                };
+                caller.say(&answer)
+            }
+            Ok(ClientMessage::Set { id, setting }) => self.set(caller, id, setting, who),
+            Ok(ClientMessage::Changes { id, limit }) => self.changes(caller, id, limit, who),
+            Ok(ClientMessage::Status { id }) => {
+                let (settings, notes) = {
+                    let kept = self.kept();
+                    let mut notes = self.notes_for_all(&kept);
+                    if self.may_change(who) {
+                        notes.extend(kept.record_notes());
+                    }
+                    (*kept.settings.get(), notes)
+                };
+                caller.say(&ServerMessage::Status {
+                    id,
+                    status: Status {
+                        service: SERVICE_VERSION.to_owned(),
+                        engine: ENGINE_VERSION.to_owned(),
+                        uptime_seconds: self.started.elapsed().as_secs(),
+                        jobs: self.jobs.running_of(who),
+                        scans_finished: self.jobs.finished_of(who),
+                        runs_with: Some(json!({
+                            "detectors": self.scanner.detectors(),
+                            "trust_check": self.scanner.trust_check(),
+                        })),
+                        settings: Some(settings),
+                        notes,
+                        caller: Some(who.clone()),
+                    },
+                })
+            }
             // A whole frame that is no request: one of a later version,
             // perhaps. The caller is told, and may go on.
             Err(Error::Unknown(_)) => caller.refuse(
@@ -671,6 +996,172 @@ impl Server {
                 Err(Gone)
             }
         }
+    }
+
+    /// Whether `who` may change the service's state and read who
+    /// changed it.
+    fn may_change(&self, who: &Identity) -> bool {
+        !self.config.changes_need_administrator || who.administrator
+    }
+
+    /// Changes one setting, for a caller that may.
+    fn set<S: Read + Write + Timeouts>(
+        &self,
+        caller: &mut Line<S>,
+        id: u64,
+        setting: Setting,
+        who: &Identity,
+    ) -> Result<(), Gone> {
+        if !self.may_change(who) {
+            return caller.refuse(
+                id,
+                ErrorCode::NeedsAdministrator,
+                "changing a setting takes an administrator's rights, and this caller has none; \
+                 nothing was changed",
+            );
+        }
+        // The lock is held from the reading of what is there to the
+        // writing of what comes of it, and let go before a word is said
+        // to the caller, who may take its time.
+        let outcome = {
+            let mut kept = self.kept();
+            let before = *kept.settings.get();
+            let mut after = before;
+            let (from, to) = match setting {
+                Setting::Archives(value) => {
+                    after.archives = value;
+                    (json!(before.archives), json!(value))
+                }
+            };
+            // Written also when it is what was there: that is how
+            // somebody who may says that the settings are as they
+            // should be, after a file of them was put aside.
+            match kept.settings.set(after) {
+                Ok(()) => {
+                    if after != before {
+                        let change = Change {
+                            at: now(),
+                            who: who.user.clone(),
+                            what: format!("settings.{}", setting.name()),
+                            from,
+                            to,
+                        };
+                        (self.log)(&printable(
+                            &format!(
+                                "{} changed from {} to {} by {}",
+                                change.what, change.from, change.to, change.who
+                            ),
+                            LOGGED_CHARS,
+                        ));
+                        // The setting is on the disk by now, and the
+                        // record follows it: a line in the record says
+                        // what happened, never what was only tried. If
+                        // the line cannot be written, the change stands,
+                        // and that the record lacks it is said from here
+                        // on to whoever reads the record.
+                        let recorded = match (&kept.record, serde_json::to_string(&change)) {
+                            (Some(record), Ok(line)) if line.len() < MAX_LINE => {
+                                record.entry(&line).map_err(|error| error.to_string())
+                            }
+                            (Some(_), Ok(_)) => Err("it is too long for a line".to_owned()),
+                            (Some(_), Err(error)) => Err(error.to_string()),
+                            (None, _) => Ok(()),
+                        };
+                        if let Err(error) = recorded {
+                            kept.unrecorded += 1;
+                            (self.log)(&printable(
+                                &format!(
+                                    "that change could not be written to the record of who \
+                                     changed what: {error}"
+                                ),
+                                LOGGED_CHARS,
+                            ));
+                        }
+                    }
+                    Ok(ServerMessage::Settings {
+                        id,
+                        settings: after,
+                        notes: self.notes_for_all(&kept),
+                    })
+                }
+                Err(error) => Err(error),
+            }
+        };
+        match outcome {
+            Ok(answer) => caller.say(&answer),
+            Err(error @ NotChanged::Write { .. }) => {
+                (self.log)(&printable(&error.to_string(), LOGGED_CHARS));
+                caller.refuse(id, ErrorCode::Internal, &error.to_string())
+            }
+            Err(error) => caller.refuse(id, ErrorCode::Unavailable, &error.to_string()),
+        }
+    }
+
+    /// Says who changed what, to a caller that may know.
+    fn changes<S: Read + Write + Timeouts>(
+        &self,
+        caller: &mut Line<S>,
+        id: u64,
+        limit: u32,
+        who: &Identity,
+    ) -> Result<(), Gone> {
+        if !self.may_change(who) {
+            return caller.refuse(
+                id,
+                ErrorCode::NeedsAdministrator,
+                "who changed the service's settings is told to callers with an \
+                 administrator's rights, and this caller has none",
+            );
+        }
+        let (lines, mut notes) = {
+            let kept = self.kept();
+            if matches!(kept.settings.standing(), Standing::NotKept) {
+                drop(kept);
+                return caller.refuse(
+                    id,
+                    ErrorCode::Unavailable,
+                    "this service was started without a folder for its state: nothing can be \
+                     changed, and it keeps no record of changes",
+                );
+            }
+            (
+                kept.record.as_ref().map(FileLog::lines).unwrap_or_default(),
+                kept.record_notes(),
+            )
+        };
+        // A line that is not a change is passed over, and counted: one
+        // that the end of the program cut off, or one that something
+        // else wrote into the file.
+        let mut changes = Vec::with_capacity(lines.len());
+        let mut unread = 0_u64;
+        for line in lines.iter().filter(|line| !line.trim().is_empty()) {
+            match serde_json::from_str::<Change>(line) {
+                Ok(change) => changes.push(change),
+                Err(_) => unread += 1,
+            }
+        }
+        if unread > 0 {
+            notes.push(format!(
+                "{unread} {} of the record could not be read as {} and {} passed over",
+                if unread == 1 { "line" } else { "lines" },
+                if unread == 1 { "a change" } else { "changes" },
+                if unread == 1 { "was" } else { "were" },
+            ));
+        }
+        let most = match usize::try_from(limit) {
+            Ok(0) | Err(_) => MAX_CHANGES,
+            Ok(limit) => limit.min(MAX_CHANGES),
+        };
+        let omitted = changes.len().saturating_sub(most);
+        let changes = changes.split_off(omitted);
+        caller.say(&ServerMessage::Changes {
+            id,
+            record: Record {
+                changes,
+                omitted: omitted as u64,
+                notes,
+            },
+        })
     }
 
     /// Runs one scan for a caller: the request is checked, the scan gets
@@ -716,15 +1207,29 @@ impl Server {
             }
         };
         let number = job.number();
+        // The settings as they are now, for the whole of this scan: one
+        // that is changed while it runs is for the next.
+        let settings = self.settings();
+        let own = (!settings.archives && self.scanner.options().archives.enabled).then(|| {
+            let mut options = self.scanner.options().clone();
+            options.archives.enabled = false;
+            self.scanner.with_options(options)
+        });
+        let scanner = own.as_ref().unwrap_or(&self.scanner);
         caller.say(&ServerMessage::Accepted { id, job: number })?;
         (self.log)(&format!(
-            "scan {number}: started, {} {}{}",
+            "scan {number}: started, {} {}{}{}",
             roots.len(),
             if roots.len() == 1 { "path" } else { "paths" },
             if rights.is_some() {
                 ", with the caller's rights"
             } else {
                 ""
+            },
+            if scanner.options().archives.unpacks() {
+                ""
+            } else {
+                ", archives not unpacked"
             }
         ));
 
@@ -751,11 +1256,8 @@ impl Server {
                 queued: &queued,
             };
             let outcome = match rights {
-                Some(rights) => {
-                    self.scanner
-                        .scan_as(&roots, &mut forward, job.cancel_token(), rights)
-                }
-                None => self.scanner.scan(&roots, &mut forward, job.cancel_token()),
+                Some(rights) => scanner.scan_as(&roots, &mut forward, job.cancel_token(), rights),
+                None => scanner.scan(&roots, &mut forward, job.cancel_token()),
             };
             // The scan has ended, whatever becomes of its report: its
             // place is free for the next one.

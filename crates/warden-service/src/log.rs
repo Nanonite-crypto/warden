@@ -15,9 +15,17 @@
 //! text of an error for one, and a line break in it would make a second
 //! line that the service never wrote. Control characters are taken out
 //! of every line, and a line that is too long is cut.
+//!
+//! The same file serves for lines that are data: the record of who
+//! changed the service's settings is one line of JSON for each change.
+//! Such a line is written as it is and through to the disk, and whoever
+//! writes it sees to it that it is not longer than a line may be: one
+//! that was cut is no JSON any more. A file whose last line was cut off
+//! by the end of the program, in the middle of a write, gets a line
+//! break before the next line, so that the next one is whole.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -25,7 +33,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 /// Longest line in bytes, not counting its time. What is longer is cut.
-const MAX_LINE: usize = 2048;
+pub const MAX_LINE: usize = 2048;
 
 /// What a line that was cut ends in.
 const CUT: &str = " [cut]";
@@ -59,8 +67,18 @@ impl FileLog {
     ///
     /// If the file can be neither made nor opened.
     pub fn open(path: &Path, limit: u64) -> io::Result<Self> {
-        let file = append_to(path)?;
-        let bytes = file.metadata()?.len();
+        let mut file = append_to(path)?;
+        let mut bytes = file.metadata()?.len();
+        // A last line without its end is one that a write was cut off
+        // in. It is closed here, so that what is written next begins a
+        // line of its own. If the file cannot be read to find out,
+        // nothing is done about it: it can still be written to.
+        if bytes > 0
+            && !ends_with_a_line_break(path).unwrap_or(true)
+            && file.write_all(b"\n").is_ok()
+        {
+            bytes += 1;
+        }
         let mut aside = path.as_os_str().to_owned();
         aside.push(".1");
         Ok(Self {
@@ -82,6 +100,44 @@ impl FileLog {
         self.line_at(OffsetDateTime::now_utc(), text);
     }
 
+    /// Writes one line as it is, without a time in front of it, and
+    /// through to the disk: for a file whose lines are data and say
+    /// their own time. It is one line and no longer than any other, as
+    /// [`line`](Self::line) has it, so a text that is longer than
+    /// [`MAX_LINE`] bytes is cut.
+    ///
+    /// # Errors
+    ///
+    /// If the line was not written, or not written through. Unlike a
+    /// line of the log, a line of data that is missing is something
+    /// that the caller has to know and say.
+    pub fn entry(&self, text: &str) -> io::Result<()> {
+        let line = format!("{}\n", one_line(text));
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        if !inner.write(&line) {
+            return Err(io::Error::other("the line could not be written"));
+        }
+        match &inner.file {
+            Some(file) => file.sync_data(),
+            None => Err(io::Error::other("the file is not open")),
+        }
+    }
+
+    /// The lines that are there, oldest first: those of the file that
+    /// was put aside, and then those of the file. What cannot be read
+    /// is left out.
+    #[must_use]
+    pub fn lines(&self) -> Vec<String> {
+        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut lines = Vec::new();
+        for file in [&inner.aside, &inner.path] {
+            if let Ok(bytes) = fs::read(file) {
+                lines.extend(String::from_utf8_lossy(&bytes).lines().map(str::to_owned));
+            }
+        }
+        lines
+    }
+
     /// [`line`](Self::line) with the time given.
     fn line_at(&self, when: OffsetDateTime, text: &str) {
         let when = when
@@ -92,7 +148,8 @@ impl FileLog {
         let line = format!("{when} {}\n", one_line(text));
         // What the lock guards is a file and a count that is corrected
         // whenever the file is opened.
-        self.inner
+        let _ = self
+            .inner
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .write(&line);
@@ -100,7 +157,8 @@ impl FileLog {
 }
 
 impl Inner {
-    fn write(&mut self, line: &str) {
+    /// Writes `line`, and says whether all of it went to the file.
+    fn write(&mut self, line: &str) -> bool {
         let more = line.len() as u64;
         // A file with nothing in it takes its first line whatever the
         // limit says: putting it aside would not make room.
@@ -113,10 +171,20 @@ impl Inner {
             self.bytes = file.metadata().map_or(0, |file| file.len());
             self.file = Some(file);
         }
-        if let Some(file) = &mut self.file
-            && file.write_all(line.as_bytes()).is_ok()
-        {
-            self.bytes = self.bytes.saturating_add(more);
+        match &mut self.file {
+            Some(file) => match file.write_all(line.as_bytes()) {
+                Ok(()) => {
+                    self.bytes = self.bytes.saturating_add(more);
+                    true
+                }
+                Err(_) => {
+                    // How much of the line is in the file is not known.
+                    // The next line asks the file how long it is.
+                    self.file = None;
+                    false
+                }
+            },
+            None => false,
         }
     }
 
@@ -138,6 +206,15 @@ impl Inner {
 
 fn append_to(path: &Path) -> io::Result<File> {
     OpenOptions::new().append(true).create(true).open(path)
+}
+
+/// Whether the last byte of the file at `path` ends a line.
+fn ends_with_a_line_break(path: &Path) -> io::Result<bool> {
+    let mut file = File::open(path)?;
+    file.seek(SeekFrom::End(-1))?;
+    let mut last = [0_u8; 1];
+    file.read_exact(&mut last)?;
+    Ok(last[0] == b'\n')
 }
 
 /// `text` as one line of at most [`MAX_LINE`] bytes: without control
@@ -238,7 +315,7 @@ mod tests {
     fn a_log_that_was_full_before_is_put_aside_by_the_next_run() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("service.log");
-        fs::write(&path, "x".repeat(500)).unwrap();
+        fs::write(&path, format!("{}\n", "x".repeat(499))).unwrap();
         let log = FileLog::open(&path, 300).unwrap();
         log.line_at(when(), "after a restart");
         assert_eq!(
@@ -262,6 +339,66 @@ mod tests {
         assert!(line.starts_with("ää"));
         // One that fits is left as it is.
         assert_eq!(one_line("as it is"), "as it is");
+    }
+
+    #[test]
+    fn a_line_of_data_is_written_as_it_is_and_read_back_in_its_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("changes.jsonl");
+        let limit = 120;
+        let log = FileLog::open(&path, limit).unwrap();
+        assert!(log.lines().is_empty());
+        for number in 0..7 {
+            log.entry(&format!(
+                "{{\"change\":{number},\"note\":\"a line\nbreak\"}}"
+            ))
+            .unwrap();
+        }
+        // No time in front, and still one line each: the line break
+        // that the text had is a space.
+        let file = fs::read_to_string(&path).unwrap();
+        assert!(file.ends_with("{\"change\":6,\"note\":\"a line break\"}\n"));
+        // What is read back is the file that was put aside and then the
+        // file, so the newest is last. The oldest went with the file
+        // that was put aside before.
+        let lines = log.lines();
+        let numbers: Vec<u64> = lines
+            .iter()
+            .map(|line| {
+                serde_json::from_str::<serde_json::Value>(line).unwrap()["change"]
+                    .as_u64()
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(numbers.last(), Some(&6));
+        assert!(numbers.len() < 7, "nothing was put aside: {numbers:?}");
+        assert!(
+            numbers.windows(2).all(|pair| pair[0] + 1 == pair[1]),
+            "{numbers:?}"
+        );
+        // And another program that opens the file reads the same.
+        assert_eq!(FileLog::open(&path, limit).unwrap().lines(), lines);
+    }
+
+    #[test]
+    fn a_last_line_that_was_cut_off_does_not_take_the_next_one_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("changes.jsonl");
+        // As the end of the program in the middle of a write leaves it.
+        fs::write(&path, "{\"change\":1}\n{\"chan").unwrap();
+        let log = FileLog::open(&path, 1024).unwrap();
+        log.entry("{\"change\":3}").unwrap();
+        assert_eq!(log.lines(), ["{\"change\":1}", "{\"chan", "{\"change\":3}"]);
+        // The count of bytes has the line break in it: the limit holds.
+        assert_eq!(
+            fs::metadata(&path).unwrap().len(),
+            "{\"change\":1}\n{\"chan\n{\"change\":3}\n".len() as u64
+        );
+        // A file that ends as it should gets nothing added.
+        drop(log);
+        let before = fs::read(&path).unwrap();
+        drop(FileLog::open(&path, 1024).unwrap());
+        assert_eq!(fs::read(&path).unwrap(), before);
     }
 
     #[test]

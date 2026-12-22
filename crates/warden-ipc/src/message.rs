@@ -5,8 +5,8 @@
 //!
 //! ```text
 //! caller                              service
-//!   hello, protocol 1          -->
-//!                              <--    hello, protocol 1
+//!   hello, protocol 2          -->
+//!                              <--    hello, protocol 2
 //!   scan 7: these folders      -->
 //!                              <--    accepted 7: it is job 12
 //!                              <--    progress 7 ...
@@ -39,6 +39,22 @@
 //! A `detection` message is the same entry a second time, sent the moment
 //! the scan has it, for a caller that shows detections while the scan
 //! runs. The list in the parts is the one that counts.
+//!
+//! # Settings
+//!
+//! `settings` asks what the service is set to, and any caller may ask.
+//! `set` changes one setting and is answered with the settings as they
+//! are after it; `changes` asks who changed what. At a service that has
+//! callers other than its owner these two take an administrator's
+//! rights, and a caller without them is told `needs_administrator` and
+//! nothing else: the connection goes on, and nothing was changed.
+//!
+//! ```text
+//!   set 4: archives off        -->
+//!                              <--    settings 4: archives off
+//!   changes 5                  -->
+//!                              <--    changes 5: who, when, from, to
+//! ```
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -59,9 +75,16 @@ pub const PART_BYTES: usize = 256 * 1024;
 /// The version of the protocol that this crate speaks.
 ///
 /// It counts up whenever a message changes in a way that a program built
-/// before the change would misread. The first message of each side names
-/// it, and the service refuses a caller whose version it does not know.
-pub const PROTOCOL: u32 = 1;
+/// before the change would misread, and with every step of the work that
+/// adds requests, so that two builds never both say one number and mean
+/// different things. The first message of each side names it, and the
+/// service refuses a caller whose version it does not know.
+///
+/// Version 2 has the service's settings: reading them, changing one, and
+/// the record of who changed what. `status` says what the service runs
+/// with and what is to be known about its state, and a request that
+/// takes an administrator's rights is refused with a code of its own.
+pub const PROTOCOL: u32 = 2;
 
 /// What a caller sends.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +111,29 @@ pub enum ClientMessage {
         id: u64,
         /// The job, as `accepted` named it.
         job: u64,
+    },
+    /// What the service's settings are.
+    Settings {
+        /// The caller's number for this request.
+        id: u64,
+    },
+    /// Change one setting. For a caller that may: see
+    /// [`ErrorCode::NeedsAdministrator`].
+    Set {
+        /// The caller's number for this request.
+        id: u64,
+        /// The setting, and what it is to be.
+        setting: Setting,
+    },
+    /// Who changed what in the service's state, the newest last. For a
+    /// caller that may, as for `set`.
+    Changes {
+        /// The caller's number for this request.
+        id: u64,
+        /// At most this many, the newest. Zero for as many as one answer
+        /// holds.
+        #[serde(default)]
+        limit: u32,
     },
     /// How the service is doing.
     Status {
@@ -184,6 +230,27 @@ pub enum ServerMessage {
         /// these reasons, whichever number it was.
         was_running: bool,
     },
+    /// The answer to `settings`, and to a `set` that was carried out,
+    /// with the settings as they are after it.
+    Settings {
+        /// The request this answers.
+        id: u64,
+        /// The settings.
+        settings: Settings,
+        /// What is to be known about how they are kept, a sentence for
+        /// each thing: a file that could not be read, for one. Empty if
+        /// all is as it should be.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        notes: Vec<String>,
+    },
+    /// The answer to `changes`.
+    Changes {
+        /// The request this answers.
+        id: u64,
+        /// The answer.
+        #[serde(flatten)]
+        record: Record,
+    },
     /// The answer to `status`.
     Status {
         /// The request this answers.
@@ -260,6 +327,79 @@ pub struct Progress {
     pub elapsed_ms: u64,
 }
 
+/// What the service can be set to.
+///
+/// Every caller may read the settings. Changing one weakens or
+/// strengthens what the service does for everybody, so it takes an
+/// administrator's rights at a service that has callers other than its
+/// owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    /// Whether scans look inside archives. A scan reads this once, when
+    /// it starts, and its report says if it did not look.
+    pub archives: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { archives: true }
+    }
+}
+
+/// One setting and a value for it, as a caller asks for a change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Setting {
+    /// Whether scans look inside archives.
+    Archives(bool),
+}
+
+impl Setting {
+    /// The setting's name, as the record of changes and the command
+    /// line have it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Archives(_) => "archives",
+        }
+    }
+}
+
+/// One change to the service's state, as its record keeps it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Change {
+    /// When, in UTC.
+    pub at: String,
+    /// Who, in the form the system writes a user in. `the service` for
+    /// what the service did by itself: its settings became the defaults
+    /// because their file could not be used.
+    pub who: String,
+    /// What was changed, by its name: `settings.archives`.
+    pub what: String,
+    /// What it was before.
+    pub from: Value,
+    /// What it is since.
+    pub to: Value,
+}
+
+/// What the service's record of changes has, as one answer holds it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Record {
+    /// The changes, the newest last.
+    pub changes: Vec<Change>,
+    /// How many older ones the record holds that this answer leaves
+    /// out.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub omitted: u64,
+    /// What is to be known about the record itself, a sentence for each
+    /// thing: that it could not be opened, that a change is missing
+    /// from it, that a line of it could not be read. Empty if the
+    /// record is whole.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+}
+
 /// Who a caller is, as the system says it.
 ///
 /// The service never takes this from the caller. It asks the connection:
@@ -294,6 +434,21 @@ pub struct Status {
     /// Scans that have ended since the service started, cancelled ones
     /// included, counted for the caller as the scans that run are.
     pub scans_finished: u64,
+    /// What the service scans with: its detectors with the counts of
+    /// their signatures and rules, and its check of who signed a file,
+    /// as a scan report has them and in the engine's own layout. A
+    /// service older than this field says nothing here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs_with: Option<Value>,
+    /// What the service is set to, as `settings` answers it. A service
+    /// older than this field says nothing here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<Settings>,
+    /// What is to be known about the service's state, a sentence for
+    /// each thing: a file that could not be read or was put aside.
+    /// Empty if all is as it should be.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
     /// Who the service takes the caller for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller: Option<Identity>,
@@ -323,6 +478,14 @@ pub enum ErrorCode {
     /// on. Nothing was done instead. The connection goes on, for what
     /// needs no rights of the caller's.
     NotAllowed,
+    /// The request is for a caller with an administrator's rights, and
+    /// this caller has none. Nothing was changed, and nothing was told.
+    /// The connection goes on.
+    NeedsAdministrator,
+    /// The service cannot do this as it stands: it keeps no state, or
+    /// the part of its state that the request is about could not be
+    /// read. The message says which.
+    Unavailable,
     /// A mistake in the service.
     Internal,
 }
@@ -338,6 +501,8 @@ impl ErrorCode {
             Self::Busy => "busy",
             Self::Timeout => "timeout",
             Self::NotAllowed => "not_allowed",
+            Self::NeedsAdministrator => "needs_administrator",
+            Self::Unavailable => "unavailable",
             Self::Internal => "internal",
         }
     }
@@ -365,7 +530,7 @@ mod tests {
                 client: "warden 0.1.0".to_owned()
             })
             .unwrap(),
-            json!({"type": "hello", "protocol": 1, "client": "warden 0.1.0"})
+            json!({"type": "hello", "protocol": PROTOCOL, "client": "warden 0.1.0"})
         );
     }
 
@@ -408,6 +573,13 @@ mod tests {
             },
             ClientMessage::Cancel { id: 2, job: 9 },
             ClientMessage::Status { id: 3 },
+            ClientMessage::Settings { id: 4 },
+            ClientMessage::Set {
+                id: 5,
+                setting: Setting::Archives(false),
+            },
+            ClientMessage::Changes { id: 6, limit: 0 },
+            ClientMessage::Changes { id: 6, limit: 20 },
         ];
         for message in client {
             let text = serde_json::to_string(&message).unwrap();
@@ -459,11 +631,45 @@ mod tests {
                     uptime_seconds: 5,
                     jobs: vec![4],
                     scans_finished: 2,
+                    runs_with: Some(json!({
+                        "detectors": [{"id": "hash", "details": {"builtin_signatures": 1}}],
+                        "trust_check": null,
+                    })),
+                    settings: Some(Settings { archives: false }),
+                    notes: vec!["the settings could not be read".to_owned()],
                     caller: Some(Identity {
                         user: "S-1-5-21-1-2-3-1001".to_owned(),
                         administrator: false,
                     }),
                 },
+            },
+            ServerMessage::Settings {
+                id: 4,
+                settings: Settings { archives: false },
+                notes: vec!["the settings were put aside".to_owned()],
+            },
+            ServerMessage::Settings {
+                id: 4,
+                settings: Settings::default(),
+                notes: Vec::new(),
+            },
+            ServerMessage::Changes {
+                id: 5,
+                record: Record {
+                    changes: vec![Change {
+                        at: "2026-12-22T16:00:00Z".to_owned(),
+                        who: "S-1-5-21-1-2-3-500".to_owned(),
+                        what: "settings.archives".to_owned(),
+                        from: json!(true),
+                        to: json!(false),
+                    }],
+                    omitted: 3,
+                    notes: vec!["1 line could not be read".to_owned()],
+                },
+            },
+            ServerMessage::Changes {
+                id: 5,
+                record: Record::default(),
             },
             ServerMessage::Error {
                 id: 1,
@@ -478,6 +684,88 @@ mod tests {
                 message
             );
         }
+    }
+
+    /// What the messages of version 2 look like on the wire is part of
+    /// the protocol: another program writes them by these names.
+    #[test]
+    fn the_settings_travel_under_the_names_the_document_gives() {
+        assert_eq!(
+            serde_json::to_value(ClientMessage::Set {
+                id: 5,
+                setting: Setting::Archives(false),
+            })
+            .unwrap(),
+            json!({"type": "set", "id": 5, "setting": {"archives": false}})
+        );
+        assert_eq!(
+            serde_json::to_value(ClientMessage::Settings { id: 4 }).unwrap(),
+            json!({"type": "settings", "id": 4})
+        );
+        assert_eq!(
+            serde_json::to_value(ClientMessage::Changes { id: 6, limit: 20 }).unwrap(),
+            json!({"type": "changes", "id": 6, "limit": 20})
+        );
+        // A limit that is not given is none.
+        assert_eq!(
+            serde_json::from_value::<ClientMessage>(json!({"type": "changes", "id": 6})).unwrap(),
+            ClientMessage::Changes { id: 6, limit: 0 }
+        );
+        assert_eq!(
+            serde_json::to_value(ServerMessage::Settings {
+                id: 4,
+                settings: Settings::default(),
+                notes: Vec::new(),
+            })
+            .unwrap(),
+            json!({"type": "settings", "id": 4, "settings": {"archives": true}})
+        );
+        // The record lies flat in its message, and what is empty is
+        // not sent.
+        assert_eq!(
+            serde_json::to_value(ServerMessage::Changes {
+                id: 6,
+                record: Record::default(),
+            })
+            .unwrap(),
+            json!({"type": "changes", "id": 6, "changes": []})
+        );
+        assert_eq!(
+            ErrorCode::NeedsAdministrator.as_str(),
+            "needs_administrator"
+        );
+        assert_eq!(
+            serde_json::to_value(ErrorCode::NeedsAdministrator).unwrap(),
+            json!("needs_administrator")
+        );
+        assert_eq!(
+            serde_json::to_value(ErrorCode::Unavailable).unwrap(),
+            json!("unavailable")
+        );
+    }
+
+    /// A setting that this build does not know is refused as a whole and
+    /// not half understood: a caller that asks for more than the service
+    /// can do is told so, and nothing is changed.
+    #[test]
+    fn a_setting_that_is_not_known_is_no_message() {
+        for text in [
+            r#"{"type":"set","id":1,"setting":{"cloud":true}}"#,
+            r#"{"type":"set","id":1,"setting":{"archives":"off"}}"#,
+            r#"{"type":"set","id":1,"setting":{"archives":true,"cloud":true}}"#,
+            r#"{"type":"set","id":1,"setting":{}}"#,
+            r#"{"type":"set","id":1}"#,
+            r#"{"type":"changes","id":1,"limit":-1}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<ClientMessage>(text).is_err(),
+                "{text:?} was taken for a message"
+            );
+        }
+        // And the settings themselves: a file or an answer with a field
+        // that this build does not know is not read as if it were whole.
+        assert!(serde_json::from_str::<Settings>(r#"{"archives":true,"cloud":true}"#).is_err());
+        assert!(serde_json::from_str::<Settings>(r#"{}"#).is_err());
     }
 
     #[test]

@@ -59,6 +59,9 @@ warden-sigdb.workspace = true
 warden-ipc = { workspace = true, features = ["test-trust"] }
 
 tempfile.workspace = true
+# The tests of the one setting write an archive for a scan to unpack or
+# to leave closed. The engine has the crate already.
+zip.workspace = true
 
 # Two tests need a second user of the computer: they make one, log it on,
 # let it call the service, start a program as that user, and remove it

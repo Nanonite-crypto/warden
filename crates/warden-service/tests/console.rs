@@ -18,7 +18,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use warden_engine::ScanReport;
-use warden_ipc::{Client, ScanEvent, Stream};
+use warden_ipc::{Client, ClientError, ErrorCode, ScanEvent, Setting, Settings, Stream};
 
 use common::{
     TestEndpoint, database_bytes, endpoint, folder, large_empty_file, quiet_folder, text, tree,
@@ -165,6 +165,95 @@ fn an_endpoint_that_is_no_endpoint_is_an_error() {
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn what_was_set_outlasts_the_program_when_it_is_given_a_folder() {
+    let (_keep, dir) = folder();
+    // A folder that is not there yet, and neither is the one above it.
+    let state = dir.join("kept").join("by warden");
+    let state_text = text(&state);
+    {
+        let service = start(&["--state", &state_text], None);
+        let mut caller = service.caller();
+        assert_eq!(caller.settings().unwrap(), (Settings::default(), vec![]));
+        // Whoever started the program in a terminal may set it.
+        assert_eq!(
+            caller.set(Setting::Archives(false)).unwrap().0,
+            Settings { archives: false }
+        );
+        // The program is ended here without a word, as a failure ends
+        // it. What it answered was on the disk before it answered.
+    }
+    // The folder that the program made is the user's alone, where the
+    // system has that to say when a folder is made.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&state).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700, "{mode:o}");
+    }
+
+    let service = start(&["--state", &state_text], None);
+    let mut caller = service.caller();
+    assert_eq!(
+        caller.settings().unwrap(),
+        (Settings { archives: false }, vec![])
+    );
+    let record = caller.changes(0).unwrap();
+    assert_eq!(record.changes.len(), 1);
+    assert_eq!(record.changes[0].what, "settings.archives");
+    assert_eq!(record.notes, Vec::<String>::new());
+    // The terminal has what is not the default, from the start.
+    let said = service.said_so_far();
+    assert!(
+        said.iter()
+            .any(|line| line == "settings: archives are not unpacked"),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn without_a_folder_the_program_keeps_nothing_and_says_so_to_whoever_sets_it() {
+    let service = start(&[], None);
+    let mut caller = service.caller();
+    assert_eq!(caller.settings().unwrap(), (Settings::default(), vec![]));
+    match caller.set(Setting::Archives(false)) {
+        Err(ClientError::Service { code, message }) => {
+            assert_eq!(code, ErrorCode::Unavailable);
+            assert!(
+                message.contains("without a folder for its state"),
+                "{message}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(caller.settings().unwrap().0, Settings::default());
+}
+
+#[test]
+fn a_folder_for_the_state_that_cannot_be_one_is_an_error_at_the_start() {
+    let (_keep, dir) = folder();
+    let in_the_way = dir.join("a file");
+    std::fs::write(&in_the_way, "not a folder").unwrap();
+    let at = endpoint();
+    for state in [in_the_way.clone(), in_the_way.join("below")] {
+        let output = program()
+            .args(["run", "--console", "--endpoint", &at.name, "--state"])
+            .arg(&state)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        // It did not say that it listens, and it does not.
+        assert!(output.stdout.is_empty());
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(said.contains("the folder for the state"), "{said}");
+        assert!(at.endpoint.connect().is_err());
+    }
+    assert_eq!(
+        std::fs::read_to_string(&in_the_way).unwrap(),
+        "not a folder"
+    );
 }
 
 #[test]

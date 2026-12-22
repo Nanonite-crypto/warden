@@ -17,7 +17,8 @@ use serde_json::Value;
 
 use crate::connection::{Connection, Error};
 use crate::message::{
-    ClientMessage, ErrorCode, PROTOCOL, Progress, ReportList, ServerMessage, Status,
+    ClientMessage, ErrorCode, PROTOCOL, Progress, Record, ReportList, ServerMessage, Setting,
+    Settings, Status,
 };
 
 /// Why a request did not get its answer.
@@ -264,6 +265,59 @@ impl<S: Read + Write> Client<S> {
         }
     }
 
+    /// Asks what the service's settings are. With them comes what is to
+    /// be known about how they are kept, which is nothing if all is as it
+    /// should be.
+    ///
+    /// # Errors
+    ///
+    /// As [`scan`](Self::scan).
+    pub fn settings(&mut self) -> Result<(Settings, Vec<String>), ClientError> {
+        let id = self.next_id();
+        self.connection.send(&ClientMessage::Settings { id })?;
+        match self.answer(id)? {
+            ServerMessage::Settings {
+                settings, notes, ..
+            } => Ok((settings, notes)),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    /// Asks the service to change one setting, and returns the settings
+    /// as they are after it.
+    ///
+    /// # Errors
+    ///
+    /// As [`scan`](Self::scan). A caller that may not change settings
+    /// gets [`ErrorCode::NeedsAdministrator`](crate::ErrorCode).
+    pub fn set(&mut self, setting: Setting) -> Result<(Settings, Vec<String>), ClientError> {
+        let id = self.next_id();
+        self.connection.send(&ClientMessage::Set { id, setting })?;
+        match self.answer(id)? {
+            ServerMessage::Settings {
+                settings, notes, ..
+            } => Ok((settings, notes)),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    /// Asks who changed what in the service's state: at most `limit`
+    /// changes, the newest last, with how many older ones were left
+    /// out. Zero for as many as one answer holds.
+    ///
+    /// # Errors
+    ///
+    /// As [`set`](Self::set).
+    pub fn changes(&mut self, limit: u32) -> Result<Record, ClientError> {
+        let id = self.next_id();
+        self.connection
+            .send(&ClientMessage::Changes { id, limit })?;
+        match self.answer(id)? {
+            ServerMessage::Changes { record, .. } => Ok(record),
+            other => Err(unexpected(&other)),
+        }
+    }
+
     /// The one answer to a request that has one. An `error` becomes an
     /// error, and an answer to another request too.
     fn answer(&mut self, id: u64) -> Result<ServerMessage, ClientError> {
@@ -279,6 +333,8 @@ impl<S: Read + Write> Client<S> {
             }),
             ServerMessage::Cancelled { id: about, .. }
             | ServerMessage::Status { id: about, .. }
+            | ServerMessage::Settings { id: about, .. }
+            | ServerMessage::Changes { id: about, .. }
                 if *about == id =>
             {
                 Ok(message)
@@ -334,6 +390,8 @@ fn unexpected(message: &ServerMessage) -> ClientError {
         ServerMessage::Finished { .. } => "finished",
         ServerMessage::Cancelled { .. } => "cancelled",
         ServerMessage::Status { .. } => "status",
+        ServerMessage::Settings { .. } => "settings",
+        ServerMessage::Changes { .. } => "changes",
         ServerMessage::Error { .. } => "error",
     };
     ClientError::Unexpected(format!("a message of the kind {kind:?}"))
@@ -652,6 +710,9 @@ mod tests {
                         uptime_seconds: 5,
                         jobs: vec![4],
                         scans_finished: 2,
+                        runs_with: None,
+                        settings: None,
+                        notes: Vec::new(),
                         caller: None,
                     },
                 })

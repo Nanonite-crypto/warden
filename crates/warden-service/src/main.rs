@@ -3,7 +3,9 @@
 //! It is started in one of two ways. In a terminal, by a user:
 //! `warden-service run --console` listens for callers until Ctrl-C,
 //! with the rights of the user who started it and for callers that have
-//! them. And by Windows' service manager, once it is installed, as
+//! them. With `--state <folder>` it keeps its settings there from one
+//! run to the next; without, it keeps nothing. And by Windows' service
+//! manager, once it is installed, as
 //! `warden-service service`: with the system's rights, for every user
 //! of the computer, and with nothing on its command line or in its
 //! environment that changes what it does. See the library's
@@ -14,6 +16,7 @@
 #![forbid(unsafe_code)]
 
 use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -34,7 +37,8 @@ const EXIT_ERROR: u8 = 2;
     long_about = "Warden's service: keeps the scan engine and answers the programs that ask it.\n\n\
         In a terminal it runs as the user who starts it and for that user: \
         `warden-service run --console`. Then, in a second terminal, `warden service scan <folder>`. \
-        Nothing is installed that way, and nothing is kept when it ends.\n\n\
+        Nothing is installed that way, and nothing is kept when it ends, unless it is given a \
+        folder for that with --state.\n\n\
         On Windows, `warden service install` installs it for all users of the computer. Windows \
         then starts it by itself."
 )]
@@ -79,6 +83,15 @@ struct RunArgs {
     /// How many scans may run at the same time
     #[arg(long, value_name = "N", default_value_t = Config::default().max_scans)]
     max_scans: usize,
+
+    /// Keep the service's settings in this folder, from one run to the
+    /// next. It is made if it is not there. Without this the service
+    /// keeps nothing, and its settings cannot be changed.
+    ///
+    /// The folder is yours to keep closed: whoever can write there can
+    /// change what the service is set to
+    #[arg(long, value_name = "FOLDER")]
+    state: Option<PathBuf>,
 }
 
 fn main() -> ExitCode {
@@ -153,7 +166,14 @@ fn run(args: &RunArgs) -> anyhow::Result<()> {
         max_scans: args.max_scans,
         ..Config::default()
     };
-    let server = Arc::new(Server::new(scanner, config, Box::new(say)));
+    let server = Server::new(scanner, config, Box::new(say));
+    let server = Arc::new(match &args.state {
+        Some(folder) => {
+            folder_for_state(folder)?;
+            server.keeping_state_in(folder)
+        }
+        None => server,
+    });
     let listener =
         Listener::bind(&endpoint).with_context(|| format!("cannot listen at {endpoint}"))?;
 
@@ -187,6 +207,42 @@ fn run(args: &RunArgs) -> anyhow::Result<()> {
     serve(&server, &listener).context("the service stopped taking callers")?;
     say("Stopped.");
     Ok(())
+}
+
+/// Makes sure that `folder` is there and is a folder that this program
+/// can write to, so that a service which was asked to keep its state
+/// does not start and then keep nothing.
+fn folder_for_state(folder: &Path) -> anyhow::Result<()> {
+    make_private(folder)
+        .with_context(|| format!("cannot make the folder for the state, {}", folder.display()))?;
+    // A file is made and removed: on every system that is the one
+    // question whose answer is what the service needs to know.
+    let probe = folder.join(format!(".warden-probe-{}", std::process::id()));
+    std::fs::write(&probe, b"")
+        .and_then(|()| std::fs::remove_file(&probe))
+        .with_context(|| {
+            format!(
+                "cannot write to the folder for the state, {}",
+                folder.display()
+            )
+        })
+}
+
+/// Makes `folder` and what is missing above it. A folder that this
+/// makes is the user's alone where the system has such a thing to say
+/// when a folder is made; one that is there is left as it is.
+fn make_private(folder: &Path) -> std::io::Result<()> {
+    if folder.is_dir() {
+        return Ok(());
+    }
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(folder)
 }
 
 #[cfg(test)]

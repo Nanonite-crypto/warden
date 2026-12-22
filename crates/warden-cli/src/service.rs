@@ -21,6 +21,14 @@
 //! printed. The variable is for a computer without an installed
 //! service, where a terminal's service is all there is.
 //!
+//! `warden service settings` shows what the service is set to, to
+//! every user. `warden service set` changes one setting and `warden
+//! service changes` shows who changed what; at a service that is
+//! installed for all users these two take an administrator's rights,
+//! and the service is what refuses, not this program: whether the
+//! caller has the rights is Windows' word about the caller's end of the
+//! pipe, and nothing that a program could say about itself.
+//!
 //! The program at the other end is taken for a stranger, as the service
 //! takes its callers. What it sends is printed only after it was made
 //! safe to print. The installed service is the one exception to "a
@@ -38,7 +46,7 @@ use anyhow::{Context, anyhow, bail};
 use clap::{Args, Subcommand};
 use warden_engine::{Progress, REPORT_SCHEMA, ScanObserver, ScanReport};
 use warden_ipc::transport::nobody_listens;
-use warden_ipc::{Client, ClientError, Endpoint, ScanEvent, Stream};
+use warden_ipc::{Client, ClientError, Endpoint, ErrorCode, ScanEvent, Setting, Settings, Stream};
 
 use crate::EXIT_FOUND;
 use crate::render::{self, ProgressLine, shown};
@@ -58,6 +66,27 @@ pub enum ServiceCommand {
 
     /// Show how the service is doing
     Status(StatusArgs),
+
+    /// Show what the service is set to
+    ///
+    /// Every user may read the settings.
+    Settings(SettingsArgs),
+
+    /// Change one of the service's settings: `warden service set
+    /// archives off`
+    ///
+    /// A scan goes by the settings as they are when it starts. The
+    /// service keeps them from one run to the next. At a service that
+    /// is installed for all users of a computer this takes an
+    /// administrator's rights: a setting that is switched off weakens
+    /// what the service does for everybody.
+    Set(SetArgs),
+
+    /// Show who changed the service's settings, and when
+    ///
+    /// At a service that is installed for all users of a computer this
+    /// takes an administrator's rights.
+    Changes(ChangesArgs),
 
     /// Install the service for all users of this computer (Windows,
     /// with an administrator's rights)
@@ -105,7 +134,8 @@ pub struct InstallArgs {
 
 #[derive(Debug, Args)]
 pub struct UninstallArgs {
-    /// Also remove what the service kept: its log
+    /// Also remove what the service kept: its log, its settings and
+    /// the record of who changed them
     #[arg(long)]
     remove_state: bool,
 }
@@ -147,10 +177,71 @@ pub struct StatusArgs {
     json: bool,
 }
 
+#[derive(Debug, Args)]
+pub struct SettingsArgs {
+    #[command(flatten)]
+    reach: Reach,
+
+    /// Print the answer as JSON
+    #[arg(long)]
+    json: bool,
+}
+
+/// A setting by the name that the command line has for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum SettingName {
+    /// Whether scans look inside zip archives. Switched off, a scan
+    /// says nothing about what is in an archive, and its report says so
+    Archives,
+}
+
+/// On or off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum Switch {
+    On,
+    Off,
+}
+
+#[derive(Debug, Args)]
+pub struct SetArgs {
+    /// The setting
+    #[arg(value_enum, value_name = "SETTING")]
+    setting: SettingName,
+
+    /// What it is to be
+    #[arg(value_enum, value_name = "VALUE")]
+    value: Switch,
+
+    #[command(flatten)]
+    reach: Reach,
+
+    /// Print the answer as JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct ChangesArgs {
+    #[command(flatten)]
+    reach: Reach,
+
+    /// Show this many changes, the newest. 0 for as many as the
+    /// service gives in one answer
+    #[arg(long, value_name = "N", default_value_t = 20)]
+    limit: u32,
+
+    /// Print the answer as JSON
+    #[arg(long)]
+    json: bool,
+}
+
 pub fn run(command: &ServiceCommand) -> anyhow::Result<ExitCode> {
     match command {
         ServiceCommand::Scan(args) => scan(args),
         ServiceCommand::Status(args) => status(args),
+        ServiceCommand::Settings(args) => settings(args),
+        ServiceCommand::Set(args) => set(args),
+        ServiceCommand::Changes(args) => changes(args),
         ServiceCommand::Install(args) => install(args),
         ServiceCommand::Uninstall(args) => uninstall(args),
     }
@@ -516,6 +607,181 @@ fn status(args: &StatusArgs) -> anyhow::Result<ExitCode> {
              are shown to administrators."
         )?;
     }
+    // What a scan through this service scans with, in the words of a
+    // scan's report. A service older than this says nothing here.
+    if let Some(runs_with) = &status.runs_with {
+        match serde_json::from_value::<RunsWith>(runs_with.clone()) {
+            Ok(runs_with) => {
+                outln!(
+                    "Signatures      {}",
+                    shown(&render::signature_summary(&runs_with.detectors))
+                )?;
+                if let Some(rules) = render::rule_summary(&runs_with.detectors) {
+                    outln!("Rules           {}", shown(&rules))?;
+                }
+                if let Some(heuristics) = render::heuristic_summary(&runs_with.detectors) {
+                    outln!("Heuristics      {}", shown(&heuristics))?;
+                }
+                if let Some(trust) = render::trust_summary(runs_with.trust_check.as_ref(), None) {
+                    outln!("Trust           {}", shown(&trust))?;
+                }
+            }
+            Err(_) => outln!(
+                "Scans with      what the service says here is not in a form that this program reads"
+            )?,
+        }
+    }
+    if let Some(settings) = &status.settings {
+        setting_lines(settings)?;
+    }
+    notes(&status.notes)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// What the service says it scans with, as a scan's report has it.
+#[derive(Debug, serde::Deserialize)]
+struct RunsWith {
+    detectors: Vec<warden_engine::DetectorInfo>,
+    #[serde(default)]
+    trust_check: Option<warden_engine::TrustCheckInfo>,
+}
+
+/// One line for each setting.
+fn setting_lines(settings: &Settings) -> anyhow::Result<()> {
+    outln!(
+        "Archives        {}",
+        if settings.archives {
+            "on: scans look inside zip archives"
+        } else {
+            "off: scans do not look inside zip archives, and their reports say so"
+        }
+    )?;
+    Ok(())
+}
+
+/// What the service has to say about its state, each as a line of its
+/// own. They are the service's words, so they are made safe to print.
+fn notes(notes: &[String]) -> anyhow::Result<()> {
+    for note in notes {
+        outln!("Note: {}", shown(note))?;
+    }
+    Ok(())
+}
+
+/// The settings with what there is to know about them, as text or as
+/// JSON.
+fn show_settings(settings: &Settings, said: &[String], json: bool) -> anyhow::Result<()> {
+    if json {
+        outln!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "settings": settings,
+                "notes": said,
+            }))?
+        )?;
+        return Ok(());
+    }
+    setting_lines(settings)?;
+    notes(said)
+}
+
+/// What to say to a caller that the service refused for want of an
+/// administrator's rights. The service's own words follow those of this
+/// program, which knows what the user can do about it.
+fn needs_an_administrator(reached: &Reached, to: &str, error: &ClientError) -> anyhow::Error {
+    if reached.installed {
+        anyhow!(
+            "{to} takes administrator rights at the service that is installed on this computer, \
+             and this terminal has none. Open a terminal as administrator and run the command \
+             there. (The service: {})",
+            shown(&error.to_string())
+        )
+    } else {
+        // A service in a terminal lets its callers do this. One that
+        // does not is set up in some other way, and its own words are
+        // all there is to say.
+        anyhow!(
+            "the service at {} refuses: {}",
+            reached.endpoint,
+            shown(&error.to_string())
+        )
+    }
+}
+
+fn settings(args: &SettingsArgs) -> anyhow::Result<ExitCode> {
+    let reached = args.reach.reached()?;
+    let mut client = call(&reached)?;
+    let (settings, said) = client.settings().map_err(|error| from_service(&error))?;
+    show_settings(&settings, &said, args.json)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn set(args: &SetArgs) -> anyhow::Result<ExitCode> {
+    let reached = args.reach.reached()?;
+    let mut client = call(&reached)?;
+    let setting = match args.setting {
+        SettingName::Archives => Setting::Archives(args.value == Switch::On),
+    };
+    let (settings, said) = client.set(setting).map_err(|error| {
+        if error.code() == Some(ErrorCode::NeedsAdministrator) {
+            needs_an_administrator(&reached, "Changing a setting", &error)
+        } else {
+            from_service(&error)
+        }
+    })?;
+    // The settings as the service has them now: what it answered, and
+    // not what was asked for.
+    show_settings(&settings, &said, args.json)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// How many characters of a value in the record of changes are printed.
+const VALUE_CHARS: usize = 120;
+
+fn changes(args: &ChangesArgs) -> anyhow::Result<ExitCode> {
+    let reached = args.reach.reached()?;
+    let mut client = call(&reached)?;
+    let record = client.changes(args.limit).map_err(|error| {
+        if error.code() == Some(ErrorCode::NeedsAdministrator) {
+            needs_an_administrator(&reached, "Reading who changed the settings", &error)
+        } else {
+            from_service(&error)
+        }
+    })?;
+    if args.json {
+        outln!("{}", serde_json::to_string_pretty(&record)?)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if record.omitted > 0 {
+        outln!(
+            "{} older {} in the record and not shown (--limit)",
+            render::group_digits(record.omitted),
+            if record.omitted == 1 {
+                "change is"
+            } else {
+                "changes are"
+            }
+        )?;
+    }
+    if record.changes.is_empty() && record.omitted == 0 {
+        outln!("Nothing was changed since the record was begun.")?;
+    }
+    // A value is JSON in the record, and is printed as that: `false`,
+    // `"a text"`. Everything in a line is the service's and is made
+    // safe to print, with a bound on each value.
+    let value =
+        |value: &serde_json::Value| warden_engine::text::printable(&value.to_string(), VALUE_CHARS);
+    for change in &record.changes {
+        outln!(
+            "{}  {}  {}: {} -> {}",
+            shown(&change.at),
+            shown(&change.who),
+            shown(&change.what),
+            value(&change.from),
+            value(&change.to)
+        )?;
+    }
+    notes(&record.notes)?;
     Ok(ExitCode::SUCCESS)
 }
 

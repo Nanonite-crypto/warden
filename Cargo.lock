@@ -2914,6 +2914,7 @@ dependencies = [
  "warden-path",
  "warden-sigdb",
  "windows-sys",
+ "zip",
 ]
 
 [[package]]

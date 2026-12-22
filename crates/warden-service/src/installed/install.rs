@@ -403,7 +403,17 @@ pub fn uninstall(state_too: bool) -> Result<Removed, InstallError> {
         (
             &layout.state,
             Kind::State,
-            vec![layout.log(), layout.log_before()],
+            {
+                // Everything that the service can have left there, with
+                // what it put aside: a folder is removed only when it
+                // is empty.
+                let mut files = Vec::new();
+                for log in [super::LOG_FILE.to_owned(), format!("{}.1", super::LOG_FILE)] {
+                    files.extend(crate::state::with_those_put_aside(&layout.state, &log));
+                }
+                files.extend(crate::kept_files(&layout.state));
+                files
+            },
             state_too,
         ),
     ] {

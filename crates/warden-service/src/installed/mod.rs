@@ -121,7 +121,9 @@ pub const PRIVILEGES: [&str; 2] = ["SeChangeNotifyPrivilege", "SeImpersonatePriv
 /// `SERVICE_EXIT_CODE`.
 pub mod exit {
     /// The folder for its state is not one that only the system and
-    /// the administrators can write to, or its log cannot be written.
+    /// the administrators can write to, or its log cannot be written,
+    /// or a log is there that users could change and that cannot be
+    /// put aside.
     pub const STATE: u32 = 1;
     /// The scanner could not be put together: a rule bundle or a
     /// signature database in the folder of the programs is not what it
@@ -191,11 +193,31 @@ fn as_the_manager_runs_it(running: &control::Running) -> Result<(), u32> {
     // else.
     let layout = Layout::of_this_program().map_err(|_| exit::STATE)?;
     folders::make_closed(&layout.state, folders::Kind::State).map_err(|_| exit::STATE)?;
+    // The folder is closed, and that says nothing of a file in it: a
+    // file has access rights of its own, and one that an administrator
+    // moved there brought them along. So every file of the state is
+    // looked at before it is read or added to, the log first. One that
+    // a user could have changed is put aside, and a new one is begun
+    // that says so.
+    let closed = |file: &std::path::Path| folders::examine_file(file, folders::Kind::State);
+    let mut logs_put_aside = Vec::new();
+    for file in [layout.log(), layout.log_before()] {
+        if let Some(aside) =
+            crate::state::put_aside_unless_closed(&file, &closed).map_err(|_| exit::STATE)?
+        {
+            logs_put_aside.push(aside);
+        }
+    }
     let log = Arc::new(FileLog::open(&layout.log(), LOG_BYTES).map_err(|_| exit::STATE)?);
     let say = {
         let log = Arc::clone(&log);
         move |line: &str| log.line(line)
     };
+    for (name, what) in &logs_put_aside {
+        say(&format!(
+            "a log that was here was put aside as {name} and is not added to: {what}"
+        ));
+    }
 
     let held = own::privileges();
     say(&format!(
@@ -237,11 +259,13 @@ fn as_the_manager_runs_it(running: &control::Running) -> Result<(), u32> {
     })?;
 
     let endpoint = Endpoint::installed();
-    let server = Arc::new(Server::new(
-        scanner,
-        Config::installed(),
-        Box::new(say.clone()),
-    ));
+    // What the service keeps is in the folder that was looked at above:
+    // nobody but the system and the administrators can write there, so
+    // what is read from it is what one of them put there.
+    let server = Arc::new(
+        Server::new(scanner, Config::installed(), Box::new(say.clone()))
+            .keeping_closed_state_in(&layout.state, &closed),
+    );
     let listener = Listener::bind_for(&endpoint, Callers::Users).map_err(|error| {
         say(&format!("cannot listen at {endpoint}: {error}"));
         exit::ENDPOINT

@@ -100,7 +100,8 @@ pub struct Layout {
     /// The folder of the programs, and of a rule bundle and a signature
     /// database if there are any.
     pub programs: PathBuf,
-    /// The folder of what the service keeps. For now that is its log.
+    /// The folder of what the service keeps: its log, its settings and
+    /// the record of who changed them.
     pub state: PathBuf,
 }
 

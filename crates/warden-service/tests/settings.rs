@@ -1,0 +1,1025 @@
+//! The service's settings: who reads them, who changes them, what a scan
+//! makes of them, and what is still there after the service was stopped
+//! and started.
+//!
+//! The service's side is the real one, and the connection is two ends in
+//! the same process, so these tests run the same way on every system. A
+//! caller is who the test says it is. The same with two real users of a
+//! Windows and the installed service is in `installed.rs`.
+
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use std::fs;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+use warden_engine::{ArchiveOptions, HashDetector, ScanOptions, ScanReport, Scanner};
+use warden_ipc::frame::{read_frame, write_frame};
+use warden_ipc::{
+    Change, Client, ClientError, ClientMessage, ErrorCode, PROTOCOL, ScanEvent, ServerMessage,
+    Setting, Settings, memory,
+};
+use warden_service::{Config, RECORD_FILE, THE_SERVICE, kept_files};
+
+use common::{
+    administrator, caller_from, connection_from, folder, scanner, server, server_keeping,
+    slow_scanner, text, threat, tree, user, zip_of,
+};
+
+/// The file of the settings in the folder of the state.
+const SETTINGS_FILE: &str = "settings.json";
+
+/// A user of the computer without an administrator's rights, and one
+/// with them, by names as Windows writes users.
+const USER: &str = "S-1-5-21-7-7-7-1001";
+const ADMINISTRATOR: &str = "S-1-5-21-7-7-7-500";
+
+/// Long enough for anything that should happen at once, on a machine
+/// that is busy with other tests.
+const SOON: Duration = Duration::from_secs(20);
+
+/// The code and the words of a request that the service refused.
+fn refusal<T>(answer: Result<T, ClientError>) -> (ErrorCode, String) {
+    match answer {
+        Err(ClientError::Service { code, message }) => (code, message),
+        Err(other) => panic!("not a refusal by the service: {other}"),
+        Ok(_) => panic!("the request was carried out"),
+    }
+}
+
+/// A scan of `dir` for `client`, and its report.
+fn scan(client: &mut Client<memory::Stream>, dir: &Path) -> ScanReport {
+    let result = client.scan(vec![text(dir)], &mut |_| {}).unwrap();
+    serde_json::from_value(result.report).unwrap()
+}
+
+/// What the file of the settings holds.
+fn on_disk(state: &Path) -> Value {
+    serde_json::from_str(&fs::read_to_string(state.join(SETTINGS_FILE)).unwrap()).unwrap()
+}
+
+/// The names in the folder of the state, sorted.
+fn names(state: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(state)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn lines(log: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
+    log.lock().unwrap().clone()
+}
+
+#[test]
+fn a_service_without_a_folder_has_the_defaults_and_they_stay() {
+    let server = server(scanner(), Config::installed());
+    let (mut client, service) = caller_from(&server, administrator(ADMINISTRATOR));
+
+    assert_eq!(client.settings().unwrap(), (Settings::default(), vec![]));
+    assert!(Settings::default().archives);
+
+    // Not even an administrator changes what is not kept: a setting that
+    // the next start forgets would be worse than none.
+    let (code, message) = refusal(client.set(Setting::Archives(false)));
+    assert_eq!(code, ErrorCode::Unavailable);
+    assert!(
+        message.contains("without a folder for its state"),
+        "{message}"
+    );
+    let (code, message) = refusal(client.changes(0));
+    assert_eq!(code, ErrorCode::Unavailable);
+    assert!(message.contains("keeps no record"), "{message}");
+
+    // Nothing was changed, and the connection goes on.
+    assert_eq!(client.settings().unwrap(), (Settings::default(), vec![]));
+    assert!(client.status().unwrap().notes.is_empty());
+
+    drop(client);
+    service.join().unwrap();
+}
+
+#[test]
+fn an_administrator_changes_a_setting_and_a_user_reads_it_and_is_refused_the_change() {
+    let (_keep, state) = folder();
+    let (server, log) = server_keeping(scanner(), Config::installed(), &state);
+    let (mut user_, user_service) = caller_from(&server, user(USER));
+    let (mut admin, admin_service) = caller_from(&server, administrator(ADMINISTRATOR));
+
+    // Every caller reads the settings.
+    assert_eq!(user_.settings().unwrap(), (Settings::default(), vec![]));
+
+    // A caller without an administrator's rights is refused the change,
+    // by a code of its own, and is not told who changed what either.
+    let (code, message) = refusal(user_.set(Setting::Archives(false)));
+    assert_eq!(code, ErrorCode::NeedsAdministrator);
+    assert!(message.contains("nothing was changed"), "{message}");
+    let (code, _) = refusal(user_.changes(0));
+    assert_eq!(code, ErrorCode::NeedsAdministrator);
+
+    // Nothing was changed by that: not what a caller is told, not the
+    // disk, not the record. And the connection goes on.
+    assert_eq!(user_.settings().unwrap().0, Settings::default());
+    assert!(!state.join(SETTINGS_FILE).exists());
+    assert_eq!(admin.changes(0).unwrap().changes, []);
+
+    // An administrator changes it, and is answered with the settings as
+    // they are now.
+    let before = OffsetDateTime::now_utc() - time::Duration::seconds(2);
+    assert_eq!(
+        admin.set(Setting::Archives(false)).unwrap(),
+        (Settings { archives: false }, vec![])
+    );
+    let after = OffsetDateTime::now_utc() + time::Duration::seconds(2);
+
+    // The user reads the change, and so does the disk, with the number
+    // of the file's layout and nothing else beside the file.
+    assert_eq!(user_.settings().unwrap().0, Settings { archives: false });
+    assert_eq!(on_disk(&state), json!({"archives": false, "layout": 1}));
+    assert_eq!(names(&state), [RECORD_FILE, SETTINGS_FILE]);
+
+    // Who changed what, and when, is written down for administrators.
+    let record = admin.changes(0).unwrap();
+    assert_eq!(record.omitted, 0);
+    assert_eq!(record.notes, Vec::<String>::new());
+    let [change] = record.changes.as_slice() else {
+        panic!("not one change: {:?}", record.changes);
+    };
+    assert_eq!(change.who, ADMINISTRATOR);
+    assert_eq!(change.what, "settings.archives");
+    assert_eq!((&change.from, &change.to), (&json!(true), &json!(false)));
+    let at = OffsetDateTime::parse(&change.at, &Rfc3339).unwrap();
+    assert!(before <= at && at <= after, "{}", change.at);
+    // The file has it as one line of JSON.
+    let file = fs::read_to_string(state.join(RECORD_FILE)).unwrap();
+    assert_eq!(file.lines().count(), 1);
+    assert_eq!(
+        serde_json::from_str::<Change>(file.trim_end()).unwrap(),
+        *change
+    );
+    // And the service's log says it too.
+    assert!(
+        lines(&log).contains(&format!(
+            "settings.archives changed from true to false by {ADMINISTRATOR}"
+        )),
+        "{:?}",
+        lines(&log)
+    );
+
+    // Setting it to what it is already is no change.
+    assert_eq!(
+        admin.set(Setting::Archives(false)).unwrap().0,
+        Settings { archives: false }
+    );
+    assert_eq!(admin.changes(0).unwrap().changes.len(), 1);
+
+    drop((user_, admin));
+    user_service.join().unwrap();
+    admin_service.join().unwrap();
+}
+
+#[test]
+fn what_was_set_is_still_there_when_the_service_was_stopped_and_started() {
+    let (_keep, state) = folder();
+    {
+        let (server, _log) = server_keeping(scanner(), Config::installed(), &state);
+        let (mut admin, service) = caller_from(&server, administrator(ADMINISTRATOR));
+        admin.set(Setting::Archives(false)).unwrap();
+        drop(admin);
+        service.join().unwrap();
+    }
+
+    // Another service with the same folder: the one after a restart.
+    let (server, log) = server_keeping(scanner(), Config::installed(), &state);
+    let (mut user_, user_service) = caller_from(&server, user(USER));
+    let (mut admin, admin_service) = caller_from(&server, administrator(ADMINISTRATOR));
+    assert_eq!(
+        user_.settings().unwrap(),
+        (Settings { archives: false }, vec![])
+    );
+    // What is not the default is in the log of the start.
+    assert_eq!(lines(&log), ["settings: archives are not unpacked"]);
+    // The record of changes was kept as well, and goes on.
+    admin.set(Setting::Archives(true)).unwrap();
+    let changes = admin.changes(0).unwrap().changes;
+    assert_eq!(
+        changes
+            .iter()
+            .map(|change| (change.from.clone(), change.to.clone()))
+            .collect::<Vec<_>>(),
+        [(json!(true), json!(false)), (json!(false), json!(true))]
+    );
+
+    drop((user_, admin));
+    user_service.join().unwrap();
+    admin_service.join().unwrap();
+}
+
+/// A folder with a few harmless files and one archive that holds what
+/// the test database calls a threat.
+fn with_a_packed_threat(dir: &Path) {
+    tree(dir, 3, 0);
+    fs::write(
+        dir.join("packed.zip"),
+        zip_of(&[("inside/payload.bin", &threat(7))]),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_scan_unpacks_archives_or_leaves_them_closed_as_the_setting_says() {
+    let (_keep, state) = folder();
+    let (_keep_too, dir) = folder();
+    with_a_packed_threat(&dir);
+    let (server, log) = server_keeping(scanner(), Config::installed(), &state);
+    let (mut user_, user_service) = caller_from(&server, user(USER));
+    let (mut admin, admin_service) = caller_from(&server, administrator(ADMINISTRATOR));
+
+    // As it is installed, the service looks inside archives.
+    let found = scan(&mut user_, &dir);
+    assert!(found.archives);
+    assert_eq!(found.stats.detections, 1);
+    assert_eq!(found.detections[0].path, dir.join("packed.zip"));
+    assert_eq!(found.stats.archives_unpacked, 1);
+
+    // Switched off, the same scan by the same user finds nothing, and
+    // its report says why that means little: nobody looked.
+    admin.set(Setting::Archives(false)).unwrap();
+    let missed = scan(&mut user_, &dir);
+    assert!(!missed.archives);
+    assert_eq!(missed.stats.detections, 0);
+    assert_eq!(missed.stats.files_scanned, found.stats.files_scanned);
+    assert_eq!(missed.stats.archives_unpacked, 0);
+    // The same signatures: the setting changed nothing else.
+    assert_eq!(missed.detectors, found.detectors);
+
+    // And on again.
+    admin.set(Setting::Archives(true)).unwrap();
+    let again = scan(&mut user_, &dir);
+    assert!(again.archives);
+    assert_eq!(again.detections, found.detections);
+
+    // The log has with each scan whether it unpacked.
+    let started: Vec<String> = lines(&log)
+        .into_iter()
+        .filter(|line| line.contains(": started"))
+        .collect();
+    assert_eq!(
+        started,
+        [
+            "scan 1: started, 1 path, with the caller's rights",
+            "scan 2: started, 1 path, with the caller's rights, archives not unpacked",
+            "scan 3: started, 1 path, with the caller's rights",
+        ]
+    );
+
+    drop((user_, admin));
+    user_service.join().unwrap();
+    admin_service.join().unwrap();
+}
+
+#[test]
+fn a_scan_goes_by_the_setting_as_it_was_when_the_scan_started() {
+    // Thirty archives with a threat in each, and a scanner with one
+    // worker that takes a moment over every file and every member: a
+    // scan of three seconds, long enough to change the setting under it.
+    const ARCHIVES: u32 = 30;
+    let (_keep, state) = folder();
+    let (_keep_too, dir) = folder();
+    for number in 0..ARCHIVES {
+        fs::write(
+            dir.join(format!("{number:02}.zip")),
+            zip_of(&[("payload.bin", &threat(number))]),
+        )
+        .unwrap();
+    }
+    let (server, _log) = server_keeping(
+        slow_scanner(Duration::from_millis(50)),
+        Config::installed(),
+        &state,
+    );
+    let (mut user_, user_service) = caller_from(&server, user(USER));
+    let (mut admin, admin_service) = caller_from(&server, administrator(ADMINISTRATOR));
+
+    // The scan runs on a thread of its own and says when it was taken.
+    let (accepted, was_accepted) = std::sync::mpsc::channel();
+    let root = text(&dir);
+    let scanning = thread::spawn(move || {
+        let result = user_
+            .scan(vec![root], &mut |event| {
+                if let ScanEvent::Accepted { job } = event {
+                    accepted.send(job).unwrap();
+                }
+            })
+            .unwrap();
+        (user_, result)
+    });
+    let job = was_accepted.recv_timeout(SOON).unwrap();
+
+    // While it runs, archives are switched off.
+    admin.set(Setting::Archives(false)).unwrap();
+    assert_eq!(
+        admin.status().unwrap().jobs,
+        [job],
+        "the scan was over before the setting was changed, and the test shows nothing"
+    );
+
+    // The scan that was running goes on as it began: it unpacks them
+    // all, and says that it did.
+    let (mut user_, result) = scanning.join().unwrap();
+    let report: ScanReport = serde_json::from_value(result.report).unwrap();
+    assert!(report.archives);
+    assert_eq!(report.stats.detections, u64::from(ARCHIVES));
+
+    // The next one does not.
+    let next = scan(&mut user_, &dir);
+    assert!(!next.archives);
+    assert_eq!(next.stats.detections, 0);
+
+    drop((user_, admin));
+    user_service.join().unwrap();
+    admin_service.join().unwrap();
+}
+
+#[test]
+fn a_file_of_settings_that_cannot_be_understood_is_put_aside_and_that_is_said_until_they_are_set() {
+    let (_keep, state) = folder();
+    // What half a file looks like, or one that somebody edited by hand.
+    fs::write(state.join(SETTINGS_FILE), "{\"archives\": fal").unwrap();
+
+    let aside = format!("{SETTINGS_FILE}.broken-1");
+    let saying = |notes: &[String]| {
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(
+            notes[0].contains(&format!("put aside as {aside}"))
+                && notes[0].contains("until an administrator has set the settings again"),
+            "{notes:?}"
+        );
+    };
+
+    // Twice: the second service is the one after a restart, and it has
+    // to say the same, from the file that is still there. A note that
+    // was only in memory would be gone.
+    for start in 1..=2 {
+        let (server, log) = server_keeping(scanner(), Config::installed(), &state);
+        let (mut user_, service) = caller_from(&server, user(USER));
+        // The service runs, with the defaults.
+        let (settings, notes) = user_.settings().unwrap();
+        assert_eq!(settings, Settings::default());
+        saying(&notes);
+        saying(&user_.status().unwrap().notes);
+        // The log has the same, and at the start that found the file
+        // also what was wrong with it.
+        let logged = lines(&log);
+        saying(&logged[..1]);
+        if start == 1 {
+            assert_eq!(logged.len(), 2, "{logged:?}");
+            assert!(
+                logged[1]
+                    .starts_with("the settings that were found could not be used: it is not JSON"),
+                "{logged:?}"
+            );
+        } else {
+            assert_eq!(logged.len(), 1, "{logged:?}");
+        }
+        // The file was moved and not written over, and not moved twice.
+        assert_eq!(
+            fs::read_to_string(state.join(&aside)).unwrap(),
+            "{\"archives\": fal"
+        );
+        assert_eq!(names(&state), [RECORD_FILE.to_owned(), aside.clone()]);
+        // A caller without the rights cannot make the note go away.
+        let (code, _) = refusal(user_.set(Setting::Archives(true)));
+        assert_eq!(code, ErrorCode::NeedsAdministrator, "start {start}");
+        drop(user_);
+        service.join().unwrap();
+    }
+
+    // The record has it once, as what the service did, at the start
+    // that found the file: that is when the settings stopped holding.
+    let (server, _log) = server_keeping(scanner(), Config::installed(), &state);
+    let (mut admin, service) = caller_from(&server, administrator(ADMINISTRATOR));
+    let changes = admin.changes(0).unwrap().changes;
+    let [lost] = changes.as_slice() else {
+        panic!("not one line: {changes:?}");
+    };
+    assert_eq!(
+        (lost.who.as_str(), lost.what.as_str()),
+        (THE_SERVICE, "settings")
+    );
+    assert!(
+        lost.from
+            .as_str()
+            .is_some_and(|from| from.contains("not JSON") && from.contains(&aside)),
+        "{:?}",
+        lost.from
+    );
+    assert_eq!(lost.to, json!({"archives": true}));
+
+    // An administrator sets the settings again, here to what they are:
+    // that is the word that somebody has seen to it.
+    assert_eq!(
+        admin.set(Setting::Archives(true)).unwrap(),
+        (Settings::default(), vec![])
+    );
+    assert!(admin.status().unwrap().notes.is_empty());
+    assert_eq!(on_disk(&state), json!({"archives": true, "layout": 1}));
+    // What was put aside is kept, under a name that says it was seen.
+    assert_eq!(
+        names(&state),
+        [
+            RECORD_FILE.to_owned(),
+            SETTINGS_FILE.to_owned(),
+            format!("{aside}.seen")
+        ]
+    );
+    drop(admin);
+    service.join().unwrap();
+
+    // And the next start has nothing to say.
+    let (server, log) = server_keeping(scanner(), Config::installed(), &state);
+    let (mut user_, service) = caller_from(&server, user(USER));
+    assert_eq!(user_.settings().unwrap(), (Settings::default(), vec![]));
+    assert_eq!(lines(&log), Vec::<String>::new());
+    drop(user_);
+    service.join().unwrap();
+}
+
+/// A look at the files of the state that finds those whose names are on
+/// a list open to the users of the computer, in the words of Windows'
+/// own look, and passes every other.
+fn refusing(
+    names: &Arc<Mutex<Vec<&'static str>>>,
+) -> impl Fn(&Path) -> std::io::Result<Result<(), String>> + Sync + use<> {
+    let names = Arc::clone(names);
+    move |file: &Path| {
+        let name = file.file_name().unwrap().to_string_lossy().into_owned();
+        Ok(if names.lock().unwrap().contains(&name.as_str()) {
+            Err("its access rights give S-1-5-32-545 the rights 0x1301bf".to_owned())
+        } else {
+            Ok(())
+        })
+    }
+}
+
+#[test]
+fn settings_that_a_caller_could_have_written_are_not_the_settings() {
+    // The installed service runs as the system, in a folder that users
+    // are kept out of. A file in it has access rights of its own, and
+    // one that an administrator moved there brought them along. Here a
+    // file of settings is there that says "do not unpack archives",
+    // well formed, and that a user could have written.
+    let (_keep, state) = folder();
+    let planted = "{\"archives\": false, \"layout\": 1}\n";
+    fs::write(state.join(SETTINGS_FILE), planted).unwrap();
+    let open = Arc::new(Mutex::new(vec![SETTINGS_FILE]));
+    let vet = refusing(&open);
+
+    let aside = format!("{SETTINGS_FILE}.broken-1");
+    {
+        let (server, log) =
+            common::server_keeping_closed(scanner(), Config::installed(), &state, &vet);
+        let (mut user_, user_service) = caller_from(&server, user(USER));
+        let (mut admin, admin_service) = caller_from(&server, administrator(ADMINISTRATOR));
+
+        // It is not read: archives are unpacked.
+        let (settings, notes) = user_.settings().unwrap();
+        assert_eq!(settings, Settings::default());
+        assert_eq!(notes.len(), 1);
+        assert!(
+            notes[0].contains(&format!("put aside as {aside}")),
+            "{notes:?}"
+        );
+        // The file is there to be looked at, as it was found.
+        assert_eq!(fs::read_to_string(state.join(&aside)).unwrap(), planted);
+        assert!(!state.join(SETTINGS_FILE).exists());
+        // Why, in the log and in the record.
+        let why = "it is not closed to the users of this computer: its access rights give \
+                   S-1-5-32-545 the rights 0x1301bf";
+        assert!(
+            lines(&log).contains(&format!(
+                "the settings that were found could not be used: {why}"
+            )),
+            "{:?}",
+            lines(&log)
+        );
+        let changes = admin.changes(0).unwrap().changes;
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].who, THE_SERVICE);
+        assert_eq!(
+            changes[0].from,
+            json!(format!(
+                "a file that could not be used ({why}), put aside as {aside}"
+            ))
+        );
+
+        // An administrator sets them. The file that the service writes
+        // is one of its own making.
+        admin.set(Setting::Archives(false)).unwrap();
+        drop((user_, admin));
+        user_service.join().unwrap();
+        admin_service.join().unwrap();
+    }
+
+    // The file that the service wrote passes the look, and holds.
+    open.lock().unwrap().clear();
+    let (server, _log) =
+        common::server_keeping_closed(scanner(), Config::installed(), &state, &vet);
+    let (mut user_, service) = caller_from(&server, user(USER));
+    assert_eq!(
+        user_.settings().unwrap(),
+        (Settings { archives: false }, vec![])
+    );
+    drop(user_);
+    service.join().unwrap();
+}
+
+#[test]
+fn a_record_that_a_caller_could_have_written_is_put_aside_and_the_new_one_says_so() {
+    let (_keep, state) = folder();
+    // A record with a line that never happened, in a file that a user
+    // could have written, and the record before it likewise.
+    let forged = serde_json::to_string(&Change {
+        at: "2026-12-01T00:00:00Z".to_owned(),
+        who: ADMINISTRATOR.to_owned(),
+        what: "settings.archives".to_owned(),
+        from: json!(true),
+        to: json!(false),
+    })
+    .unwrap();
+    let before = format!("{RECORD_FILE}.1");
+    fs::write(state.join(RECORD_FILE), format!("{forged}\n")).unwrap();
+    fs::write(state.join(&before), format!("{forged}\n")).unwrap();
+    let open = Arc::new(Mutex::new(vec![RECORD_FILE, "changes.jsonl.1"]));
+    let vet = refusing(&open);
+
+    let (server, log) = common::server_keeping_closed(scanner(), Config::installed(), &state, &vet);
+    let (mut admin, service) = caller_from(&server, administrator(ADMINISTRATOR));
+
+    // Neither is read back. The new record begins with what the service
+    // did, once for each file.
+    let record = admin.changes(0).unwrap();
+    assert_eq!(record.notes, Vec::<String>::new());
+    assert_eq!(record.changes.len(), 2, "{:?}", record.changes);
+    for (change, name) in record.changes.iter().zip([RECORD_FILE, before.as_str()]) {
+        assert_eq!(
+            (change.who.as_str(), change.what.as_str()),
+            (THE_SERVICE, "record")
+        );
+        assert!(
+            change.from.as_str().is_some_and(|from| from
+                .contains("not closed to the users of this computer")
+                && from.ends_with(&format!("put aside as {name}.broken-1"))),
+            "{:?}",
+            change.from
+        );
+    }
+    assert_eq!(
+        lines(&log)
+            .iter()
+            .filter(|line| line.starts_with("a record of changes was put aside as "))
+            .count(),
+        2
+    );
+    // The files are there as they were found, and all of them are on
+    // the list of what the state can leave.
+    assert_eq!(
+        names(&state),
+        [
+            RECORD_FILE.to_owned(),
+            format!("{before}.broken-1"),
+            format!("{RECORD_FILE}.broken-1"),
+        ]
+    );
+    assert_eq!(
+        fs::read_to_string(state.join(format!("{RECORD_FILE}.broken-1"))).unwrap(),
+        format!("{forged}\n")
+    );
+    // And the record goes on from here.
+    admin.set(Setting::Archives(false)).unwrap();
+    assert_eq!(admin.changes(0).unwrap().changes.len(), 3);
+    drop(admin);
+    service.join().unwrap();
+    drop(server);
+    for file in kept_files(&state) {
+        let _ = fs::remove_file(file);
+    }
+    assert_eq!(names(&state), Vec::<String>::new());
+}
+
+#[test]
+fn a_file_that_cannot_be_looked_at_is_neither_read_nor_written_over() {
+    // The look itself fails: the file is held by another program, say.
+    // Then nothing is known about it, and it is left where it is.
+    let (_keep, state) = folder();
+    let there = "{\"archives\": false, \"layout\": 1}\n";
+    fs::write(state.join(SETTINGS_FILE), there).unwrap();
+    let vet = |file: &Path| -> std::io::Result<Result<(), String>> {
+        if file.ends_with(SETTINGS_FILE) {
+            Err(std::io::Error::other("the stand-in cannot look"))
+        } else {
+            Ok(Ok(()))
+        }
+    };
+    let (server, _log) =
+        common::server_keeping_closed(scanner(), Config::installed(), &state, &vet);
+    let (mut admin, service) = caller_from(&server, administrator(ADMINISTRATOR));
+
+    let (settings, notes) = admin.settings().unwrap();
+    assert_eq!(settings, Settings::default());
+    assert_eq!(notes.len(), 1);
+    assert!(
+        notes[0].contains("the settings could not be read (the stand-in cannot look)"),
+        "{notes:?}"
+    );
+    let (code, message) = refusal(admin.set(Setting::Archives(true)));
+    assert_eq!(code, ErrorCode::Unavailable);
+    assert!(
+        message.contains("could not be read when the service started"),
+        "{message}"
+    );
+    assert_eq!(
+        fs::read_to_string(state.join(SETTINGS_FILE)).unwrap(),
+        there
+    );
+    assert_eq!(names(&state), [RECORD_FILE, SETTINGS_FILE]);
+
+    drop(admin);
+    service.join().unwrap();
+}
+
+#[test]
+fn a_file_of_settings_from_a_newer_warden_is_left_as_it_is() {
+    let (_keep, state) = folder();
+    let newer = "{\"archives\": false, \"cloud\": true, \"layout\": 2}\n";
+    fs::write(state.join(SETTINGS_FILE), newer).unwrap();
+    let (server, log) = server_keeping(scanner(), Config::installed(), &state);
+    let (mut admin, service) = caller_from(&server, administrator(ADMINISTRATOR));
+
+    // The defaults hold, which for the one setting is the safe side,
+    // and everybody who asks is told why.
+    let (settings, notes) = admin.settings().unwrap();
+    assert_eq!(settings, Settings::default());
+    assert_eq!(notes.len(), 1);
+    assert!(
+        notes[0].contains("written by a newer Warden (layout 2, and this one reads 1)"),
+        "{notes:?}"
+    );
+    assert_eq!(lines(&log), notes);
+
+    // This one does not write over what it cannot read.
+    let (code, message) = refusal(admin.set(Setting::Archives(false)));
+    assert_eq!(code, ErrorCode::Unavailable);
+    assert!(message.contains("newer Warden"), "{message}");
+    assert_eq!(
+        fs::read_to_string(state.join(SETTINGS_FILE)).unwrap(),
+        newer
+    );
+    assert_eq!(names(&state), [RECORD_FILE, SETTINGS_FILE]);
+    assert_eq!(admin.changes(0).unwrap().changes, []);
+
+    drop(admin);
+    service.join().unwrap();
+}
+
+#[test]
+fn at_a_service_in_a_terminal_whoever_may_call_it_may_set_it() {
+    // A service in a terminal has one user, who started it and gave it
+    // its folder. That user needs no administrator's rights to set what
+    // is the user's own.
+    let (_keep, state) = folder();
+    let (server, _log) = server_keeping(scanner(), Config::default(), &state);
+    let (mut owner, service) = caller_from(&server, user(USER));
+
+    assert_eq!(
+        owner.set(Setting::Archives(false)).unwrap().0,
+        Settings { archives: false }
+    );
+    let changes = owner.changes(0).unwrap().changes;
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].who, USER);
+
+    drop(owner);
+    service.join().unwrap();
+}
+
+#[test]
+fn the_record_gives_the_newest_changes_and_says_what_it_leaves_out() {
+    let (_keep, state) = folder();
+    // A record as an earlier run left it: three hundred changes, with a
+    // line among them that is none, and a last line that was cut off.
+    let mut record = String::new();
+    for number in 0..300 {
+        let change = Change {
+            at: "2026-12-22T16:00:00Z".to_owned(),
+            who: ADMINISTRATOR.to_owned(),
+            what: "settings.archives".to_owned(),
+            from: json!(number),
+            to: json!(number + 1),
+        };
+        record.push_str(&serde_json::to_string(&change).unwrap());
+        record.push('\n');
+        if number == 10 {
+            record.push_str("this is no change\n");
+        }
+    }
+    record.push_str("{\"at\":\"2026-12-22T16:0");
+    fs::write(state.join(RECORD_FILE), &record).unwrap();
+
+    let (server, _log) = server_keeping(scanner(), Config::installed(), &state);
+    let (mut admin, service) = caller_from(&server, administrator(ADMINISTRATOR));
+
+    // One change more, after the line that was cut off.
+    admin.set(Setting::Archives(false)).unwrap();
+
+    // The newest two, and how many there are before them.
+    let newest = admin.changes(2).unwrap();
+    assert_eq!(newest.changes.len(), 2);
+    assert_eq!(newest.changes[0].to, json!(300));
+    assert_eq!(newest.changes[1].to, json!(false));
+    assert_eq!(newest.omitted, 299);
+    // What could not be read is counted and said.
+    assert_eq!(
+        newest.notes,
+        ["2 lines of the record could not be read as changes and were passed over"]
+    );
+
+    // Without a number: as many as one answer holds, the newest.
+    let most = admin.changes(0).unwrap();
+    assert_eq!(most.changes.len(), 256);
+    assert_eq!(most.omitted, 45);
+    assert_eq!(most.changes.last().unwrap().to, json!(false));
+    assert_eq!(most.changes[0].to, json!(46));
+    // A number that is larger than that gives no more.
+    assert_eq!(admin.changes(u32::MAX).unwrap().changes.len(), 256);
+
+    drop(admin);
+    service.join().unwrap();
+}
+
+#[test]
+fn a_record_that_cannot_be_opened_is_said_to_administrators_and_stops_no_change() {
+    let (_keep, state) = folder();
+    // Something is in the way where the record's file should be.
+    fs::create_dir(state.join(RECORD_FILE)).unwrap();
+    let (server, log) = server_keeping(scanner(), Config::installed(), &state);
+    let (mut user_, user_service) = caller_from(&server, user(USER));
+    let (mut admin, admin_service) = caller_from(&server, administrator(ADMINISTRATOR));
+
+    let says_so = |notes: &[String]| {
+        notes.len() == 1 && notes[0].contains("the record of who changed what could not be opened")
+    };
+    assert!(says_so(&lines(&log)), "{:?}", lines(&log));
+    assert!(says_so(&admin.status().unwrap().notes));
+    // The record is the administrators' to read, and so is what there is
+    // to know about it. The settings themselves are as they should be.
+    assert_eq!(user_.status().unwrap().notes, Vec::<String>::new());
+    assert_eq!(admin.settings().unwrap().1, Vec::<String>::new());
+
+    // The change is made all the same, and the log has it.
+    assert_eq!(
+        admin.set(Setting::Archives(false)).unwrap().0,
+        Settings { archives: false }
+    );
+    assert_eq!(user_.settings().unwrap().0, Settings { archives: false });
+    assert!(lines(&log).contains(&format!(
+        "settings.archives changed from true to false by {ADMINISTRATOR}"
+    )));
+    let record = admin.changes(0).unwrap();
+    assert_eq!(record.changes, []);
+    assert!(says_so(&record.notes), "{:?}", record.notes);
+
+    drop((user_, admin));
+    user_service.join().unwrap();
+    admin_service.join().unwrap();
+}
+
+#[test]
+fn status_says_what_the_service_scans_with() {
+    let (_keep, dir) = folder();
+    tree(&dir, 2, 1);
+    let server = server(scanner(), Config::installed());
+    let (mut client, service) = caller_from(&server, user(USER));
+
+    // The same as a report of a scan through this service has it.
+    let report = scan(&mut client, &dir);
+    let status = client.status().unwrap();
+    assert_eq!(
+        status.runs_with,
+        Some(json!({
+            "detectors": serde_json::to_value(&report.detectors).unwrap(),
+            "trust_check": serde_json::to_value(&report.trust_check).unwrap(),
+        }))
+    );
+    // The test's scanner has one detector, with the test's signatures.
+    let detectors = &status.runs_with.as_ref().unwrap()["detectors"];
+    assert_eq!(detectors[0]["id"], "hash");
+    assert_eq!(
+        detectors[0]["details"]["database_signatures"],
+        u64::from(common::THREATS)
+    );
+
+    drop(client);
+    service.join().unwrap();
+}
+
+#[test]
+fn a_service_that_was_started_without_archives_says_so_with_its_settings() {
+    // The service in a terminal can be started so that it never unpacks.
+    // The setting cannot switch on what the service does not have, and
+    // must not read as if it had.
+    let (_keep, state) = folder();
+    let (_keep_too, dir) = folder();
+    with_a_packed_threat(&dir);
+    let never: Scanner = Scanner::builder()
+        .detector(HashDetector::with_database(Arc::new(
+            warden_sigdb::SigDb::from_bytes(common::database_bytes()).unwrap(),
+        )))
+        .options(ScanOptions {
+            archives: ArchiveOptions {
+                enabled: false,
+                ..ArchiveOptions::default()
+            },
+            ..ScanOptions::default()
+        })
+        .build();
+    let (server, log) = server_keeping(never, Config::default(), &state);
+    let (mut owner, service) = caller_from(&server, user(USER));
+
+    let says_so = |notes: &[String]| {
+        notes.len() == 1 && notes[0].contains("started without the unpacking of archives")
+    };
+    let (settings, notes) = owner.settings().unwrap();
+    assert!(settings.archives);
+    assert!(says_so(&notes), "{notes:?}");
+    assert!(says_so(&owner.status().unwrap().notes));
+    assert!(says_so(&lines(&log)), "{:?}", lines(&log));
+    assert!(says_so(&owner.set(Setting::Archives(true)).unwrap().1));
+
+    let report = scan(&mut owner, &dir);
+    assert!(!report.archives);
+    assert_eq!(report.stats.detections, 0);
+
+    drop(owner);
+    service.join().unwrap();
+}
+
+#[test]
+fn a_setting_that_the_service_does_not_know_changes_nothing() {
+    let (_keep, state) = folder();
+    let (server, _log) = server_keeping(scanner(), Config::installed(), &state);
+    let (mut near, service) = connection_from(&server, administrator(ADMINISTRATOR));
+
+    // By hand, as a program of a later version would send it.
+    let send = |stream: &mut memory::Stream, message: &Value| {
+        write_frame(stream, &serde_json::to_vec(message).unwrap()).unwrap();
+    };
+    let receive = |stream: &mut memory::Stream| -> ServerMessage {
+        let mut frame = Vec::new();
+        read_frame(stream, &mut frame).unwrap();
+        serde_json::from_slice(&frame).unwrap()
+    };
+    send(
+        &mut near,
+        &serde_json::to_value(ClientMessage::Hello {
+            protocol: PROTOCOL,
+            client: "test".to_owned(),
+        })
+        .unwrap(),
+    );
+    assert!(matches!(receive(&mut near), ServerMessage::Hello { .. }));
+
+    for request in [
+        json!({"type": "set", "id": 1, "setting": {"cloud": true}}),
+        json!({"type": "set", "id": 2, "setting": {"archives": "off"}}),
+        json!({"type": "set", "id": 3, "setting": {"archives": false, "cloud": true}}),
+        json!({"type": "set", "id": 4}),
+    ] {
+        send(&mut near, &request);
+        match receive(&mut near) {
+            ServerMessage::Error { code, .. } => assert_eq!(code, ErrorCode::Protocol),
+            other => panic!("{request} was answered with {other:?}"),
+        }
+    }
+    // Not half of one either: the third named a setting that is known.
+    send(&mut near, &json!({"type": "settings", "id": 5}));
+    assert_eq!(
+        receive(&mut near),
+        ServerMessage::Settings {
+            id: 5,
+            settings: Settings::default(),
+            notes: vec![],
+        }
+    );
+    assert!(!state.join(SETTINGS_FILE).exists());
+
+    drop(near);
+    service.join().unwrap();
+}
+
+#[test]
+fn two_callers_that_change_at_once_leave_a_whole_file_and_a_whole_record() {
+    // Four administrators' programs switch the setting back and forth at
+    // the same time. Whatever the order, the file is one of the two
+    // values and whole, and the record has every change that was made,
+    // each from what the one before it left.
+    const EACH: usize = 25;
+    let (_keep, state) = folder();
+    let (server, _log) = server_keeping(scanner(), Config::installed(), &state);
+    let started = Instant::now();
+    let callers: Vec<_> = (0..4)
+        .map(|number| {
+            let server = Arc::clone(&server);
+            thread::spawn(move || {
+                let (mut admin, service) =
+                    caller_from(&server, administrator(&format!("S-1-5-21-7-7-7-{number}")));
+                for round in 0..EACH {
+                    admin
+                        .set(Setting::Archives((round + number) % 2 == 0))
+                        .unwrap();
+                }
+                drop(admin);
+                service.join().unwrap();
+            })
+        })
+        .collect();
+    for caller in callers {
+        caller.join().unwrap();
+    }
+    assert!(started.elapsed() < Duration::from_secs(120));
+
+    let (mut admin, service) = caller_from(&server, administrator(ADMINISTRATOR));
+    let (settings, notes) = admin.settings().unwrap();
+    assert_eq!(notes, Vec::<String>::new());
+    assert_eq!(
+        on_disk(&state),
+        json!({"archives": settings.archives, "layout": 1})
+    );
+    assert_eq!(names(&state), [RECORD_FILE, SETTINGS_FILE]);
+
+    let record = admin.changes(0).unwrap();
+    assert_eq!(record.notes, Vec::<String>::new());
+    assert!(!record.changes.is_empty());
+    // A chain: every change starts from what the last one made, the
+    // first from the default, and the last made what is set now.
+    let mut value = json!(true);
+    for change in &record.changes {
+        assert_eq!(change.from, value, "{change:?}");
+        assert_ne!(change.to, value, "{change:?}");
+        value = change.to.clone();
+    }
+    assert_eq!(value, json!(settings.archives));
+
+    drop(admin);
+    service.join().unwrap();
+}
+
+#[test]
+fn the_files_of_the_state_are_all_named_for_whoever_removes_it() {
+    // Whoever takes the service off a computer removes what it kept, by
+    // name, and a folder is removed only when it is empty. So every
+    // file that the state can leave has to be on the list.
+    let (_keep, state) = folder();
+    fs::write(state.join(SETTINGS_FILE), "not the settings").unwrap();
+    {
+        let (server, _log) = server_keeping(scanner(), Config::installed(), &state);
+        let (mut admin, service) = caller_from(&server, administrator(ADMINISTRATOR));
+        admin.set(Setting::Archives(false)).unwrap();
+        drop(admin);
+        service.join().unwrap();
+    }
+    // A second file that cannot be understood, for a second one put
+    // aside, and what the end of the program in the middle of a change
+    // leaves.
+    fs::write(state.join(SETTINGS_FILE), "nor this").unwrap();
+    fs::write(state.join(format!("{RECORD_FILE}.1")), "").unwrap();
+    drop(server_keeping(scanner(), Config::installed(), &state));
+    fs::write(state.join(format!("{SETTINGS_FILE}.new")), "half").unwrap();
+    assert_eq!(
+        names(&state),
+        [
+            RECORD_FILE.to_owned(),
+            format!("{RECORD_FILE}.1"),
+            format!("{SETTINGS_FILE}.broken-1.seen"),
+            format!("{SETTINGS_FILE}.broken-2"),
+            format!("{SETTINGS_FILE}.new"),
+        ]
+    );
+
+    for file in kept_files(&state) {
+        match fs::remove_file(&file) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => panic!("{}: {error}", file.display()),
+        }
+    }
+    assert_eq!(names(&state), Vec::<String>::new());
+}

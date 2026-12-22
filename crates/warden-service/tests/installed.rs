@@ -23,6 +23,12 @@
 //! a program that Windows starts for the user, which is the command
 //! line as it was installed.
 //!
+//! It is also where the first thing that the service keeps is tried with
+//! two real users: a setting that an administrator changes, that a user
+//! reads and is refused the change of, that a scan goes by, and that is
+//! still there when Windows has stopped the service and started it
+//! again.
+//!
 //! Nothing here is malware. A "threat" is a few harmless bytes whose hash
 //! a throwaway signature database names. The test installs that database
 //! next to the service's program, which is also how it sees that the
@@ -41,9 +47,9 @@ use std::time::{Duration, Instant};
 
 use warden_engine::{ScanReport, SkipReason};
 use warden_ipc::transport::nobody_listens;
-use warden_ipc::{Client, Endpoint, ErrorCode, ScanEvent, Stream};
+use warden_ipc::{Client, Endpoint, ErrorCode, ScanEvent, Setting, Settings, Stream};
 use warden_service::installed::{self, InstallError, Source, State, exit};
-use warden_service::{Callers, Config, Listener, Stopper, serve};
+use warden_service::{Callers, Config, Listener, RECORD_FILE, Stopper, THE_SERVICE, serve};
 
 use common::second::{self, ADMINISTRATORS, THE_SYSTEM, USERS, icacls};
 use common::{folder, text, threat, tree};
@@ -613,6 +619,211 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
             second::MAY_BE_CHANGED
         );
     }
+
+    // The settings. They are the first thing that the service keeps
+    // from one run to the next, and changing one is the first request
+    // that takes an administrator's rights: it changes what the service
+    // does for everybody. The one setting so far is whether scans look
+    // inside archives, so there is a folder whose one threat is inside
+    // one. Users may read the folder.
+    let (_keep_packed, packed) = folder();
+    icacls(&packed, &["/grant", &format!("{USERS}:(OI)(CI)RX")]);
+    tree(&packed, 2, 0);
+    fs::write(
+        packed.join("packed.zip"),
+        common::zip_of(&[("inside/payload.bin", &threat(9))]),
+    )
+    .unwrap();
+    let settings_file = layout.state.join("settings.json");
+    let on = Settings { archives: true };
+    let off = Settings { archives: false };
+
+    // As installed: archives are unpacked, there is nothing to say
+    // about the state, and `status` has what the service scans with.
+    let status = administrator.status().unwrap();
+    println!(
+        "what the service says it scans with: {}",
+        serde_json::to_string(&status.runs_with).unwrap()
+    );
+    println!(
+        "what it is set to as installed: {:?}; what it has to say about its state: {:?}",
+        status.settings, status.notes
+    );
+    assert_eq!(status.settings, Some(on));
+    assert!(status.notes.is_empty(), "{:?}", status.notes);
+    let runs_with = status.runs_with.expect("what the service scans with");
+    assert!(
+        runs_with["detectors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|detector| detector["id"] == "hash"
+                && detector["details"]["database_signatures"] == u64::from(common::THREATS)),
+        "{runs_with}"
+    );
+    assert_eq!(runs_with["trust_check"]["available"], true, "{runs_with}");
+    let found = report_of(&mut administrator, &packed);
+    println!(
+        "a scan of a folder whose one threat is inside an archive: {} files, {} detected; \
+         archives unpacked: {}",
+        found.stats.files_scanned, found.stats.detections, found.archives
+    );
+    assert!(found.archives);
+    assert_eq!(found.stats.detections, 1);
+
+    // The second user reads the settings and is refused the change, and
+    // is not told who changed what: as a thread of this test that acts
+    // as the user, and as a program that Windows starts for the user.
+    if let Some((user, logged_on)) = &second {
+        let stream = logged_on.act(|| endpoint.connect()).unwrap();
+        let mut second_user = Client::connect(stream, "test").unwrap();
+        let read = second_user.settings().unwrap();
+        let refused = second_user.set(Setting::Archives(false)).unwrap_err();
+        let not_told = second_user.changes(0).unwrap_err();
+        println!(
+            "the second user reads the settings: {read:?}; asked to switch archives off: \
+             {refused}; asked who changed what: {not_told}"
+        );
+        assert_eq!(read, (on, vec![]));
+        assert_eq!(refused.code(), Some(ErrorCode::NeedsAdministrator));
+        assert_eq!(not_told.code(), Some(ErrorCode::NeedsAdministrator));
+        // The refusal ended nothing: the same connection goes on.
+        assert_eq!(second_user.settings().unwrap().0, on);
+        drop(second_user);
+
+        let shown = user
+            .run(&installed_command_line, &["service", "settings"], &printed)
+            .unwrap();
+        println!(
+            "`warden service settings`, started by the second user (exit code {}):\n{}{}",
+            shown.code, shown.stdout, shown.stderr
+        );
+        assert_eq!(shown.code, 0);
+        assert!(
+            shown.stdout.contains("Archives        on: "),
+            "{}",
+            shown.stdout
+        );
+        for words in [
+            &["service", "set", "archives", "off"][..],
+            &["service", "changes"][..],
+        ] {
+            let refused = user.run(&installed_command_line, words, &printed).unwrap();
+            println!(
+                "`warden {}`, started by the second user: exit code {}; {}",
+                words.join(" "),
+                refused.code,
+                refused.stderr.trim()
+            );
+            assert_eq!(refused.code, 2);
+            assert!(refused.stdout.is_empty(), "{}", refused.stdout);
+            assert!(
+                refused.stderr.contains(
+                    "takes administrator rights at the service that is installed on this \
+                     computer"
+                ),
+                "{}",
+                refused.stderr
+            );
+        }
+    }
+    // Nothing was changed by any of that, and nothing was written.
+    assert_eq!(administrator.settings().unwrap(), (on, vec![]));
+    assert!(!settings_file.exists());
+    assert_eq!(administrator.changes(0).unwrap().changes, []);
+
+    // The test, with an administrator's rights, switches archives off.
+    let answered = administrator.set(Setting::Archives(false)).unwrap();
+    println!("the test switched archives off, and the service answers: {answered:?}");
+    assert_eq!(answered, (off, vec![]));
+    let on_disk = fs::read_to_string(&settings_file).unwrap();
+    println!("{} now holds:\n{on_disk}", settings_file.display());
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&on_disk).unwrap(),
+        serde_json::json!({"archives": false, "layout": 1})
+    );
+    let record = administrator.changes(0).unwrap();
+    println!("the record of who changed what: {:?}", record.changes);
+    assert!(record.notes.is_empty(), "{:?}", record.notes);
+    assert_eq!(record.changes.len(), 1);
+    assert_eq!(record.changes[0].who, caller.user);
+    assert_eq!(record.changes[0].what, "settings.archives");
+    assert!(
+        log_of(&layout).contains(&format!(
+            "settings.archives changed from true to false by {}",
+            caller.user
+        )),
+        "{}",
+        log_of(&layout)
+    );
+
+    // The same scan finds nothing now, and its report says that nobody
+    // looked into the archive.
+    let missed = report_of(&mut administrator, &packed);
+    println!(
+        "the same scan with archives switched off: {} files, {} detected; archives unpacked: {}",
+        missed.stats.files_scanned, missed.stats.detections, missed.archives
+    );
+    assert!(!missed.archives);
+    assert_eq!(missed.stats.detections, 0);
+    assert_eq!(missed.stats.files_scanned, found.stats.files_scanned);
+
+    if let Some((user, logged_on)) = &second {
+        // The file is the service's own. A user who could write it
+        // would have set the service for everybody.
+        let read = logged_on.act(|| fs::read(&settings_file).map(drop));
+        let written = logged_on.act(|| fs::write(&settings_file, b"{}"));
+        println!(
+            "the second user tried to read the file of the settings: {read:?}; and to write \
+             it: {written:?}"
+        );
+        assert_eq!(
+            read.unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            written.unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+
+        // What the user's program is told now, and what its scan says.
+        let shown = user
+            .run(&installed_command_line, &["service", "settings"], &printed)
+            .unwrap();
+        println!(
+            "`warden service settings`, started by the second user (exit code {}):\n{}{}",
+            shown.code, shown.stdout, shown.stderr
+        );
+        assert_eq!(shown.code, 0);
+        assert!(
+            shown.stdout.contains("Archives        off: "),
+            "{}",
+            shown.stdout
+        );
+        let scan = user
+            .run(
+                &installed_command_line,
+                &["service", "scan", &text(&packed), "--no-progress"],
+                &printed,
+            )
+            .unwrap();
+        println!(
+            "`warden service scan` of the folder with the archive, started by the second \
+             user: exit code {}; {}\n{}",
+            scan.code,
+            scan.stderr.trim(),
+            scan.stdout
+        );
+        // 0 is the exit code of a scan that found nothing. That it
+        // looked into no archive is in what it prints.
+        assert_eq!(scan.code, 0, "{}", scan.stderr);
+        assert!(
+            scan.stdout
+                .contains("Archives    not unpacked: that was switched off for this scan"),
+            "{}",
+            scan.stdout
+        );
+    }
     drop(administrator);
 
     // Windows stops it, and it says that it stopped because it was
@@ -645,6 +856,46 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
     );
     let mut caller = Client::connect(endpoint.connect().unwrap(), "test").unwrap();
     assert!(caller.status().unwrap().jobs.is_empty());
+
+    // What was set is still there. The service that Windows started
+    // just now is another process than the one that was told, and has
+    // the setting from its file.
+    let kept = caller.settings().unwrap();
+    println!("after the stop and the start, the service says its settings are: {kept:?}");
+    assert_eq!(kept, (off, vec![]));
+    assert!(
+        log_of(&layout).contains(" settings: archives are not unpacked"),
+        "{}",
+        log_of(&layout)
+    );
+    let still = report_of(&mut caller, &packed);
+    assert!(!still.archives);
+    assert_eq!(still.stats.detections, 0);
+    // Switched on again, a scan finds what is in the archive, and the
+    // record has both changes, the one from before the stop first.
+    assert_eq!(caller.set(Setting::Archives(true)).unwrap(), (on, vec![]));
+    let again = report_of(&mut caller, &packed);
+    assert!(again.archives);
+    assert_eq!(again.stats.detections, 1);
+    let record = caller.changes(0).unwrap();
+    println!("the record of who changed what, after that:");
+    for change in &record.changes {
+        println!(
+            "  {}  {}  {}: {} -> {}",
+            change.at, change.who, change.what, change.from, change.to
+        );
+    }
+    assert_eq!(
+        record
+            .changes
+            .iter()
+            .map(|change| (change.what.as_str(), change.to.clone()))
+            .collect::<Vec<_>>(),
+        [
+            ("settings.archives", serde_json::json!(false)),
+            ("settings.archives", serde_json::json!(true))
+        ]
+    );
     drop(caller);
     assert_eq!(installed::stop(PATIENCE).unwrap().state, State::Stopped);
 
@@ -686,6 +937,86 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
     // With the rights that the folder gives it, the file is read again.
     icacls(&layout.sigdb(), &["/reset"]);
     assert_eq!(installed::start(PATIENCE).unwrap().state, State::Running);
+    assert_eq!(installed::stop(PATIENCE).unwrap().state, State::Stopped);
+
+    // Settings that a user could have written, by the same reasoning: a
+    // file in the closed folder has access rights of its own. Here the
+    // file says "do not look inside archives", well formed, and users
+    // may change it. The service runs, and does not go by it.
+    icacls(&settings_file, &["/grant", &format!("{USERS}:(M)")]);
+    fs::write(&settings_file, "{\"archives\": false, \"layout\": 1}\n").unwrap();
+    assert_eq!(installed::start(PATIENCE).unwrap().state, State::Running);
+    let mut caller = Client::connect(endpoint.connect().unwrap(), "test").unwrap();
+    let (settings, notes) = caller.settings().unwrap();
+    println!(
+        "started with a file of settings that users may change: the settings are \
+         {settings:?}, and the service says: {notes:?}"
+    );
+    assert_eq!(settings, on);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].contains("put aside as settings.json.broken-1"),
+        "{notes:?}"
+    );
+    let log = log_of(&layout);
+    let why = log
+        .lines()
+        .find(|line| line.contains("the settings that were found could not be used"))
+        .unwrap_or_else(|| panic!("the log does not say why:\n{log}"));
+    println!("its log: {why}");
+    assert!(
+        why.contains(
+            "it is not closed to the users of this computer: its access rights give \
+             S-1-5-32-545 the rights"
+        ),
+        "{why}"
+    );
+    assert!(layout.state.join("settings.json.broken-1").is_file());
+    assert!(!settings_file.exists());
+    let record = caller.changes(0).unwrap();
+    let last = record.changes.last().expect("a line by the service");
+    println!(
+        "the last line of the record: {}  {}  {}: {} -> {}",
+        last.at, last.who, last.what, last.from, last.to
+    );
+    assert_eq!(
+        (last.who.as_str(), last.what.as_str()),
+        (THE_SERVICE, "settings")
+    );
+    // An administrator sets them again, and the note is gone. The file
+    // that the service writes is one of its own making, so the next
+    // start reads it without a word.
+    assert_eq!(caller.set(Setting::Archives(true)).unwrap(), (on, vec![]));
+    assert!(caller.status().unwrap().notes.is_empty());
+    drop(caller);
+    assert_eq!(installed::stop(PATIENCE).unwrap().state, State::Stopped);
+    assert_eq!(installed::start(PATIENCE).unwrap().state, State::Running);
+    let mut caller = Client::connect(endpoint.connect().unwrap(), "test").unwrap();
+    assert_eq!(caller.settings().unwrap(), (on, vec![]));
+    drop(caller);
+    assert_eq!(installed::stop(PATIENCE).unwrap().state, State::Stopped);
+
+    // And a log that a user could change. The service does not add to
+    // it: what it wrote would stand among lines that anybody could have
+    // written. It puts the file aside and begins a new one, which says
+    // so first.
+    let before = log_of(&layout);
+    icacls(&layout.log(), &["/grant", &format!("{USERS}:(M)")]);
+    assert_eq!(installed::start(PATIENCE).unwrap().state, State::Running);
+    let log = log_of(&layout);
+    let first = log.lines().next().unwrap();
+    println!("started with a log that users may change; the new log begins: {first}");
+    assert!(
+        first.contains(
+            "a log that was here was put aside as service.log.broken-1 and is not added to: \
+             it is not closed to the users of this computer"
+        ),
+        "{log}"
+    );
+    assert_eq!(
+        fs::read_to_string(layout.state.join("service.log.broken-1")).unwrap(),
+        before
+    );
     assert_eq!(installed::stop(PATIENCE).unwrap().state, State::Stopped);
 
     // A program that has the name of the pipe first keeps the service
@@ -753,6 +1084,13 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
     assert_eq!(installed::registered().unwrap(), None);
     assert!(!layout.programs.exists());
     assert!(layout.log().is_file());
+    assert!(settings_file.is_file());
+    assert!(layout.state.join(RECORD_FILE).is_file());
+    let kept: Vec<String> = fs::read_dir(&layout.state)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    println!("what the service kept, and what is removed with it when that is asked for: {kept:?}");
     let removed = installed::uninstall(true).unwrap();
     println!("and with what it kept: {removed:?}");
     assert!(!removed.was_registered);
