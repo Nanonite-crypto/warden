@@ -330,7 +330,7 @@ follows is about that.
 |---|---|---|
 | 1. A scan through the pipe | The service runs in a terminal, as whoever started it. `warden service scan <folder>` in a second terminal shows the scan's progress as it happens, and Ctrl+C cancels it in the service. On every system; nothing is installed | [Built](#the-first-piece-as-built) on 2026-12-17 |
 | 2. Installed, for a user without administrator rights | `warden service install` registers it with Windows. It runs as the system, and a terminal without administrator rights drives a scan. That scan sees what its user may see and nothing more | [Planned](#the-second-piece-as-planned) on 2026-12-22, in four steps. The first three are built: the service knows who is calling, it scans with the caller's rights, and `warden service install` has Windows run it as the system. The fourth is the criterion, clause by clause: [shown on CI](#the-fourth-step-so-far) but for one clause that waits for later pieces, and not yet run in the virtual machine |
-| 3. What outlasts a restart | History, settings, exclusions and schedules. A scan runs at its time with nobody logged on, and all of it is still there after a restart | Not begun |
+| 3. What outlasts a restart | History, settings, exclusions and schedules. A scan runs at its time with nobody logged on, and all of it is still there after a restart | [Planned](#the-third-piece-as-planned) on 2026-12-22, in five steps. Nothing of it is built |
 | 4. A quarantine for the machine | The quarantine moves into the service, closed to ordinary users, with what starts a file as in phase 5. The file of a program that runs can be taken, because the service stops the program first | Not begun |
 
 **What it takes.**
@@ -994,6 +994,133 @@ program with the right to act as others that sits on the same machine,
 a service of another vendor for one: the tests have a user and an
 administrator.
 
+### The third piece, as planned
+
+Written on 2026-12-22, before any of it is built, and while the run of
+the second piece in the virtual machine still waits for the machine.
+The piece ends with the third criterion: after a restart the service
+runs by itself, its history, settings, exclusions and a schedule are as
+they were, and a scheduled scan has run with nobody having started it.
+It is built in five steps, and each ends with something that runs.
+
+| Step | Ends with | Where it runs |
+|---|---|---|
+| 1. State on disk, and the first setting | The service keeps a file of settings in its folder, replaced as a whole or not at all. An administrator changes a setting, a user reads it and is refused the change, and it is still there when the service was stopped and started. `status` says which rules and signatures the service runs with | Every system, with the service in a terminal and a folder that it is given. CI's Windows with the installed service and the second user |
+| 2. The history | Every scan leaves a line when it starts and one when it ends, with who asked, with which rights, for what, and what was found. `warden service history` shows a user that user's own scans and an administrator everybody's. A scan that was cut off by the end of the service is there as one that did not finish | The same |
+| 3. Exclusions, by where a file really is | An administrator names folders that scans through the service leave out. A file is left out if the place where it really is, asked of the open file, lies in one of them, whatever path it was reached by. The report says what was left out. A user is refused the change and is not shown the list | The same, and on Windows with a link that a user puts where an excluded folder was |
+| 4. Scans on a schedule | An administrator sets a scan for a time of day, daily or weekly, for named folders or for everything. It runs at its time with the service's own rights and nobody logged on, and one whose time passed while the computer was off runs once after the start. Windows starts the service again if it fails | Every system with a clock that the test turns. CI's Windows with a schedule a minute ahead |
+| 5. The criterion, whole | The third criterion from a kit in the virtual machine, through a restart: settings, exclusions, a schedule and the history as they were, and the scheduled scan in the history with nobody having asked for it. The result is in the repository | The virtual machine, tried with one processor first |
+
+**What it takes.**
+
+- **Small files, replaced whole.** Settings, exclusions and schedules
+  are one file of JSON each in the service's folder. A change is
+  written to a new file beside the old one, written through to the
+  disk, and put in the old one's place in one step, so a file is the
+  old one or the new one and never half of each. Each has a version of
+  its layout in it. The folder is the one that the installed service
+  has already, closed to users and looked at each time the service
+  starts; the service in a terminal is given a folder with `--state`,
+  and without one it keeps nothing, as now.
+- **A file that cannot be read is put aside, and said.** Missing means
+  the defaults. One that is there and cannot be read is renamed, the
+  service starts with the defaults for it, and the log and `status`
+  say so until an administrator has set it again. The defaults are the
+  safe side for settings and for exclusions. For schedules they are
+  not, because no schedule is no scan, and that is why it has to be
+  said where somebody looks.
+- **The first setting is a real one.** Whether archives are unpacked.
+  It changes what a scan finds, so a test can see it, and switching it
+  off weakens the protection, so it is an administrator's to change.
+  More come with the app and with protection that watches files.
+- **Who may ask for what.** As the phase's table has it, with what the
+  second piece added: reading the settings is for every caller, and
+  changing them, the exclusions and the schedules for a caller with an
+  administrator's rights. A refusal has a code of its own, so that the
+  command line can say "from a terminal with administrator rights" and
+  not only "no". These are the first requests of the kind that the
+  second criterion's open clause asks about, and each is tried with
+  the second user's program against the installed service.
+- **Exclusions are not shown to users.** The table says that every
+  user may read them. It should not: a list of folders that are not
+  scanned is where a program goes that does not want to be found, and
+  Microsoft took the same list out of the sight of users without
+  administrator rights for that reason. A caller without the rights
+  is told how many there are. What a user does learn is in the report
+  of a scan of the user's own: a folder that was left out is named
+  there as left out, because a report that passed over it in silence
+  would say "nothing found" about files that nobody looked at.
+- **Where a file really is.** An exclusion is stored as the place
+  where the folder really is at the moment it is added, asked of the
+  open folder, and a folder that is not there cannot be excluded. In a
+  scan, the place of each root is asked of the open root once, a
+  folder below it is passed over if it lies in an exclusion by that
+  place, and every file that is opened is asked for its own place
+  before it is read. The last is the one that decides. So a link that
+  a user puts where an excluded folder was leads to files that are
+  scanned, a drive letter that a caller makes up changes nothing, and
+  a file is never left out for the path it was reached by. The engine
+  gets the question "where is this open file" for it, which Windows
+  answers for a handle.
+- **Exclusions hold for every scan through the service**, a user's own
+  included, and not for `warden scan`, which is the engine in the
+  caller's own process and has its own `--exclude`.
+- **The history is lines, two for each scan.** One when it starts: a
+  number of its own, the time, who asked, whether with an
+  administrator's rights, whether it was asked for or scheduled, and
+  what was to be scanned. One when it ends: how it ended, the counts,
+  and what was found, up to a bound for each scan with the count of
+  the rest. A scan with a start and no end is one that the end of the
+  service cut off. A last line that is not whole is skipped. The file
+  is cut at a size by writing its newer half to a new file and putting
+  that in its place.
+- **The rule of the second piece holds for the history.** Whether a
+  scan was asked for with an administrator's rights is written when it
+  starts. An entry that does not say is the administrators', and so is
+  every scheduled scan. What a caller may not see is left out before
+  anything is counted, paged or shown as the last scan. Every caller
+  is told when the last scheduled scan ran, and nothing else about it.
+- **Time is the computer's own.** A schedule names a time of day in
+  the computer's local time, and for a weekly one a day. The service
+  looks at the clock at least once a minute and asks whether the last
+  moment that a schedule names has passed without a scan for it. That
+  question has the same answer after a night in which the clocks were
+  changed, after the computer slept, and after it was off, so there is
+  one rule for all three: a time that was missed is made up once, and
+  a time that comes twice counts once. After a start the service waits
+  a short while before it makes one up.
+- **A scheduled scan is the service's own.** It runs with the service's
+  rights, which is why only an administrator may set one. "Everything"
+  is every drive that is built into the computer. It takes one of the
+  places for scans, and waits if all are taken. It is in the history
+  as scheduled, with the schedule that it belongs to.
+- **Started again after a failure.** The registration tells Windows to
+  start the service again when it ended without being asked to, a few
+  times and with a pause that grows, so that a fault in a scan does
+  not end the schedules for good.
+- **A second version of the protocol.** The new requests make it
+  version 2. The two programs are installed together, and a caller of
+  the other version is told so at the first exchange, as now.
+
+**Decisions in this plan**, made by the agent and open to the author's
+word: exclusions are not readable by users, which changes the phase's
+table; exclusions hold for a user's own scans through the service; the
+history has two lines for a scan; a file of state that cannot be read
+is put aside and the service starts without it; the first setting is
+whether archives are unpacked; a missed scheduled scan starts a short
+while after the service and not at once.
+
+**Not in this piece.** The quarantine through the service: the fourth
+piece. Slowing a scheduled scan down while somebody works at the
+computer, and not starting one on battery: with the app, where there
+is somebody to ask. Exclusions by a file's kind or by the program that
+opens it: those belong to protection that watches files. A window for
+any of this: phase 7.
+
+**What it cannot show.** That a scheduled scan runs at its time over
+weeks, and through a real change of the clocks: the tests turn a clock
+of their own, and the virtual machine shows one restart.
+
 ## Decisions
 
 | Date | Decision |
@@ -1138,6 +1265,7 @@ administrator.
 | 2026-12-22 | What was asked for with an administrator's rights is the administrators' alone. A scan that a user asked for with those rights is not shown to the same user's programs without them, and they cannot stop it: to Windows the two kinds of program are one user, and the ones without the rights are where a program runs that its user did not mean to start. Until then a scan was its user's, whatever it was asked with, which the rehearsal of the kit showed with its two callers. The price: such a scan is stopped from a terminal with the rights, or by Ctrl-C where it runs. The same will hold for the history and the quarantine. Made by the agent, kept by a review, and open to the author's word. |
 | 2026-12-22 | The service takes a caller for an administrator by the administrators' group in what describes it, and not by the level that Windows gives every program. A program with the group switched off is a caller without the rights at whatever level it runs. Below the medium level nobody calls. A program there cannot open the pipe as a caller does, which is Windows' rule for a pipe that says nothing about its level. It can open the pipe to read, as a test showed after a review had said so, and for that the service asks every caller for its level and lets one from below medium go at once, without a place or a name, and with a line in its log for the first, the tenth, the hundredth and so on. The level is not written into the pipe's access rights: the service's own question holds for every way of opening, and a pipe with a level written into it would first be created by an ordinary user's program on a machine where that cannot be tried beforehand. |
 | 2026-12-22 | A caller that is let go before it has a name, because the connection does not say who it is or because it runs below the level of an ordinary program, leaves a line in the service's log for the first of its kind, the tenth, the hundredth and so on, and not for each. Each reason is counted by itself, and the counts start again with the service. A user who asks for very many scans can still fill the log; what is not taken as a caller cannot. |
+| 2026-12-22 | The plan for the third piece of phase 6 takes the exclusions out of what a caller without administrator rights may read, against the phase's table: a list of folders that are not scanned is where a program goes that does not want to be found. Such a caller is told how many there are, and the report of its own scan names a folder that was left out. Made by the agent with the plan, and open to the author's word, like the plan's other decisions. |
 | 2026-12-22 | The second criterion of phase 6 has a clause that the second piece cannot show: that a caller without administrator rights is refused every request that takes them. No such request exists before the third and fourth piece. The clause stays open until then and is not counted as met. Made by the agent, and open to the author's word. |
 | 2026-12-22 | A scan belongs to the user who asked for it. Another user who asks to stop it is answered as for a scan that is not there, so the service does not say whose scans run. A caller with an administrator's rights sees and stops everybody's. |
 | 2026-12-22 | The command line reads what the service says on one thread and writes to the terminal on another. A terminal that stops taking output must not make the service think that its caller has stopped listening. |
