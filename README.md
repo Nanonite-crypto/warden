@@ -563,8 +563,15 @@ administrator changes it, a user reads it and is refused the change,
 and who changed what is written down. A file of the service's state
 that cannot be used does not stop the service and is not passed over
 in silence, and the installed service uses no file that a user could
-have changed, wherever it lies. On CI's Windows the setting was still
-there after Windows had stopped the service and started it again.
+have changed, wherever it lies. A file there that even the system is
+refused, which takes an administrator to make, does not keep it from
+starting either: it begins a new log in the place of such a log, and
+leaves settings and a record like that as they are, the settings until
+an administrator changes one and the record until an administrator
+removes it. On CI's Windows the setting was still there after Windows
+had stopped the service and started it again. Two reviews of the step
+are [written up](docs/ROADMAP.md#the-third-pieces-first-step-as-built)
+with what was done about each point.
 
 ## How this project is built
 

@@ -1254,6 +1254,7 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
 
         // The record of changes.
         let record_file = layout.state.join(RECORD_FILE);
+        let record_as_it_was = fs::read(&record_file).unwrap();
         close(&record_file, security);
         let started = installed::start(PATIENCE).unwrap();
         println!("started with a record of changes that {how}: {started:?}");
@@ -1286,7 +1287,9 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
         );
         drop(caller);
         assert_eq!(installed::stop(PATIENCE).unwrap().state, State::Stopped);
-        // Its owner removes it, as the note says.
+        // The service neither replaced it nor added to it. Its owner
+        // removes it, as the note says.
+        assert_eq!(fs::read(&record_file).unwrap(), record_as_it_was);
         fs::remove_file(&record_file).unwrap();
 
         // The record before the current one.

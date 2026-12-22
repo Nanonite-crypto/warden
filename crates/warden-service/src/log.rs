@@ -340,9 +340,10 @@ impl Inner {
         // Closed first: Windows does not rename a file that is open.
         self.file = None;
         // Lines of data that are not the service's, or that it may not
-        // read, are not written over. Nothing else is sure to stop
-        // that: on Unix, putting a file in another's place asks nothing
-        // of the one that goes.
+        // read, are not written over. Nothing else stops that: on Unix,
+        // putting a file in another's place asks nothing of the one
+        // that goes, and on CI's Windows the service put a log of its
+        // own in the place of one that refused it everything.
         if self.data {
             if let Some(why) = self.still_not_ours() {
                 self.held = Some(format!("it is not the service's to write over: {why}"));

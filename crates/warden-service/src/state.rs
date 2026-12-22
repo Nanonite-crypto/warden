@@ -64,7 +64,11 @@
 //! whose access rights give the system nothing was neither looked at
 //! nor moved away by a service that has kept none of the system's
 //! privileges for that. Such a file is not to be used and is still
-//! there. What is left to try is to put another file in its place.
+//! there. What is left is to put another file in its place, and that
+//! the service could do on CI's Windows, to a file that leaves the
+//! system out and to one that refuses it by name. Windows documents a
+//! right on a folder to delete what is in it, and the service has
+//! every right on its folder.
 //!
 //! The service does not do that by itself to a part of the state. It
 //! has not read what that file holds, and it may be what somebody set.

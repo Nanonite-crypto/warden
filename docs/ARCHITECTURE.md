@@ -657,7 +657,7 @@ and which the command line puts into words:
 
 | Number | The service stopped because |
 |---|---|
-| 1 | The folder for its state is not closed to the users of the computer, or its log cannot be written: a file may be in its place that the system has no right to |
+| 1 | The folder for its state is not closed to the users of the computer, or its log cannot be written |
 | 2 | The rule bundle or the signature database in the folder of its programs cannot be used: it is not what it should be, or a user could have written it |
 | 3 | The name of its pipe was taken by another program |
 | 4 | Taking callers failed again and again |
@@ -719,7 +719,7 @@ and switching it off weakens what the service does for everybody.
 | File in the folder of the state | What it is |
 |---|---|
 | `settings.json` | The settings, as JSON, with the number of the file's layout |
-| `changes.jsonl`, and `changes.jsonl.1` before it | Who changed what: one line of JSON for each change. 256 KiB, then the file is put aside in place of the one before it. If that cannot be done, nothing is dropped: the file grows on, and says so |
+| `changes.jsonl`, and `changes.jsonl.1` before it | Who changed what: one line of JSON for each change, at most 2,042 bytes long. 256 KiB, then the file is put aside in place of the one before it. If that cannot be done, nothing is dropped: the file grows on, and says so |
 | `service.log`, and `service.log.1` | The installed service's log. A mebibyte each |
 | any of these with `.broken-1`, `-2`, ... | A file that the service could not use and put aside. With `.seen` after it, one that an administrator has seen to since |
 
@@ -768,7 +768,8 @@ Otherwise:
 | has a newer layout than the program | Leaves it alone, uses the defaults, refuses changes |
 | has an older layout | Reads it as the program that wrote it meant it. There is one layout so far; a file of it is kept among the tests, for the day when there are two |
 | could have been changed by a user (the installed service only, see below) | As for one that is not what it should be |
-| is one that the service itself is refused, the look at it or the opening (the installed service only) | Tries five times, then tries to put it aside. On Windows that fails too, as below: the defaults, the file left where it is, changes refused, and the whole reason said at every start |
+| is one that the service itself is refused, the look at it or the opening (the installed service only) | Tries five times, then puts it aside in the same way |
+| is one of those two and cannot be put aside either: it is [in the way](#a-file-that-is-in-the-way) | Uses the defaults and says why at every start. It does not replace the file by itself. The next change by an administrator puts a new file in its place, and the record says who did that |
 
 In each case `status`, `settings` and the log say so for as long as it
 is so. For a file that was put aside that is until an administrator
@@ -794,20 +795,6 @@ pass is not added to, since its lines would stand among lines that
 anybody could have written. Each is put aside, and the new file begins
 by saying so.
 
-**Where that ends.** A file in the folder whose access rights give the
-system nothing, or refuse it by name, is one that the service can
-neither look at nor move. Its rights on the folder do not reach into
-such a file, and it has kept none of the system's privileges that
-would. No user can make such a file there; it takes an administrator.
-[On CI's Windows](TESTING.md#a-file-that-the-service-itself-is-refused)
-settings like that were not read, the defaults held, changes were
-refused, and the service said why. A record like that was not written,
-and administrators were told. And a log like that kept the service
-from starting: it ended with its number 1, as it does whenever it has
-no log, until the file was removed. That an administrator can keep the
-service down is not news, and the ways to it belong to the phase
-about a service that protects itself.
-
 **Who changed what** is written down when a setting changes: when, who
 as Windows writes a user, which setting, from what, to what. The
 setting is on the disk first and the line follows, written through, so
@@ -818,7 +805,15 @@ about its own state: a file of the settings or of the record that it
 put aside, with the reason. And setting the settings after one of
 their files was put aside leaves a line too, also when nothing was
 changed by it: that is how the note about the file goes away, and the
-record says who made it go.
+record says who made it go. So does a change that put a new file in
+the place of settings that were in the way.
+
+A line is written as it is, or not at all. The file refuses a line
+that it would have to cut, because a line of JSON that was cut is no
+JSON and would be passed over when the record is read. The one field
+that can be long is a reason, which has the words of the system's
+errors in it: it is shortened before the line is made, to the longest
+beginning with which the line fits, and ends in ` [cut]`.
 
 What the record lacks, it says:
 
@@ -826,14 +821,19 @@ What the record lacks, it says:
   has it, whoever reads the record is told how many lines it lacks,
   and the next line that can be written is preceded by one of the
   service's own that says how many are missing before it. The count
-  is gone with the next start; the line is not.
+  is gone with the next start; the line is not. A line that is in the
+  file and could not be written through to the disk is not missing:
+  the log says so, and it is not counted.
 - A record that is full is put aside in place of the one before it. If
   that cannot be done, because another program holds that file, the
   record is not emptied, as the log is in that case. It grows on, the
   next line tries again, and whoever reads it is told.
 - A file of the record that is there and cannot be read when somebody
   asks is named in the answer. An empty list that was really a file
-  that a backup held would read as "nobody changed anything".
+  that a backup held would read as "nobody changed anything". The
+  record before the current one is named like that too if it is
+  [in the way](#a-file-that-is-in-the-way), and is then not read at
+  all.
 - A line that cannot be read back is passed over and counted. A line
   that was cut off, by the end of the program or by a write that
   failed halfway, does not take the next one with it.
@@ -841,6 +841,43 @@ What the record lacks, it says:
 The record is for knowing what happened, among those who may change
 the settings. It is no protection against one of them: an
 administrator can change the file.
+
+#### A file that is in the way
+
+A file in the folder whose access rights give the system nothing, or
+refuse it by name, is one that the service can neither look at nor
+move away: it has kept none of the system's privileges that would let
+it. No user can make such a file there; it takes an administrator.
+
+What the service can still do is put a new file in its place.
+[On CI's Windows](TESTING.md#a-file-that-the-service-itself-is-refused)
+it did, to a file that leaves the system out and to one that refuses
+it by name. That fits what Windows documents:
+[a right on a folder](https://learn.microsoft.com/en-us/windows/win32/fileio/file-access-rights-constants)
+to delete what is in it, `FILE_DELETE_CHILD`, and the service has
+every right on its folder. The test did not take that right off the
+folder to see the other side.
+
+The new file takes what the old one held with it, so whether the
+service does this depends on what the file is:
+
+| The file that is in the way | What the service does |
+|---|---|
+| `service.log` | Puts a new log in its place and starts. The new log says so in its first line. A log's lines are worth less than a service that runs and says what it found |
+| `service.log.1` | Leaves it where it is, until the current log is full and takes its place |
+| `settings.json` | Nothing by itself: it has not read what the file holds, and that may be what somebody set. The defaults hold and every caller is told. The next change by an administrator puts a new file in its place, and the record says who did that and what was the matter with the old one |
+| `changes.jsonl` | Does not replace it, and keeps no record for this run. Changes are made and go to the log, and administrators are told to remove the file |
+| `changes.jsonl.1` | Leaves it where it is and keeps the record. Its lines are not read back, also where they could be, and whoever reads the record is told that they are missing. When the current record is full it is not put over this file: it grows on and says so, until the file is gone |
+
+The same goes for a file that the look finds open to other users and
+that cannot be moved. A file of the service's own making that is only
+held by another program, and one that a newer Warden wrote, are never
+replaced like this: each may be what somebody set.
+
+What an administrator can do to the service's files belongs to the
+phase about a service that protects itself. What this step sees to is
+that the service runs, uses nothing that it cannot vouch for, destroys
+no settings and no record on its own, and says what it found.
 
 ### What is not there yet
 
@@ -1411,12 +1448,14 @@ drivers that strip dangerous rights from handles opened to their processes.
 One of an administrator's ways is known from phase 6, and is to be
 looked at again here: a file in the service's own folder whose access
 rights give the system nothing. The service can neither read such a file
-nor move it out of the way, [as CI showed](TESTING.md#a-file-that-the-service-itself-is-refused),
-and one in the place of its log keeps it from starting. To move such a
-file takes a privilege that the service gave up when it kept two of the
-system's, or the interface of Windows below the one that programs use.
-Which of the two is the smaller price, or whether the service should
-run without a log and say so some other way, is this phase's question.
+nor move it out of the way, [as CI showed](TESTING.md#a-file-that-the-service-itself-is-refused).
+It can put a new file in its place, and [does that](#a-file-that-is-in-the-way)
+for its log, so such a file no longer keeps it from starting. It does
+not do that to a record of changes, which it would be destroying
+unread: while such a file is in the record's place, changes are
+written to the log only. Whether that is the right price, and whether
+the service should take back a privilege to read such a file instead,
+is this phase's question.
 
 ## References
 

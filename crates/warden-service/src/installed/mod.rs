@@ -198,10 +198,11 @@ fn as_the_manager_runs_it(running: &control::Running) -> Result<(), u32> {
     // that says so.
     // A file there that the service itself is refused is not one that
     // the service made either. On CI's Windows such a file could be
-    // neither looked at nor moved away. A log like that is replaced: a
-    // new file is put in its place, and what the old one held is gone.
-    // The service starts, and says so first. The log before it is left
-    // where it is until this one is full and takes its place.
+    // neither looked at nor moved away, and a new file could be put in
+    // its place. So a log like that is replaced, and what the old one
+    // held is gone. The service starts, and says so first. The log
+    // before it is left where it is until this one is full and takes
+    // its place.
     let closed = |file: &std::path::Path| folders::examine_file(file, folders::Kind::State);
     let (log, logs_cleared) = crate::state::open_lines(
         &layout.log(),

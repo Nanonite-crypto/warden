@@ -1301,7 +1301,7 @@ the second step, and what was done:
 | A record that was full and could not be put aside was emptied, as the log is: the newest evidence gone, and the caller told that its line was written | Lines of data are not dropped. The file grows past its size, the next line tries again, and whoever reads the record is told for as long as it is so |
 | A write that failed halfway left half a line, and the next line was glued to it and lost with it | A line that was cut off is closed wherever the file is opened, and not only when the service starts |
 | A file of the record that was there and could not be read was left out of the answer in silence, which reads as "nobody changed anything" | It is named in the answer |
-| A file that the service itself may not open was taken for one that is busy. Settings like that stayed the defaults at every start, with changes refused, and a log like that kept the service from starting. The review expected that the service could put such a file aside with its rights on the folder | The look at the file comes first, so a file that belongs to somebody else is put aside for that, which CI showed for the settings and the log. A file that gives the system no rights at all is tried five times, and then the service tries to put it aside. On CI's Windows it could not: the move was refused like the look. So for such a file nothing has changed but what is said: the note has the whole reason, and the documents say where the service's reach ends. To move a file like that takes a privilege that the service gave up, or Windows' own interface below the one that programs use, and neither is taken for a case that only an administrator can make |
+| A file that the service itself may not open was taken for one that is busy. Settings like that stayed the defaults at every start, with changes refused, and a log like that kept the service from starting. The review expected that the service could put such a file aside with its rights on the folder | The look at the file comes first, so a file that belongs to somebody else is put aside for that, which CI showed for the settings and the log. A file that gives the system no rights at all is tried five times, and then the service tries to put it aside. On CI's Windows it could not: the move was refused like the look. So for such a file nothing has changed but what is said: the note has the whole reason, and the documents say where the service's reach ends. To move a file like that takes a privilege that the service gave up, or Windows' own interface below the one that programs use, and neither is taken for a case that only an administrator can make. The second review took this up again, below |
 | The promise to read the files of an older layout had no code | A part says how a file of an older layout is read, and one that it has no way to read is put aside. The one layout of the settings has its file among the tests, byte for byte what the service writes |
 | Seeing to a file that was put aside left no trace in the record | A line, by the user who set the settings again, with the file's name |
 | The service's own lines were dropped when they could not be written, and the count of what the record lacks was gone with the next start | Every line goes through one place, a failure is counted, and the next line that can be written is preceded by one that says how many are missing before it |
@@ -1317,6 +1317,32 @@ that the file is no longer exactly what a caller is told. It is
 written down for the day the file's layout changes for another
 reason.
 
+**A second review read the step again** at `509f908`, the same day,
+with what CI had shown about a file that the system is refused. What
+it found, and what was done:
+
+| The second review found | Now |
+|---|---|
+| A line of the record between 2,043 and 2,047 bytes passed the check of its length, was cut by the file, and was counted as written. A line of JSON that was cut is passed over when the record is read | The file is the one place that decides: it refuses a line that it would have to cut, and the longest line of data has 2,042 bytes. A reason, the one field of a change that can be long, is shortened before the line is made, to the longest beginning that fits, and says so |
+| Lines that the record lacks were counted twice when the line about them was written and the line after it was not | Once the line about them is in the record, they are spoken for |
+| A line that was in the file and could not be written through to the disk was treated as not written | It is told apart: the log says so, and the line is not counted as missing |
+| For a file of data, a last line that could not be closed was passed over, and the next line could stick to it | That is an error for a file of data. A log goes on as before |
+| The line that says who saw to files that were put aside named every one of them, and could grow past a line | It names the newest ten and counts the older ones. The note about such files does the same |
+| A log that the system is refused kept the service from starting. The review reported that on another Windows a new file could be put in the place of one that cannot be moved | The log is replaced by a new one, which says so first. The log before the current one is left where it is until the current one takes its place. [On CI's Windows](TESTING.md#a-file-that-the-service-itself-is-refused) the service started with such a log, in both ways of leaving the system out |
+| Settings that the system is refused could not be set again until somebody removed the file by hand, and nothing said so | The service still does not replace them by itself: it has not read them, and they may be what somebody set. An administrator's next change puts a new file in their place, and the record says who did that. On CI's Windows it did |
+| A record of changes before the current one that the system is refused switched the whole record off | The record is kept. That file is left where it is, is not read back, and is not written over when the current record is full |
+| For a record of changes that the system is refused, the note did not say what ends that | It says so: the service does not replace a record that it cannot read, and begins a new one at the start after an administrator has removed the file |
+
+The same goes for a file that the look finds open to other users and
+that cannot be moved, which the review did not ask about and which
+would otherwise have stayed a dead end: no change possible, and
+nothing to say how to end it.
+
+The second review agreed with what was left undone after the first:
+no privilege taken back to read such a file, nothing below the
+interface that programs use, and who made the last change not kept in
+the file of the settings.
+
 **What the review asks of the second step**, which builds on this one:
 the history gets a file type of its own, because its cut keeps the
 start of a scan that still runs and the record's does not; a lock of
@@ -1328,11 +1354,24 @@ to administrators only, since it has no owner; and a bound on how
 much one request reads and on how many are answered at a time,
 because every user may ask for the history.
 
+The second review added to that. Scans are numbered from one counter,
+so a number in the history tells a user how many scans others ran:
+a scan there gets an id that tells nothing, or users are not shown the
+number. A scan without an end is one that was cut off or one that
+still runs, so the answer asks the scans that run. The starts that a
+cut of the file keeps are bounded by how many scans may run at a time,
+with a test of a cut during which a scan ends. What is shown when the
+line of a start could not be written, and the line of its end stands
+alone, is to be said. And a long field is shortened, with a mark,
+before a line is made, so that the line of a start is never refused
+because a path is long.
+
 **Not built, and written down.** The folder that `--state` names for a
 service in a terminal is taken as it is found: on Windows the program
-does not look at who else can write there. A value in the record that
-is longer than a line holds would have to be cut by whoever writes it,
-and the one kind of change there is has no such value; the third step,
+does not look at who else can write there. A reason is cut to fit a
+line of the record. A value is not: a change whose values are longer
+than a line holds is refused by the file and counted as missing, and
+the one kind of change there is has no such value; the third step,
 whose changes carry paths, has to see to that.
 
 **What CI ran.** Commit `6e318ea`, the first with the step in it: 783
@@ -1348,7 +1387,10 @@ installed service's test failed, at an expectation of the test's about
 a file that the system may not open. Three commits of that test
 finding out what Windows does followed, and they say what they are.
 Commit `972286a`, where the test asks for what was seen: 793 and 863,
-the rehearsal as before, and the fuzz targets.
+the rehearsal as before, and the fuzz targets. Commit `d15aa11`, with
+what the second review asked for: 805 and 875, the installed service's
+test with five of its files in the way, each in both ways of leaving
+the system out, the rehearsal as before, and the fuzz targets.
 
 ## Decisions
 
@@ -1504,6 +1546,8 @@ the rehearsal as before, and the fuzz targets.
 | 2026-12-22 | A setting is written to the disk first and the line about who changed it after that, each written through. A cut between the two leaves a change without its line and never a line without its change. If the line cannot be written the change stands, and whoever reads the record is told that it lacks one. Made by the agent. |
 | 2026-12-22 | A file of the service's state says the number of its layout. A program that adds a field raises the number and reads the files of the numbers before it, and one that meets a higher number leaves the file alone. A field that the program does not know, in a file of a layout that it does know, makes the file one to put aside: half of what somebody set is not what they set. Made by the agent. |
 | 2026-12-22 | The protocol between the service and its callers is at version 2, and the number goes up with every step that adds requests. A caller and a service of different versions do not talk: the two programs are installed together. |
+| 2026-12-22 | A file of the installed service's state that is not the service's to use and that cannot be moved away is dealt with by what it is. A log is replaced by a new one, which says so, and the service starts. Settings are not replaced by the service: the defaults hold, and the next change by an administrator puts a new file in their place, with a line in the record. A record of changes is never replaced by the service, and is not kept while such a file is in its place. Asked for by a review, after CI had shown that such a file cannot be moved; made by the agent, and open to the author's word. |
+| 2026-12-22 | A line of the record of changes is written as it is or not at all, and the file decides. Its longest line has 2,042 bytes. A reason is the one field that is shortened to fit, with a mark. Asked for by the same review. |
 
 ## Open decisions
 
