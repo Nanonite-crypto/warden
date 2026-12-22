@@ -1342,7 +1342,13 @@ machine, which ended as before with 31 checks of which the three that
 need a restart did not hold. Everything Windows-only in the step ran
 there for the first time and passed as it stood. Commit `c09ffe2`,
 with three tests more and the second user as the one who writes the
-planted file: 786 and 856, and the same rehearsal.
+planted file: 786 and 856, and the same rehearsal. Commit `08097d6`,
+with what the review asked for: green on Linux, and on Windows the
+installed service's test failed, at an expectation of the test's about
+a file that the system may not open. Three commits of that test
+finding out what Windows does followed, and they say what they are.
+Commit `972286a`, where the test asks for what was seen: 793 and 863,
+the rehearsal as before, and the fuzz targets.
 
 ## Decisions
 

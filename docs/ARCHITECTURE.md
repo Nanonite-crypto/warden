@@ -1408,6 +1408,16 @@ past this with kernel help: protected-process status, which depends on an
 early-launch driver that only Virus Initiative members can have signed, and
 drivers that strip dangerous rights from handles opened to their processes.
 
+One of an administrator's ways is known from phase 6, and is to be
+looked at again here: a file in the service's own folder whose access
+rights give the system nothing. The service can neither read such a file
+nor move it out of the way, [as CI showed](TESTING.md#a-file-that-the-service-itself-is-refused),
+and one in the place of its log keeps it from starting. To move such a
+file takes a privilege that the service gave up when it kept two of the
+system's, or the interface of Windows below the one that programs use.
+Which of the two is the smaller price, or whether the service should
+run without a log and say so some other way, is this phase's question.
+
 ## References
 
 - [Microsoft: WinVerifyTrust](https://learn.microsoft.com/en-us/windows/win32/api/wintrust/nf-wintrust-winverifytrust)

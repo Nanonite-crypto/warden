@@ -1427,7 +1427,7 @@ seeing to of a file that was put aside.
 #### The settings, with two real users
 
 Part of the [installed service's test](#the-installed-service), on
-CI's Windows, in the run of commit `c09ffe2` on 2026-12-22. The user
+CI's Windows, in the run of commit `972286a` on 2026-12-22. The user
 ending in `-500` is the test itself, an administrator. What follows is
 what the test printed, with the lines of its other parts left out
 where `...` stands.
@@ -1435,7 +1435,7 @@ where `...` stands.
 As installed, and what `status` has for a caller since this step:
 
 ```text
-what the service says it scans with: {"detectors":[{"id":"hash","details":{"builtin_signatures":1,"database_created_unix_secs":1700000000,"database_digest":"81a8fbdcd93020e81e8aa35dc12c1d26861160ed0f39cbc087e5305eb8a3f119","database_signatures":4000}},{"id":"yara","details":{"bundle_created_unix_secs":1797957523,"bundle_digest":"289f68186655ec67123953dfe0f24cce957387eb2c3009f8b9ccb84302efe7a1","engine":"yara-x 1.23.0","origin":"built-in rules","rule_files":1,"rules":1,"rules_generated":0}},{"id":"heuristic","details":{"indicators":43,"indicators_scored":13,"second_sign_from":14,"suspicious_from":32}}],"trust_check":{"available":true,"trust_list":"08de07104482a62b0f4e32028fc11c05515fa433915b4444ce70711d81a897c4","publishers":2}}
+what the service says it scans with: {"detectors":[{"id":"hash","details":{"builtin_signatures":1,"database_created_unix_secs":1700000000,"database_digest":"81a8fbdcd93020e81e8aa35dc12c1d26861160ed0f39cbc087e5305eb8a3f119","database_signatures":4000}},{"id":"yara","details":{"bundle_created_unix_secs":1797961878,"bundle_digest":"a29ae1a467716b6780f794fef7b2efcd7410a57e0dfcd1e5ce01b5d581b73877","engine":"yara-x 1.23.0","origin":"built-in rules","rule_files":1,"rules":1,"rules_generated":0}},{"id":"heuristic","details":{"indicators":43,"indicators_scored":13,"second_sign_from":14,"suspicious_from":32}}],"trust_check":{"available":true,"trust_list":"08de07104482a62b0f4e32028fc11c05515fa433915b4444ce70711d81a897c4","publishers":2}}
 what it is set to as installed: Some(Settings { archives: true }); what it has to say about its state: []
 a scan of a folder whose one threat is inside an archive: 3 files, 1 detected; archives unpacked: true
 ```
@@ -1457,12 +1457,13 @@ The test switches archives off:
 ```text
 the test switched archives off, and the service answers: (Settings { archives: false }, [])
 C:\ProgramData\Warden\settings.json now holds:
+[1m[92m     Running[0m tests\kit.rs (target\debug\deps\kit-250c62fc48231dbe.exe)
 {
   "archives": false,
   "layout": 1
 }
 
-the record of who changed what: [Change { at: "2026-12-22T16:38:45Z", who: "S-1-5-21-1326781838-1725453237-3268527573-500", what: "settings.archives", from: Bool(true), to: Bool(false) }]
+the record of who changed what: [Change { at: "2026-12-22T17:51:19Z", by: User, who: "S-1-5-21-1326781838-1725453237-3268527573-500", what: "settings.archives", from: Bool(true), to: Bool(false), reason: None }]
 the same scan with archives switched off: 3 files, 0 detected; archives unpacked: false
 the second user tried to read the file of the settings: Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." }); and to write it: Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." })
 `warden service settings`, started by the second user (exit code 0):
@@ -1472,7 +1473,7 @@ Archives        off: scans do not look inside zip archives, and their reports sa
 Warden 0.1.0
 
 Scanned     3 files, 315 B in 1.0 ms
-Speed       1,771 files/s, 0.2 MB/s on 4 threads
+Speed       2,432 files/s, 0.3 MB/s on 4 threads
 Signatures  1 built-in, 4,000 from database (built 2023-11-14T22:13:20Z)
 Rules       1 built-in YARA rule
 Heuristics  13 scored indicators of a Windows executable's structure, suspicious from a score of 32, a second sign from 14
@@ -1488,23 +1489,25 @@ process, and the test switches archives back on:
 ```text
 stopped through the service manager: Registered { state: Stopped, stopped_with: None, windows_error: 0, process: 0 }
 ...
-started again through the service manager: Registered { state: Running, stopped_with: None, windows_error: 0, process: 9780 }
+started again through the service manager: Registered { state: Running, stopped_with: None, windows_error: 0, process: 3196 }
 after the stop and the start, the service says its settings are: (Settings { archives: false }, [])
 the record of who changed what, after that:
-  2026-12-22T16:38:45Z  S-1-5-21-1326781838-1725453237-3268527573-500  settings.archives: true -> false
-  2026-12-22T16:38:45Z  S-1-5-21-1326781838-1725453237-3268527573-500  settings.archives: false -> true
+  2026-12-22T17:51:19Z  S-1-5-21-1326781838-1725453237-3268527573-500  settings.archives: true -> false
+  2026-12-22T17:51:20Z  S-1-5-21-1326781838-1725453237-3268527573-500  settings.archives: false -> true
 ```
 
 A file of settings that users may change, in the closed folder, saying
-"do not look inside archives" and written by the second user; and then
-a log that users may change:
+"do not look inside archives" and written by the second user; what the
+record has when the test has set the settings again; and then a log
+that users may change:
 
 ```text
 the second user wrote the file of the settings, in the folder that is closed to users, once the file itself let users change it: Ok(())
 started with a file of settings that users may change: the settings are Settings { archives: true }, and the service says: ["a file of the settings that could not be used was put aside as settings.json.broken-1: what it held is not in use, and this is said until an administrator has set the settings again"]
-its log: 2026-12-22T16:38:46Z the settings that were found could not be used: it is not closed to the users of this computer: its access rights give S-1-5-32-545 the rights 0x1301bf
-the last line of the record: 2026-12-22T16:38:46Z  the service  settings: "a file that could not be used (it is not closed to the users of this computer: its access rights give S-1-5-32-545 the rights 0x1301bf), put aside as settings.json.broken-1" -> {"archives":true}
-started with a log that users may change; the new log begins: 2026-12-22T16:38:46Z a log that was here was put aside as service.log.broken-1 and is not added to: it is not closed to the users of this computer: its access rights give S-1-5-32-545 the rights 0x1301bf
+its log: 2026-12-22T17:51:20Z the settings that were found could not be used: it is not closed to the users of this computer: its access rights give S-1-5-32-545 the rights 0x1301bf
+the last line of the record: {"at":"2026-12-22T17:51:20Z","by":"service","what":"settings","to":{"archives":true},"reason":"the file could not be used (it is not closed to the users of this computer: its access rights give S-1-5-32-545 the rights 0x1301bf); it was put aside as settings.json.broken-1"}
+and after the test set the settings again: {"at":"2026-12-22T17:51:20Z","by":"user","who":"S-1-5-21-1326781838-1725453237-3268527573-500","what":"settings.seen_to","from":["settings.json.broken-1"]}
+started with a log that users may change; the new log begins: 2026-12-22T17:51:21Z a log that was here was put aside as service.log.broken-1 and is not added to: it is not closed to the users of this computer: its access rights give S-1-5-32-545 the rights 0x1301bf
 ```
 
 And at the end, after the uninstall that keeps the state and before the
@@ -1512,7 +1515,7 @@ one that removes it:
 
 ```text
 uninstalled: Removed { was_registered: true, layout: Layout { programs: "C:\\Program Files\\Warden", state: "C:\\ProgramData\\Warden" }, left: [], state_kept: true }
-what the service kept, and what is removed with it when that is asked for: ["changes.jsonl", "service.log", "service.log.broken-1", "settings.json", "settings.json.broken-1.seen"]
+what the service kept, and what is removed with it when that is asked for: ["changes.jsonl", "service.log", "service.log.broken-1", "service.log.broken-2", "settings.json", "settings.json.broken-1.seen", "settings.json.broken-2.seen"]
 and with what it kept: Removed { was_registered: false, layout: Layout { programs: "C:\\Program Files\\Warden", state: "C:\\ProgramData\\Warden" }, left: [], state_kept: false }
 ```
 
@@ -1542,10 +1545,11 @@ and with what it kept: Removed { was_registered: false, layout: Layout { program
   administrator who puts such a file into the folder. By the folder's
   access rights no user can; that a user's attempt to make a file
   there fails was not tried.
-- The run had 786 tests on Linux and 856 on Windows. The run before
-  it, of `6e318ea`, was the first that had any of this on a Windows,
-  and everything in it passed as it stood; there the test itself had
-  written the file of settings that users may change.
+- The run had 793 tests on Linux and 863 on Windows. The first run
+  that had any of this on a Windows was that of `6e318ea`, and
+  everything in it passed as it stood; there the test itself had
+  written the file of settings that users may change. The second user
+  wrote it from `c09ffe2` on.
 - The kit for the virtual machine, which runs this test and then asks
   its own questions of a service that it installs with the command
   line, was [rehearsed](#the-kit-for-the-virtual-machine-rehearsed) in
@@ -1560,69 +1564,71 @@ and with what it kept: Removed { was_registered: false, layout: Layout { program
 The review of the first step asked what the service does with a file in
 its folder that the system may not open, and expected that it could put
 such a file aside with its rights on the folder. Three runs on CI's
-Windows went looking, with tests that printed what happened before
-they asked for anything, because the first attempts to make such a
-file did not make one: `icacls` left the entries that a file has from
-its folder, so the system could read every file that the test thought
-it had closed. What the runs showed, in the order of how likely the
-case is.
+Windows went looking, with a test that printed what happened before it
+asked for anything, because the first attempts to make such a file did
+not make one: `icacls` left the entries that a file has from its
+folder, so the system could read every file that the test thought it
+had closed. The test now writes the owner and the list of access
+rights as one, in Windows' own notation, and asks for what those runs
+showed. What follows is from the run of `972286a`, in the order of how
+likely the case is.
 
 **A file that belongs to one account, and that the system can read.**
 The kind of file that is there when an administrator has moved one in
 from a place of that administrator's own: a move on the same disk
 keeps what the file had. Here it was made by giving a file in the
 folder such an owner, not by moving one. The look at the file finds
-whose it is, and it is put aside for that. In the run of `690d53d`,
-for a log (whose second line says "leaves the system out", which is
-what the test meant to do and, as the line before it shows, had not
-done):
+whose it is, and it is put aside for that, the settings and the log:
 
 ```text
-the test's own account owns it now, and icacls says: C:\ProgramData\Warden\service.log runnervm8z2it\runneradmin:(F) | NT AUTHORITY\SYSTEM:(I)(F) | BUILTIN\Administrators:(I)(F)
-started with a log that leaves the system out: Registered { state: Running, stopped_with: None, windows_error: 0, process: 8720 }
-its log begins: 2026-12-22T17:31:11Z a log that was here was put aside as service.log.broken-2 and is not added to: it is not closed to the users of this computer: it belongs to S-1-5-21-1326781838-1725453237-3268527573-500, and not to the system or the administrators
+the test's own account owns it now, and icacls says: C:\ProgramData\Warden\settings.json NT AUTHORITY\SYSTEM:(F) | BUILTIN\Administrators:(F)
+the test's own account owns it now, and icacls says: C:\ProgramData\Warden\service.log NT AUTHORITY\SYSTEM:(F) | BUILTIN\Administrators:(F)
+started with settings and a log that belong to one account: Registered { state: Running, stopped_with: None, windows_error: 0, process: 1540 }
+the settings are Settings { archives: true }, and the service says: ["a file of the settings that could not be used was put aside as settings.json.broken-2: what it held is not in use, and this is said until an administrator has set the settings again"]
+its new log begins: 2026-12-22T17:51:21Z a log that was here was put aside as service.log.broken-2 and is not added to: it is not closed to the users of this computer: it belongs to S-1-5-21-1326781838-1725453237-3268527573-500, and not to the system or the administrators
 ```
 
-**A file whose access rights give the system nothing.** The owner and
-the list were written as one this time, in Windows' own notation, so
-that the file takes nothing from its folder. The look is refused, and
-so is the move out of the way. In the run of `cc9238c`, for the
-settings:
+**A file whose access rights give the system nothing.** The look is
+refused, and so is the move out of the way. Settings like that are not
+read, and changes are refused. A record like that is not written, and
+administrators are told. A log like that keeps the service from
+starting:
 
 ```text
 the test's own account owns it now, and icacls says: C:\ProgramData\Warden\settings.json runnervm8z2it\runneradmin:(F)
-started with settings that leave the system out: Registered { state: Running, stopped_with: None, windows_error: 0, process: 7196 }
-the settings are Settings { archives: true }, and the service says: ["the settings could not be read (the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)): the defaults are in use, the file settings.json is left as it is, and nothing can be changed here until the service has read it"]
-the test sets the settings: Err(Service { code: Unavailable, message: "the settings could not be read when the service started (the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)), and are not changed before they were read: the file may hold what somebody set" })
-```
-
-The same with an entry that refuses the system by name, for the record
-of changes, which is then not written:
-
-```text
-the test's own account owns it now, and icacls says: C:\ProgramData\Warden\changes.jsonl NT AUTHORITY\SYSTEM:(N) | runnervm8z2it\runneradmin:(F)
-started with a record of changes that refuses the system by name: Registered { state: Running, stopped_with: None, windows_error: 0, process: 8152 }
-an administrator is told: ["the record of who changed what could not be opened (Access is denied. (os error 5)): changes are made all the same, and are written to the service's log only"]
-the test switches archives off: Ok((Settings { archives: false }, []))
-and asks who changed what: Ok(Record { changes: [], omitted: 0, notes: ["the record of who changed what could not be opened (Access is denied. (os error 5)): changes are made all the same, and are written to the service's log only"] })
-```
-
-And for the log, both ways. The service has no log to say anything in,
-and does not start:
-
-```text
+started with a file of settings that leaves the system out: Registered { state: Running, stopped_with: None, windows_error: 0, process: 6944 }
+the settings are Settings { archives: true }, and the service says: ["the settings could not be read (the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)): the defaults are in use, the file settings.json is left as it is, and nothing can be changed here until a start of the service has read it"]
+the test asks to switch archives off: the settings could not be read when the service started (the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)), and are not changed before they were read: the file may hold what somebody set
+the test's own account owns it now, and icacls says: C:\ProgramData\Warden\changes.jsonl runnervm8z2it\runneradmin:(F)
+started with a record of changes that leaves the system out: Registered { state: Running, stopped_with: None, windows_error: 0, process: 8748 }
+an administrator is told: ["the record of who changed what could not be opened (the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)): changes are made all the same, and are written to the service's log only"]
 the test's own account owns it now, and icacls says: C:\ProgramData\Warden\service.log runnervm8z2it\runneradmin:(F)
 started with a log that leaves the system out: Registered { state: Stopped, stopped_with: Some(1), windows_error: 0, process: 0 }
+which means: the folder for its state is not closed to the users of this computer, or its log cannot be written: a file may be in its place that the system has no right to
+```
+
+**The same with an entry that refuses the system by name:**
+
+```text
+the test's own account owns it now, and icacls says: C:\ProgramData\Warden\settings.json NT AUTHORITY\SYSTEM:(N) | runnervm8z2it\runneradmin:(F)
+started with a file of settings that refuses the system by name: Registered { state: Running, stopped_with: None, windows_error: 0, process: 1696 }
+the settings are Settings { archives: true }, and the service says: ["the settings could not be read (the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)): the defaults are in use, the file settings.json is left as it is, and nothing can be changed here until a start of the service has read it"]
+the test asks to switch archives off: the settings could not be read when the service started (the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)), and are not changed before they were read: the file may hold what somebody set
+the test's own account owns it now, and icacls says: C:\ProgramData\Warden\changes.jsonl NT AUTHORITY\SYSTEM:(N) | runnervm8z2it\runneradmin:(F)
+started with a record of changes that refuses the system by name: Registered { state: Running, stopped_with: None, windows_error: 0, process: 8456 }
+an administrator is told: ["the record of who changed what could not be opened (the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)): changes are made all the same, and are written to the service's log only"]
 the test's own account owns it now, and icacls says: C:\ProgramData\Warden\service.log NT AUTHORITY\SYSTEM:(N) | runnervm8z2it\runneradmin:(F)
 started with a log that refuses the system by name: Registered { state: Stopped, stopped_with: Some(1), windows_error: 0, process: 0 }
-it stopped with its number Some(1): the folder for its state is not closed to the users of this computer, or its log cannot be written
+which means: the folder for its state is not closed to the users of this computer, or its log cannot be written: a file may be in its place that the system has no right to
 ```
 
 **What that shows.** A file that somebody else owns is dealt with, and
 the service runs. A file that the system has no right to at all is
 beyond the service: it can neither look at it nor move it, although it
-has every right on the folder, because the standard way to move a file
-opens it first and that takes rights on the file itself. For the
+has every right on the folder. The move was refused with the same
+words as the look, "Access is denied", which fits how a program moves
+a file: it opens the file first, and that takes rights on the file
+itself. For the
 settings and the record the service runs, uses no such file, and says
 what is the matter, to everybody for the settings and to administrators
 for the record. For the log it does not start. Each of these files
