@@ -229,7 +229,10 @@ impl<S: Read + Write> Client<S> {
 
     /// Asks the service to cancel the scan with the job number `job`,
     /// which runs over another connection. Returns whether such a scan was
-    /// running.
+    /// running and was this caller's to stop: the service gives one
+    /// answer for a scan that has ended, one that never was, another
+    /// user's, and one that was asked for with an administrator's rights
+    /// when this caller has none.
     ///
     /// # Errors
     ///

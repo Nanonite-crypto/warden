@@ -14,7 +14,9 @@
 //! Anybody else gets the answer that fits a scan that is not there: the
 //! service does not say whose scans run. It does not hide that scans
 //! run, though: the numbers count up for everybody, and whoever is given
-//! number 7 after number 4 knows of two scans in between.
+//! number 7 after number 4 knows of two scans in between. And a caller
+//! can be told that the service is busy by scans that it is not told
+//! of.
 //!
 //! A scan that was asked for with an administrator's rights is the
 //! administrators' alone. The same user's programs without those rights
@@ -420,9 +422,18 @@ mod tests {
         // it is a scan that is not there, and it goes on.
         assert!(!jobs.cancel(with_rights.number(), &ann()));
         assert!(!with_rights.cancel_token().is_cancelled());
-        assert!(jobs.cancel(with_rights.number(), &administrator("ann")));
+        // It is the administrators', and not hers with the rights:
+        // another administrator is told of it and stops it.
+        let root = administrator("root");
+        assert_eq!(
+            jobs.running_of(&root),
+            [with_rights.number(), without.number()]
+        );
+        assert!(jobs.cancel(with_rights.number(), &root));
         assert!(with_rights.cancel_token().is_cancelled());
-        // The other way round she can, as any administrator can.
+        // And so can she, with the rights, as she can stop the one that
+        // she asked for without them.
+        assert!(jobs.cancel(with_rights.number(), &administrator("ann")));
         assert!(jobs.cancel(without.number(), &administrator("ann")));
 
         // What has ended is counted the same way.

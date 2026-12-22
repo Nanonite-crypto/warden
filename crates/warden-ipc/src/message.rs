@@ -174,8 +174,14 @@ pub enum ServerMessage {
         id: u64,
         /// The job that was to be cancelled.
         job: u64,
-        /// Whether a scan with that number was running. A scan that has
-        /// just ended is not an error.
+        /// Whether a scan with that number was running and was the
+        /// caller's to stop. A scan that has just ended is not an
+        /// error. The same answer is given for a scan that runs and is
+        /// not the caller's: another user's, or one that was asked for
+        /// with an administrator's rights when the caller has none. So
+        /// the answer does not say which numbers are in use, and a
+        /// program that tells a person about a "no" has to name all of
+        /// these reasons, whichever number it was.
         was_running: bool,
     },
     /// The answer to `status`.
