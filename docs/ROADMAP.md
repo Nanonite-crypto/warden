@@ -329,7 +329,7 @@ follows is about that.
 | Piece | Ends with | Status |
 |---|---|---|
 | 1. A scan through the pipe | The service runs in a terminal, as whoever started it. `warden service scan <folder>` in a second terminal shows the scan's progress as it happens, and Ctrl+C cancels it in the service. On every system; nothing is installed | [Built](#the-first-piece-as-built) on 2026-12-17 |
-| 2. Installed, for a user without administrator rights | `warden service install` registers it with Windows. It runs as the system, and a terminal without administrator rights drives a scan. That scan sees what its user may see and nothing more | [Planned](#the-second-piece-as-planned) on 2026-12-22, in four steps. The first two are built: the service knows who is calling, and it scans with the caller's rights. Installing it is the third |
+| 2. Installed, for a user without administrator rights | `warden service install` registers it with Windows. It runs as the system, and a terminal without administrator rights drives a scan. That scan sees what its user may see and nothing more | [Planned](#the-second-piece-as-planned) on 2026-12-22, in four steps. The first three are built: the service knows who is calling, it scans with the caller's rights, and `warden service install` has Windows run it as the system. The fourth is the criterion, clause by clause |
 | 3. What outlasts a restart | History, settings, exclusions and schedules. A scan runs at its time with nobody logged on, and all of it is still there after a restart | Not begun |
 | 4. A quarantine for the machine | The quarantine moves into the service, closed to ordinary users, with what starts a file as in phase 5. The file of a program that runs can be taken, because the service stops the program first | Not begun |
 
@@ -574,7 +574,7 @@ something that runs.
 |---|---|---|
 | 1. Who is calling. **Built on 2026-12-22** | The service knows each caller: which user, and whether with administrator rights. A scan belongs to its caller: another user can neither cancel it nor see it in the status. One user gets only so many of the service's places | Every system, in memory and behind a real endpoint. On Windows the caller's token is read through the pipe; elsewhere the socket says who is at its other end |
 | 2. As the caller. **Built on 2026-12-22** | A scan for a caller without administrator rights walks and opens as that caller. A folder that is closed to the caller is reported as closed, and nothing in it is read or named. The command line makes sure who serves the pipe before it lets that program act as its user | Windows. In CI with the service in a terminal as an administrator and a caller that is the test's own second user |
-| 3. Under Windows' service manager | `warden service install` and `uninstall`, with administrator rights. The service runs as the system, is started and stopped by Windows, and writes what it does to a file of its own | CI's Windows and the virtual machine. Never the desktop |
+| 3. Under Windows' service manager. **Built on 2026-12-22** | `warden service install` and `uninstall`, with administrator rights. The service runs as the system, is started and stopped by Windows, and writes what it does to a file of its own | CI's Windows and the virtual machine. Never the desktop. (So far CI's Windows: the virtual machine comes with the fourth step) |
 | 4. The criterion, whole | The second criterion clause by clause, with the installed service, in CI and from a kit in the virtual machine. The result is in the repository | CI's Windows and the virtual machine |
 
 **What it takes, step by step.**
@@ -731,6 +731,26 @@ It is not what the plan said in seven places.
   that anybody runs: the second look came into being in the first of
   those commits, and nothing lends its identity to a pipe before the
   service is installed.
+
+  A second review, of the settled version, found no hole in it and
+  asked for four things before an installer was built on top. All four
+  are in. Connecting to a pipe in the protected part that is not the
+  system's used to end in a quiet connection on which the other end
+  could only look, and what answered there would have been printed as
+  the service's word; now it is an error, with nothing said. The
+  function by which a test tells a caller whose pipe to trust exists
+  only in a build of the tests. The listener says when a name in the
+  protected part was refused for want of an administrator's rights,
+  where it used to say that the name was taken. And three more things
+  about Windows are tests: a caller whose identity travels with its
+  messages is nobody until the service has read one, also when one is
+  written and waiting, so the gate has no race; a caller that lets
+  nobody see who it is stays nobody; and a pipe in the protected part
+  that is an administrator's is refused by connecting as the command
+  line does. The third of the four went wrong once on the way, and its
+  own test caught it: to learn whose rights Windows had judged, the
+  listener asked Windows without handing it a token, and for a thread
+  that acts as somebody else Windows refuses that question.
 - **Narrower than planned.** The plan had every thread of a scan take
   the caller's identity on at its start and lay it down at its end. As
   the review asked, only the thread that lists does that. A thread that
@@ -752,12 +772,13 @@ It is not what the plan said in seven places.
   is who the service then takes the caller for. A program that the
   second user starts is for the fourth step, with the installed
   service.
-- **The system as the pipe's owner has not run.** The service writes
+- **The system as the pipe's owner had not run.** The service writes
   itself in as the owner when it is the system, and the command line
-  trusts that owner and no other. In the tests the service is an
-  administrator's program, its pipe belongs to the administrators, and
-  the callers are told in code to trust that. No option, file or
-  variable can tell a program of Warden's the same.
+  trusts that owner and no other. In the tests of this step the
+  service is an administrator's program, its pipe belongs to the
+  administrators, and the callers are told in code to trust that. No
+  option, file or variable can tell a program of Warden's the same.
+  With [the third step](#the-third-step-as-built) it has run.
 - **What describes a caller is closed to an administrator.** Windows
   opens it to the caller's own user and to the system. A service that
   is neither can still get it as the caller, if the caller let the
@@ -773,10 +794,74 @@ It is not what the plan said in seven places.
   and a service that is stopped waits ten seconds for its scans and
   then ends. It is not solved beyond that.
 
+#### The third step, as built
+
+`warden service install` puts the service on a computer, and `warden
+service uninstall` takes it off. In between, Windows' service manager
+starts it with the computer and runs it as the system, for every user
+who is logged on. [ARCHITECTURE.md](ARCHITECTURE.md#installed) has how
+it is built.
+
+It has run on CI's Windows, twice over: in the test job, with a second
+user and with that job's own build of the programs, and in the
+acceptance job, by its commands, with the programs as they are built
+for handing out. The Windows side was written where it cannot run. Its
+first run was the one on CI, and it went through as it stood. The
+service started as the system and with the two privileges that it was
+registered with. Its pipe belonged to the system, which is what the
+second step could not show, and a caller that connects as the command
+line does, trusting the system and nobody else, was answered. A second
+user got its 7 files, with the closed folder reported as closed, from a
+service that could have read all of it. That user could neither read
+the service's log, nor put a file next to its program, nor stop it.
+Windows stopped and started it. With another program holding the name
+of its pipe it did not start and said why. After the uninstall nothing
+was registered and no file was left. Through the installed service the
+EICAR test file was found in its three forms.
+[TESTING.md](TESTING.md#the-installed-service) has what the machine
+printed. CI ran 729 tests on Linux and 796 on Windows on that commit.
+
+It is more than the plan said in five places, and less in two.
+
+- **Two privileges of the system's, and no more.** Not in the plan.
+  The system's account holds privileges that go past access rights: to
+  read and write any file, to take any file for its own, to look into
+  any program, to load a driver. A service that scans with its
+  callers' rights has no use for them, and each would make a fault in
+  it worse. The registration names the two that it needs, and the
+  service manager takes the rest off before the program starts.
+- **Nothing from the network.** The plan left open whether the
+  installed service lets Windows ask a server whether a certificate
+  was revoked. It does not: the address comes out of the file that is
+  being scanned, and the asking would be done as the computer. The
+  price is a match of a published rule that is reported where a look
+  at the network might have held it back.
+- **The folders are looked at, and each time.** The plan says that a
+  folder which somebody else made first is not used. As built, a
+  folder is made with its access rights in one step, and one that is
+  there is opened and asked who owns it and what its access rights
+  let anybody do. The installer does that, and the service does it
+  again whenever it starts. The uninstall removes what the installer
+  put there, by name, and no folder with whatever is in it.
+- **Which service the command line talks to.** The plan does not say.
+  Windows' service manager says whether one is installed. If one is,
+  the command line talks to it and to no other, also when it does not
+  run: falling back to a service in a terminal would be falling back
+  to a place where any program can listen.
+- **It says why it did not start.** A number for the service manager,
+  and words for it from the command line.
+- **Less: the virtual machine.** The plan names it next to CI for this
+  step. It has run on CI. The virtual machine comes with the fourth
+  step, from a kit, where a restart can show what CI cannot: that
+  Windows starts the service by itself.
+- **Less: the second user is a thread still.** As in the second step.
+  A program that the second user starts is the fourth step.
+
 **Not in this piece.** State of any kind, and a scan on a schedule: the
 third piece. The quarantine through the service, and with it a caller
 that names a file whose name Windows reads as something else: the
-fourth. An installer, and starting the service with Windows: phase 8.
+fourth. An installer that a person double-clicks: phase 8. The service
+that `warden service install` registers does start with Windows.
 
 **What it cannot show.** That a caller on another computer is turned
 away: there is no second computer. And that the rules hold against a
@@ -908,6 +993,18 @@ administrator.
 | 2026-12-22 | A caller has one of its user's places from the moment it connects. The first step counted it from its first word and left the rest for the installed service. |
 | 2026-12-22 | On the pipe for all users, a user's rights are written out bit by bit and do not include adding an instance, and the command line asks for its rights bit by bit. "Read and write" would take in the right to serve the pipe, as Microsoft's documentation warns. |
 | 2026-12-22 | The check of who signed a file opens what it opens with the rights of the scan, and remembers nothing of a package from one caller's check to the next. It used to open the file by its path with the program's own rights, which in a service is an opening of the caller's choosing with the service's rights. |
+| 2026-12-22 | To the command line a pipe in the protected part of the pipe names is the system's or it is nothing: connecting to one that is not fails before anything is said. It used to end in a connection on which the other end could only look, which is right for a service in a terminal and wrong there. Asked for by a review, before the installer was built. |
+| 2026-12-22 | The function by which a test tells a caller whose pipe to trust exists only in a build of the tests: it is behind a feature that nothing but the tests' own dependencies switch on. CI asks cargo that no ordinary build does, and builds the programs in the ordinary way. |
+| 2026-12-22 | The installed service is started with nothing. `warden-service service` takes no options, on its command line or from the environment: where it listens, what it reads and what it lets its callers do are in the program. |
+| 2026-12-22 | The installed service keeps two of the system's privileges, to pass through folders and to act as a caller that has let it, and the service manager takes the others off before the program starts. Made by the agent, and open to the author's word. |
+| 2026-12-22 | The installed service checks signatures with what Windows has stored and asks nothing of the network. The address that Windows would ask comes out of the file being scanned, and the service would ask as the computer. A file whose certificate Windows knows nothing about is not trusted. Made by the agent, and open to the author's word. |
+| 2026-12-22 | The installed service's limits: four scans at a time, of which two may be one user's; 32 callers, of which eight; two places kept for administrators. Made by the agent, and open to the author's word. |
+| 2026-12-22 | The installed service's folders are made together with their access rights, and a folder that is there is used only if the system or the administrators own it and nobody else can change it. The service looks each time it starts. Without a folder for its state that is its own it does not start; from a folder of programs that is not, it reads no rules and no signatures. |
+| 2026-12-22 | The installed service reads a rule bundle and a signature database from the folder of its own program, under fixed names, and from nowhere else. `warden service install --rules` and `--sigdb` put them there. |
+| 2026-12-22 | Without `--endpoint`, the command line talks to the installed service if Windows' service manager has one registered, and to one in a terminal otherwise. An installed service that does not run is an error that says how it stopped. There is no falling back to a place where any program can listen. |
+| 2026-12-22 | The installed service's log is one file of at most a mebibyte and the one before it. It has no names of what was scanned, except that a scan which could not be started is logged with its reason, and the reason names the path. Made by the agent, and open to the author's word. |
+| 2026-12-22 | Uninstalling removes the files that the installer put there, by name, and a folder only when it is empty then. What the service kept stays unless `--remove-state` asks for it. |
+| 2026-12-22 | No test runs `warden service install` as a command, and the test that installs the service through the library runs only where `WARDEN_SERVICE_INSTALL_TESTS` says that the machine may be changed. On CI a step of the workflow runs the commands. The script that a developer runs takes the variable away. |
 | 2026-12-22 | A scan belongs to the user who asked for it. Another user who asks to stop it is answered as for a scan that is not there, so the service does not say whose scans run. A caller with an administrator's rights sees and stops everybody's. |
 | 2026-12-22 | The command line reads what the service says on one thread and writes to the terminal on another. A terminal that stops taking output must not make the service think that its caller has stopped listening. |
 

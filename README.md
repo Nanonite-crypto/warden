@@ -13,7 +13,7 @@ hardware and reviews it before the next one starts:
 
 > **Status: phases 1 to 5 of 11 are done. Phase 6, a service and scans
 > that run on a schedule, has begun: the first of its four pieces is
-> built.** The scan
+> built, and three of the four steps of the second.** The scan
 > engine has three detection layers: hash matching, YARA rules, and
 > heuristics that judge a Windows executable by its structure. It looks
 > inside zip archives, and it reads a path as it is written, so a file
@@ -23,11 +23,14 @@ hardware and reviews it before the next one starts:
 > quarantine and put back exactly as it was, and on Windows the entries
 > that start it go and come back with it. The service runs as a program
 > in a terminal, and the command line can ask it for a scan, see the
-> scan's progress and cancel it.
-> Everything is driven from the command line: there is no GUI, nothing
-> that Windows starts by itself and no real-time protection yet. Warden
-> is not a replacement for your antivirus; it runs next to Microsoft
-> Defender.
+> scan's progress and cancel it. On Windows it can also be installed:
+> Windows then starts it with the system's rights, and it scans for
+> each user with that user's own rights. That has run on the machines
+> of the continuous integration and nowhere else yet.
+> Everything is driven from the command line: there is no GUI, no
+> installer, no scan on a schedule and no real-time protection yet.
+> Warden is not a replacement for your antivirus; it runs next to
+> Microsoft Defender.
 
 ## What works today
 
@@ -199,7 +202,8 @@ routes to a signature, the list, and the limits.
 |---|---|
 | `warden scan <path>...` | Scans files and folders in parallel, including the files inside zip archives. Exit code 0 means clean, 1 means something was detected, 2 means an error. `--rules <bundle>` adds a rule bundle, `--json` prints the full report, `--no-trust` reports every rule match whoever signed the file. |
 | `warden-service run --console` | Runs Warden's service in this terminal, as the user who starts it and for that user, until Ctrl-C. It keeps the scan engine and scans for the programs that ask it. Nothing is installed. `--endpoint <name>` says where it listens. |
-| `warden service scan <path>...` / `status` | Asks the service for a scan and prints the report that `warden scan` prints, with the scan's progress while it runs there. Ctrl-C cancels the scan in the service. `status` says how the service is doing. |
+| `warden service scan <path>...` / `status` | Asks the service for a scan and prints the report that `warden scan` prints, with the scan's progress while it runs there. Ctrl-C cancels the scan in the service. `status` says how the service is doing. They talk to the installed service if there is one, and to one in a terminal otherwise. |
+| `warden service install` / `uninstall` | With an administrator's rights, on Windows: copies the programs into `C:\Program Files\Warden`, registers the service with Windows and starts it, or stops it and takes all of that off again. Installed, it runs as the system, starts with the computer, and scans for every user who is logged on, each with that user's own rights. `--rules <bundle>` and `--sigdb <file>` give it a rule bundle and a signature database of its own. |
 | `warden trust check <file>...` / `list` / `survey <folder>` | Says who signed a file, by which of three routes, and whether that publisher is on the trust list; prints the list; or checks every file of a folder and counts. Windows only. |
 | `warden quarantine add` / `list` / `info` / `restore` / `delete` | Moves files into the quarantine, shows what is in it, puts a file back with its content, timestamps and permissions, or removes an entry for good. `add` leaves a file that Windows itself signed where it is, unless `--even-if-signed-by-windows` is given, and a driver that Windows loads while it starts, unless `--even-if-loaded-at-boot` is given. On Windows, `add` also removes what starts the file, and `restore` puts it back. |
 | `warden autostart find <file>` / `list` / `remove <entry>` | Shows which Run values, scheduled tasks, services and Startup shortcuts start a file; lists every such entry of the machine; or goes on removing what starts a quarantined file. `find` and `list` change nothing. Windows only. |
@@ -254,6 +258,27 @@ warden service scan C:\some\folder
 The scan runs in the first program. The second shows how it goes and
 prints the report, and Ctrl-C there cancels the scan in the service.
 Ctrl-C in the first terminal ends the service.
+
+On Windows the service can be installed instead, from a terminal that
+was started with "Run as administrator":
+
+```
+warden service install
+warden service status
+warden service uninstall
+```
+
+That changes the computer: it puts the two programs into `C:\Program
+Files\Warden`, makes `C:\ProgramData\Warden` for the service's log, and
+registers a service that Windows starts with the computer, as the
+system. Every user who is logged on can then ask it for a scan, and
+gets a scan of what that user may read and of nothing else. `uninstall`
+takes all of it off again, and leaves the log unless `--remove-state`
+is given. It has run on the hosted Windows machines of the continuous
+integration, which are thrown away after each run, and on no other
+machine so far, so a virtual machine is the place to try it.
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#installed) says what the
+installed service does and does not do with the system's rights.
 
 ### Trying the EICAR detection
 
@@ -495,12 +520,16 @@ that reaches it. It is not installed yet and serves only the user who
 started it, or, started with administrator rights, the administrators.
 The service gives up on a caller that stops talking or stops listening.
 [The second piece](docs/ROADMAP.md#the-second-piece-as-planned) is
-planned in four steps, and two are built. The service knows who is
-calling, and a scan belongs to the user who asked for it. And a service
-that has more rights than its caller scans with the caller's: on CI's
+planned in four steps, and three are built. The service knows who is
+calling, and a scan belongs to the user who asked for it. A service
+that has more rights than its caller scans with the caller's. And
+`warden service install` has Windows run it as the system: on CI's
 Windows a second user got a scan of what was open to it, and of nothing
-else. The program does not use that yet. It will when the service can
-be installed, which is the third step.
+else, from a service that could have read all of it. The installed
+service keeps two of the system's privileges, listens where no user
+can, and reads its rules from a folder that no user can write to. The
+fourth step is the piece's criterion, clause by clause, with a program
+that the second user starts, and a run in the virtual machine.
 
 ## How this project is built
 

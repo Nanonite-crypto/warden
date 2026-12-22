@@ -69,9 +69,9 @@ flowchart TB
   It owns the engine, the signature store, the quarantine vault,
   remediation, the real-time monitor, remote access isolation and all
   state. Anything that needs privilege, or must keep running with nobody
-  logged in, lives here. What exists of it is the program, run in a
-  terminal by a user: see [the service and its
-  callers](#the-service-and-its-callers).
+  logged in, lives here. What exists of it is the program that scans
+  for its callers, in a terminal or [installed](#installed): see [the
+  service and its callers](#the-service-and-its-callers).
 - **Desktop app** (phase 7). Tauri with a React front end, running with the
   user's normal rights. A thin client with no engine code; it cannot delete
   or restore anything by itself.
@@ -88,16 +88,20 @@ elevated caller.
 
 ## The service and its callers
 
-**What exists (phase 6, the first piece and half of the second):** the
-service as a program that a user starts in a terminal, `warden-service
-run --console`, and the command line as its first caller, `warden service
-scan` and `warden service status`. It runs with the rights of whoever
-started it, for callers that have those rights, and nothing is installed.
-The service that Windows starts, for every user of a machine, is not
-there yet. What it needs in order to be safe is: it knows its callers,
-and it reads [with the caller's rights](#with-the-callers-rights) and not
-with its own. Tests switch that on. The program does not, until it can
-be installed.
+**What exists (phase 6, the first piece and three of the four steps of
+the second):** the service as a program that runs in one of two ways,
+and the command line as its first caller, `warden service scan` and
+`warden service status`.
+
+- **In a terminal**, `warden-service run --console`: with the rights of
+  whoever started it, for callers that have those rights. Nothing is
+  installed.
+- **[Installed](#installed)**, on Windows, `warden service install`:
+  Windows starts it with the computer, with the system's rights, for
+  every user who is logged on. It knows its callers, and it reads [with
+  the caller's rights](#with-the-callers-rights) and not with its own.
+
+Both keep nothing between two runs but, for the installed one, a log.
 
 ### The conversation
 
@@ -180,7 +184,9 @@ internet.
   rights and without them are the same user, and a count that took them
   together would let the second kind keep the first out of the places
   that are kept for it. The service in a terminal has one user and uses
-  none of this. A caller has one of its user's places from the moment
+  none of this. The installed service holds every user to two of its
+  four scans and to eight of its 32 places, and keeps two places for
+  administrators. A caller has one of its user's places from the moment
   it connects, not from its first word, so connecting again and again
   and saying nothing is held to the share like everything else.
 - **A scan does not wait for its caller.** What a scan says while it runs
@@ -242,23 +248,40 @@ administrator's rights cannot make up:
   `\\.\pipe\ProtectedPrefix\Administrators\` nobody else can create a
   pipe, whatever name it asks for, so nobody else can take the
   service's name while the service is not running. The installed
-  service's pipe will be there.
+  service's pipe is there.
 - **Whose the pipe is.** A user cannot make something that the system
   owns.
 
-The command line connects in two looks. It opens the pipe in the way
-that lets the other end see who is calling and nothing more, and reads
-the owner. If the pipe is not in the protected part, or is not the
-system's, that is the connection it uses: the service in a terminal is
-such a pipe, somebody's own program, which is told who calls and no
-more. Otherwise it opens the pipe a second time, now letting the other
-end act for it, reads the owner again on that connection, and speaks
-only if the answer is the same.
+The command line connects to the two kinds of place in two ways.
 
-A program with an administrator's rights could serve a pipe in the
-protected part and write the system in as its owner. Such a program
-can do what it likes on the computer without anybody's pipe, so it is
-handed nothing that it did not have.
+A pipe that is not in the protected part is opened in the way that
+lets the other end see who is calling and nothing more, and that is
+the connection. The service in a terminal is such a pipe: somebody's
+own program, which is told who calls and no more.
+
+A pipe in the protected part is the installed service's or it is
+nothing, and connecting to it takes two looks. The first opens the
+pipe in that same way and reads the owner. If that is not the system,
+connecting fails, and not a word was said: whatever answers there is
+not Warden's service, and what it would say is not to be printed as if
+it were. The second look opens the pipe again, now letting the other
+end act for the caller, reads the owner once more on that connection,
+and speaks only if it is the system still.
+
+Two cases are left as they are, on purpose:
+
+- **An administrator's program that pretends.** A program with an
+  administrator's rights could serve a pipe in the protected part and
+  write the system in as its owner. Such a program can do what it likes
+  on the computer without anybody's pipe, so it is handed nothing that
+  it did not have.
+- **A program that is talked into calling.** The other side of "a
+  caller is whoever opened the pipe": a program with more rights than
+  a user could be made to open the service's pipe itself, as the file
+  for its output perhaps. It is then the caller, and rightly, because
+  what it writes there is its own doing. For that to become a scan it
+  would have to write the service's protocol, and whoever talked it
+  into this does not get to read the answer.
 
 **Two wrong turns on the way here**, both found before anything used
 them. The first version of the second look rested on a sentence in
@@ -273,10 +296,14 @@ then pointed at what that does to the question who is calling: the
 caller becomes whoever wrote the message that was read last, and a
 program can be handed a connection that somebody else opened. So the
 pipe is opened the plain way after all, the caller is whoever opened
-it, and the service takes no other kind. All three behaviours are
-tests on Windows now: a caller is known from the opening; a caller of
-the second kind is nobody until it has written; and the service turns
-that kind away.
+it, and the service takes no other kind. All of it is tests on Windows
+now. A caller is known from the opening. A caller of the second kind
+is nobody until the service has read a message of its, whether one was
+written already or not, so the service's question, which comes before
+it reads, has no race in it. A caller that lets nobody see who it is,
+is nobody throughout. The service lets go of a caller that it cannot
+name. And a pipe in the protected part that is an administrator's and
+not the system's is refused by connecting as the command line does.
 
 ### With the caller's rights
 
@@ -370,15 +397,26 @@ is a name to it.
   for its scans and then ends.
 - *What Windows fetches.* To learn whether a certificate was revoked,
   Windows may ask a server that the certificate names, and for a
-  service it does so as the computer. The command line has a switch for
-  checks that stay on the machine; whether the installed service uses
-  it is decided with its settings.
+  service it does so as the computer. The address comes out of the file
+  that is being scanned, so a caller could have the system call where
+  the caller likes. The installed service therefore checks signatures
+  with what Windows has stored and asks nothing of the network, as
+  `warden scan --offline` does. The price is known: a certificate that
+  Windows has nothing stored about counts as not checked, its file is
+  not trusted, and the match of a published rule in it is reported
+  where it might have been held back.
 
 ### The endpoint
 
 On Windows the service creates its pipe as the first of its name, so that
 a program that took the name first is not joined: the service does not
-start. The pipe turns callers from other computers away. For the service
+start. Windows refuses that with "access denied", and in the protected
+part of the pipe names it says the same to a program without an
+administrator's rights, whether the name is taken or not. So the
+listener looks at whose rights were judged, by the token that its
+thread has on, and says which of the two it was: a second service that
+is not there is a poor thing to go looking for. The pipe turns callers
+from other computers away. For the service
 in a terminal its access rights name the owner and nobody else; without
 that, Windows lets every user of the computer open a pipe for reading.
 The owner is the user who started the service, with one exception that
@@ -412,10 +450,10 @@ its rights one by one for the same reason: asking for "write" would be
 asking for the bit that it is not given. When the program is the
 system, it writes itself in as the pipe's owner. Left to itself,
 Windows makes the administrators the owner of what the system creates,
-and the look above looks for the system. An endpoint can be made in
-the protected part of the pipe names, where the look also wants it;
-the tests listen at one as an administrator, and have a user try to
-take a name there.
+and the look above looks for the system. The installed service's pipe
+is in the protected part of the pipe names, where the look also wants
+it, under a name that is fixed in the program:
+`\\.\pipe\ProtectedPrefix\Administrators\Warden\service`.
 
 The listener keeps an instance of the pipe at all times, because a pipe
 whose last instance is closed has given up its name. On other systems the
@@ -424,17 +462,148 @@ earlier service left behind is replaced only if nobody answers at it.
 There a service is for its own user, and the pipe for everybody has no
 counterpart.
 
+### Installed
+
+`warden service install`, with an administrator's rights, puts the
+service on a computer, and `warden service uninstall` takes it off. In
+between, Windows' service manager starts it when the computer starts
+and stops it when the computer shuts down. It has run that way on CI's
+Windows and nowhere else so far:
+[TESTING.md](TESTING.md#the-installed-service) has what was seen.
+
+| What | Where | Who can change it |
+|---|---|---|
+| The programs, and a rule bundle and a signature database if they were named when it was installed | `C:\Program Files\Warden` | The system and the administrators. Users may read and run |
+| What the service keeps, which so far is its log | `C:\ProgramData\Warden` | The system and the administrators. Closed to users |
+| The registration, as `WardenService` | Windows' service manager | Administrators |
+| The pipe | `\\.\pipe\ProtectedPrefix\Administrators\Warden\service` | Nobody: the service makes it when it starts, as its owner |
+
+A program with the system's rights that takes orders from everybody is
+where an antivirus turns into the hole in a computer. What follows is
+decided in the program. No option, file or variable changes any of it.
+
+**It is started with nothing.** The service manager starts the program
+as `warden-service service`. Started that way it takes no options, on
+its command line or from the environment: where it listens, what it
+reads and what it lets its callers do are fixed. The other way to start it, in a
+terminal, takes options and has none of the system's rights. Started
+the manager's way by hand, it has no manager to answer to, says so and
+ends.
+
+**It reads with the caller's rights and holds every user to a share**,
+as described [above](#with-the-callers-rights): the installed service
+is the one that all of that was built for.
+
+**It keeps two of the system's privileges.** The system's account can
+do two kinds of things that a user's cannot. Most files of a computer
+name the system in their access rights, and the service uses that for
+its own files and for nothing that a caller asks. And the system holds
+privileges that go past access rights altogether: to read and write
+any file whatever its access rights say, to take any file for its own,
+to look into any program that runs, to load a driver. None of those is
+of use to a service that scans with its callers' rights, and each
+would make a fault in it worse. So the registration names the two
+privileges that the service needs, to pass through folders on the way
+to a file and to act as a caller that has let it, and the service
+manager takes all others off the program before it starts. The service
+writes into its log what it runs as and what it holds. On CI's Windows:
+
+```
+Warden's service 0.1.0 starts as S-1-5-18, with the privileges SeChangeNotifyPrivilege, SeImpersonatePrivilege
+```
+
+**Its two folders are its own, or it does not use them.** What the
+service reads from the first it reads as the system, and what it
+writes into the second it writes as the system. A user who could put a
+file there, or a link in place of one, would have the system read or
+write for him. The folder for programs is in a place where only
+administrators can make folders. The one for the state is not: the
+folder that Windows has for the data of programs lets every user make
+a folder in it, and whoever makes one owns it. So:
+
+- A folder is made together with its access rights, in one step, which
+  fails if a folder of that name is there. Made first and closed
+  afterwards, it would be open for a moment.
+- A folder that is there is opened, as what it is and without
+  following a link, and everything is asked of what was opened: that
+  it is a folder and not a link, that the system or the administrators
+  own it, and that every entry of its access rights is for one of
+  those two, or, for the programs, for the users to read and run. Any
+  other entry, or an entry of a kind that Warden does not write, and
+  the folder is somebody else's. The installer refuses then and says
+  why.
+- The service looks again each time it starts: it is the one that
+  reads and writes there. If the folder for its state is not its own,
+  it does not start. If the folder of its programs is not, it reads no
+  rules and no signatures from it, says so in its log, and goes by
+  what is part of the program.
+
+**It reads rules and signatures from its own folder, and from nowhere
+else.** A rule bundle is a file that a parser with the system's rights
+reads, so it is never one that a caller names. `warden service install
+--rules <bundle>` copies a bundle next to the service's program under
+a fixed name, and the service uses a file of that name if it is there,
+and only if the folder passed the look above. Without one it goes by
+the rules and signatures that are part of the program.
+
+**Its log** is a file in the folder of the state: when it started and
+as what, where it listens, each scan when it starts and when it ends,
+with its counts, a request to stop one, and a caller that it could not
+name or whose rights it could not get. Of what a user scans it has
+counts and no names, with one exception: a scan that could not be
+started is there with its reason, and the reason names the path that
+was asked for, cut to 300 characters. The log does not grow past a
+mebibyte. A full file is put aside in place of the one before it, so
+the two are never more than twice that, however long the service runs
+and whatever its callers do to make it write; what is lost that way is
+the oldest of it. A line is one line: control characters are taken out
+of what is written, so the text of an error, or of a path, cannot make
+a line that the service did not write.
+
+**When it cannot run, it says why.** The service manager is told a
+number, which `sc query WardenService` shows as `SERVICE_EXIT_CODE`
+and which the command line puts into words:
+
+| Number | The service stopped because |
+|---|---|
+| 1 | The folder for its state is not closed to the users of the computer, or its log cannot be written |
+| 2 | The rule bundle or the signature database in the folder of its programs cannot be used |
+| 3 | The name of its pipe was taken by another program |
+| 4 | Taking callers failed again and again |
+| 5 | A fault in the program |
+
+**Which service the command line talks to.** `warden service scan` and
+`status` without `--endpoint` ask Windows' service manager whether
+Warden's service is registered, which no user can make it say wrongly.
+If it is, they talk to the installed service, and to no other: when
+that one does not run, they say how it stopped and end. They do not go
+looking for a service in a terminal then, because where that one
+listens, any program can, and a scan that came back clean from there
+would be worth nothing. If no service is registered, they talk to one
+in a terminal, as before.
+
+**Uninstalling** stops the service, takes it off Windows' list, and
+removes the files that the installer put there, by their names, and
+each folder only if it is empty after that. A folder is never removed
+together with whatever is in it: what a path leads to is not always
+what its name says. The log stays unless `--remove-state` asks for it
+as well. A program cannot remove its own file while it runs, so the
+command says what is left if it was started from the folder that it
+empties.
+
 ### What is not there yet
 
-- **Installed.** The pipe for every user and the scan with the caller's
-  rights are built, and nothing but tests switches them on. What uses
-  them is the service under Windows' service manager, running as the
-  system, with `warden service install`:
-  [the plan](ROADMAP.md#the-second-piece-as-planned). Until then the
-  second user in the tests calls a service that an administrator runs,
-  and trusts the owner that the test tells it to trust.
-- **State.** Nothing is kept between two runs: no history, no settings,
-  no schedule.
+- **The second piece's criterion, clause by clause.** The installed
+  service is tried on CI's Windows with a second user whose calls come
+  from a thread of the test. A program that the second user starts,
+  and the run in the virtual machine with a restart in it, are the
+  last step: [the plan](ROADMAP.md#the-second-piece-as-planned).
+- **What only an administrator may ask.** Every request that exists
+  today is one that every user may make. The requests of the table's
+  right-hand column, to restore from the quarantine or to change a
+  setting, come with the pieces that bring those things.
+- **State.** Nothing is kept between two runs but the log: no history,
+  no settings, no schedule.
 
 ## Design rules
 
@@ -512,9 +681,11 @@ crates/
                     the look a caller takes at a pipe before it speaks
   warden-service/   the service: the scans that run, a conversation with
                     one caller, the checks on what a caller asks, who a
-                    caller is and with whose rights its scans read, and
-                    the one module that asks Windows for a pipe and for a
-                    caller's token
+                    caller is and with whose rights its scans read, the
+                    one module that asks Windows for a pipe and for a
+                    caller's token, and the installed service: what it
+                    does under Windows' service manager, its folders, its
+                    log, and how it gets onto a computer and off again
   warden-cli/       the `warden` command-line tool
   warden-calibrate/ development tool: measures the indicators on a public
                     dataset and fits their weights; not part of the scanner

@@ -61,6 +61,10 @@ cargo doc --workspace --no-deps --locked        (with RUSTDOCFLAGS=-D warnings)
 cargo test --workspace --locked
 ```
 
+CI has one more check, which asks cargo and compiles nothing: that no
+ordinary build of the programs switches on the one function that is
+there for tests only. [The service](#the-service) says which.
+
 On Windows, `scripts\win\check.cmd` builds the release binaries, checks
 EICAR detection, asks who signed two files of Windows, times a look at what
 Windows starts on the machine, runs the tests, measures scan speed, and
@@ -70,7 +74,9 @@ look it keeps how long it took and how many entries of each kind there
 are, and not the list: that would say what is installed on the machine.
 For the scan through the service it starts `warden-service` in its own
 terminal, as the user who runs the script, and ends it when the step is
-over: nothing is installed. With `-Rules` it
+over: nothing is installed, and the script takes away the variables
+that would let a test install the service, make a user, or register
+anything with Windows. With `-Rules` it
 also downloads the pinned rule package, builds the rule bundle and counts
 false positives in the Windows system folder.
 
@@ -592,16 +598,18 @@ says nothing about what ran before it.
 ## The service
 
 [ARCHITECTURE.md](ARCHITECTURE.md#the-service-and-its-callers) describes
-the service and what a caller says to it. It is tested in three places.
-None of them installs anything, and none changes the machine: the service
-in these tests is a program that the test starts and ends, or a part of
-the test's own process.
+the service and what a caller says to it. It is tested in four places.
+The first three install nothing and change nothing on the machine: the
+service in them is a program that the test starts and ends, or a part
+of the test's own process. The fourth installs the service, and runs
+only on machines that are thrown away afterwards.
 
 | Where | What runs | What it shows |
 |---|---|---|
 | In memory, on every system | The service's side of a conversation, with the caller in the same process and two ends of a queue for a connection, which can be given so little room that it is full | What is answered to what. A scan through the service is the scan the engine makes. A report of four thousand detections comes in parts that each fit a frame. A caller of another protocol, a request before `hello`, a frame whose length lies, and a request that makes no sense each get their answer. Two callers that scan at once get their own detections and none of the other's |
 | Behind a real endpoint | The same service, listening on a named pipe on Windows and a Unix socket elsewhere, under a name of the test's own | Callers reach it. A second service does not start where one listens. One caller more than the service takes is told that it is busy. Stopping the service ends the scan that runs, and the caller still gets its report |
 | As the programs | `warden-service run --console`, started by the test as a person starts it, with a caller in the test; and `warden service ...`, against a service in the test | What the two programs do as they are shipped: `warden service scan` prints what `warden scan` prints, line for line but the two lines with times; the exit codes; a second service at the same endpoint ends with an error; Ctrl-C |
+| [Installed](#the-installed-service), on CI's Windows only | The service's program, registered with Windows, started and stopped by Windows' service manager, as the system | What only the installed service can show: the system as the owner of the pipe and the command line's trust in it, a scan for a user with fewer rights than the service, the folders closed, a start that fails, and all of it gone again after the uninstall |
 
 Each of the two programs is tried against the library that the other is
 made of. Both programs together, as two processes, are what the
@@ -784,29 +792,39 @@ to the service and gets no scan:
 this service scans with the rights of whoever asks, and this caller connected in a way that lets the service see who it is and not act for it; nothing was scanned
 ```
 
-Three tests are about what Windows knows of a caller, and when. They
+Four tests are about what Windows knows of a caller, and when. They
 exist because the command line's second look was built twice on a
-wrong idea of it, and the first of them found the first mistake. Two
-ask the service's own listener about a caller that has connected and
-has not written anything: one that opened the pipe the plain way, and
-one that had Windows take its identity along with each message. The
-third has the service meet a caller of the second kind. On CI's
-Windows (the middle of the user's number is left out):
+wrong idea of it, and the first of them found the first mistake. Three
+ask the service's own listener about a caller that has connected: one
+that opened the pipe the plain way, one that had Windows take its
+identity along with each message, and one that lets nobody see who it
+is. The fourth has the service meet a caller of the second kind. On
+CI's Windows (the middle of the user's number is left out):
 
 ```
 a caller that opened the pipe the plain way and has not written is known: Identity { user: "S-1-5-21-...-500", administrator: true }
 
 asked who a caller of that kind is that has not written: Unable to impersonate using a named pipe until data has been read from that pipe. (os error 1368)
 asked again after its first message: Identity { user: "S-1-5-21-...-500", administrator: true }
+the same for one that has written and was not read yet: Unable to impersonate using a named pipe until data has been read from that pipe. (os error 1368)
+
+asked who a caller is that lets nobody see: Cannot open an anonymous level security token. (os error 1347)
 ```
 
 So a pipe that is opened the plain way hands its caller over at the
 opening, which is why the command line settles who serves a pipe
-before it opens it so that the other end may act for it. And a caller
-of the second kind is nobody when it connects and somebody once it
-has written, which is why the service does not take that kind: it
-would be whoever wrote. What such a caller is told, and what the
-service's log says:
+before it opens it so that the other end may act for it. A caller of
+the second kind is nobody when it connects and somebody once a
+message of its was read, which is why the service does not take that
+kind: it would be whoever wrote. The line about one "that has written
+and was not read yet" is there for the service's gate. The service
+asks who is calling before it reads, and a caller can have its first
+message in the pipe before the service has taken it. If Windows named
+such a caller as soon as it had written, now and then one would get
+through. It does not: what counts is what the service has read. And a
+caller that lets nobody see who it is stays nobody, before and after it
+has spoken. What a caller that the service cannot name is told, and
+what the service's log says:
 
 ```
 the service could not find out who is calling; it takes callers whose connection says who made it
@@ -842,20 +860,24 @@ the system as a test gets without installing anything. The folder that
 is scanned is open to the users of the computer, with one folder in it
 that only administrators and the system may read, and a file in each
 that the test's database names. What CI's Windows printed, with the
-middle of each user's number and the start of one sentence left out:
+middle of each user's number, the start of one sentence and the
+start of one pipe's name left out:
 
 ```
 the second user is S-1-5-21-...-1003
 the service's pipe belongs to S-1-5-32-544
 the service takes this caller for S-1-5-21-...-1003, with administrator rights: false
-its scan: 7 files, 1 detected, 1 folders skipped: [Skipped { path: "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\.tmpLyXvIb\\closed", folder: true, reason: AccessDenied, detail: "... Access is denied. (os error 5)" }]
-asked for the file in the closed folder: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\.tmpLyXvIb\closed\kept-from-users.bin: Access is denied. (os error 5)
+its scan: 7 files, 1 detected, 1 folders skipped: [Skipped { path: "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\.tmpkv420i\\closed", folder: true, reason: AccessDenied, detail: "... Access is denied. (os error 5)" }]
+asked for the file in the closed folder: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\.tmpkv420i\closed\kept-from-users.bin: Access is denied. (os error 5)
 the second user tried to add an instance of the pipe: Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." })
 the user of the service tried the same: Ok(())
-the second user tried to take the name \\.\pipe\ProtectedPrefix\Administrators\Warden\warden-test-3448-5-358477600-kept (as the first of it: false): Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." })
-the second user tried to take the name \\.\pipe\ProtectedPrefix\Administrators\Warden\warden-test-3448-5-358477600-kept (as the first of it: true): Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." })
+the second user tried to take the name \\.\pipe\ProtectedPrefix\Administrators\Warden\warden-test-6960-8-826747100 (as the first of it: false): Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." })
+the second user tried to take the name \\.\pipe\ProtectedPrefix\Administrators\Warden\warden-test-6960-8-826747100 (as the first of it: true): Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." })
 the second user tried to take an ordinary name: Ok(())
+asked Windows without a token whether an administrator asks, as the second user: Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." }); and as the program itself: Ok(true)
+the second user tried to run a service there: a pipe named \\.\pipe\ProtectedPrefix\Administrators\Warden\warden-test-6960-8-826747100 can only be made with an administrator's rights: Windows keeps that part of the pipe names for administrators and the system
 the second user called at a service there and read its owner: Ok("S-1-5-32-544")
+and connected as the command line does: Err(Custom { kind: PermissionDenied, error: "the pipe ...\\warden-test-6960-8-826747100 belongs to S-1-5-32-544 and not to S-1-5-18, so whatever answers there is not the service that was asked for; nothing was said to it" })
 Z:\ for the second user: 7 files, 1 detected; for the user of the service: 1 files, 0 detected
 ```
 
@@ -872,12 +894,34 @@ the very same way, may: the access rights make the difference, not the
 question. In the part of the pipe names that Windows keeps for
 administrators and the system, the second user cannot take a name at
 all, whether or not it asks to be the first of that name, and can take
-one anywhere else. An administrator's service listens there, and the
-second user can call at it and read who owns it. That is what the
-command line's trust in a pipe rests on, and Microsoft documents it
-thinly, so it is tried here. And a drive letter means what each user
-made it mean: both give `Z:` to a folder, and each one's scan of `Z:\`
-is a scan of its own.
+one anywhere else. That is what the command line's trust in a pipe
+rests on, and Microsoft documents it thinly, so it is tried here.
+
+A service that is started there without an administrator's rights is
+told that this is what it lacks. Windows' own answer is the one that it
+gives for a name that is taken, and the listener's first version passed
+that on: its test, this one, failed on CI with the second user told
+that "a pipe named ... is there already". The listener had asked
+Windows, without handing it a token, whether its thread counts as an
+administrator. The line above shows what Windows makes of that question
+while a thread acts as somebody else: it refuses it. The listener now
+opens the token that its thread has on and asks about that one.
+
+An administrator's service listens at a name there, and the second
+user can call at it and read who owns it. Connecting to it as the
+command line does is an error, for the second user and for an
+administrator alike: to the command line a pipe in that part of the
+names is the system's or it is nothing, and it says nothing to one
+that is not. The test then tells a caller in code to trust the owner
+that this service has, and the second user gets its answer from it.
+Only a build of the tests has the function for that: it is behind a
+feature of the crate that nothing but the tests' own dependencies
+switch on, a step of CI asks cargo that no ordinary build does, and
+the acceptance job builds the programs in that ordinary way, so a
+program that called the function would not build.
+
+And a drive letter means what each user made it mean: both give `Z:`
+to a folder, and each one's scan of `Z:\` is a scan of its own.
 
 **The other end as a stranger.** `warden service scan` is run against a
 stand-in that has the endpoint and is not the service. It answers with a
@@ -888,25 +932,183 @@ gets through to the terminal, and the program neither panics nor prints a
 number below zero. A report of another layout than the program reads is
 turned down by its number.
 
-**Not tested:**
+### The installed service
+
+Everything above leaves the machine as it was. This does not. One test
+installs the service: it copies the service's program into the folder
+that Windows has for programs, registers it with Windows, has Windows
+start and stop it, and takes all of it off again, also when it fails on
+the way. It runs only where the environment says so:
+
+```
+WARDEN_SERVICE_INSTALL_TESTS=this-machine-may-be-changed
+```
+
+CI sets that on the hosted Windows runner, which is deleted when the
+job ends. `scripts\win\check.cmd` takes the variable away before it
+runs the tests, as it does the two others of its kind. Do not set it
+on a machine you use. And no test runs `warden service install` or
+`uninstall` as commands: the tests of the command line run on a
+developer's machine too. On CI a step of the workflow runs them, and
+says in the workflow what it does.
+
+The test installs the service with a signature database of its own,
+the throwaway one that names harmless bytes, next to the service's
+program. That is how there is something to find without the EICAR
+file, and it is also how the test sees that the service reads its
+signatures from its own folder. The first run of all of this was the
+run on CI, on Windows Server 2025, and it went through as it stands.
+What it printed, with the middle of each user's number and the start
+of one sentence left out:
+
+```
+installed: the programs in C:\Program Files\Warden, the state in C:\ProgramData\Warden; the service is Running, process 5236
+the service manager's record: Record { command: "\"C:\\Program Files\\Warden\\warden-service.exe\" service", account: "LocalSystem", starts_with_windows: true, privileges: ["SeChangeNotifyPrivilege", "SeImpersonatePrivilege"] }
+the installed service's pipe, \\.\pipe\ProtectedPrefix\Administrators\Warden\service, belongs to S-1-5-18
+it takes the test for S-1-5-21-...-500, with administrator rights: true
+its log after the start:
+2026-12-22T11:00:58Z Warden's service 0.1.0 starts as S-1-5-18, with the privileges SeChangeNotifyPrivilege, SeImpersonatePrivilege
+2026-12-22T11:00:58Z signatures from C:\Program Files\Warden\signatures.wdb
+2026-12-22T11:00:59Z listening at \\.\pipe\ProtectedPrefix\Administrators\Warden\service
+
+a scan for the test: 8 files, 2 detected, 0 folders skipped
+the second user is S-1-5-21-...-1004
+the service takes this caller for S-1-5-21-...-1004, with administrator rights: false
+its scan: 7 files, 1 detected, 1 folders skipped: [Skipped { path: "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\.tmpNFYZC8\\closed", folder: true, reason: AccessDenied, detail: "... Access is denied. (os error 5)" }]
+asked for the file in the closed folder: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\.tmpNFYZC8\closed\kept-from-users.bin: Access is denied. (os error 5)
+the second user tried to list the folder of the state: Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." }); and to read the log: Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." })
+the second user tried to put a rule bundle next to the service: Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." }); and to write over its program: Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." })
+the second user tried to stop the service: Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." })
+stopped through the service manager: Registered { state: Stopped, stopped_with: None, windows_error: 0, process: 0 }
+a caller while it is stopped: The system cannot find the file specified. (os error 2)
+started again through the service manager: Registered { state: Running, stopped_with: None, windows_error: 0, process: 8492 }
+started while another program has the name of its pipe: Registered { state: Stopped, stopped_with: Some(3), windows_error: 0, process: 0 }
+which means: the name of its pipe was taken by another program
+the last line of its log: 2026-12-22T11:00:59Z cannot listen at \\.\pipe\ProtectedPrefix\Administrators\Warden\service: a pipe named \\.\pipe\ProtectedPrefix\Administrators\Warden\service is there already: another service runs, or another program has taken the name
+a caller of the program that has the name: the pipe \\.\pipe\ProtectedPrefix\Administrators\Warden\service belongs to S-1-5-32-544 and not to S-1-5-18, so whatever answers there is not the service that was asked for; nothing was said to it
+uninstalled: Removed { was_registered: true, layout: Layout { programs: "C:\\Program Files\\Warden", state: "C:\\ProgramData\\Warden" }, left: [], state_kept: true }
+and with what it kept: Removed { was_registered: false, layout: Layout { programs: "C:\\Program Files\\Warden", state: "C:\\ProgramData\\Warden" }, left: [], state_kept: false }
+```
+
+What that shows, in its order:
+
+- **The registration.** The path in quotes, the system as the account,
+  a start with the computer, and the two privileges.
+- **The system as the owner of the pipe.** Every other service in these
+  tests is an administrator's program, and its pipe belongs to the
+  administrators. This is the first that the system owns, and the
+  first time that a caller connects as the command line does, with its
+  two looks and its trust in the system alone, and is answered.
+- **What the service says of itself.** It runs as the system and holds
+  the two privileges and no others. The test looks for six by name
+  that must not be there: the ones that read and write any file, take
+  any file for one's own, look into any program, load a driver, and
+  act as part of Windows.
+- **Two callers, one folder.** The test itself is an administrator and
+  gets all eight files and both findings. The second user gets seven,
+  one finding, and the closed folder as closed, from a service that is
+  the system and could read every byte of it. The name of the file in
+  there is nowhere in that report.
+- **The folders.** The second user can neither list the folder of the
+  state nor read the log, can read the service's program and not write
+  over it, cannot put a rule bundle next to it, and cannot stop the
+  service.
+- **Windows stops and starts it.** Stopped, it says that it stopped
+  because it was asked; a caller then finds nothing at its name;
+  started again it is another process, and its log goes on where it
+  was.
+- **A program that has the pipe's name first.** In this part of the
+  pipe names that takes an administrator's rights, which the test has.
+  The service does not start, tells Windows its number 3, and writes
+  the reason into its log. A caller does not take the other program
+  for the service, because its pipe is not the system's.
+- **Gone again.** After the uninstall nothing is registered and the
+  folder of the programs is gone, with nothing left over. The log is
+  kept, and goes when that is asked for.
+
+**By its commands.** A step of the acceptance job does the same by
+the commands a person would type, with the programs as they are built
+for handing out: `warden service install`, what Windows' own `sc` says
+about the registration, `warden service status`, a scan of a folder of
+Windows' own and one of the EICAR test files in their three forms, the
+service's log, and `warden service uninstall --remove-state`. The
+EICAR files are written where the acceptance script wrote them a few
+steps before, by the same command. From that run, shortened:
+
+```
+Warden's service is installed and runs.
+Programs        C:\Program Files\Warden
+Its log         C:\ProgramData\Warden\service.log
+Windows         starts it with the computer, as the system; its name there is WardenService
+
+        BINARY_PATH_NAME   : "C:\Program Files\Warden\warden-service.exe" service
+        SERVICE_START_NAME : LocalSystem
+        PRIVILEGES       : SeChangeNotifyPrivilege
+                         : SeImpersonatePrivilege
+
+Warden service 0.1.0 (engine 0.1.0) at \\.\pipe\ProtectedPrefix\Administrators\Warden\service
+Installed       for all users of this computer; it runs as the system
+Calling as      S-1-5-21-...-500, with administrator rights
+
+3 detections
+  MALICIOUS   EICAR-Test-File
+    D:\a\warden\warden\testdata\eicar-zone\eicar-padded.com
+  MALICIOUS   EICAR-Test-File
+    D:\a\warden\warden\testdata\eicar-zone\eicar.com
+  MALICIOUS   EICAR-Test-File
+    D:\a\warden\warden\testdata\eicar-zone\eicar.zip
+    inside: eicar.com (68 bytes, sha256 275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f)
+
+2026-12-22T11:03:23Z Warden's service 0.1.0 starts as S-1-5-18, with the privileges SeChangeNotifyPrivilege, SeImpersonatePrivilege
+2026-12-22T11:03:23Z listening at \\.\pipe\ProtectedPrefix\Administrators\Warden\service
+2026-12-22T11:03:23Z scan 1: started, 1 path, with the caller's rights
+2026-12-22T11:03:23Z scan 1: finished, 5 files, 0 detected, 0.00 s
+2026-12-22T11:03:23Z scan 2: started, 1 path, with the caller's rights
+2026-12-22T11:03:23Z scan 2: finished, 3 files, 3 detected, 0.00 s
+
+Warden's service was stopped and is not installed any more.
+```
+
+**What needs no installation** is tested where the other tests run.
+
+| Where | What |
+|---|---|
+| Every system | The log: a line has its time and stays one line, whatever line breaks and control characters are in the text; the file and the one put aside never pass the limit, over two hundred lines with a limit of ten; a log that was full is put aside by the next run; a line that is too long is cut between two characters. The limits of the installed service, and what they do in a conversation: a user is turned away at the ninth connection while another is taken, and a caller that lends no rights gets no scan. `warden-service service` started by hand says that only Windows' service manager starts it so, and ends |
+| Windows | The access rights of the two folders are ones that Windows can read, and the users' entry has no bit that changes anything. A folder that was made the ordinary way, in the user's temporary folder, is not taken for the service's, and neither is a file; with an administrator's rights the test also makes both kinds of folder there and has them taken. Windows says where its two folders are. The test's own program holds the privilege that every program holds |
+
+On CI the folder that was made the ordinary way was turned down with
+`its access rights give S-1-5-21-...-500 the rights 0x1f01ff`: the
+user's own entry, which every folder in a user's temporary folder has.
+
+### What of the service is not tested
 
 - **Ctrl-C on Windows.** Where a test can send Ctrl-C it does, as a
   signal, to the service and to `warden service scan`. Windows has no
   signals, and a console's Ctrl-C cannot be sent to one program from a
   test without reaching the test as well. It is the same handler on both
   systems, and on Windows it is tried by hand.
-- **The service as the system.** Scanning as the caller is tried with a
-  service that an administrator runs, and its callers are told by the
-  test which owner of a pipe to trust. The installed service is the
-  system: it writes itself in as the owner of its pipe, and the command
-  line trusts that owner and no other, at a pipe in the protected part
-  of the names. That a user cannot take a name there is shown; the
-  system as the owner, and the command line's own trust in it, have not
-  run. They come with the step that installs the service.
+- **The installed service anywhere but on CI.** It has run on the
+  hosted Windows runner. It has not been through a restart: that
+  Windows starts it by itself with the computer is in its registration
+  and has not been seen. The virtual machine is for that.
 - **A second user's own program.** The second user's calls come from
   the test's own process, from a thread that acts as that user while it
-  connects. `warden.exe` started by the second user is for the same
-  step.
+  connects. `warden.exe` started by the second user is the last step of
+  this piece.
+- **A user who is not logged on at the computer.** The installed
+  service's pipe lets in the users who are logged on at this computer,
+  and administrators. A program that runs for a user who is not, a
+  scheduled task for one, is to be turned away by Windows at the
+  opening. The second user of the tests is logged on the way a person
+  at the keyboard is.
+- **A folder for the state that a user made first.** That such a
+  folder is not used is tried with a folder in the test's temporary
+  folder. In the place itself, with a second user making the folder
+  before the installer runs, it is not.
+- **An installed rule bundle.** The service reads a signature database
+  from its folder in the test. A rule bundle takes the same way, and a
+  bundle that is no bundle is to stop the service with its number 2.
+  Neither has run.
 - **The service in a terminal and another user.** Its pipe is for its
   owner only. That another user is turned away there is not shown, and
   neither are two cases between a user's programs with an
@@ -921,16 +1123,18 @@ turned down by its number.
 - **A service that Windows does not let act for others.** Windows then
   hands it less than it asked for and reports success, by Microsoft's
   own account. The service asks what a thread was really given the
-  first time, and takes less than was asked for as a failure. No
-  machine of the tests has such a service, so that check has only ever
-  said yes.
+  first time, and takes less than was asked for as a failure. The
+  installed service keeps the privilege that this takes, and no
+  machine of the tests has a service without it, so that check has
+  only ever said yes.
 - **A file whose opening is held up** by its owner, which stalls the
   thread that opens it.
 - **A caller on another computer**, which the pipe is created to turn
   away.
-- **A caller that keeps asking, against a service that is switched on
-  for it.** The shares of the places and of the scans are tried in
-  memory. No service uses them yet: the one in a terminal has one user.
+- **A caller that keeps asking the installed service.** The shares of
+  the places and of the scans are tried in memory, with the installed
+  service's own limits. Against the service as Windows runs it, with
+  many callers at once, they are not.
 
 ## Signatures
 
