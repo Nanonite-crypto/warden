@@ -1106,6 +1106,19 @@ there while a scan runs is, for that scan, what was there when it
 started; when the scan has ended the folders are looked at once more,
 and the log says if one of them is no longer the same.
 
+**A fault in this that is known and not mended yet.** "Without
+following a link at its end" is all that the opening does. A link
+further up in the place, which somebody who may write above the folder
+can put there, is followed by the opening itself, with the service's
+own rights, before the service has asked where it is. What it then
+finds is not the folder that was named, so the entry rests or ends,
+and nothing is left out wrongly. But the service has been where the
+link leads. A review found it while it read the layout of the next
+step, and [that layout](ROADMAP.md#the-third-pieces-fourth-step-as-laid-out)
+begins with the mend: the service is to open from the top of the
+volume, with no link followed on the way. It concerns the installed
+service, which has run nowhere but on CI.
+
 **Why three things, and what they do not settle.** The first build
 kept the number alone, and the second the number and the owner. [A
 review of the second](ROADMAP.md#the-review-of-the-step-as-it-was-built)
@@ -1150,8 +1163,8 @@ out to have a limit of its own.
   [Asked on CI's Windows](TESTING.md#what-windows-answered-about-folders)
   by a program that could write to both and had not switched on the
   right to restore files, the mark went from a file or a folder to
-  another within a volume every time, eighteen times in six runs, and
-  between two volumes on four machines of six. The
+  another within a volume every time, twenty-one times in seven runs,
+  and between two volumes on four machines of seven. The
   reviewer asked as a user without an administrator's token, on one
   volume of a Windows 11: the mark went over where both were opened to
   read and to write, three times of three, and did not where they

@@ -1626,7 +1626,11 @@ cannot be without a way to make a drive arrive between two looks.
 One more was written after that run, for the look that follows the
 volume's answer: an answer that the volume confirmed, taken without
 that look. It makes the test fail that has a medium changed for the
-moment of a look.
+moment of a look. The list of 158 was run against the code as it was
+committed with that look, `0b051c9`. A hundred and fifty-four made a
+test fail. One did not apply, because a name in the code had changed,
+and made two tests fail once it matched. The three that made none fail
+are the three of the run before.
 
 Nothing of Windows' answers is in any of these lists. A mutation there
 cannot be run where the lists are run, which is Linux. What tests
@@ -2130,9 +2134,10 @@ three, and the mark stayed with its source. Within a volume the mark
 went over as in every run before it. The fifth run, of `7a6138f`, had
 a machine of that second kind again, and the same answers. The sixth,
 of `6ec06fa`, had one of the first kind, and its mark went over
-between the two volumes as well. That makes eighteen times of eighteen
-within a volume in six runs, and between two volumes twelve of twelve
-on four machines and none of six on two.
+between the two volumes as well. The seventh, of `33ed8f1`, had one of
+the second kind, and it did not. That makes twenty-one times of
+twenty-one within a volume in seven runs, and between two volumes
+twelve of twelve on four machines and none of nine on three.
 
 ```text
 between two volumes: from \\?\Volume{607550d6-f801-4d96-a16f-d6775f0213da}\ to \\?\Volume{6dac14b4-03cf-40bc-a178-4e89b2c5c4a0}\
@@ -2157,7 +2162,7 @@ the machine of the sixth run, which carried the mark between its two
 volumes, both said NTFS with the same flags as well, and both disks
 the way numbered 10, which is what the first disk of the three
 machines before had said. So the way the disks are connected and the
-kind of name of the second volume go together in all six runs: these
+kind of name of the second volume go together in all seven runs: these
 runs cannot tell which of the two matters, or whether something else
 does that was not printed. One machine with the two mixed would. An entry of the list and a folder that is made to fit it are on
 one volume, so the answer within a volume is the one that matters

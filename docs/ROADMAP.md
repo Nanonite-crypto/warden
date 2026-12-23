@@ -1904,13 +1904,54 @@ that were made to see whether a test fails.
 
 #### The third piece's fourth step, as laid out
 
-Written on 2026-12-23, before any of it is code, for a review to read
-first. [The plan](#the-third-piece-as-planned) has what the step ends
-with, and why it is built after the second piece's run in the virtual
-machine. This is how it is to be built where the plan left that open.
-In two places it departs from the plan, and in one it gives a user
-less than the phase's table does: each is marked. Nothing of it is
-built.
+Written on 2026-12-23, before any of it is code, and written again the
+same day after a review had read it. [The plan](#the-third-piece-as-planned)
+has what the step ends with, and why it is built after the second
+piece's run in the virtual machine. This is how it is to be built
+where the plan left that open. It departs from the plan in three
+places, and in one it gives a user less than the phase's table does:
+each is marked. Nothing of it is built.
+
+**It begins with a fault in what is built**, which the review of this
+layout found. The first writing said that a folder which a schedule
+names is opened and then asked where it is, so that a link further up
+is noticed. It is noticed too late. Windows follows a link in the
+middle of a path while it opens the path, and the flag that opens a
+link as what it is holds for the last name only. By the time the
+service asks where it is, it has been wherever the link leads. By
+what the review knows of Windows, that can be another computer, which
+the service has then answered with the computer's own account, or,
+through a junction into the names that Windows keeps for its own
+objects, a pipe that a user holds. Neither was tried, and the test of
+the first part below is what tries it. The service opens paths in
+exactly that way today, with its own rights, at every look at a folder
+of the list and when it looks below a folder that is named. It takes
+somebody who may write above a folder of the list, and a service with
+more rights than that user: the installed one, which has run nowhere
+but on CI.
+
+So the step has three parts, in this order, and each ends with
+something that runs:
+
+| Part | Ends with |
+|---|---|
+| 1. The service opens what a user can move without following a link, anywhere on the way. A mend of what is built, on its own, before the rest | The looks at the list and the look below a folder open the top of the volume, which no user can move, and go down from there, name by name, each opened from the folder before it and as what it is; a link on the way ends the look, and the entry rests. On CI's Windows a link further up leads to a pipe that the test holds, and the pipe sees nobody: that tests the contact, and not only the result |
+| 2. A scan that reads with the service's own rights lists and opens in the same way, and no scan waits for a file that another program holds back | The engine's part. How it is done is laid out when the first part has shown what Windows does: see below |
+| 3. Scans on a schedule | The rest of this layout |
+
+**Two ways are known for the first two parts**, and what is not known
+about them is to be tried on CI before either is chosen. Windows can
+refuse every link on a path in one call. Whether that also refuses a
+volume's own name, a folder that a cloud service fills in, or a file
+that Windows keeps compressed, each of which carries a mark of the
+kind that a link carries, was not tried. The other way is the one in
+the table: name by name, each opened from the one before. It is sure,
+and it costs an opening for each name. For the engine that means
+opening each file from the folder that it is listed in, which is also
+what closes the moment between listing a folder and opening what is
+in it. A second belt is a setting of Windows for a process, which
+refuses junctions that a user without rights made; from which Windows
+on it exists is to be looked up.
 
 **What a schedule is.** A time of day by the computer's own clock,
 every day or on one day of the week, and what to scan: everything, or
@@ -1918,28 +1959,36 @@ up to 16 folders. There are at most 16 schedules.
 `warden service schedules` shows them,
 `... add daily 03:00 --everything` or `... add sunday 03:00 <folder>...`
 sets one, and `... remove <number>` takes one back. A schedule is not
-changed: it is taken back and another is set, with a number of its
-own, and a number is not given out twice. Setting one and taking one
-back take an administrator's rights at the installed service, and each
-leaves a line in the record of changes. The protocol is at version 5
-with the three requests.
+changed: it is taken back and another is set. Setting one and taking
+one back take an administrator's rights at the installed service, and
+each leaves a line in the record of changes. The protocol is at
+version 5 with the three requests.
 
 **Two files.** `schedules.json` is what an administrator set. It is a
 part of the state like the settings and the list: replaced as a whole,
 looked at before it is read, put aside if it cannot be used, and it
 changes only when an administrator changes it. `served.json` is what
-the service remembers about each schedule, by its number: the last
+the service remembers: about each schedule, by its number, the last
 moment that was served, how often a scan was started for it, how the
-last of them ended, and how many scans in a row had no end at all. It
-changes with every scheduled scan. They are two files so that what
-somebody set is not a file that the service writes every night, and so
-that the one can be lost without the other.
+last of them ended, and how many in a row had no end; and about all of
+them together, when scans last had no end. It changes with every
+scheduled scan. They are two files so that what somebody set is not a
+file that the service writes every night.
 
-| The file | What happens | Who is told |
+| What is wrong | What happens | Who is told |
 |---|---|---|
 | `schedules.json` cannot be used | No schedule runs: the defaults are no schedule | Every caller, with `status`, for as long as it is so, because no schedule is no scan. The log, and the record of changes |
-| `served.json` is missing or cannot be used | Every schedule counts as served up to now, and none as cut off. Nothing is made up, and nothing runs twice | The log, and a caller with an administrator's rights |
+| `served.json` is missing or cannot be used | Every schedule counts as served up to now, none as cut off, and none rests: what was remembered about a rest is gone with the file. Nothing is made up, and nothing runs twice | The log, and a caller with an administrator's rights |
 | `served.json` cannot be written before a scan starts | That scan does not start. A scan whose start is not on the disk could be started again after every end of the service | The log, and every caller: a scheduled scan did not run |
+| `served.json` cannot be written when a scan has ended | The end is kept in memory and written at a later look at the clock. If the service ends first, the scan reads as one without an end, and is treated as one | The log, and a caller with an administrator's rights |
+| The two files do not agree | What is remembered about a number that no schedule has is dropped. A schedule about which nothing is remembered counts as served up to now | The log |
+
+Setting a schedule writes what is remembered about its number anew,
+whatever was there, and writes that first: a number is not given out
+twice for as long as `schedules.json` lasts, and after that file was
+put aside a new first schedule must not inherit what an old one left.
+If the second write fails, what the first wrote is about no schedule,
+and is dropped.
 
 **A moment is a date and a time of day, as the clock shows them.** The
 service looks at the clock once a minute and asks, for each schedule,
@@ -1957,19 +2006,41 @@ does:
 | The clocks go forward, and the night has no 02:30 | At 03:00 the clock has passed 02:30, and it is due then |
 | Somebody sets the clock forward, by a day or by a year | One moment is due: the last one before the new time |
 | Somebody sets the clock back | Nothing is due until the clock passes the moment that was served last. If that moment is further ahead than one turn of the schedule and 26 hours, the clock was wrong when it was served: the schedule then counts as served up to the last moment before now, the log says so, and it runs at its next time |
-| A user changes the time zone, which a user usually may | The clock shows another time, and the same rule holds. The 03:00 of one date is served once, in whatever zone it came. A user can make a scan come up to 26 hours early, which is what lies between the two ends of the world's time zones, and the one after it as much later. A user cannot take one away, and cannot have one run twice |
+| A user changes the time zone, which a user usually may | The clock shows another time, and the same rule holds. The 03:00 of one date is served once, in whatever zone it came |
 
-**Against the plan, the first of two.** The plan keeps the served
+**Against the plan, the first of three.** The plan keeps the served
 moment "as a moment that does not depend on the clock's zone". Kept
 so, it has to be compared with a time of day that does depend on the
 zone, and then a user who moves the zone back and forth makes 03:00
 come again as often as that user likes: each time it is a later point
 in time than the one that was served. Kept as what the schedule itself
 names, the question is whether this date's 03:00 was served, and the
-zone drops out. The 26 hours in the rule for a clock that was set back
-are there for the same user: no change of zone can make a served
-moment look that far ahead, so no change of zone can make the service
-forget one.
+zone drops out.
+
+**What a user who moves the zone can and cannot do.** The first
+writing said that such a user cannot take a scan away. That was wrong,
+and the review showed how: far in the west, on the day D at 02:00,
+with yesterday's 03:00 served, the user sets the zone far in the east.
+The clock shows the next day at 04:00, and the last moment that it
+has reached is that day's 03:00: one scan. Back in the west, the
+03:00 of the day D is earlier than what was served. Two dates, one
+scan. Done every day, a daily schedule runs every second day. It is
+not built against, and it is written down: a user can make two
+neighbouring moments into one, and never more than two; a scan can
+come up to 26 hours early; and no moment is served twice. A test walks
+changes of zone, made at random, over a month of a clock of its own,
+and holds the number of scans to no less than half of the days and to
+no more than two above them.
+
+**The clock that feeds the rule is checked**, so that the 26 hours
+hold whatever a zone is set to. They are what lies between the two
+ends of the world's time zones, and no change of zone within them can
+make a served moment look further ahead than one turn and 26 hours.
+But the call that sets a zone takes a number, and it is not known
+here that Windows refuses 40 hours, or 30 days. So the service reads
+the time in UTC and the local time together, and if the local time is
+more than 14 hours ahead of UTC or more than 12 behind it, it takes
+UTC for the local time and says so in the log.
 
 **The look at the clock is a call**, like the look at the list. The
 two programs make it from a thread once a minute, and a test makes it
@@ -1979,44 +2050,66 @@ Windows gives it, elsewhere the local time where the system tells it,
 and UTC where it does not, which the log then says. Nothing in the
 rule turns a local time into a point in time or back.
 
-After a start of the service, and when a look finds that the clock
-moved by more than three minutes since the look before it, because the
-computer slept or the clock was set, a moment that is due waits three
-minutes: a computer that has just started or woken has other things to
-do first.
+**The wait.** After a start of the service, and after a jump, the
+service does nothing about a schedule for three minutes: it starts no
+scan, and it does not take a served moment that lies far ahead for one
+that a wrong clock left. A computer that has just started or woken
+has other things to do first, and a computer whose clock starts in
+another year until the network has set it would otherwise forget what
+it served at every start, and scan once more each time. A jump is
+when a look comes more than three minutes after the one before it,
+which is what a sleep looks like, or when the time in UTC moved by
+other than the time that passed. Both are measured against a count of
+time that no setting of a clock moves, so a change of zone is no
+jump: a program of a user's that moves the zone every two minutes
+keeps nothing waiting. And a wait that runs is not begun again.
 
-**One scheduled scan at a time, and in turn.** Two schedules that are
-due at one moment run one after the other, by their numbers. A
-schedule whose moment comes while its own scan for the moment before
-still runs gets no second scan: that moment counts as served by the
-scan that runs, and the log says so. A scheduled scan takes one of the
-places for scans, as the plan has it, and if all are taken, the next
-that becomes free is its own: while one waits, a caller's new scan is
-told that the service is busy.
+**A place of its own, one at a time, and in turn. Against the plan,
+the second.** The plan gives a scheduled scan one of the places for
+scans, and the next that becomes free if all are taken. As laid out it
+has a place of its own beside the callers' four. Then nothing waits:
+no caller is told "busy" for a scan that the caller cannot see, and
+callers who hold all four places, each within a user's share and each
+on a file that does not let go, cannot hold up the night. It costs one
+more scan's workers at the most. The service runs one scheduled scan
+at a time. Two schedules that are due at one moment run one after the
+other, by their numbers. A schedule whose moment comes while its own
+scan for the moment before still runs gets no second scan: that moment
+counts as served by the scan that runs, the log says so, and `status`
+tells every caller since when a scheduled scan has been running.
 
-**What a schedule names is a place, opened as what it is.** A
-scheduled scan reads with the service's own rights, so it must not go
-where a user sends it. When a folder is named, the path that the
-administrator wrote is opened once with that caller's rights, as for
-the list, and the schedule keeps where the folder really is: the
-volume, and the names from its top. At its time the service opens that
-place, with no drive letter in it, asks what it opened where it is,
-and scans it only if that is the place that the schedule keeps.
+**What a schedule names is a place.** A scheduled scan reads with the
+service's own rights, so it must not go where a user sends it. When a
+folder is named, the path that the administrator wrote is opened once
+with that caller's rights, as for the list, and the schedule keeps
+where the folder really is: the volume, and the names from its top. At
+its time the service opens that place as the first part of this step
+has it, from the top of the volume and with no link followed on the
+way.
 
 | What is at the place | What the scan does |
 |---|---|
 | The folder, or a new folder under its name | It is scanned. A schedule means what is in that place and not one folder for all time: unlike an entry of the list it keeps no number, no owner and no mark, because to scan too much is the safe side here |
 | Nothing, or a file | Nothing is scanned for it, and the history and `status` say that a schedule named something that was not there |
-| A link, or a folder that is reached through a link further up and so is really somewhere else | Nothing is scanned for it, and it is said in the same way. A user who may write above the folder could otherwise send the service's rights to any place on the computer, and with a symbolic link to another computer, which the service would then answer with the computer's own account |
-| The folder, with its name written in other letters since | By this rule it is not at its place, and it is said so. An administrator sets the schedule again. Following it was considered and not laid out |
+| A link, at the place or on the way to it | Nothing is scanned for it, and nothing is opened beyond the link. It is said in the same way, with that reason |
+| The folder, with its name written in other letters since | By this rule it is not at its place, and `status` says so with that reason, so that nobody has to search for it. A user who may write above the folder can keep it from being scanned in this way, as by giving it any other name. An administrator sets the schedule again |
 
-Below the folder a scheduled scan is a scan like any other: links are
-not followed, every file is asked where it really is, and the folders
-of the list are left out. "Everything" is every drive with a letter on
-a disk that is built into the computer, as the list tells such a disk
-from one that is plugged in. The drives are found anew for each scan
-and opened by the volume's own name. On other systems than Windows a
-schedule names folders, and "everything" is refused with a sentence.
+Below the folder a scheduled scan opens as the second part of this
+step has it, and is a scan like any other in the rest: every file is
+asked where it really is, and the folders of the list are left out.
+"Everything" is every drive with a letter on a disk that is built into
+the computer, as the list tells such a disk from one that is plugged
+in. The drives are found anew for each scan and opened by the
+volume's own name. A drive that is locked, or does not answer, is in
+the history like a folder that was not there. On other systems than
+Windows a schedule names folders, and "everything" is refused with a
+sentence.
+
+A scheduled scan of which nothing could be scanned, because none of
+its folders was there, has not come to its end like one that read
+something: the history says that nothing was scanned, as it does for
+a scan of which everything was left out, and what every caller is
+told about the last scheduled scan says so too.
 
 **Nothing of a scheduled scan is told to a user** but what the plan
 says: when the last one ran, and whether it came to its end. What it
@@ -2026,13 +2119,15 @@ app of phase 7 is where a finding of the night reaches somebody.
 
 **Who may read the schedules: less than the phase's table gives.**
 The table gives the schedules to every user to read. As laid out,
-every caller is told when each schedule runs, and whether it scans
-everything or named folders, and how many. Which folders is told to a
+every caller is told when each schedule runs, whether it scans
+everything or named folders and how many, when it last ran, whether
+that came to its end, and whether it rests. Which folders is told to a
 caller who may set one. A path that an administrator wrote can name a
 folder that a user may not see, and a scan of one folder every night
-says where somebody expects something. It is one function, as with the
-list, the table is not changed by this, and it is the author's to say
-with [the question about the list](#open-decisions).
+says where somebody expects something. The review agrees. It is one
+function, as with the list, the table is not changed by this, and it
+is the author's to say, with [the question about the
+list](#open-decisions).
 
 **A scan that was cut off, and a scan that ends the service.** The
 service writes to `served.json`, through to the disk, before a
@@ -2041,29 +2136,57 @@ service it knows what was going on:
 
 | What `served.json` says of the schedule's last scan | What the service does once it has started |
 |---|---|
-| It ended: it ran to its end, it failed, or an administrator stopped it | Nothing until the next moment |
+| It ended: it ran to its end, it failed, an administrator stopped it, or it was given up as one that did not move | Nothing until the next moment. A scan that ran to its end sets the count of scans without an end back to none, and nothing else does |
 | It was stopped because the service was stopped or the computer shut down, and it was the first scan for its moment | Once more for the same moment, after the wait. A second one that is stopped as well is left |
 | It has no end: the service ended under it. For the first time in a row | Once more for the same moment |
-| It has no end, for the second time in a row | The schedule rests. It does not run by itself again until an administrator takes it back and sets it anew. `status` tells every caller that a schedule rests |
+| It has no end, for the second time in a row | The schedule rests for a week. Then it has one try, not two. If that one has no end either, it rests another week. `status` tells every caller that a schedule rests, and until when |
 
-The count of scans without an end is in the file before the scan that
-it counts starts, so nothing that ends the service can lose it. A file
-that ends the service whenever it is read is read twice by a schedule,
-and not a third time. Windows' own restarting adds nothing to that:
-the registration has Windows start the service again one minute after
-it ended without being asked to, a second time after five minutes, and
-not a third time until a day has passed without such an end, and a
-start by Windows is a start like any other, which reads `served.json` before it does anything about a
-schedule.
+The count is in the file before the scan that it counts starts, so
+nothing that ends the service can lose it.
 
-**Against the plan, the second.** The plan has a scan that was cut off
+**Against the plan, the third.** The plan has a scan that was cut off
 "tried once more and then left until its next time". With a file that
-ends the service, the next time ends it twice again, and on the second
-day Windows no longer starts it. A schedule that rests after two scans
-without an end leaves the service running for every other schedule and
-for every caller. The price: two power cuts in a row under one
-schedule's scan rest it as well, and an administrator has to set it
-again.
+ends the service, the next night ends it twice again. The first
+writing of this layout had the schedule rest until an administrator
+set it anew, and the review pointed out who gains by that: nobody is
+told unasked before the app is there, so two power cuts, or one file
+that a user puts in the way, would switch the scan of the night off
+for good and in silence. A rest of a week, and one try after it, is
+within what Windows starts again, a power cut heals by itself, and so
+does a file that a later version can read: a rest is for the program
+that ran into it, and a service of another version starts with no
+schedule resting.
+
+**Windows counts the ends of the service, not of a schedule.** The
+registration has Windows start the service again one minute after it
+ended without being asked to, a second time after five minutes, and
+not a third time until a day has passed without such an end. Two
+schedules over the same file would each end it twice. So the ends are
+counted over all schedules as well: after two scheduled scans without
+an end within a day, whichever schedules they were, no scheduled scan
+starts until a day has passed since the second. A caller's scan that
+ends the service counts with Windows like any other end. Nothing
+starts such a scan again, and nothing in this step keeps a caller
+from asking for it twice: after that, Windows does not start the
+service again that day.
+
+**A scan that does not move.** By what the review knows of Windows, a
+file can be held so that an open of it does not come back: a program
+asks Windows to be told before anybody else opens the file, and then
+does not answer. It takes no right but to open the file. The test of
+the second part is what tries it. The scan would run for ever, every later
+moment of its schedule would count as served by it, and every other
+schedule would wait behind it. Two things are laid out against it.
+Every scan, a caller's too, opens a file so that Windows answers at
+once when another program holds it in that way; the file is passed
+over as one that was held back, the report counts it, and that is no
+clean result. That is the engine's, in the second part of this step.
+And a watch is kept over a scheduled scan: if it has finished no file
+for 30 minutes, it is given up. Its threads are told to stop, what
+they wait in is cancelled, the history has it as a scan that did not
+move, with the file that it was at, and the next schedule has its
+turn. A scan that was given up has an end: it does not count towards
+a rest.
 
 **A computer that sleeps, and one on battery.** The service does not
 wake a computer: a moment that passes while it sleeps is made up after
@@ -2076,9 +2199,10 @@ wished for: once an hour, by the same call as the look when the
 service starts, and not while the list is empty. It shortens the time
 in which an entry whose folder is gone is still in the list to an
 hour, for a computer on which no scan runs for days. It opens every
-folder of the list, so a disk that sleeps and has such a folder on it
-is woken once an hour. That is its price, and why it is not part of
-the look at the clock once a minute.
+folder of the list, in the way of the first part of this step, so a
+disk that sleeps and has such a folder on it is woken once an hour.
+That is its price, and why it is not part of the look at the clock
+once a minute.
 
 **What a scan without a caller leaves.** With the end of a scan, a
 caller is told how many folders of the list the scan did not leave
@@ -2090,21 +2214,34 @@ schedule, and the scan is in the administrators' file.
 
 **How it is to be tested.**
 
+- *The first part*, on CI's Windows: a link further up that leads to a
+  pipe which the test holds, and the pipe sees nobody; a link at each
+  name of a place; and what Windows does with a volume's name, with a
+  file that it keeps compressed and, if one can be made there, with a
+  folder that a cloud service fills in.
+- *The second part*: a file that the test holds back as a program can,
+  which a scan passes over at once and reports; and a folder that is
+  swapped for a link between its listing and its opening.
 - *The rule by itself*, as functions of a schedule, of what is
   remembered and of what a clock shows: every row of the tables above,
-  with the clock's readings written by the test, a change of zone and
-  a clock that was set among them.
+  with the clock's readings written by the test; changes of zone at
+  random over a month; a zone that is moved at every look for an hour,
+  under which a due scan still starts; and a clock whose local time is
+  30 days from UTC.
 - *In memory, with a clock that the test turns* and the look at the
   clock as a call: a schedule runs at its time, not before it, and
   once; one that was missed is made up once, after the wait; two at
   one moment run in turn; one that comes due while its scan runs gets
-  no second scan; a service that is full gives its next free place to
-  the schedule; a scan that is stopped with the service is run once
+  no second scan; a scan that is stopped with the service is run once
   more and not twice; a scan without an end, under a service that the
   test drops in the middle of it, is run once more, and after the
-  second the schedule rests; a `served.json` that cannot be written
-  keeps the scan from starting; what a user is told and what a user is
-  refused; and a folder that is a link, or behind one, is not scanned.
+  second the schedule rests for a week of the test's clock and then
+  has one try; two schedules over one folder that ends the service,
+  after which no third scan starts that day; an end that cannot be
+  written, which is written later; a start that cannot be written,
+  which keeps the scan from starting; a scan that does not move, which
+  is given up; what a user is told and what a user is refused; and a
+  schedule none of whose folders is there.
 - *As the programs*, with the real clock and a schedule for the next
   minute: the service's program is ended from outside in the middle of
   a scheduled scan, twice.
@@ -2112,36 +2249,43 @@ schedule, and the scan is in the administrators' file.
   schedule a minute ahead runs with the service's rights and is in the
   history as scheduled; the second user is refused one, and is told
   what a user is told; a folder that the second user replaced by a
-  link is not scanned; and the service's process is ended from
-  outside and Windows starts it again by itself, which would be the
-  first time that a test here waits for Windows to do that.
+  link is not scanned, and nothing behind the link is opened; and the
+  service's process is ended from outside and Windows starts it again
+  by itself, which would be the first time that a test here waits for
+  Windows to do that.
 - *In the virtual machine*, with the fifth step: a moment that passes
   while the machine is off.
 
 **Not in this step.** Waking the computer for a scan. More than one
 time of day in a schedule: two schedules do that. A schedule by the
-day of the month. Setting a resting schedule going again without
-taking it back. Telling somebody that a scan of the night found
-something.
+day of the month. Ending a rest by hand, other than by taking the
+schedule back and setting it anew. Telling somebody that a scan of the
+night found something.
 
-**Decisions of this layout**, made by the agent, not built, and open
-to the review and to the author's word:
+**Decisions of this layout**, made by the agent and by the review of
+it, not built, and open to the author's word:
 
-1. A served moment is kept as the date and the time of day that the
+1. Before anything of this step: the service opens what a user can
+   move from the top of its volume, with no link followed on the way.
+   A mend of what the third step built.
+2. A served moment is kept as the date and the time of day that the
    schedule named, and not as a point in time. Against the plan.
-2. A schedule rests after two scans in a row that had no end. Against
-   the plan.
-3. What the service remembers about its schedules is a file of its
+3. A scheduled scan has a place of its own beside the callers' four.
+   Against the plan.
+4. A schedule rests for a week after two scans in a row that had no
+   end, and after two such scans within a day, of whatever schedules,
+   no scheduled scan starts for a day. Against the plan.
+5. What the service remembers about its schedules is a file of its
    own, and a scheduled scan does not start unless its start is in
    that file.
-4. A folder that a schedule names is scanned at the place where it was
-   when it was named, and nowhere else: a link there, or above it, is
-   not followed.
-5. A user is told when the schedules run, and not which folders they
-   name. Less than the phase's table gives; the author's to say.
-6. One scheduled scan runs at a time, and a moment that comes due
-   while its schedule's scan runs counts as served.
-7. The folders of the list are looked at once an hour without a scan.
+6. A folder that a schedule names is scanned at the place where it was
+   when it was named, and nowhere else.
+7. A user is told when the schedules run and how they stand, and not
+   which folders they name. Less than the phase's table gives; the
+   author's to say.
+8. No scan waits for a file that another program holds back, and a
+   scheduled scan that does not move for 30 minutes is given up.
+9. The folders of the list are looked at once an hour without a scan.
 
 ## Decisions
 
@@ -2345,11 +2489,12 @@ to the review and to the author's word:
 - **Who may read which folders a schedule names.** The same table
   gives the schedules to every user to read.
   [The layout of the fourth step](#the-third-pieces-fourth-step-as-laid-out)
-  tells every caller when the schedules run and how much each scans,
-  and tells only a caller who may set one which folders: a path that
-  an administrator wrote can name a folder that a user may not see.
-  Not built yet, one function when it is, and the table is unchanged.
-  The author's to say, with the question above.
+  tells every caller when the schedules run, how much each scans and
+  how it stands, and tells only a caller who may set one which
+  folders: a path that an administrator wrote can name a folder that a
+  user may not see. The review of the layout agrees. Not built yet,
+  one function when it is, and the table is unchanged. The author's to
+  say, with the question above.
 - **Real samples, scanned and never run.** Asked on 2026-11-25: whether
   Warden's detection can be measured on real malware, scanned inside the
   offline virtual machine and never executed. The evaluation says it can,
