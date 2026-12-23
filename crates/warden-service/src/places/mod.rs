@@ -37,7 +37,7 @@ use std::io;
 use std::sync::Arc;
 
 pub use warden_engine::places::{Place, Places, open_to_ask};
-pub use warden_engine::tree::{Tree, Unopened};
+pub use warden_engine::tree::{Entry, Kind, Listing, Tree, Unopened};
 
 #[cfg(not(windows))]
 mod unix;
@@ -107,6 +107,21 @@ pub(crate) fn a_link_on_the_way(name_from_the_top: usize, names: usize) -> NotOp
     )))
 }
 
+/// How many folders below where it starts a scan of the service goes
+/// when it walks on what is open.
+///
+/// Every level that such a walk is in is an open folder, so there is a
+/// bound, and a folder below it is in the report as one that was not
+/// scanned. What the bound costs at its worst, for a tree that somebody
+/// made as deep as it goes: one open folder for every level, and with
+/// it what the system needs to list one. On Windows that is one handle
+/// and 16 KiB for the listing, 16 MiB in all, and nothing that a
+/// process runs out of. Elsewhere a listing is a second open file, and
+/// a process may have about a thousand of them open unless it was given
+/// more, so the bound is a quarter of that: two for every level, and
+/// what the names that wait to be read keep open, stay below it.
+pub const DEEPEST: usize = if cfg!(windows) { 1024 } else { 256 };
+
 /// The part of a folder's number that is its volume's own: what the
 /// numbers of all folders of one volume begin with, on every system
 /// that this crate has answers for. See [`System::number_of`].
@@ -146,6 +161,15 @@ pub trait System: Places + Tree {
     /// If nothing is there, something that is no folder, or it could
     /// not be opened.
     fn open(&self, place: &Place) -> Result<File, NotOpened>;
+
+    /// Opens the folder at `place` as [`open`](Self::open) does, to be
+    /// listed besides: what a scan that walks on what is open starts
+    /// at.
+    ///
+    /// # Errors
+    ///
+    /// As [`open`](Self::open).
+    fn open_to_list(&self, place: &Place) -> Result<File, NotOpened>;
 
     /// The number that the open folder has for as long as it is this
     /// folder, wherever it is moved to on its volume and whatever it is

@@ -28,6 +28,11 @@ pub enum SkipReason {
     ReadError,
     /// A directory could not be listed.
     WalkError,
+    /// A folder that lies deeper below where the scan started than the
+    /// scan goes. What is in it was neither scanned nor counted. Only a
+    /// scan that walks on what is open has such a bound: every level
+    /// that it is in is an open folder.
+    TooDeep,
     /// Not about the file: a bug in Warden, where a detector panicked
     /// on it, or rights that the scan was to open it with and could not
     /// take on.
@@ -46,6 +51,7 @@ impl SkipReason {
             Self::CloudPlaceholder => "cloud_placeholder",
             Self::ReadError => "read_error",
             Self::WalkError => "walk_error",
+            Self::TooDeep => "too_deep",
             Self::InternalError => "internal_error",
         }
     }

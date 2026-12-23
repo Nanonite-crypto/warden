@@ -22,7 +22,9 @@ use warden_engine::{
     Detector, DetectorError, FileView, Finding, HashDetector, Rights, ScanOptions, Scanner, Session,
 };
 use warden_ipc::{Client, Identity, Timeouts, memory};
-use warden_service::places::{Listed, Named, NotOpened, Place, Places, System, Tree, Unopened};
+use warden_service::places::{
+    Listed, Listing, Named, NotOpened, Place, Places, System, Tree, Unopened,
+};
 use warden_service::{Config, Known, Own, Server, Withheld};
 use warden_sigdb::{Category, SigDb, SigDbBuilder};
 
@@ -1017,6 +1019,14 @@ impl Places for Asked {
 }
 
 impl Tree for Asked {
+    fn folder(&self, folder: &fs::File, name: &std::ffi::OsStr) -> Result<fs::File, Unopened> {
+        self.real.folder(folder, name)
+    }
+
+    fn listing(&self) -> Box<dyn Listing> {
+        self.real.listing()
+    }
+
     fn file(&self, folder: &fs::File, name: &std::ffi::OsStr) -> Result<fs::File, Unopened> {
         self.real.file(folder, name)
     }
@@ -1053,6 +1063,10 @@ impl System for Asked {
             return self.real.open(&self.place_at(path));
         }
         self.real.open(place)
+    }
+
+    fn open_to_list(&self, place: &Place) -> Result<fs::File, NotOpened> {
+        self.real.open_to_list(&self.on_the_disk(place))
     }
 
     fn is_the_volume_of(&self, place: &Place, number: &str) -> io::Result<bool> {

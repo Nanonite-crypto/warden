@@ -1,5 +1,6 @@
 use std::any::Any;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
+use std::fs::File;
 use std::io;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -26,6 +27,7 @@ use crate::report::{
 };
 use crate::rights::{self, Rights, Taken};
 use crate::session::{FileResult, Looked, ScanSession, Unanswered};
+use crate::tree::{Kind, Listing, Tree, Unopened};
 use crate::trust::{TrustCheck, TrustCheckInfo};
 use crate::verdict::VerdictPolicy;
 use crate::{ENGINE_VERSION, REPORT_SCHEMA};
@@ -35,6 +37,19 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 /// Queue slots per worker. Bounded queues give back-pressure: the walker
 /// cannot run far ahead of the workers and fill memory with paths.
 const QUEUE_SLOTS_PER_THREAD: usize = 64;
+/// The most names that wait to be read in a scan that walks on what is
+/// open, however many workers it has. Every name that waits keeps its
+/// folder open, and an open folder costs something: a place among the
+/// files that the program may have open at a time, and for as long as it
+/// is open nobody can rename or move a folder above it on Windows. So
+/// such a walk runs less far ahead of its readers than one that queues
+/// paths, which cost nothing but their length.
+///
+/// With that, a scan has at most this many folders open at a time: one
+/// for every level that the walk is in, from a start down, one for
+/// every name that waits, and one for every worker that has taken a
+/// name and not opened its file yet.
+const NAMES_WAITING_AT_MOST: usize = 128;
 
 /// Configures and creates a [`Scanner`].
 #[derive(Default)]
@@ -330,34 +345,120 @@ impl Scanner {
         let excludes = ExcludeSet::new(&self.options.exclude)
             .map_err(|(path, source)| ScanError::Root { path, source })?;
 
+        let roots = &exact_roots;
+        let excludes = &excludes;
+        Ok(self.run(
+            roots,
+            observer,
+            cancel,
+            usize::MAX,
+            move |jobs, outcomes| {
+                walk_guarded(roots, excludes, leave_out, &jobs, &outcomes, cancel, rights);
+            },
+            |jobs, outcomes| self.work(&jobs, &outcomes, cancel, rights, leave_out),
+        ))
+    }
+
+    /// A scan that walks on what is open: it is handed open folders to
+    /// start at and no path, lists each folder through what is open,
+    /// and opens every folder and every file by its one name from the
+    /// open folder that it was listed in. See [`tree`](crate::tree)
+    /// for why, and for what `tree` has to do.
+    ///
+    /// It reads with the program's own rights, and is for a program
+    /// that has more of them than the people who can write where it
+    /// scans: such a scan must open what it listed and nothing else. A
+    /// link is never gone through. What the report shows as a path is
+    /// put together from the path that a start is to be shown under and
+    /// the names that were listed below it.
+    ///
+    /// `max_depth` is how many folders below a start the scan goes.
+    /// Every level that the scan is in is an open folder, so there is a
+    /// bound, and a folder below it is in the report as one that was
+    /// not scanned, with a reason of its own:
+    /// [`SkipReason::TooDeep`].
+    ///
+    /// `leave_out` is as for [`scan_leaving_out`](Self::scan_leaving_out).
+    ///
+    /// # Errors
+    ///
+    /// If there is no start, if a start's path to show cannot be made
+    /// full, and if the scanner has paths to leave out: this scan has
+    /// no paths to compare them with.
+    pub fn scan_open_folders(
+        &self,
+        starts: Vec<Start>,
+        tree: &dyn Tree,
+        observer: &mut dyn ScanObserver,
+        cancel: &CancelToken,
+        leave_out: Option<LeaveOut<'_>>,
+        max_depth: usize,
+    ) -> Result<ScanReport, ScanError> {
+        if starts.is_empty() {
+            return Err(ScanError::NoRoots);
+        }
+        if !self.options.exclude.is_empty() {
+            return Err(ScanError::PathsToLeaveOut(self.options.exclude.len()));
+        }
+        let leave_out = leave_out.filter(|leave_out| !leave_out.folders.is_empty());
+        // The paths go into the report as those of a scan by paths do:
+        // in the form in which every name is taken as it is written,
+        // and shown in the form for people.
+        let mut exact_roots = Vec::with_capacity(starts.len());
+        let mut folders = Vec::with_capacity(starts.len());
+        for start in starts {
+            let exact = paths::exact(&start.shown).map_err(|source| ScanError::Root {
+                path: start.shown.clone(),
+                source,
+            })?;
+            folders.push((start.folder, exact.clone()));
+            exact_roots.push(exact);
+        }
+        Ok(self.run(
+            &exact_roots,
+            observer,
+            cancel,
+            NAMES_WAITING_AT_MOST,
+            move |jobs, outcomes| {
+                walk_open_guarded(
+                    folders, tree, leave_out, max_depth, &jobs, &outcomes, cancel,
+                );
+            },
+            |jobs, outcomes| self.work_open(&jobs, &outcomes, cancel, tree, leave_out),
+        ))
+    }
+
+    /// The threads of a scan and its tally. `walk` finds what is to be
+    /// read, on a thread of its own; the workers read it, each with
+    /// `work`; and the calling thread counts what comes of it and tells
+    /// the observer. No more than `waiting_at_most` of what was found
+    /// wait to be read at a time.
+    fn run<Job: Send>(
+        &self,
+        roots: &[PathBuf],
+        observer: &mut dyn ScanObserver,
+        cancel: &CancelToken,
+        waiting_at_most: usize,
+        walk: impl FnOnce(Sender<Job>, Sender<Outcome>) + Send,
+        work: impl Fn(Receiver<Job>, Sender<Outcome>) + Sync,
+    ) -> ScanReport {
         let threads = self.options.effective_threads();
         let queue_slots = threads * QUEUE_SLOTS_PER_THREAD;
-        let (job_sender, job_receiver) = bounded::<PathBuf>(queue_slots);
+        let (job_sender, job_receiver) = bounded::<Job>(queue_slots.min(waiting_at_most));
         let (outcome_sender, outcome_receiver) = bounded::<Outcome>(queue_slots);
 
         let started_at = OffsetDateTime::now_utc();
         let clock = Instant::now();
-        let mut tally = Tally::new(self.options.max_recorded_skips, &exact_roots);
+        let mut tally = Tally::new(self.options.max_recorded_skips, roots);
 
         thread::scope(|scope| {
             let walker_outcomes = outcome_sender.clone();
-            let roots = &exact_roots;
-            let excludes = &excludes;
-            scope.spawn(move || {
-                walk_guarded(
-                    roots,
-                    excludes,
-                    leave_out,
-                    &job_sender,
-                    &walker_outcomes,
-                    cancel,
-                    rights,
-                );
-            });
+            scope.spawn(move || walk(job_sender, walker_outcomes));
+            let work = &work;
             for _ in 0..threads {
                 let jobs = job_receiver.clone();
                 let outcomes = outcome_sender.clone();
-                scope.spawn(move || self.work(&jobs, &outcomes, cancel, rights, leave_out));
+                scope.spawn(move || work(jobs, outcomes));
             }
             // Only the spawned threads may keep the channels open, otherwise
             // the loop below would never see them close.
@@ -380,20 +481,16 @@ impl Scanner {
 
         let duration = clock.elapsed();
         observer.on_progress(&tally.progress(duration));
-        Ok(tally.into_report(ReportContext {
+        tally.into_report(ReportContext {
             started_at,
             duration,
             cancelled: cancel.is_cancelled(),
-            roots: exact_roots
-                .iter()
-                .cloned()
-                .map(warden_path::into_shown)
-                .collect(),
+            roots: roots.iter().cloned().map(warden_path::into_shown).collect(),
             threads,
             detectors: self.detectors(),
             trust_check: self.trust_info.clone(),
             archives: self.options.archives.unpacks(),
-        }))
+        })
     }
 
     /// Worker thread body: takes paths until the queue closes.
@@ -418,55 +515,136 @@ impl Scanner {
             let attempt = panic::catch_unwind(AssertUnwindSafe(|| {
                 session.scan_file_unless_cancelled(&path)
             }));
-            let outcome = match attempt {
-                Ok(Ok(Looked::Scanned(result, unanswered))) => {
-                    // The file was asked where it is and scanned all the
-                    // same: that is counted, next to the file itself.
-                    let counted = match unanswered {
-                        None => None,
-                        Some(Unanswered::MoreNames) => Some(Outcome::MoreNames),
-                        Some(Unanswered::NotTold(why)) => Some(Outcome::PlaceNotTold(why)),
-                    };
-                    if let Some(counted) = counted
-                        && outcomes.send(counted).is_err()
-                    {
-                        return;
-                    }
-                    Outcome::Scanned { path, result }
-                }
-                // The scan was cancelled while this file was being read.
-                // It is left, like the files that were never reached.
-                Ok(Ok(Looked::Abandoned)) => continue,
-                Ok(Ok(Looked::LeftOut)) => Outcome::LeftOut {
-                    path,
-                    folder: false,
-                },
-                Ok(Err((reason, detail))) => Outcome::Skipped(Skipped {
-                    path,
-                    folder: false,
-                    reason,
-                    detail,
-                }),
-                Err(payload) => {
-                    // Whatever the detectors were in the middle of is gone;
-                    // start them afresh for the next file.
-                    session = ScanSession::for_scan(self, cancel, rights, leave_out);
-                    Outcome::Skipped(Skipped {
-                        path,
-                        folder: false,
-                        reason: SkipReason::InternalError,
-                        detail: format!(
-                            "checking this file panicked: {}",
-                            panic_message(&*payload)
-                        ),
-                    })
-                }
-            };
-            if outcomes.send(outcome).is_err() {
+            if attempt.is_err() {
+                // Whatever the detectors were in the middle of is gone;
+                // start them afresh for the next file.
+                session = ScanSession::for_scan(self, cancel, rights, leave_out);
+            }
+            if !came_of_it(path, attempt, outcomes) {
                 return;
             }
         }
     }
+
+    /// Worker thread body of a scan that walks on what is open: takes
+    /// names in open folders until the queue closes.
+    fn work_open(
+        &self,
+        jobs: &Receiver<OpenJob>,
+        outcomes: &Sender<Outcome>,
+        cancel: &CancelToken,
+        tree: &dyn Tree,
+        leave_out: Option<LeaveOut<'_>>,
+    ) {
+        let mut session = ScanSession::for_scan(self, cancel, None, leave_out);
+        for job in jobs {
+            if cancel.is_cancelled() {
+                // Keep draining so the walker is never blocked on a full queue.
+                continue;
+            }
+            // The path is put together here, for what is said of the
+            // file, and not carried through the queue.
+            let path = job.path();
+            let reading = &mut session;
+            let shown = &path;
+            let attempt = panic::catch_unwind(AssertUnwindSafe(move || {
+                let file = tree.file(&job.folder.open, &job.name)?;
+                // The folder is let go of before the file is read: it
+                // is held for as long as a name in it waits to be
+                // opened, and no longer.
+                drop(job);
+                Ok(reading.scan_open_unless_cancelled(shown, file))
+            }));
+            let attempt = match attempt {
+                Ok(Err(why)) => {
+                    if outcomes.send(not_opened(path, why)).is_err() {
+                        return;
+                    }
+                    continue;
+                }
+                Ok(Ok(looked)) => Ok(looked),
+                Err(payload) => {
+                    session = ScanSession::for_scan(self, cancel, None, leave_out);
+                    Err(payload)
+                }
+            };
+            if !came_of_it(path, attempt, outcomes) {
+                return;
+            }
+        }
+    }
+}
+
+/// Reports what came of a file that a worker looked at. `false` if
+/// nobody listens any more: the scan is being taken down.
+fn came_of_it(
+    path: PathBuf,
+    attempt: thread::Result<Result<Looked, (SkipReason, String)>>,
+    outcomes: &Sender<Outcome>,
+) -> bool {
+    let outcome = match attempt {
+        Ok(Ok(Looked::Scanned(result, unanswered))) => {
+            // The file was asked where it is and scanned all the
+            // same: that is counted, next to the file itself.
+            let counted = match unanswered {
+                None => None,
+                Some(Unanswered::MoreNames) => Some(Outcome::MoreNames),
+                Some(Unanswered::NotTold(why)) => Some(Outcome::PlaceNotTold(why)),
+            };
+            if let Some(counted) = counted
+                && outcomes.send(counted).is_err()
+            {
+                return false;
+            }
+            Outcome::Scanned { path, result }
+        }
+        // The scan was cancelled while this file was being read.
+        // It is left, like the files that were never reached.
+        Ok(Ok(Looked::Abandoned)) => return true,
+        Ok(Ok(Looked::LeftOut)) => Outcome::LeftOut {
+            path,
+            folder: false,
+        },
+        Ok(Err((reason, detail))) => Outcome::Skipped(Skipped {
+            path,
+            folder: false,
+            reason,
+            detail,
+        }),
+        Err(payload) => Outcome::Skipped(Skipped {
+            path,
+            folder: false,
+            reason: SkipReason::InternalError,
+            detail: format!("checking this file panicked: {}", panic_message(&*payload)),
+        }),
+    };
+    outcomes.send(outcome).is_ok()
+}
+
+/// What is said of a name that a listing gave as a file and that was
+/// not opened.
+fn not_opened(path: PathBuf, why: Unopened) -> Outcome {
+    let (reason, detail) = match why {
+        Unopened::NotThere => (
+            SkipReason::NotFound,
+            "it was listed, and is not there any more".to_owned(),
+        ),
+        // A link has the name since the folder was listed. It is not
+        // gone through, like every other link.
+        Unopened::Link => return Outcome::LinkNotFollowed,
+        Unopened::Other(_) => (SkipReason::SpecialFile, "not a regular file".to_owned()),
+        Unopened::Held => (
+            SkipReason::InUse,
+            "another program holds it back, and the scan does not wait for that".to_owned(),
+        ),
+        Unopened::Failed(error) => (file::classify_io_error(&error), error.to_string()),
+    };
+    Outcome::Skipped(Skipped {
+        path,
+        folder: false,
+        reason,
+        detail,
+    })
 }
 
 fn panic_message(payload: &(dyn Any + Send)) -> &str {
@@ -792,6 +970,404 @@ fn walk(
     }
 }
 
+/// Where a scan that walks on what is open starts: a folder that is
+/// open, and the path to show for it. Nothing is opened by the path.
+#[derive(Debug)]
+pub struct Start {
+    /// The folder, open to be listed.
+    pub folder: File,
+    /// The path that the report shows for it, and for what is found
+    /// below it with the names that were listed.
+    pub shown: PathBuf,
+}
+
+/// The names on the way from where a scan started down to a folder. The
+/// path of a folder or a file is put together from them when something
+/// is to be said of it, and nothing carries a path through the queue.
+///
+/// Names only, and no folder: a file that waits to be read keeps its
+/// own folder open, through [`OpenFolder`], and none of the folders
+/// above it.
+struct Names {
+    /// One name, or at the top the path of the start itself.
+    name: OsString,
+    above: Option<Arc<Self>>,
+}
+
+impl Drop for Names {
+    /// Takes the chain down in a loop. Left to itself it would come
+    /// down one call inside the other for every level, and how deep a
+    /// walk goes is a number that its caller chooses.
+    fn drop(&mut self) {
+        let mut above = self.above.take();
+        // Each link that nobody else holds is taken out of the chain
+        // before it is let go of, so that it has nothing above it when
+        // it goes. At the first that somebody else holds, the rest is
+        // theirs.
+        while let Some(mut link) = above.and_then(Arc::into_inner) {
+            above = link.above.take();
+        }
+    }
+}
+
+impl Names {
+    /// The path that these names make, from the start down.
+    fn path(&self) -> PathBuf {
+        let mut names = vec![&self.name];
+        let mut above = self.above.as_deref();
+        while let Some(link) = above {
+            names.push(&link.name);
+            above = link.above.as_deref();
+        }
+        let mut path = OsString::new();
+        for (index, name) in names.into_iter().rev().enumerate() {
+            if index > 0 {
+                separate(&mut path);
+            }
+            path.push(name);
+        }
+        PathBuf::from(path)
+    }
+
+    /// The path of what is called `name` in the folder that these names
+    /// lead to.
+    fn path_of(&self, name: &OsStr) -> PathBuf {
+        let mut path = self.path().into_os_string();
+        separate(&mut path);
+        path.push(name);
+        PathBuf::from(path)
+    }
+}
+
+/// Ends `path` with the stroke between two names, if it does not end
+/// with one. A name is put behind it as it is written: joined the usual
+/// way, a name that looked like a path of its own would take the place
+/// of everything before it.
+fn separate(path: &mut OsString) {
+    let ends_with_one = path
+        .as_encoded_bytes()
+        .last()
+        .is_some_and(|&last| std::path::is_separator(char::from(last)));
+    if !ends_with_one {
+        path.push(std::path::MAIN_SEPARATOR_STR);
+    }
+}
+
+/// A folder that a walk has open, with the names that lead to it.
+struct OpenFolder {
+    open: File,
+    names: Arc<Names>,
+}
+
+/// A file that waits to be read: its one name, and the open folder
+/// that it was listed in, which stays open for as long as the name
+/// waits.
+struct OpenJob {
+    folder: Arc<OpenFolder>,
+    name: OsString,
+}
+
+impl OpenJob {
+    fn path(&self) -> PathBuf {
+        self.folder.names.path_of(&self.name)
+    }
+}
+
+/// One folder that a walk is in: what is open, how far its listing has
+/// come, and the place that the folder has or should have, for the
+/// rules about what a scan leaves out.
+struct Level {
+    folder: Arc<OpenFolder>,
+    listing: Box<dyn Listing>,
+    place: Option<Place>,
+}
+
+/// Walker thread body of a scan that walks on what is open, with the
+/// same panic isolation as the workers.
+fn walk_open_guarded(
+    starts: Vec<(File, PathBuf)>,
+    tree: &dyn Tree,
+    leave_out: Option<LeaveOut<'_>>,
+    max_depth: usize,
+    jobs: &Sender<OpenJob>,
+    outcomes: &Sender<Outcome>,
+    cancel: &CancelToken,
+) {
+    let attempt = panic::catch_unwind(AssertUnwindSafe(|| {
+        walk_open(starts, tree, leave_out, max_depth, jobs, outcomes, cancel);
+    }));
+    if let Err(payload) = attempt {
+        let _ = outcomes.send(Outcome::Skipped(Skipped {
+            path: PathBuf::new(),
+            folder: false,
+            reason: SkipReason::InternalError,
+            detail: format!("directory traversal panicked: {}", panic_message(&*payload)),
+        }));
+    }
+}
+
+/// What is said of a folder that could not be opened or listed, in the
+/// words of the walk that goes by paths, so that the reports of the two
+/// can be held against each other word for word.
+fn folder_not_listed(path: PathBuf, error: &io::Error) -> Outcome {
+    let reason = match error.kind() {
+        io::ErrorKind::PermissionDenied => SkipReason::AccessDenied,
+        io::ErrorKind::NotFound => SkipReason::NotFound,
+        _ => SkipReason::WalkError,
+    };
+    folder_not_walked(path, reason, &error.to_string())
+}
+
+/// A folder that the walk did not go into or did not list to its end,
+/// for `reason`, with `why` in the same sentence that an error of the
+/// system is put in.
+fn folder_not_walked(path: PathBuf, reason: SkipReason, why: &str) -> Outcome {
+    let detail = format!(
+        "IO error for operation on {}: {why}",
+        warden_path::shown(&path).display()
+    );
+    Outcome::Skipped(Skipped {
+        path,
+        folder: true,
+        reason,
+        detail,
+    })
+}
+
+/// Lists the starts and everything below them through what is open,
+/// and queues every file by its name and its open folder.
+///
+/// A loop that keeps its own list of the folders that it is in, and
+/// does not call itself once for every level: a tree can be made as
+/// deep as somebody likes. It goes into a folder when the listing names
+/// it and comes back for the next name afterwards, so nothing is
+/// collected first, however many names a folder has.
+fn walk_open(
+    starts: Vec<(File, PathBuf)>,
+    tree: &dyn Tree,
+    leave_out: Option<LeaveOut<'_>>,
+    max_depth: usize,
+    jobs: &Sender<OpenJob>,
+    outcomes: &Sender<Outcome>,
+    cancel: &CancelToken,
+) {
+    // A closed channel means the scan is being torn down; just stop.
+    let report = |outcome: Outcome| outcomes.send(outcome).is_ok();
+    // Where a folder is, asked of the folder that is open.
+    let asked = |open: &File, leave_out: LeaveOut<'_>| -> Result<Place, String> {
+        leave_out
+            .places
+            .place_of(open)
+            .map_err(|error| format!("where it is: {error}"))
+    };
+
+    // Each start with its path in the form in which every name is taken
+    // as it is written: the form of the paths that the scan was given,
+    // as the tally knows them.
+    for (open, path) in starts {
+        let names = Arc::new(Names {
+            name: path.clone().into_os_string(),
+            above: None,
+        });
+        // Rule 3: a folder that the scan was given is asked where it
+        // is.
+        let place = match leave_out.map(|leave_out| (asked(&open, leave_out), leave_out)) {
+            None => None,
+            Some((Ok(place), leave_out)) => {
+                if leave_out.holds(&place) {
+                    if !report(Outcome::LeftOut { path, folder: true }) {
+                        return;
+                    }
+                    continue;
+                }
+                Some(place)
+            }
+            Some((Err(why), _)) => {
+                if !report(Outcome::PlaceNotTold(why)) {
+                    return;
+                }
+                None
+            }
+        };
+        let mut levels = vec![Level {
+            folder: Arc::new(OpenFolder { open, names }),
+            listing: tree.listing(),
+            place,
+        }];
+        while let Some(level) = levels.last_mut() {
+            if cancel.is_cancelled() {
+                return;
+            }
+            let entry = match level.listing.next(&level.folder.open) {
+                None => {
+                    levels.pop();
+                    continue;
+                }
+                Some(Err(error)) => {
+                    // The listing broke off, or never began: what the
+                    // folder has besides what was listed is not known.
+                    let broken = folder_not_listed(level.folder.names.path(), &error);
+                    levels.pop();
+                    if !report(broken) {
+                        return;
+                    }
+                    continue;
+                }
+                Some(Ok(entry)) => entry,
+            };
+            let outcome = match entry.kind {
+                Kind::Link => Outcome::LinkNotFollowed,
+                Kind::Other => Outcome::Skipped(Skipped {
+                    path: level.folder.names.path_of(&entry.name),
+                    folder: false,
+                    reason: SkipReason::SpecialFile,
+                    detail: "not a regular file".to_owned(),
+                }),
+                // What the listing says is asked before the file is
+                // opened: by Microsoft's description the opening itself
+                // fetches content for some such files. The open file
+                // is asked again.
+                Kind::File if entry.not_on_this_disk => Outcome::Skipped(Skipped {
+                    path: level.folder.names.path_of(&entry.name),
+                    folder: false,
+                    reason: SkipReason::CloudPlaceholder,
+                    detail: "content is not stored on this disk".to_owned(),
+                }),
+                Kind::File => {
+                    let job = OpenJob {
+                        folder: Arc::clone(&level.folder),
+                        name: entry.name,
+                    };
+                    if jobs.send(job).is_err() {
+                        return;
+                    }
+                    continue;
+                }
+                Kind::Folder => {
+                    let depth = levels.len();
+                    let level = &levels[depth - 1];
+                    match below(
+                        tree,
+                        leave_out,
+                        level,
+                        entry.name,
+                        depth > max_depth,
+                        max_depth,
+                    ) {
+                        Below::Into(next, not_told) => {
+                            levels.push(next);
+                            match not_told {
+                                Some(why) => Outcome::PlaceNotTold(why),
+                                None => continue,
+                            }
+                        }
+                        Below::Not(outcome) => outcome,
+                    }
+                }
+            };
+            if !report(outcome) {
+                return;
+            }
+        }
+    }
+}
+
+/// What a walk does with a folder that a listing named.
+enum Below {
+    /// It goes into it. With it, why the system did not say where the
+    /// folder is, if it was asked and did not.
+    Into(Level, Option<String>),
+    /// It does not, and says this about it.
+    Not(Outcome),
+}
+
+/// A folder that the listing of `level` named, `name`: opened by its
+/// name from the folder that is open, and passed over if the scan
+/// leaves it out.
+fn below(
+    tree: &dyn Tree,
+    leave_out: Option<LeaveOut<'_>>,
+    level: &Level,
+    name: OsString,
+    too_deep: bool,
+    max_depth: usize,
+) -> Below {
+    let path = level.folder.names.path_of(&name);
+    if too_deep {
+        return Below::Not(Outcome::Skipped(Skipped {
+            path,
+            folder: true,
+            reason: SkipReason::TooDeep,
+            detail: format!(
+                "it lies more than {max_depth} folders below where the scan started, and this \
+                 scan goes no deeper"
+            ),
+        }));
+    }
+    let open = match tree.folder(&level.folder.open, &name) {
+        Ok(open) => open,
+        // A link has the name since the folder was listed.
+        Err(Unopened::Link) => return Below::Not(Outcome::LinkNotFollowed),
+        Err(Unopened::Failed(error)) => return Below::Not(folder_not_listed(path, &error)),
+        Err(Unopened::NotThere) => {
+            return Below::Not(folder_not_walked(
+                path,
+                SkipReason::NotFound,
+                "it was listed, and is not there any more",
+            ));
+        }
+        Err(Unopened::Other(what)) => {
+            return Below::Not(folder_not_walked(
+                path,
+                SkipReason::WalkError,
+                &format!("there is {what} where a folder was listed"),
+            ));
+        }
+        Err(Unopened::Held) => {
+            return Below::Not(folder_not_walked(
+                path,
+                SkipReason::InUse,
+                "another program holds it back, and the scan does not wait for that",
+            ));
+        }
+    };
+    // Rule 4: the place that the folder should have is put together
+    // from names, and only a folder that should lie in a folder to
+    // leave out is asked where it is. What counts then is the answer.
+    let guess = level
+        .place
+        .as_ref()
+        .and_then(|above| name.to_str().map(|name| above.of(name)));
+    let (place, not_told) = match (leave_out, guess) {
+        (Some(leave_out), Some(guess)) if leave_out.holds(&guess) => {
+            match leave_out.places.place_of(&open) {
+                Ok(place) if leave_out.holds(&place) => {
+                    return Below::Not(Outcome::LeftOut { path, folder: true });
+                }
+                Ok(place) => (Some(place), None),
+                Err(error) => (None, Some(format!("where it is: {error}"))),
+            }
+        }
+        // No other folder is asked. It keeps the place that it should
+        // have, right or not: every file below is asked for its own.
+        (_, guess) => (guess, None),
+    };
+    Below::Into(
+        Level {
+            folder: Arc::new(OpenFolder {
+                open,
+                names: Arc::new(Names {
+                    name,
+                    above: Some(Arc::clone(&level.folder.names)),
+                }),
+            }),
+            listing: tree.listing(),
+            place,
+        },
+        not_told,
+    )
+}
+
 /// Everything the collecting thread accumulates.
 struct Tally<'a> {
     /// The paths that the scan was given, as it walks them.
@@ -1018,5 +1594,88 @@ impl<'a> Tally<'a> {
             left_out_truncated: self.left_out_truncated,
             place_not_told_because: self.place_not_told_because,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chain(length: usize, above: Option<Arc<Names>>) -> Arc<Names> {
+        let mut names = above;
+        for _ in 0..length {
+            names = Some(Arc::new(Names {
+                name: OsString::from("d"),
+                above: names,
+            }));
+        }
+        names.expect("a chain of at least one name")
+    }
+
+    #[test]
+    fn names_make_a_path_and_a_name_is_put_behind_them_as_it_is_written() {
+        let start = Arc::new(Names {
+            name: OsString::from(if cfg!(windows) { r"C:\start" } else { "/start" }),
+            above: None,
+        });
+        let below = Arc::new(Names {
+            name: OsString::from("one"),
+            above: Some(Arc::clone(&start)),
+        });
+        let separator = std::path::MAIN_SEPARATOR_STR;
+        let expected = |names: &[&str]| {
+            let mut path = start.name.clone();
+            for name in names {
+                path.push(separator);
+                path.push(name);
+            }
+            PathBuf::from(path)
+        };
+        assert_eq!(start.path(), expected(&[]));
+        assert_eq!(below.path(), expected(&["one"]));
+        assert_eq!(below.path_of(OsStr::new("two")), expected(&["one", "two"]));
+        // A name that looks like a path of its own does not take the
+        // place of what is before it, as it would if it were joined
+        // the usual way.
+        let rooted = if cfg!(windows) { r"C:\other" } else { "/other" };
+        assert_eq!(
+            below.path_of(OsStr::new(rooted)),
+            expected(&["one", rooted])
+        );
+        // A start that ends with the stroke gets no second one.
+        let top = Names {
+            name: OsString::from(separator),
+            above: None,
+        };
+        assert_eq!(
+            top.path_of(OsStr::new("name")),
+            PathBuf::from(format!("{separator}name"))
+        );
+    }
+
+    /// A chain of names as long as nobody's tree is deep comes down
+    /// without one call inside the other for every link: on a thread
+    /// with a small stack, where that would not fit.
+    #[test]
+    fn a_chain_of_names_of_any_length_comes_down_in_a_loop() {
+        const LINKS: usize = 200_000;
+        let dropped = thread::Builder::new()
+            .stack_size(64 * 1024)
+            .spawn(|| {
+                // Held once: all of it goes.
+                drop(chain(LINKS, None));
+                // Held twice from the middle down: the upper half stays
+                // for as long as the other holder has it, and goes with
+                // that one.
+                let upper = chain(LINKS, None);
+                let lower = chain(LINKS, Some(Arc::clone(&upper)));
+                drop(lower);
+                assert_eq!(Arc::strong_count(&upper), 1);
+                assert_eq!(upper.path().iter().count(), LINKS);
+                drop(upper);
+            })
+            .expect("a thread")
+            .join();
+        assert!(dropped.is_ok());
     }
 }

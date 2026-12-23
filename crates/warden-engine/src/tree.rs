@@ -21,13 +21,16 @@
 //! [`Places`](crate::Places). So it says what it needs, as [`Tree`], and
 //! a client hands it something that can do it.
 //!
-//! The seam has one question so far, the opening of a file, and
-//! [`ScanSession::scan_open`](crate::ScanSession::scan_open) reads what
-//! that opened. No scan of this crate walks on what is open yet.
+//! [`Scanner::scan_open_folders`](crate::Scanner::scan_open_folders) is
+//! the scan that walks so. It is handed open folders to start at, and
+//! no path: what its report shows as a path is put together from the
+//! names that it listed.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io;
+
+use crate::file;
 
 /// Why a name in an open folder was not opened.
 #[derive(Debug)]
@@ -47,10 +50,81 @@ pub enum Unopened {
     Failed(io::Error),
 }
 
+/// What has a name in a folder, as a listing of the folder says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// A folder, and no link to one.
+    Folder,
+    /// A file: something with content of its own to read.
+    File,
+    /// A link, to whatever. A scan does not go through it.
+    Link,
+    /// Something else: a device, a pipe, a socket.
+    Other,
+}
+
+/// One name in a folder, as a listing of the folder gives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    /// The name, as it is written in the folder.
+    pub name: OsString,
+    /// What has the name.
+    pub kind: Kind,
+    /// Whether the listing says that the content is not on this disk.
+    /// Such a file is not opened: reading it would fetch it, and by
+    /// Microsoft's description the opening does already for some of
+    /// them, which only a listing says beforehand. See
+    /// [`content_is_elsewhere`].
+    pub not_on_this_disk: bool,
+}
+
+/// Whether attributes, as Windows gives them for a file, say that its
+/// content is not on this disk: a cloud service keeps it, and would
+/// fetch it for whoever reads the file. For an implementation of
+/// [`Listing`] on Windows, so that a listing and an open file are
+/// judged by the same marks. On other systems nothing is marked so.
+#[must_use]
+pub fn content_is_elsewhere(attributes: u32) -> bool {
+    file::attributes_say_not_on_this_disk(attributes)
+}
+
+/// The listing of one open folder, entry by entry.
+///
+/// A folder is listed as far as the scan has come, and no further: a
+/// scan goes into a folder when the listing names it, and comes back
+/// for the next name afterwards. So a listing keeps where it is, and
+/// nothing is collected first, however many names a folder has.
+pub trait Listing: Send {
+    /// The next name in `folder`, which is the same open folder at
+    /// every call of one listing. `None` when the folder has no more.
+    /// The names that a folder has for itself and for the folder above
+    /// it are not among them.
+    ///
+    /// After an error the listing is over, and this is not called
+    /// again.
+    fn next(&mut self, folder: &File) -> Option<io::Result<Entry>>;
+}
+
 /// What a scan that walks on what is open asks of the system.
 ///
 /// An implementation is shared between the threads of a scan.
 pub trait Tree: Send + Sync {
+    /// Opens the folder called `name` in the open `folder`, to be
+    /// listed and to have what is in it opened by name.
+    ///
+    /// As with a file, `name` is one name from a listing of that
+    /// folder, what has that name there is what is opened, and no link
+    /// is gone through: a link under the name is not opened, whatever
+    /// it leads to. A file under the name is not opened either.
+    ///
+    /// # Errors
+    ///
+    /// If `name` is not one name, and in the cases of [`Unopened`].
+    fn folder(&self, folder: &File, name: &OsStr) -> Result<File, Unopened>;
+
+    /// A listing that has not begun, for one open folder.
+    fn listing(&self) -> Box<dyn Listing>;
+
     /// Opens the file called `name` in the open `folder`, to be read
     /// once from front to back.
     ///

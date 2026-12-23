@@ -21,7 +21,9 @@ use std::time::UNIX_EPOCH;
 
 use warden_engine::places::OfTheSystem;
 
-use super::{Listed, Named, NotOpened, Place, Places, System, Tree, Unopened};
+use super::{
+    Entry, Kind, Listed, Listing, Named, NotOpened, Place, Places, System, Tree, Unopened,
+};
 
 /// What a place's volume begins with, as the engine writes one on
 /// these systems: the number of the device follows.
@@ -62,29 +64,117 @@ fn in_it(folder: &File, name: impl AsRef<OsStr>) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", folder.as_raw_fd())).join(name.as_ref())
 }
 
-impl Tree for Unix {
-    fn file(&self, folder: &File, name: &OsStr) -> Result<File, Unopened> {
-        // One name means one name: nothing that leads out of the
-        // folder, or further down in it.
-        let written = name.as_bytes();
-        if written.is_empty() || written == b"." || written == b".." || written.contains(&b'/') {
-            return Err(Unopened::Failed(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "what is to be opened in a folder is not one name",
-            )));
+/// What has `name` in an open folder, held and not opened, with what
+/// kind of thing it is.
+///
+/// A link is not gone through: what is held is the link. And nothing
+/// is opened to be asked what it is, which for a device or a pipe can
+/// be an act already. What is not one name is refused before anything
+/// is looked up: nothing that leads out of the folder, or further down
+/// in it.
+fn look(folder: &File, name: &OsStr) -> Result<(File, fs::FileType), Unopened> {
+    let written = name.as_bytes();
+    if written.is_empty() || written == b"." || written == b".." || written.contains(&b'/') {
+        return Err(Unopened::Failed(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "what is to be opened in a folder is not one name",
+        )));
+    }
+    let held = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+        .open(in_it(folder, name))
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::NotFound => Unopened::NotThere,
+            _ => Unopened::Failed(error),
+        })?;
+    let kind = held.metadata().map_err(Unopened::Failed)?.file_type();
+    Ok((held, kind))
+}
+
+/// What something that is neither a file, a folder nor a link is
+/// called, in a word or two that go after "there is".
+fn what_else(kind: fs::FileType) -> &'static str {
+    if kind.is_fifo() || kind.is_socket() {
+        "a pipe"
+    } else {
+        "a device"
+    }
+}
+
+/// The listing of an open folder: see [`Listing`]. The system reads
+/// it through its own link to the folder that is open, so what is
+/// listed is that folder, whatever a path to it leads to by now.
+#[derive(Default)]
+struct Entries {
+    read: Option<fs::ReadDir>,
+}
+
+impl Listing for Entries {
+    fn next(&mut self, folder: &File) -> Option<io::Result<Entry>> {
+        let read = match &mut self.read {
+            Some(read) => read,
+            None => match fs::read_dir(format!("/proc/self/fd/{}", folder.as_raw_fd())) {
+                Ok(read) => self.read.insert(read),
+                Err(error) => return Some(Err(error)),
+            },
+        };
+        loop {
+            let entry = match read.next()? {
+                Ok(entry) => entry,
+                Err(error) => return Some(Err(error)),
+            };
+            // What the entry is, without going through a link. An
+            // entry that does not say is one that went while the
+            // folder was listed.
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            return Some(Ok(Entry {
+                name: entry.file_name(),
+                kind: if kind.is_symlink() {
+                    Kind::Link
+                } else if kind.is_dir() {
+                    Kind::Folder
+                } else if kind.is_file() {
+                    Kind::File
+                } else {
+                    Kind::Other
+                },
+                not_on_this_disk: false,
+            }));
         }
-        // First what has the name, itself, and not opened: a link is
-        // not gone through, and a device or a pipe is not opened to be
-        // asked what it is, which can be an act already.
-        let held = OpenOptions::new()
+    }
+}
+
+impl Tree for Unix {
+    fn folder(&self, folder: &File, name: &OsStr) -> Result<File, Unopened> {
+        let (held, kind) = look(folder, name)?;
+        if kind.is_symlink() {
+            return Err(Unopened::Link);
+        }
+        if kind.is_file() {
+            return Err(Unopened::Other("a file"));
+        }
+        if !kind.is_dir() {
+            return Err(Unopened::Other(what_else(kind)));
+        }
+        // That very folder, to be listed: through the link that the
+        // system keeps to what is held.
+        OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
-            .open(in_it(folder, name))
-            .map_err(|error| match error.kind() {
-                io::ErrorKind::NotFound => Unopened::NotThere,
-                _ => Unopened::Failed(error),
-            })?;
-        let kind = held.metadata().map_err(Unopened::Failed)?.file_type();
+            .custom_flags(libc::O_DIRECTORY)
+            .open(format!("/proc/self/fd/{}", held.as_raw_fd()))
+            .map_err(Unopened::Failed)
+    }
+
+    fn listing(&self) -> Box<dyn Listing> {
+        Box::new(Entries::default())
+    }
+
+    fn file(&self, folder: &File, name: &OsStr) -> Result<File, Unopened> {
+        // First what has the name, itself, and not opened.
+        let (held, kind) = look(folder, name)?;
         if kind.is_symlink() {
             return Err(Unopened::Link);
         }
@@ -92,11 +182,7 @@ impl Tree for Unix {
             return Err(Unopened::Other("a folder"));
         }
         if !kind.is_file() {
-            return Err(Unopened::Other(if kind.is_fifo() || kind.is_socket() {
-                "a pipe"
-            } else {
-                "a device"
-            }));
+            return Err(Unopened::Other(what_else(kind)));
         }
         // Then that very file to be read: through the link that the
         // system keeps to what is held, which leads to the file and not
@@ -223,6 +309,11 @@ impl Places for Unix {
 impl System for Unix {
     fn open(&self, place: &Place) -> Result<File, NotOpened> {
         super::twice(|| open_once(place))
+    }
+
+    fn open_to_list(&self, place: &Place) -> Result<File, NotOpened> {
+        // What is opened to be asked can be listed here as it is.
+        self.open(place)
     }
 
     fn is_the_volume_of(&self, place: &Place, number: &str) -> io::Result<bool> {
@@ -470,6 +561,125 @@ mod tests {
             // Whoever runs this is refused nothing by access rights.
             assert_eq!(by_name(file("closed.bin")), "opened");
         }
+    }
+
+    /// Everything that a listing gives for an open folder, by name.
+    fn listed(folder: &File) -> Vec<(String, Kind)> {
+        let mut listing = Unix.listing();
+        let mut entries = Vec::new();
+        while let Some(entry) = listing.next(folder) {
+            let entry = entry.unwrap();
+            assert!(!entry.not_on_this_disk);
+            entries.push((entry.name.to_string_lossy().into_owned(), entry.kind));
+        }
+        entries.sort_by(|one, other| one.0.cmp(&other.0));
+        entries
+    }
+
+    #[test]
+    fn a_folder_is_opened_by_its_name_and_listed_through_what_was_opened() {
+        let (_keep, dir) = folder();
+        let games = dir.join("games");
+        fs::create_dir_all(games.join("a folder").join("deeper")).unwrap();
+        fs::write(games.join("a folder").join("below.bin"), "x").unwrap();
+        fs::write(games.join("file.bin"), "x").unwrap();
+        symlink(games.join("file.bin"), games.join("to a file")).unwrap();
+        symlink(&dir, games.join("to a folder")).unwrap();
+        symlink(games.join("gone"), games.join("to nothing")).unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(games.join("a pipe"))
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let open = Unix.open_to_list(&place_at(&games)).unwrap();
+
+        // The listing: every name once, with what it is, and neither
+        // the folder's name for itself nor for the folder above it. A
+        // link is a link, whatever it leads to.
+        assert_eq!(
+            listed(&open),
+            [
+                ("a folder".to_owned(), Kind::Folder),
+                ("a pipe".to_owned(), Kind::Other),
+                ("file.bin".to_owned(), Kind::File),
+                ("to a file".to_owned(), Kind::Link),
+                ("to a folder".to_owned(), Kind::Link),
+                ("to nothing".to_owned(), Kind::Link),
+            ]
+        );
+
+        // A folder by its name, and what is not one.
+        let folder = |name: &str| Unix.folder(&open, OsStr::new(name));
+        let below = folder("a folder").unwrap();
+        assert_eq!(
+            listed(&below),
+            [
+                ("below.bin".to_owned(), Kind::File),
+                ("deeper".to_owned(), Kind::Folder),
+            ]
+        );
+        assert_eq!(by_name(folder("no such folder")), "not there");
+        assert_eq!(by_name(folder("file.bin")), "there is a file");
+        assert_eq!(by_name(folder("a pipe")), "there is a pipe");
+        for link in ["to a file", "to a folder", "to nothing"] {
+            assert_eq!(by_name(folder(link)), "a link", "{link}");
+        }
+        for not_a_name in ["", ".", "..", "../games", "a folder/deeper"] {
+            assert_eq!(
+                by_name(folder(not_a_name)),
+                "failed: InvalidInput",
+                "{not_a_name:?}"
+            );
+        }
+        // And a file in it, by its name from what was opened.
+        assert_eq!(
+            by_name(Unix.file(&below, OsStr::new("below.bin"))),
+            "opened"
+        );
+
+        // A listing keeps where it is while another folder is listed,
+        // and a folder with many names gives each of them once.
+        let many = dir.join("many");
+        fs::create_dir_all(many.join("in the middle")).unwrap();
+        for number in 0..3000 {
+            fs::write(many.join(format!("file {number:04}.bin")), "").unwrap();
+        }
+        let open_many = Unix.open_to_list(&place_at(&many)).unwrap();
+        let mut listing = Unix.listing();
+        let mut names = Vec::new();
+        while let Some(entry) = listing.next(&open_many) {
+            let entry = entry.unwrap();
+            if entry.kind == Kind::Folder {
+                // Into it, and back.
+                let inner = Unix.folder(&open_many, &entry.name).unwrap();
+                assert_eq!(listed(&inner), []);
+            }
+            names.push(entry.name.to_string_lossy().into_owned());
+        }
+        names.sort();
+        let mut expected: Vec<String> = (0..3000)
+            .map(|number| format!("file {number:04}.bin"))
+            .collect();
+        expected.push("in the middle".to_owned());
+        expected.sort();
+        assert_eq!(names, expected);
+
+        // The point of it. The folder is moved away after it was
+        // opened, and another is put where it was. What is listed, and
+        // what is opened by a name, is in the folder that was opened.
+        fs::rename(&games, dir.join("moved")).unwrap();
+        fs::create_dir_all(games.join("put there since")).unwrap();
+        assert_eq!(listed(&open).len(), 6);
+        assert_eq!(by_name(folder("put there since")), "not there");
+        assert_eq!(by_name(folder("a folder")), "opened");
+        // A link where a folder was listed is a link.
+        fs::remove_dir_all(dir.join("moved").join("a folder")).unwrap();
+        symlink(&dir, dir.join("moved").join("a folder")).unwrap();
+        assert_eq!(by_name(folder("a folder")), "a link");
+        // A folder that was removed while it is held has nothing in it.
+        fs::remove_dir_all(dir.join("moved")).unwrap();
+        assert_eq!(listed(&open), []);
+        assert_eq!(by_name(folder("a folder")), "not there");
     }
 
     #[test]

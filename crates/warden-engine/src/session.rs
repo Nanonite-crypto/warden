@@ -269,6 +269,33 @@ impl<'s> ScanSession<'s> {
         shown: &Path,
         file: std::fs::File,
     ) -> Result<FileResult, (SkipReason, String)> {
+        match self.scan_open_unless_cancelled(shown, file)? {
+            Looked::Scanned(result, _) => Ok(*result),
+            // Only a session that works for a scan has a flag that can
+            // go up, or folders to leave out, and the worker of a scan
+            // asks for more than this says.
+            Looked::Abandoned => Err((
+                SkipReason::ReadError,
+                "the scan was cancelled while the file was being read".to_owned(),
+            )),
+            Looked::LeftOut => Err((
+                SkipReason::ReadError,
+                "the file lies in a folder that the scan leaves out".to_owned(),
+            )),
+        }
+    }
+
+    /// [`scan_open`](Self::scan_open) for the worker of a scan that
+    /// walks on what is open: with everything that
+    /// [`scan_file_unless_cancelled`](Self::scan_file_unless_cancelled)
+    /// does with a file once it is open. A file is left if the scan was
+    /// cancelled before it was done, and left out, unread, if it lies
+    /// in a folder that the scan leaves out.
+    pub(crate) fn scan_open_unless_cancelled(
+        &mut self,
+        shown: &Path,
+        file: std::fs::File,
+    ) -> Result<Looked, (SkipReason, String)> {
         self.abandoned = false;
         let about = file
             .metadata()
@@ -279,15 +306,30 @@ impl<'s> ScanSession<'s> {
         if let Some(reason) = file::reason_not_to_read(&about) {
             return Err((reason, "content is not stored on this disk".to_owned()));
         }
-        match self.read_and_check(shown, file)? {
-            Some(result) => Ok(result),
-            // Only a session that works for a scan has a flag that can
-            // go up, and a scan does not come this way.
-            None => Err((
-                SkipReason::ReadError,
-                "the scan was cancelled while the file was being read".to_owned(),
-            )),
-        }
+        self.looked_at(shown, file)
+    }
+
+    /// What every scan does with a file once it is open, and has been
+    /// asked what it is where that is asked: the question where it is,
+    /// and the read.
+    fn looked_at(
+        &mut self,
+        path: &Path,
+        file: std::fs::File,
+    ) -> Result<Looked, (SkipReason, String)> {
+        // Where the file is, is asked of what is open, with the
+        // program's own rights, and before a byte of it is read: what
+        // is read below is read through the handle that was asked.
+        let unanswered = match self.leave_out.map(|leave_out| leave_out.file(&file)) {
+            None | Some(Answer::Elsewhere) => None,
+            Some(Answer::LeftOut) => return Ok(Looked::LeftOut),
+            Some(Answer::MoreNames) => Some(Unanswered::MoreNames),
+            Some(Answer::NotTold(why)) => Some(Unanswered::NotTold(why)),
+        };
+        Ok(match self.read_and_check(path, file)? {
+            Some(result) => Looked::Scanned(Box::new(result), unanswered),
+            None => Looked::Abandoned,
+        })
     }
 
     /// [`scan_file`](Self::scan_file) for the worker of a scan.
@@ -321,19 +363,8 @@ impl<'s> ScanSession<'s> {
                 )
             })?
             .map_err(|error| (file::classify_io_error(&error), error.to_string()))?;
-        // Where the file is, is asked of what is open, with the
-        // program's own rights again, and before a byte of it is read:
-        // what is read below is read through the handle that was asked.
-        let unanswered = match self.leave_out.map(|leave_out| leave_out.file(&file)) {
-            None | Some(Answer::Elsewhere) => None,
-            Some(Answer::LeftOut) => return Ok(Looked::LeftOut),
-            Some(Answer::MoreNames) => Some(Unanswered::MoreNames),
-            Some(Answer::NotTold(why)) => Some(Unanswered::NotTold(why)),
-        };
-        Ok(match self.read_and_check(path, file)? {
-            Some(result) => Looked::Scanned(Box::new(result), unanswered),
-            None => Looked::Abandoned,
-        })
+        // With the program's own rights again from here on.
+        self.looked_at(path, file)
     }
 
     /// Reads a file that is open, once, and checks it. `None` if the

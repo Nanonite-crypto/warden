@@ -93,9 +93,9 @@ pub use report::{
     SkipReason, Skipped,
 };
 pub use rights::Rights;
-pub use scanner::{Scanner, ScannerBuilder};
+pub use scanner::{Scanner, ScannerBuilder, Start};
 pub use session::{FileResult, ScanSession};
-pub use tree::{Tree, Unopened};
+pub use tree::{Entry, Kind, Listing, Tree, Unopened};
 pub use trust::{TrustAnswer, TrustCheck, TrustCheckInfo};
 pub use verdict::VerdictPolicy;
 
@@ -146,7 +146,11 @@ pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// `places_not_told`, and `place_not_told_because`. A report of a
 /// version before it has none of them and is read as one of a scan that
 /// left nothing out, which is what every scan before it was.
-pub const REPORT_SCHEMA: u32 = 7;
+///
+/// Version 8 has one more reason for a folder that was not scanned,
+/// `too_deep`: it lies deeper below where the scan started than a scan
+/// that walks on what is open goes.
+pub const REPORT_SCHEMA: u32 = 8;
 
 /// Computes the SHA-256 of a byte slice.
 #[must_use]

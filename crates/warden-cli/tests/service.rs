@@ -1530,7 +1530,7 @@ fn text_from_the_other_end_cannot_rewrite_the_terminal() {
             "verdict": "malicious", "findings": [finding]
         });
         let report = json!({
-            "schema": 7, "engine_version": format!("9.9{ESCAPE}"),
+            "schema": 8, "engine_version": format!("9.9{ESCAPE}"),
             "started_at": "2026-12-17T10:00:00Z", "finished_at": "2026-12-17T10:00:01Z",
             "duration_ms": 1000, "cancelled": false, "roots": [format!("/x{ESCAPE}")],
             "threads": 1,

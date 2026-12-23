@@ -395,7 +395,7 @@ fn the_report_says_what_was_asked_and_what_was_found() {
     let json: serde_json::Value =
         serde_json::from_str(&serde_json::to_string(&report).unwrap()).unwrap();
 
-    assert_eq!(json["schema"], 7);
+    assert_eq!(json["schema"], 8);
     assert_eq!(json["trust_check"]["available"], true);
     assert_eq!(json["trust_check"]["publishers"], 1);
     assert_eq!(json["trust_check"]["trust_list"], "00".repeat(32));

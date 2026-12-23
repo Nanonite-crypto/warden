@@ -98,10 +98,10 @@
 
 #![allow(unsafe_code)]
 
-use std::ffi::{OsStr, c_void};
+use std::ffi::{OsStr, OsString, c_void};
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::ptr;
@@ -149,8 +149,11 @@ use windows_sys::Win32::System::Ioctl::{
 };
 use windows_sys::Win32::UI::Shell::{FOLDERID_UserProfiles, FOLDERID_Windows};
 
-use super::{Listed, Named, NotOpened, Place, Places, System, Tree, Unopened};
+use super::{
+    Entry, Kind, Listed, Listing, Named, NotOpened, Place, Places, System, Tree, Unopened,
+};
 use crate::win::{Local, is_well_known, known_folder, sid_text, wide};
+use warden_engine::tree::content_is_elsewhere;
 
 /// What the name of a volume begins with, in the form that has no drive
 /// letter in it.
@@ -892,6 +895,64 @@ fn one_name(from: HANDLE, name: &[u16], access: u32, a_folder: bool) -> Result<F
     }
 }
 
+/// Whether `name` is one name, as a listing gives one: nothing that
+/// leads out of a folder or further down in it, and no second stream of
+/// a file. What is not is refused before anything is looked up.
+fn is_one_name(name: &[u16]) -> Result<(), Unopened> {
+    let one_name = !name.is_empty()
+        && name != [u16::from(b'.')]
+        && name != [u16::from(b'.'); 2]
+        && !name.iter().any(|&unit| {
+            unit == 0
+                || unit == u16::from(b'\\')
+                || unit == u16::from(b'/')
+                || unit == u16::from(b':')
+        });
+    if one_name {
+        Ok(())
+    } else {
+        Err(Unopened::Failed(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "what is to be opened in a folder is not one name",
+        )))
+    }
+}
+
+/// Opens the folder called `name` in the folder that `from` is open
+/// on, to be listed: see [`Tree::folder`].
+///
+/// As what it is, which is how a folder on the way to a place is
+/// opened too: a link under the name is opened as the link, nothing
+/// that it leads to is spoken to, and what was opened then says that
+/// it is one. Nothing is read through this opening but the names in
+/// the folder. The name is taken as it is written, because it comes
+/// from a listing.
+fn a_folder_by_name(from: HANDLE, name: &[u16]) -> Result<File, Unopened> {
+    is_one_name(name)?;
+    let options = FILE_DIRECTORY_FILE
+        | FILE_OPEN_REPARSE_POINT
+        | FILE_SYNCHRONOUS_IO_NONALERT
+        | FILE_COMPLETE_IF_OPLOCKED;
+    let open = match in_the_layer_below(from, name, TO_WALK, options, 0) {
+        Ok((_, STATUS_OPLOCK_BREAK_IN_PROGRESS)) => return Err(Unopened::Held),
+        Ok((open, _)) => open,
+        Err(
+            STATUS_OBJECT_NAME_NOT_FOUND | STATUS_OBJECT_PATH_NOT_FOUND | STATUS_DELETE_PENDING,
+        ) => return Err(Unopened::NotThere),
+        Err(STATUS_NOT_A_DIRECTORY) => return Err(Unopened::Other("a file")),
+        Err(status) => return Err(Unopened::Failed(in_words(status))),
+    };
+    let (attributes, mark) = what_it_is(open.as_raw_handle()).map_err(Unopened::Failed)?;
+    if is_a_link(attributes, mark) {
+        return Err(Unopened::Link);
+    }
+    Ok(open)
+}
+
+/// What a folder is opened for when a scan walks into it: to be
+/// listed, and to be asked what it is.
+const TO_WALK: u32 = FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+
 /// What a file is opened for when a scan reads it: its content, and to
 /// be asked what it is.
 const TO_READ: u32 = FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
@@ -921,23 +982,7 @@ const TO_READ: u32 = FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
 ///   Windows takes the two for the same anyway, which it does unless
 ///   it was told otherwise, that changes nothing.
 fn a_file_by_name(from: HANDLE, name: &[u16], links: u32) -> Result<File, Unopened> {
-    // One name means one name: nothing that leads out of the folder or
-    // further down in it, and no second stream of a file.
-    let one_name = !name.is_empty()
-        && name != [u16::from(b'.')]
-        && name != [u16::from(b'.'); 2]
-        && !name.iter().any(|&unit| {
-            unit == 0
-                || unit == u16::from(b'\\')
-                || unit == u16::from(b'/')
-                || unit == u16::from(b':')
-        });
-    if !one_name {
-        return Err(Unopened::Failed(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "what is to be opened in a folder is not one name",
-        )));
-    }
+    is_one_name(name)?;
     let options = FILE_NON_DIRECTORY_FILE
         | FILE_SYNCHRONOUS_IO_NONALERT
         | FILE_SEQUENTIAL_ONLY
@@ -964,6 +1009,15 @@ fn a_file_by_name(from: HANDLE, name: &[u16], links: u32) -> Result<File, Unopen
 }
 
 impl Tree for Windows {
+    fn folder(&self, folder: &File, name: &OsStr) -> Result<File, Unopened> {
+        let name: Vec<u16> = name.encode_wide().collect();
+        a_folder_by_name(folder.as_raw_handle(), &name)
+    }
+
+    fn listing(&self) -> Box<dyn Listing> {
+        Box::new(Entries::new())
+    }
+
     fn file(&self, folder: &File, name: &OsStr) -> Result<File, Unopened> {
         let name: Vec<u16> = name.encode_wide().collect();
         a_file_by_name(folder.as_raw_handle(), &name, OBJ_DONT_REPARSE)
@@ -1212,101 +1266,199 @@ impl Windows {
     }
 }
 
-/// The folders that are directly in an open folder, read through the
-/// handle: the folder that is listed is the one that was opened, and
-/// not whatever a path leads to a moment later.
-fn folders_of(open: &File) -> io::Result<Listed> {
-    // In units of eight bytes, so that it begins where the structures
-    // of the answer may begin.
-    let mut answer = vec![0_u64; 8 * 1024];
-    let size = answer.len() * 8;
-    let whole = || io::Error::other("Windows answered with a listing that is not whole");
-    // One number of four bytes of the answer, wherever it lies.
-    let number = |answer: &[u64], at: usize| -> io::Result<u32> {
-        if at.checked_add(4).is_none_or(|end| end > size) {
-            return Err(whole());
+/// One name in a folder as Windows' listing gives it.
+struct Raw {
+    name: Vec<u16>,
+    attributes: u32,
+    /// The mark of something that stands for something else. Windows
+    /// puts it where the size of the extended attributes is for
+    /// everything else, so it means a mark only where the attributes
+    /// say that there is one.
+    mark: u32,
+}
+
+/// The listing of an open folder, read through the handle: the folder
+/// that is listed is the one that was opened, and not whatever a path
+/// leads to a moment later. Windows keeps where the listing is with
+/// the open folder, and gives a batch of names at a time.
+struct Entries {
+    /// In units of eight bytes, so that it begins where the structures
+    /// of the answer may begin.
+    answer: Vec<u64>,
+    /// Where the next entry of the batch at hand begins, if it has one
+    /// more.
+    at: Option<usize>,
+    begun: bool,
+    over: bool,
+}
+
+impl Entries {
+    fn new() -> Self {
+        Self {
+            answer: vec![0_u64; 2 * 1024],
+            at: None,
+            begun: false,
+            over: false,
+        }
+    }
+
+    /// One number of four bytes of the answer, wherever it lies.
+    fn number(&self, at: usize) -> io::Result<u32> {
+        if at
+            .checked_add(4)
+            .is_none_or(|end| end > self.answer.len() * 8)
+        {
+            return Err(not_whole());
         }
         // SAFETY: the four bytes from `at` lie within `answer`, as was
         // just asked, and a number may be read from any bytes.
-        Ok(unsafe { ptr::read_unaligned(answer.as_ptr().cast::<u8>().add(at).cast::<u32>()) })
-    };
-    let mut listed = Listed::default();
-    let mut class = FileIdBothDirectoryRestartInfo;
-    loop {
-        // SAFETY: the handle is open for as long as `open` lives, and
-        // `answer` is writable for the length that is given with it.
-        let asked = unsafe {
-            GetFileInformationByHandleEx(
-                open.as_raw_handle(),
-                class,
-                answer.as_mut_ptr().cast::<c_void>(),
-                size as u32,
-            )
-        };
-        if asked == 0 {
-            let error = io::Error::last_os_error();
-            if error.raw_os_error().map(i32::cast_unsigned) == Some(ERROR_NO_MORE_FILES) {
-                break;
-            }
-            return Err(error);
+        Ok(unsafe { ptr::read_unaligned(self.answer.as_ptr().cast::<u8>().add(at).cast::<u32>()) })
+    }
+
+    /// The entry that begins at `at`, and how far it is to the one
+    /// after it: nought if it is the last of its batch.
+    fn read(&self, at: usize) -> io::Result<(Raw, usize)> {
+        let size = self.answer.len() * 8;
+        let next =
+            self.number(at + std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, NextEntryOffset))?;
+        let attributes =
+            self.number(at + std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileAttributes))?;
+        let length =
+            self.number(at + std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileNameLength))? as usize;
+        let mark = self.number(at + std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, EaSize))?;
+        let begins = at + std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileName);
+        if !length.is_multiple_of(2) || begins.checked_add(length).is_none_or(|end| end > size) {
+            return Err(not_whole());
         }
-        class = FileIdBothDirectoryInfo;
-        let mut at = 0_usize;
-        loop {
-            let next = number(
-                &answer,
-                at + std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, NextEntryOffset),
-            )?;
-            let attributes = number(
-                &answer,
-                at + std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileAttributes),
-            )?;
-            let length = number(
-                &answer,
-                at + std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileNameLength),
-            )? as usize;
-            // For something that stands for something else, Windows
-            // puts its mark where the size of the extended attributes
-            // is for everything else.
-            let mark = number(
-                &answer,
-                at + std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, EaSize),
-            )?;
-            let begins = at + std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileName);
-            if !length.is_multiple_of(2) || begins.checked_add(length).is_none_or(|end| end > size)
-            {
-                return Err(whole());
-            }
-            let name: Vec<u16> = (0..length / 2)
-                .map(|index| {
-                    // SAFETY: the two bytes lie within `answer`: the
-                    // whole name does, as was just asked.
-                    unsafe {
-                        ptr::read_unaligned(
-                            answer
-                                .as_ptr()
-                                .cast::<u8>()
-                                .add(begins + index * 2)
-                                .cast::<u16>(),
-                        )
-                    }
-                })
-                .collect();
-            let itself_or_above = name == [u16::from(b'.')] || name == [u16::from(b'.'); 2];
-            // A folder, and not a link to one.
-            if !itself_or_above
-                && attributes & FILE_ATTRIBUTE_DIRECTORY != 0
-                && !is_a_link(attributes, mark)
-            {
-                match String::from_utf16(&name) {
-                    Ok(name) => listed.folders.push(name),
-                    Err(_) => listed.without_a_place += 1,
+        let name: Vec<u16> = (0..length / 2)
+            .map(|index| {
+                // SAFETY: the two bytes lie within `answer`: the whole
+                // name does, as was just asked.
+                unsafe {
+                    ptr::read_unaligned(
+                        self.answer
+                            .as_ptr()
+                            .cast::<u8>()
+                            .add(begins + index * 2)
+                            .cast::<u16>(),
+                    )
                 }
+            })
+            .collect();
+        Ok((
+            Raw {
+                name,
+                attributes,
+                mark,
+            },
+            next as usize,
+        ))
+    }
+
+    /// The next name in the folder that `open` is open on, which is
+    /// the same at every call. Not the folder's names for itself and
+    /// for the folder above it. After an error the listing is over.
+    fn next(&mut self, open: &File) -> Option<io::Result<Raw>> {
+        loop {
+            if self.over {
+                return None;
             }
-            if next == 0 {
-                break;
+            let at = match self.at {
+                Some(at) => at,
+                None => {
+                    let class = if self.begun {
+                        FileIdBothDirectoryInfo
+                    } else {
+                        FileIdBothDirectoryRestartInfo
+                    };
+                    // SAFETY: the handle is open for as long as `open`
+                    // lives, and `answer` is writable for the length
+                    // that is given with it.
+                    let asked = unsafe {
+                        GetFileInformationByHandleEx(
+                            open.as_raw_handle(),
+                            class,
+                            self.answer.as_mut_ptr().cast::<c_void>(),
+                            (self.answer.len() * 8) as u32,
+                        )
+                    };
+                    if asked == 0 {
+                        self.over = true;
+                        let error = io::Error::last_os_error();
+                        if error.raw_os_error().map(i32::cast_unsigned) == Some(ERROR_NO_MORE_FILES)
+                        {
+                            return None;
+                        }
+                        return Some(Err(error));
+                    }
+                    self.begun = true;
+                    0
+                }
+            };
+            let (raw, next) = match self.read(at) {
+                Ok(read) => read,
+                Err(error) => {
+                    self.over = true;
+                    return Some(Err(error));
+                }
+            };
+            self.at = match next {
+                0 => None,
+                next => match at.checked_add(next) {
+                    Some(at) => Some(at),
+                    None => {
+                        self.over = true;
+                        return Some(Err(not_whole()));
+                    }
+                },
+            };
+            if raw.name == [u16::from(b'.')] || raw.name == [u16::from(b'.'); 2] {
+                continue;
             }
-            at = at.checked_add(next as usize).ok_or_else(whole)?;
+            return Some(Ok(raw));
+        }
+    }
+}
+
+fn not_whole() -> io::Error {
+    io::Error::other("Windows answered with a listing that is not whole")
+}
+
+impl Listing for Entries {
+    fn next(&mut self, folder: &File) -> Option<io::Result<Entry>> {
+        Some(Self::next(self, folder)?.map(|raw| Entry {
+            name: OsString::from_wide(&raw.name),
+            // A link is known by its mark, and a mark is there only
+            // where the attributes say so. Whatever carries another
+            // mark is opened and asked.
+            kind: if is_a_link(raw.attributes, raw.mark) {
+                Kind::Link
+            } else if raw.attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+                Kind::Folder
+            } else {
+                Kind::File
+            },
+            // Known by the attributes alone: Windows keeps the mark of
+            // such a file from a program that asks.
+            not_on_this_disk: content_is_elsewhere(raw.attributes),
+        }))
+    }
+}
+
+/// The folders that are directly in an open folder, and no links to
+/// folders: what the look below a folder of the list goes by.
+fn folders_of(open: &File) -> io::Result<Listed> {
+    let mut entries = Entries::new();
+    let mut listed = Listed::default();
+    while let Some(entry) = entries.next(open) {
+        let entry = entry?;
+        if entry.attributes & FILE_ATTRIBUTE_DIRECTORY != 0
+            && !is_a_link(entry.attributes, entry.mark)
+        {
+            match String::from_utf16(&entry.name) {
+                Ok(name) => listed.folders.push(name),
+                Err(_) => listed.without_a_place += 1,
+            }
         }
     }
     listed.folders.sort();
@@ -1316,6 +1468,10 @@ fn folders_of(open: &File) -> io::Result<Listed> {
 impl System for Windows {
     fn open(&self, place: &Place) -> Result<File, NotOpened> {
         super::twice(|| Self::open_once(place, TO_ASK))
+    }
+
+    fn open_to_list(&self, place: &Place) -> Result<File, NotOpened> {
+        super::twice(|| Self::open_once(place, TO_LIST))
     }
 
     fn is_the_volume_of(&self, place: &Place, number: &str) -> io::Result<bool> {
@@ -1525,7 +1681,9 @@ mod tests {
         PIPE_ACCESS_INBOUND,
     };
     use windows_sys::Win32::System::IO::OVERLAPPED;
-    use windows_sys::Win32::System::Ioctl::{FSCTL_GET_EXTERNAL_BACKING, FSCTL_SET_OBJECT_ID};
+    use windows_sys::Win32::System::Ioctl::{
+        FSCTL_GET_EXTERNAL_BACKING, FSCTL_SET_OBJECT_ID, FSCTL_SET_REPARSE_POINT,
+    };
     use windows_sys::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, PIPE_TYPE_BYTE, PIPE_WAIT,
     };
@@ -2079,6 +2237,303 @@ mod tests {
             "a name in a folder that was removed while it is held: {in_a_folder_that_is_gone}"
         ));
         assert_eq!(in_a_folder_that_is_gone, "not there");
+    }
+
+    /// Everything that a listing gives for an open folder, by name:
+    /// what each is, and whether its content is said to be elsewhere.
+    fn listed(windows: &Windows, folder: &File) -> Vec<(String, Kind, bool)> {
+        let mut listing = windows.listing();
+        let mut entries = Vec::new();
+        while let Some(entry) = listing.next(folder) {
+            let entry = entry.unwrap();
+            entries.push((
+                entry.name.to_string_lossy().into_owned(),
+                entry.kind,
+                entry.not_on_this_disk,
+            ));
+        }
+        entries.sort_by(|one, other| one.0.cmp(&other.0));
+        entries
+    }
+
+    #[test]
+    fn a_folder_is_opened_by_its_name_and_listed_through_what_was_opened() {
+        let windows = Windows::new();
+        let dir = folder();
+        let games = dir.path().join("games");
+        fs::create_dir_all(games.join("a folder").join("deeper")).unwrap();
+        fs::create_dir_all(dir.path().join("elsewhere")).unwrap();
+        fs::write(games.join("a folder").join("below.bin"), "x").unwrap();
+        fs::write(games.join("file.bin"), "x").unwrap();
+        junction(&games.join("a junction"), &dir.path().join("elsewhere"));
+        // A file that is marked as one whose content is not on this
+        // disk. The mark is one that a program may set, and it is all
+        // that is made here.
+        fs::write(games.join("kept elsewhere.bin"), "x").unwrap();
+        let marked = Command::new("attrib")
+            .arg("+O")
+            .arg(games.join("kept elsewhere.bin"))
+            .output()
+            .unwrap();
+        assert!(marked.status.success(), "{marked:?}");
+        // A name that is no text: half of a pair of units.
+        let no_text = OsString::from_wide(&[0xd800, u16::from(b'x')]);
+        fs::write(games.join(&no_text), "no text in its name").unwrap();
+        let open = windows.open_to_list(&asked(&games)).unwrap();
+
+        // The listing: every name once, with what it is, and neither
+        // the folder's name for itself nor for the folder above it. A
+        // junction is a link.
+        assert_eq!(
+            listed(&windows, &open),
+            [
+                ("a folder".to_owned(), Kind::Folder, false),
+                ("a junction".to_owned(), Kind::Link, false),
+                ("file.bin".to_owned(), Kind::File, false),
+                ("kept elsewhere.bin".to_owned(), Kind::File, true),
+                ("\u{fffd}x".to_owned(), Kind::File, false),
+            ]
+        );
+        // The name that is no text is given as it is written, and the
+        // file is opened by it.
+        let mut listing = windows.listing();
+        let mut as_written = None;
+        while let Some(entry) = listing.next(&open) {
+            let entry = entry.unwrap();
+            if entry.name == no_text {
+                as_written = Some(entry.name);
+            }
+        }
+        let as_written = as_written.expect("the listing has the name as it is written");
+        assert_eq!(
+            by_name(&when_nobody_holds_it(|| windows.file(&open, &as_written))),
+            "opened"
+        );
+
+        // A folder by its name, and what is not one.
+        let folder_called = |name: &str| windows.folder(&open, OsStr::new(name));
+        let below = folder_called("a folder").unwrap();
+        assert_eq!(
+            listed(&windows, &below),
+            [
+                ("below.bin".to_owned(), Kind::File, false),
+                ("deeper".to_owned(), Kind::Folder, false),
+            ]
+        );
+        assert_eq!(by_name(&folder_called("no such folder")), "not there");
+        assert_eq!(by_name(&folder_called("file.bin")), "there is a file");
+        assert_eq!(by_name(&folder_called("a junction")), "a link");
+        for not_a_name in [
+            "",
+            ".",
+            "..",
+            r"..\games",
+            r"a folder\deeper",
+            "a folder/deeper",
+        ] {
+            let refused = folder_called(not_a_name);
+            assert!(
+                matches!(&refused, Err(Unopened::Failed(error))
+                    if error.kind() == io::ErrorKind::InvalidInput),
+                "{not_a_name:?}: {}",
+                by_name(&refused)
+            );
+        }
+        // And a file in it, by its name from what was opened.
+        assert_eq!(
+            by_name(&when_nobody_holds_it(
+                || windows.file(&below, OsStr::new("below.bin"))
+            )),
+            "opened"
+        );
+        drop(below);
+
+        // A listing keeps where it is while another folder is listed,
+        // and a folder with many names gives each of them once: more
+        // than Windows hands over at a time.
+        let many = dir.path().join("many");
+        fs::create_dir_all(many.join("in the middle")).unwrap();
+        for number in 0..3000 {
+            fs::write(many.join(format!("file {number:04}.bin")), "").unwrap();
+        }
+        let open_many = windows.open_to_list(&asked(&many)).unwrap();
+        let mut listing = windows.listing();
+        let mut names = Vec::new();
+        while let Some(entry) = listing.next(&open_many) {
+            let entry = entry.unwrap();
+            if entry.kind == Kind::Folder {
+                // Into it, and back.
+                let inner = windows.folder(&open_many, &entry.name).unwrap();
+                assert_eq!(listed(&windows, &inner), []);
+            }
+            names.push(entry.name.to_string_lossy().into_owned());
+        }
+        names.sort();
+        let mut expected: Vec<String> = (0..3000)
+            .map(|number| format!("file {number:04}.bin"))
+            .collect();
+        expected.push("in the middle".to_owned());
+        expected.sort();
+        assert_eq!(names, expected);
+        drop(open_many);
+
+        // The point of it. The folder is moved away after it was
+        // opened, and another is put where it was. What is listed, and
+        // what is opened by a name, is in the folder that was opened.
+        fs::rename(&games, dir.path().join("moved")).unwrap();
+        fs::create_dir_all(games.join("put there since")).unwrap();
+        assert_eq!(listed(&windows, &open).len(), 5);
+        assert_eq!(by_name(&folder_called("put there since")), "not there");
+        assert_eq!(by_name(&folder_called("a folder")), "opened");
+        // A junction where a folder was listed is a link.
+        fs::remove_dir_all(dir.path().join("moved").join("a folder")).unwrap();
+        junction(
+            &dir.path().join("moved").join("a folder"),
+            &dir.path().join("elsewhere"),
+        );
+        assert_eq!(by_name(&folder_called("a folder")), "a link");
+        // The folder is removed while it is held. Nothing in it is
+        // found by a name, and what a listing of it says is printed.
+        fs::remove_dir_all(dir.path().join("moved")).unwrap();
+        assert_eq!(by_name(&folder_called("a folder")), "not there");
+        let mut listing = windows.listing();
+        let first = listing.next(&open);
+        say(format_args!(
+            "a listing of a folder that was removed while it is held begins with: {:?}",
+            first.map(|entry| entry.map(|entry| entry.name))
+        ));
+    }
+
+    /// Makes the file at `path` one that stands for something else,
+    /// with a mark that no part of Windows knows what to do with. That
+    /// is what the alias of an app in a user's folder is to every
+    /// program but the one part of Windows that starts apps. The mark is
+    /// of the kind that anybody may set on a file of their own, and it
+    /// leads nowhere.
+    fn stands_for_what_nobody_knows(path: &Path) {
+        // The form for a mark that is not Microsoft's: the mark, how
+        // long the data is, two bytes of nothing, sixteen bytes that
+        // say whose mark it is, and the data.
+        const MARK: u32 = 0x0000_5744;
+        let mut said = Vec::new();
+        said.extend(MARK.to_le_bytes());
+        said.extend(4_u16.to_le_bytes());
+        said.extend(0_u16.to_le_bytes());
+        said.extend(*b"a test of warden");
+        said.extend(*b"none");
+        let file = OpenOptions::new()
+            .write(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .unwrap();
+        let mut returned = 0;
+        // SAFETY: the handle is open for as long as `file` lives,
+        // `said` is readable for the length that is given with it,
+        // nothing is asked back, so that pointer may be null with a
+        // length of zero, `returned` is a place for one number, and
+        // the call waits for its answer.
+        let set = unsafe {
+            DeviceIoControl(
+                file.as_raw_handle(),
+                FSCTL_SET_REPARSE_POINT,
+                said.as_ptr().cast::<c_void>(),
+                said.len() as u32,
+                ptr::null_mut(),
+                0,
+                &raw mut returned,
+                ptr::null_mut(),
+            )
+        };
+        assert_ne!(set, 0, "{}", io::Error::last_os_error());
+    }
+
+    /// A file that stands for something which no part of Windows
+    /// handles is no link, and cannot be read: an app's alias is one,
+    /// and every user has some. The walk by paths and the walk on what
+    /// is open come to it by different openings, and have to say the
+    /// same of it.
+    #[test]
+    fn a_file_that_stands_for_what_nobody_knows_is_told_the_same_by_both_walks() {
+        use warden_engine::{CancelToken, NoObserver, Scanner, SkipReason, Start};
+
+        let windows = Windows::new();
+        let dir = folder();
+        let tree = dir.path().join("tree");
+        fs::create_dir(&tree).unwrap();
+        fs::write(tree.join("plain.bin"), "x").unwrap();
+        let alias = tree.join("alias.exe");
+        fs::write(&alias, "").unwrap();
+        stands_for_what_nobody_knows(&alias);
+
+        // What Windows says of it to each way of asking.
+        let open = windows.open_to_list(&asked(&tree)).unwrap();
+        let as_listed = listed(&windows, &open);
+        let by_its_path = File::open(&alias).map(|_| "opened");
+        let by_its_name = by_name(&when_nobody_holds_it(|| {
+            windows.file(&open, OsStr::new("alias.exe"))
+        }));
+        say(format_args!(
+            "a file with a mark that nobody handles: listed as {:?}; opened by its path,              {by_its_path:?}; by its name from its open folder, {by_its_name}",
+            as_listed
+                .iter()
+                .find(|(name, _, _)| name == "alias.exe")
+                .map(|(_, kind, elsewhere)| (kind, elsewhere)),
+        ));
+        assert_eq!(
+            as_listed,
+            [
+                ("alias.exe".to_owned(), Kind::File, false),
+                ("plain.bin".to_owned(), Kind::File, false),
+            ]
+        );
+        // The plain file next to it is read by both, when nobody holds
+        // it.
+        assert_eq!(
+            by_name(&when_nobody_holds_it(
+                || windows.file(&open, OsStr::new("plain.bin"))
+            )),
+            "opened"
+        );
+
+        let scanner = Scanner::builder().build();
+        let by_paths = scanner
+            .scan(
+                std::slice::from_ref(&tree),
+                &mut NoObserver,
+                &CancelToken::new(),
+            )
+            .unwrap();
+        let on_open = scanner
+            .scan_open_folders(
+                vec![Start {
+                    folder: open,
+                    shown: tree.clone(),
+                }],
+                &windows,
+                &mut NoObserver,
+                &CancelToken::new(),
+                None,
+                crate::places::DEEPEST,
+            )
+            .unwrap();
+        say(format_args!(
+            "the walk by paths says of it: {:?}; the walk on what is open: {:?}",
+            by_paths.skipped, on_open.skipped
+        ));
+        assert_eq!(on_open.skipped, by_paths.skipped);
+        assert_eq!(by_paths.skipped.len(), 1, "{:?}", by_paths.skipped);
+        assert_eq!(by_paths.skipped[0].reason, SkipReason::SpecialFile);
+        assert!(by_paths.skipped[0].path.ends_with("alias.exe"));
+        for report in [&by_paths, &on_open] {
+            assert_eq!(
+                (
+                    report.stats.files_scanned,
+                    report.stats.files_skipped,
+                    report.stats.links_not_followed
+                ),
+                (1, 1, 0)
+            );
+        }
     }
 
     /// The third way of the test of the contact: the opening of a file

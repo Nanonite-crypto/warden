@@ -1500,6 +1500,18 @@ mod tests {
     }
 
     impl crate::places::Tree for OnlyDrives {
+        fn folder(
+            &self,
+            _folder: &File,
+            _name: &std::ffi::OsStr,
+        ) -> Result<File, crate::places::Unopened> {
+            unreachable!("not asked here")
+        }
+
+        fn listing(&self) -> Box<dyn crate::places::Listing> {
+            unreachable!("not asked here")
+        }
+
         fn file(
             &self,
             _folder: &File,
@@ -1511,6 +1523,10 @@ mod tests {
 
     impl System for OnlyDrives {
         fn open(&self, _place: &Place) -> Result<File, NotOpened> {
+            unreachable!("not asked here")
+        }
+
+        fn open_to_list(&self, _place: &Place) -> Result<File, NotOpened> {
             unreachable!("not asked here")
         }
 

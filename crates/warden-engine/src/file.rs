@@ -57,19 +57,30 @@ pub(crate) fn reason_not_to_read(metadata: &Metadata) -> Option<SkipReason> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_OFFLINE: u32 = 0x0000_1000;
-        const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
-        const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
-        const NOT_ON_DISK: u32 = FILE_ATTRIBUTE_OFFLINE
-            | FILE_ATTRIBUTE_RECALL_ON_OPEN
-            | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
-        if metadata.file_attributes() & NOT_ON_DISK != 0 {
+        if attributes_say_not_on_this_disk(metadata.file_attributes()) {
             return Some(SkipReason::CloudPlaceholder);
         }
     }
     #[cfg(not(windows))]
     let _ = metadata;
     None
+}
+
+/// Whether attributes of a file, as Windows gives them, say that its
+/// content is not on this disk. By Microsoft's description of the
+/// attributes, the second of the three is shown in a folder's listing
+/// only, and opening a file that has it fetches at least some of the
+/// content. So a listing is asked before a file is opened, and the open
+/// file is asked again. No test has such a file: the tests set the
+/// first of the three, which a program may set.
+pub(crate) const fn attributes_say_not_on_this_disk(attributes: u32) -> bool {
+    const FILE_ATTRIBUTE_OFFLINE: u32 = 0x0000_1000;
+    const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
+    const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+    const NOT_ON_DISK: u32 = FILE_ATTRIBUTE_OFFLINE
+        | FILE_ATTRIBUTE_RECALL_ON_OPEN
+        | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+    attributes & NOT_ON_DISK != 0
 }
 
 /// Maps an I/O error from opening or reading a file to a skip reason.
