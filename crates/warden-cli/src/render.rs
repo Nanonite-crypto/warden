@@ -8,8 +8,8 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use warden_engine::text::printable;
 use warden_engine::{
-    DetectorInfo, Finding, InfoValue, Member, Progress, ScanObserver, ScanReport, ThreatCategory,
-    TrustCheckInfo, Verdict,
+    DetectorInfo, Finding, InfoValue, Member, Progress, ScanObserver, ScanReport, SkipReason,
+    Skipped, ThreatCategory, TrustCheckInfo, Verdict,
 };
 
 /// Longest path or message printed on one line.
@@ -399,10 +399,20 @@ pub fn report_text(report: &ScanReport, show_skipped: bool) -> String {
             kinds.join(" and "),
             reasons.join(", ")
         );
-        if stats.folders_skipped > 0 {
+        // A folder that lies deeper than the scan goes is one that nobody
+        // tried to open, so it is not said to be one that could not be.
+        let too_deep = too_deep(report);
+        if stats.folders_skipped > too_deep {
             let _ = writeln!(
                 out,
                 "            What is in a folder that could not be opened was not scanned."
+            );
+        }
+        if too_deep > 0 {
+            let _ = writeln!(
+                out,
+                "            What is in a folder that lies deeper than the scan goes was not \
+                 scanned."
             );
         }
     }
@@ -497,6 +507,20 @@ pub fn report_text(report: &ScanReport, show_skipped: bool) -> String {
     }
 
     let _ = writeln!(out);
+    // Whoever can make folders can make them deeper than a scan goes, and
+    // so keep what is in them from a scan that otherwise reads everything.
+    // So it is said here, next to the result, and not only among what was
+    // skipped: the result is not to be read without it.
+    let too_deep = too_deep(report);
+    if too_deep > 0 {
+        let _ = writeln!(
+            out,
+            "{} {} deeper than this scan goes, and what is in {} was not scanned.",
+            group_digits(too_deep),
+            plural(too_deep, "folder lies", "folders lie"),
+            plural(too_deep, "it", "them"),
+        );
+    }
     if report.nothing_was_scanned() {
         // Not "no threats found": nobody looked.
         let _ = writeln!(
@@ -505,7 +529,15 @@ pub fn report_text(report: &ScanReport, show_skipped: bool) -> String {
              result."
         );
     } else if report.detections.is_empty() {
-        let _ = writeln!(out, "No threats found.");
+        let _ = writeln!(
+            out,
+            "{}",
+            if too_deep > 0 {
+                "No threats found in what was scanned."
+            } else {
+                "No threats found."
+            }
+        );
     } else {
         let _ = writeln!(
             out,
@@ -595,15 +627,20 @@ pub fn report_text(report: &ScanReport, show_skipped: bool) -> String {
             }
         }
         // The folders first: one of them can hide more than all the files
-        // that follow.
-        for (folders, title) in [
-            (true, "Folders that could not be opened"),
-            (false, "Skipped files"),
+        // that follow. Those that lie too deep apart from those that
+        // could not be opened: nobody tried to open them.
+        for (kind, title) in [
+            (Heading::FolderNotOpened, "Folders that could not be opened"),
+            (
+                Heading::FolderTooDeep,
+                "Folders that lie deeper than the scan goes",
+            ),
+            (Heading::File, "Skipped files"),
         ] {
             let mut entries = report
                 .skipped
                 .iter()
-                .filter(|skipped| skipped.folder == folders)
+                .filter(|skipped| Heading::of(skipped) == kind)
                 .peekable();
             if entries.peek().is_none() {
                 continue;
@@ -648,6 +685,37 @@ pub fn report_text(report: &ScanReport, show_skipped: bool) -> String {
         );
     }
     out
+}
+
+/// How many folders the scan did not go into because they lie deeper
+/// than it goes. The engine gives that reason to folders only.
+fn too_deep(report: &ScanReport) -> u64 {
+    report
+        .stats
+        .skipped_by_reason
+        .get(&SkipReason::TooDeep)
+        .copied()
+        .unwrap_or(0)
+}
+
+/// Under which heading something that was skipped is listed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Heading {
+    FolderNotOpened,
+    FolderTooDeep,
+    File,
+}
+
+impl Heading {
+    fn of(skipped: &Skipped) -> Self {
+        match (skipped.folder, skipped.reason) {
+            (true, SkipReason::TooDeep) => Self::FolderTooDeep,
+            (true, _) => Self::FolderNotOpened,
+            // Whatever its reason: a report may come from a program that
+            // is not this one.
+            (false, _) => Self::File,
+        }
+    }
 }
 
 /// A single self-overwriting status line on standard error.
@@ -702,6 +770,156 @@ impl ScanObserver for ProgressLine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A report as a scan would send it, of one file that was read, with
+    /// `folders` that were not gone into for the reasons in `by_reason`,
+    /// and with `detections` findings.
+    fn a_report(
+        folders: &[(&str, &str)],
+        by_reason: &serde_json::Value,
+        detections: u64,
+    ) -> ScanReport {
+        let found = serde_json::json!({
+            "path": "/tree/found.bin", "size": 1, "sha256": "00", "verdict": "malicious",
+            "findings": [{
+                "detector": "hash", "name": "Test.File", "category": "malware",
+                "confidence": "definitive", "reasons": ["because"]
+            }]
+        });
+        let skipped: Vec<serde_json::Value> = folders
+            .iter()
+            .map(|(path, reason)| {
+                serde_json::json!({
+                    "path": path, "folder": true, "reason": reason, "detail": "why"
+                })
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "schema": 8, "engine_version": "0.1.0",
+            "started_at": "2026-12-23T10:00:00Z", "finished_at": "2026-12-23T10:00:01Z",
+            "duration_ms": 1000, "cancelled": false, "roots": ["/tree"], "threads": 1,
+            "detectors": [],
+            "stats": {
+                "files_scanned": 1, "bytes_scanned": 1, "detections": detections,
+                "files_recorded": 0, "trust_checks": 0, "files_trusted": 0,
+                "files_skipped": 0, "folders_skipped": folders.len(),
+                "skipped_by_reason": by_reason, "links_not_followed": 0, "excluded": 0,
+                "files_partially_scanned": 0, "partial_by_reason": {},
+                "archives_unpacked": 0, "archive_members_scanned": 0, "archive_member_bytes": 0,
+                "files_per_second": 1.0, "megabytes_per_second": 1.0
+            },
+            "detections": vec![found; usize::try_from(detections).unwrap()],
+            "recorded": [], "recorded_truncated": false,
+            "skipped": skipped, "skipped_truncated": false,
+            "partially_scanned": [], "partially_scanned_truncated": false
+        }))
+        .unwrap()
+    }
+
+    /// The last line of a text, and the one before it.
+    fn last_two(text: &str) -> (&str, &str) {
+        let mut lines = text.lines().rev();
+        let last = lines.next().unwrap();
+        (lines.next().unwrap(), last)
+    }
+
+    /// Whoever can make folders can make them deeper than a scan goes. A
+    /// report of such a scan must not end like one that saw everything.
+    #[test]
+    fn a_result_is_not_read_without_the_folders_that_lie_deeper_than_the_scan_goes() {
+        // Nothing of the kind: the last line stands as it always has.
+        let all = report_text(&a_report(&[], &serde_json::json!({}), 0), false);
+        assert_eq!(last_two(&all), ("", "No threats found."));
+        assert!(!all.contains("deeper"), "{all}");
+
+        // One folder too deep, and nothing found in the rest.
+        let one = a_report(
+            &[("/tree/deep", "too_deep")],
+            &serde_json::json!({"too_deep": 1}),
+            0,
+        );
+        let text = report_text(&one, false);
+        assert!(
+            text.contains(
+                "Skipped     1 folder (too_deep: 1)\n            What is in a folder that lies \
+                 deeper than the scan goes was not scanned.\n"
+            ),
+            "{text}"
+        );
+        // Nobody tried to open it.
+        assert!(!text.contains("could not be opened"), "{text}");
+        assert!(!text.contains("No threats found.\n"), "{text}");
+        assert!(
+            text.contains(
+                "\n\n1 folder lies deeper than this scan goes, and what is in it was not \
+                 scanned.\nNo threats found in what was scanned.\n\nRun again with --show-skipped"
+            ),
+            "{text}"
+        );
+
+        // Listed under a heading of its own, apart from a folder that
+        // could not be opened.
+        let mixed = a_report(
+            &[
+                ("/tree/closed", "access_denied"),
+                ("/tree/deep", "too_deep"),
+                ("/tree/deeper", "too_deep"),
+            ],
+            &serde_json::json!({"access_denied": 1, "too_deep": 2}),
+            0,
+        );
+        let text = report_text(&mixed, true);
+        assert!(
+            text.contains(
+                "            What is in a folder that could not be opened was not scanned.\n            \
+                 What is in a folder that lies deeper than the scan goes was not scanned.\n"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "\n\n2 folders lie deeper than this scan goes, and what is in them was not \
+                 scanned.\nNo threats found in what was scanned.\n"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.ends_with(
+                "\nFolders that could not be opened\n  access_denied  /tree/closed  (why)\n\n\
+                 Folders that lie deeper than the scan goes\n  too_deep  /tree/deep  (why)\n  \
+                 too_deep  /tree/deeper  (why)\n"
+            ),
+            "{text}"
+        );
+
+        // With something found, it is said before the count of what was
+        // found, and that count is not changed by it.
+        let found = a_report(
+            &[("/tree/deep", "too_deep")],
+            &serde_json::json!({"too_deep": 1}),
+            1,
+        );
+        let text = report_text(&found, false);
+        assert!(
+            text.contains(
+                "\n\n1 folder lies deeper than this scan goes, and what is in it was not \
+                 scanned.\n1 detection\n\n  MALICIOUS   Test.File\n"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("No threats found"), "{text}");
+
+        // A folder that could not be opened is not one that lies too
+        // deep, and the last line stands as it always has.
+        let closed = a_report(
+            &[("/tree/closed", "access_denied")],
+            &serde_json::json!({"access_denied": 1}),
+            0,
+        );
+        let text = report_text(&closed, true);
+        assert!(text.contains("\n\nNo threats found.\n"), "{text}");
+        assert!(!text.contains("deeper"), "{text}");
+    }
 
     #[test]
     fn a_path_in_the_literal_form_is_printed_in_quotes() {
