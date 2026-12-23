@@ -129,12 +129,12 @@ What goes over it is frames, and in each frame one message.
 
 | Caller | Service |
 |---|---|
-| `scan`: these paths | `accepted` with the scan's job number; then `progress` a few times a second and `detection` for each file as it is found; then the report, as `report_part` as often as it takes and `finished` |
+| `scan`: these paths | `accepted` with the scan's job number; then `progress` a few times a second and `detection` for each file as it is found; then the report, as `report_part` as often as it takes and `finished`. With `finished` comes what the service has to say that the report cannot: how many folders of the list of what scans leave out the scan did not leave out, and how many the service took out of that list |
 | `cancel`: that job, over another connection | `cancelled`, and whether such a scan was running |
-| `status` | `status`: the versions, how long the service has run, the scans that run, how many have ended; what it scans with, in the layout of a scan's report; what it is set to; and what there is to know about its state |
+| `status` | `status`: the versions, how long the service has run, the scans that run, how many have ended; what it scans with, in the layout of a scan's report; what it is set to; how many folders the list of what scans leave out has, and for a caller who may read that list, how many of them are not left out at this moment and into how many of the others somebody else can write; and what there is to know about its state |
 | `settings` | `settings`: what the service is set to, and what there is to know about how that is kept |
 | `set`: one setting, and what it is to be | `settings`, as they are after it. From a caller who may not: `error` with the code `needs_administrator`, and nothing was changed |
-| `changes`: at most so many | `changes`: who changed what and when, the newest last, and how many older ones were left out. From a caller who may not: `needs_administrator` |
+| `changes`: at most so many | `changes`: who changed what and when, the newest last, and how many older ones were left out. A change that the service made by itself is there as the service's, with the reason. From a caller who may not: `needs_administrator` |
 | `history`: at most so many | `history`: the scans that the service ran, the newest last: the caller's own, or everybody's for a caller with an administrator's rights, and which of the two it is |
 | `exclusions` | `exclusions`: the folders that scans leave out, each with how it stands at this moment and what there is to know about it. From a caller who may not: `needs_administrator` |
 | `exclude`: this folder | `exclusions`, as the list is after it, with the number that the folder got. From a caller who may not: `needs_administrator`, and nothing was changed |
@@ -1054,15 +1054,22 @@ argues against that: a list of what is not scanned is a map for
 whatever wants to hide, and Microsoft took the same list out of the
 sight of users without administrator rights. Which of the two it is to
 be is the author's to say, and he has not said yet. As built, only a
-caller who may change the list is shown it, which is the side on which
-nothing is given away, and it is one function. Either way:
+caller who may change the list is shown it, and it is one function.
 
-- every caller is told how many folders there are, with `status`;
+That keeps less back than it looks, and the first write-up of it said
+more than is so. Either way:
+
+- every caller is told how many folders the list has, with `status`;
 - a scan's report names what that scan left out, by the path that the
   scan came by, so nobody is told "no threats" about files that nobody
   read;
-- which leaves a way to find out whether one given folder is left out:
-  ask for a scan of it.
+- so a user who scans a whole drive is told which folders of the list
+  that scan came to, and a scan of one folder says whether that one is
+  left out.
+
+What only the list says is who named a folder and when, what was found
+about it, the folders that such a scan does not come to, and the
+entries that rest.
 
 **An entry means one folder.** The path that an administrator writes
 is opened once, with that caller's rights, and what is open is asked
@@ -1076,11 +1083,15 @@ folder it is.
   letter is each user's own to define, and the names are as they are
   written on the disk. A link in the path, a short name or another
   spelling of upper and lower case all lead to the same answer.
-- *Which folder it is* is a number that the folder has for as long as
-  it exists, and who owns it. On Windows the number is the volume's
+- *Which folder it is* is three things of the folder itself: a number
+  that it has for as long as it exists, who owns it, and a mark that
+  the file system keeps with it. On Windows the number is the volume's
   with the file's 128-bit one, on a file system that says of itself
-  that a file can be opened by its number, as NTFS does. On Linux it
-  is the device, the file's number and the moment it was made.
+  that a file can be opened by its number, as NTFS does, and the mark
+  is what NTFS calls a file's object identifier: 16 bytes that the
+  file system makes up for a file that asks for one. On Linux the
+  number is the device, the file's number and the moment it was made,
+  and that moment does what the mark does, since no user can set it.
 
 All of it is kept. The place is what a scan compares. But a place is
 only where something is: the folder that was named can be gone a year
@@ -1088,25 +1099,118 @@ later, and whoever may make a folder at that place could make one
 there and have it left out. So before every scan, each entry's place
 is opened once, with the service's own rights and without following a
 link at its end, and the entry counts only if what is there has the
-entry's number and its owner. The scan is then handed the place that
-this very folder has at that moment, which also covers a folder whose
-name was written in other letters since. If nothing is there, or a
-link, a file or another folder, the entry rests: nothing is left out
-for it, and the list says so, with what to do. What is put there
-while a scan runs is, for that scan, what was there when it started.
+entry's number, its owner and its mark. The scan is then handed the
+place that this very folder has at that moment, which also covers a
+folder whose name was written in other letters since. What is put
+there while a scan runs is, for that scan, what was there when it
+started; when the scan has ended the folders are looked at once more,
+and the log says if one of them is no longer the same.
 
-The number alone would not do, and the first build had only that.
-[Microsoft's documentation](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/ns-fileapi-by_handle_file_information)
-says of such numbers that a file system is free to use one again once
-its file is gone. So somebody who may make folders where an entry's
-folder was could make them and remove them until its number comes
-round. What a user without administrator rights cannot make is a
-folder that belongs to somebody else: a folder is its maker's. The
-folder with the right number then has the wrong owner, and the entry
-rests. A folder that belongs to such a user in the first place is no
-better for this, and needs no trick: its owner can write into it as it
-is, and the entry says so. And a folder that changes hands rests until
-an administrator names it again, as what it is then.
+**Why three things, and what they do not settle.** The first build
+kept the number alone, and the second the number and the owner. [A
+review of the second](ROADMAP.md#the-review-of-the-step-as-it-was-built)
+showed that neither is enough, and the mark that it asked for turned
+out to have a limit of its own.
+
+- *The number comes round.*
+  [Microsoft's documentation](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/ns-fileapi-by_handle_file_information)
+  says of such numbers that a file system is free to use one again
+  once its file is gone, and for NTFS it says how: the number is where
+  the file's record lies in the master file table, in 48 bits, and
+  [a 16-bit count](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-fscc/d4bc551b-7aaf-4b4f-ba0e-3a75e7c528f0)
+  that goes up [each time that place is given up](https://learn.microsoft.com/en-us/windows/win32/devnotes/file-record-segment-header).
+  The reviewer steered it on a Windows 11: a program made and removed
+  941 folders a second in one record, and a folder made on purpose
+  3,000 uses on had the number that was predicted for it. The whole
+  round of 65,535 was not run to its end there; at that rate it is
+  about 70 seconds.
+- *The owner does not tell enough apart.* Nobody without administrator
+  rights can make a folder that belongs to somebody else, which is
+  true and is not enough: such a user can have a folder that belongs
+  to the administrators without having made it, one that a program
+  with an administrator's rights made where the user may rename it,
+  move it and write into it. The reviewer did all three to one. And
+  where the folder that was named belongs to the user's own account,
+  the owner says nothing.
+- *The mark cannot be made up, and it can be carried.* A folder that
+  is named is given a mark if it has none, as the last step of naming
+  it, and that is the one thing the service ever writes to a folder of
+  the list; before a scan the mark is only read.
+  [Microsoft's description of the file systems](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-fsa/63dff554-eabf-4c95-88ac-112523b04c06)
+  says that a mark of a caller's choosing is set only for a caller
+  with the right to restore files, and that no two files of a volume
+  have the same. On CI's Windows a program with an administrator's
+  token that had not switched that right on was refused, and the
+  reviewer saw the same without such a token. But Windows itself
+  carries a mark from one file to another: a program that has moved a
+  file by copying it tells Windows so, and Windows gives the copy the
+  mark of the original, so that a shortcut still finds the file.
+  Microsoft describes that
+  [for a move between two volumes of one computer](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-dltw/122116f1-15d2-4fe4-b947-5e2e2ccffda6).
+  [Asked on CI's Windows](TESTING.md#what-windows-answered-about-folders)
+  by a program that could write to both and had not switched on the
+  right to restore files, the mark went from a file or a folder to
+  another in six tries of six, within a volume and between two. The
+  reviewer asked as a user without an administrator's token, on one
+  volume of a Windows 11: the mark went over where both were opened to
+  read and to write, three times of three, and did not where they
+  were opened for less.
+
+So the mark tells the folder that was named from one that somebody
+made who never could write into it, and from no other. That covers a
+folder which an administrator keeps closed, and it covers the folder
+that a program with an administrator's rights happened to make.
+Somebody who could write into the folder that was named can take its
+mark off, keep it, and put the number, the owner and the mark on
+another folder once the first is gone.
+
+**An entry ends with its folder.** For that reason an entry does not
+wait for its folder to come back. If a look finds that the folder is
+gone from a volume that is there, or that a link, a file or another
+folder is at its place, the entry is over, and the service takes it
+out of the list. A folder that is put there later is another folder,
+whatever it is made to look like, because no entry is left that it
+could count for. This also takes away the old entry of a folder that
+was named again, which is exactly what a mark that somebody kept would
+fit.
+
+- *The looks* are the one before every scan, the one when a scan has
+  ended, and one when the service starts. Reading the list or the
+  status takes nothing out: the list says what is at the entry's place
+  and that the next scan takes the entry out.
+- *Only an answer ends an entry.* A drive that is not there may have
+  the folder on it still, and a folder that could not be opened or
+  asked may be the one that was named. Such an entry rests: nothing is
+  left out for it, the list, the status and every scan say so, and it
+  counts again once the folder is seen to be the same. "Nothing is
+  there" is an answer only from a volume that answers: on Windows one
+  whose top opens, and elsewhere one that the nearest folder above the
+  place is on.
+- *The look is done without the lock on the state*, because it opens
+  folders. Under the lock an entry is taken out only if it is still,
+  field for field, the one that was looked at: one that was taken back
+  and named anew in between stays.
+- *If the shorter list cannot be written*, the entry stays and rests,
+  the log says so, the scan goes on, and the next look tries again.
+- *The record of changes* has a line for it, `exclusions.ended`, as
+  the service's own and not as anybody's act: with the path as the
+  folder was named, who named it and when, and what was seen. That is
+  what an administrator needs to name the folder again. The scan's
+  caller is told how many folders the service took out of the list.
+
+This is the one change of the list that no administrator makes. Any
+scan can cause it, a user's too. It only ever leads to more being
+scanned, and nobody brings it about without having changed the folder
+first.
+
+What it costs: an entry does not outlive a folder that a program
+replaces with a new one, as an updater may, nor one that is moved away
+at the moment a scan starts and back a moment later. And what it
+leaves open is the time between a folder going and the next look: a
+folder with the number, the owner and the mark of the one that was
+named, put there within that time, counts as the one that was named.
+Step 4 brings scans on a schedule; a look now and then without a scan
+would shorten that time further and is not built.
 
 **What cannot be left out.**
 
@@ -1115,16 +1219,29 @@ an administrator names it again, as what it is then.
 | A file | Only a folder can be left out |
 | A folder on a file system that does not say of itself that a file can be opened by its number. Microsoft documents of FAT that a file's number there can change; no such volume was tried | It could not be told from another folder that is put in its place. To go by the place alone for such a folder was considered and not built |
 | A folder on another computer | A path that names a share is turned down like a path to scan. One that only leads to another computer, through a link or a drive letter, has no place: Windows is not asked where such a file is, because it may have to open the folders above it one by one to answer, and the service would do that with the system's rights on a computer that a caller chose |
+| A folder on a file system that keeps no mark for a folder. Microsoft describes ReFS as one, which is what a Dev Drive of Windows 11 is; no such volume was tried | A folder that was made to have its number and its owner could not be told from it. To take such a folder by its number alone, which is 128 bits wide on ReFS, was not looked into |
 | A folder that the service itself cannot open by its place, or of which the system does not say who owns it | It could not tell before a scan whether the folder is still the same |
 | A folder whose place takes more than 2,000 bytes to write, or a path longer than that | The list and its file have bounds |
-| A folder that is in the list, by its own number and its owner | It is told which number it has there |
-| A 65th folder | Whoever needs more names a folder that holds several, and is told what that means |
+| A folder that is in the list, by its own number, its owner and its mark | It is told which number it has there |
+| A 65th folder | Whoever needs more names a folder that holds several, and is told what that means. A list that is full says so before the folder is opened, so that a folder which is not taken is not given a mark |
 
 **What an entry says about itself.** Leaving a folder out is safe only
 as far as nobody but an administrator can put a file into it. That is
 not the service's to decide, so it takes the folder and says what it
-sees, when the folder is named and every time the list is read:
+sees, when the folder is named and every time the list is read. What
+the folder is comes first, because that a whole drive or the system
+itself is left out is the most that can be said of an entry, and
+nothing that is said is cut: the sentences about who can write are
+bounded, with a count of those that are not shown, and the folders of
+the list that an entry lies in are one sentence.
 
+- *What it is*, if it is a whole drive, the folder of Windows itself
+  or one that holds it or lies in it, the folder that holds the users'
+  folders, or on a drive that can be taken out, where another drive
+  that is made to look like it would be left out as well. A drive
+  counts as one that can be taken out if Windows calls it so, or if
+  its disk is connected by USB, by FireWire or as a card: a disk in a
+  case with a cable is a fixed disk to Windows.
 - *Who else can write into the folder itself*, read from its owner and
   its access rights at that moment. On Windows what counts is who is
   allowed to put something into the folder or to change who may, other
@@ -1143,19 +1260,29 @@ sees, when the folder is named and every time the list is read:
   asked and whether that was all of them. The look is not done again
   when the list is read. An entry never says that nobody can write
   below it.
-- *What it is*, if it is a whole drive, the folder of Windows itself
-  or one that holds it or lies in it, the folder that holds the users'
-  folders, or on a drive that can be taken out, where another drive
-  that is made to look like it would be left out as well.
-- *That another entry leaves it out already*, by that entry's number.
+- *That other entries leave it out already*, by their numbers.
+
+Before every scan each folder is also asked who else can write into
+it, without the names, and the scan's line in the log says into how
+many. The status tells a caller who may read the list how many of its
+folders are left out at that moment, how many are not, and into how
+many of the first somebody other than an administrator can write. One
+that could not be looked at for that counts with the open ones.
 
 There is no look at the folders above an entry. Whoever can put
 another folder in its place, or in the place of one above it, gets a
-folder that is scanned: that is what the folder's number and its owner
-are for.
+folder that is scanned: that is what the folder's number, its owner
+and its mark are for.
 
 **In a scan.** The scan's line in the log says how many folders it
-leaves out and how many entries rest. The engine does the rest, by
+leaves out, into how many of them others can write, and how many
+folders of the list it does not leave out; the line about its end says
+the last again. The caller is told that count with the end of the
+scan, next to the report and not in it, since the report is the
+engine's and knows nothing of the list: the command line prints it as
+a note on standard error, and the history has it with the scan. An
+administrator who set the list has no other way to find out that a
+folder is scanned after all. The engine does the rest, by
 [its rules](#the-scan-pipeline): a folder that really lies in one of
 them is passed over whole, and a file that the scan opens is left out
 only if it is really in such a folder and has no second name
@@ -1174,10 +1301,11 @@ settings: replaced as a whole, looked at before it is read, put aside
 if it cannot be used. What differs is what "cannot be used" leads to.
 It always means that no folder is left out, never that more is:
 
-- an entry that lacks its volume, its names, its number or its owner
-  makes the whole file one that is not what it should be, because an
-  entry without names would be a whole volume, and one without its
-  number or its owner would be whatever is at its place;
+- an entry that lacks its volume, its names, its number, its owner or
+  its mark makes the whole file one that is not what it should be,
+  because an entry without names would be a whole volume, and one
+  without its number, its owner or its mark would be more folders than
+  the one that was named;
 - so does an entry that the service could not have written: a name
   that is no name of a file, a number that the list has not given out,
   the same folder twice, more folders than the list takes;
@@ -1187,8 +1315,9 @@ It always means that no folder is left out, never that more is:
 
 A number is not given out twice for as long as the file lasts, so a
 number in the record of changes names one entry. The record has a
-line for every folder that was named and every one that was taken
-back, with the path as it was written and the place.
+line for every folder that was named, every one that was taken back,
+and every one that the service took out, with the path as it was
+written and the place.
 
 **What a real Windows showed.** [On CI's
 Windows](TESTING.md#the-folders-that-scans-leave-out-with-two-real-users),
@@ -1197,18 +1326,23 @@ rights: that user's scan left a folder of the list out by the folder
 above it, by a drive letter of the user's own making and by the
 folder's own name, and the last of these did not end like a clean
 scan. A file in the folder that the user gave a second name elsewhere
-was read. A link that the user put where the folder had been, and
-then a new folder under its name, were scanned, and the entry said
-that it rests. A folder whose name was written in other letters after
-it was named was still left out. The thread that lists was told where
-a folder is while it acted as the user. And a folder that is reached
-through the computer's own share [was not asked where it
-is](TESTING.md#what-windows-answered-about-folders).
+was read. A new folder that the user made where the folder had been,
+and then a link in its place, were said by the list to be what they
+are; the user's own scan read what the link leads to where it lies,
+said that a folder of the list was not left out, and the service took
+the entry out. The folder carried the mark that the list has, by
+Windows' own tool. A folder whose name was written in other letters
+after it was named was still left out. The thread that lists was told
+where a folder is while it acted as the user. And a folder that is
+reached through the computer's own share [was not asked where it
+is](TESTING.md#what-windows-answered-about-folders), by either of the
+two looks.
 
 **What it costs.** A scan through a service whose list is empty asks
 nothing. With a folder in the list, every file that a scan opens is
-asked where it is: about 21 millionths of a second for a file on CI's
-Windows, and half a second in a scan of sixteen on Linux.
+asked where it is: between 21 and 41 millionths of a second for a file
+on CI's Windows, in four runs, and half a second in a scan of sixteen
+on Linux.
 [BENCHMARKS.md](BENCHMARKS.md#what-leaving-a-folder-out-costs-a-scan)
 has both.
 
@@ -1218,9 +1352,19 @@ has both.
   out.* It says so and takes it: the administrator decides. A file in
   such a folder that others may write to is not looked for either,
   only folders are.
-- *It does not follow a folder that changes hands.* An administrator
-  who takes a folder of the list over, or gives it to somebody, has
-  to name it again. Until then it is scanned, and the list says why.
+- *It does not follow a folder that changes hands, or one that is
+  moved.* An administrator who takes a folder of the list over, gives
+  it to somebody or moves it has to name it again. It is scanned from
+  then on, and the next look takes its entry out.
+- *It does not keep a folder from being changed while a scan runs.*
+  The folders are not held open: a folder that scans leave out should
+  not be one that cannot be removed or made anew because of the
+  scanner. A folder that is swapped while a scan runs is, for that
+  scan, what was there when it started, and the look at the end says
+  so in the log and ends the entry.
+- *A folder on a drive that can be taken out* is known by nothing that
+  a drive made elsewhere could not have: its number, its owner and its
+  mark are all on the drive. The entry says so.
 - *A file with a second name is not left out for the system's
   answer.* The system may answer with any of a file's names, so a file
   that has more than one is read wherever a scan opens it: by its
@@ -1230,9 +1374,14 @@ has both.
 - *Deny entries, and entries that allow on a condition.* Neither is
   worked out. The first can name somebody who is refused elsewhere,
   the second counts as one that allows.
-- *A drive that can be taken out* is asked of Windows by its kind, and
-  a disk in a case with a cable is a fixed disk to Windows. Such a
-  folder gets no sentence.
+- *A drive that can be taken out* is known by its kind and by how its
+  disk is connected. A disk that is plugged in by a connection that is
+  also used inside a computer, as one over Thunderbolt can be, is not
+  told from one that is built in. No drive that can be taken out was
+  met in a test.
+- *The smallest right that carries a mark* was not looked for. It is
+  more than the right to write a file's attributes and no more than
+  the right to read and to write it.
 - *The name of a user or group of a domain* may be asked of the
   domain's controller when the list is read, for the at most four that
   a sentence names.

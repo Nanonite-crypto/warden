@@ -1229,14 +1229,43 @@ NTFS), in the run of commit `9016b68` on 2026-12-23:
 | Where it is: whether it is on this computer, and its name by the volume's own name | Every file that the scan opens | 20.7 millionths of a second |
 | How many names it has | A file that lies in a folder of the list | 4.5 millionths of a second |
 
-So the price is about 21 millionths of a second for a file, on one
-thread, with the files' entries fresh in memory. For a scan of 300,000
-files that is six seconds of work, shared among the scan's threads. It
-is one run on a shared machine, so indicative, and it has not been
-measured on the desktop. The review of the layout had measured the
-same calls on another Windows before any of this was built, and found
-60 to 130 millionths of a second for the place and about 10 for the
-names.
+So the price was about 21 millionths of a second for a file in that
+run, on one thread, with the files' entries fresh in memory. For a
+scan of 300,000 files that is six seconds of work, shared among the
+scan's threads. It is one run on a shared machine, so indicative, and
+it has not been measured on the desktop. The review of the layout had
+measured the same calls on another Windows before any of this was
+built, and found 60 to 130 millionths of a second for the place and
+about 10 for the names.
+
+**The first question in its parts.** Since the review of the step as
+it was built, whether a file is on this computer is asked in two ways:
+by the kind of device that the file is on, which was added, and by
+the protocol that it is reached by. With the name, that makes three
+questions of Windows for one of Warden's. The same test times each by
+itself over the same files. In the run of commit `e4a92aa`:
+
+| Part of the question | For each file |
+|---|---|
+| What kind of device it is on | 0.3 millionths of a second |
+| By which protocol it is reached | 2.5 millionths of a second |
+| What Windows calls it, by the volume's own name | 24.7 millionths of a second |
+| All three, as a scan asks them | 27.0 millionths of a second |
+| How many names it has, as before | 5.2 millionths of a second |
+
+So the look that was added costs a third of a millionth of a second,
+and the name is nearly all of the price. Every run has a virtual
+machine of its own, and the numbers move from run to run more than
+with the code: the three runs since the look was added, with the same
+code for this question, had it at 33.1, 41.4 and 27.0 millionths of a
+second, and the count of a file's names, in which nothing changed, at
+5.2, 6.1 and 5.2 against 4.5 in the run above. Between 21 and 41
+millionths of a second for a file is what four runs say.
+
+**What the list itself costs a scan** is not in these numbers and is
+small by its bound: before a scan, and again when it has ended, each
+of at most 64 folders is opened once and asked five things. That was
+not timed.
 
 **A whole scan, on Linux.** In the development container (2 virtual
 CPUs, 7 GB RAM, a shared machine, so indicative), release build of
@@ -1272,7 +1301,7 @@ file is and leaves none out.
 
 Raw results:
 [2026-12-23-dev-container-phase6-exclusions.txt](benchmarks/2026-12-23-dev-container-phase6-exclusions.txt).
-The line from CI is in [TESTING.md](TESTING.md#what-windows-answered-about-folders).
+The lines from CI are in [TESTING.md](TESTING.md#what-windows-answered-about-folders).
 
 ## False positives
 

@@ -33,8 +33,9 @@ hardware and reviews it before the next one starts:
 > which a user is shown that user's own and an administrator
 > everybody's. And an administrator can name folders that its scans
 > leave out: each is left out for where it really is and for which
-> folder it is, whatever path a scan comes by, and a scan says what it
-> left out. That has run on the machines of the
+> folder it is, whatever path a scan comes by, a scan says what it
+> left out, and an entry of the list ends when its folder is gone or
+> replaced. That has run on the machines of the
 > continuous integration and nowhere else yet.
 > Everything is driven from the command line: there is no GUI, no
 > installer, no scan on a schedule and no real-time protection yet.
@@ -214,7 +215,7 @@ routes to a signature, the list, and the limits.
 | `warden service scan <path>...` / `status` | Asks the service for a scan and prints the report that `warden scan` prints, with the scan's progress while it runs there. Ctrl-C cancels the scan in the service. The exit codes are those of `warden scan`, and one more: 3 if nothing was scanned because all of it is in folders that scans leave out, which is not a clean result. `status` says how the service is doing, what it scans with, what it is set to and how many folders its scans leave out. They talk to the installed service if there is one, and to one in a terminal otherwise. |
 | `warden service settings` / `set <setting> on\|off` / `changes` | Shows what the service is set to; changes one setting; shows who changed what and when. The one setting so far is `archives`: whether scans look inside zip archives. A scan goes by the settings as they are when it starts. Every user may read them. At the installed service, changing one and reading who did take an administrator's rights. |
 | `warden service history` | Shows the scans that the service ran, the newest last: when each began, how it ended, what was scanned and the worst of the files that were reported. A user is shown the scans that the same user asked for without an administrator's rights, and a terminal with those rights everybody's, with who asked. A scan that was running when the service ended is there as one that did not finish. `--limit <n>` for more or fewer than twenty, `--json` for the answer as it came. |
-| `warden service exclusions` / `add <folder>` / `remove <number>` | Shows the folders that scans through the service leave out; names one; takes one back by its number. A folder is left out for where it really is and for which folder it is: a link to it, a drive letter that a user made up or another spelling leads to the same folder, and a folder that somebody puts in its place later is scanned. The list says of each folder who else can write into it, because whoever can write there can hide there. At the installed service all three take an administrator's rights, and every user is told how many folders there are. |
+| `warden service exclusions` / `add <folder>` / `remove <number>` | Shows the folders that scans through the service leave out; names one; takes one back by its number. A folder is left out for where it really is and for which folder it is: a link to it, a drive letter that a user made up or another spelling leads to the same folder, and a folder that somebody puts in its place later is scanned: the scan that sees it takes the entry out of the list and says so, and the record of changes has what is needed to name the folder again. The list says of each folder who else can write into it, because whoever can write there can hide there. At the installed service all three take an administrator's rights, and every user is told how many folders the list has. |
 | `warden service install` / `uninstall` | With an administrator's rights, on Windows: copies the programs into `C:\Program Files\Warden`, registers the service with Windows and starts it, or stops it and takes all of that off again. Installed, it runs as the system, starts with the computer, and scans for every user who is logged on, each with that user's own rights. `--rules <bundle>` and `--sigdb <file>` give it a rule bundle and a signature database of its own. |
 | `warden trust check <file>...` / `list` / `survey <folder>` | Says who signed a file, by which of three routes, and whether that publisher is on the trust list; prints the list; or checks every file of a folder and counts. Windows only. |
 | `warden quarantine add` / `list` / `info` / `restore` / `delete` | Moves files into the quarantine, shows what is in it, puts a file back with its content, timestamps and permissions, or removes an entry for good. `add` leaves a file that Windows itself signed where it is, unless `--even-if-signed-by-windows` is given, and a driver that Windows loads while it starts, unless `--even-if-loaded-at-boot` is given. On Windows, `add` also removes what starts the file, and `restore` puts it back. |
@@ -309,7 +310,7 @@ A folder can be left out of every scan through the service, and a scan
 says so:
 
 ```
-warden service exclusions add /tmp/try3/files/games
+warden service exclusions add /tmp/try5/files/games
 ```
 
 ```
@@ -317,21 +318,21 @@ Left out of every scan through the service from now on, as number 1.
 
 Scans through the service leave out what is in this folder:
 
-  1  /tmp/try3/files/games
-     named 2026-12-23T00:47:05Z by uid 0
+  1  /tmp/try5/files/games
+     named 2026-12-23T03:55:11Z by uid 0
      scans leave it out
      Note: when it was named, 1 folder below it was looked at, and none was found that others can write into
 ```
 
 ```
-warden service scan /tmp/try3/files/games
+warden service scan /tmp/try5/files/games
 ```
 
 ```
-Left out    /tmp/try3/files/games
+Left out    /tmp/try5/files/games
             Asked for, and not scanned: an administrator has set that scans through the service leave it out.
 
-Scanned     0 files, 0 B in 0.0 ms
+Scanned     0 files, 0 B in 3.0 ms
 ...
 Nothing was scanned: all that this scan came to is left out. That is not a clean result.
 ```
@@ -340,6 +341,37 @@ The same container, with the service started by its one user, who is
 the system's administrator there. The scan ended with the exit code
 3, and a scan of the folder above it read the one file next to
 `games`, said "Left out    1 folder", and ended with 0.
+
+An entry is for the folder that was named, and it ends with that
+folder. `games` was then removed, and a new folder made under its
+name. The list said what it saw:
+
+```
+  1  /tmp/try5/files/games
+     named 2026-12-23T03:55:11Z by uid 0
+     NOT LEFT OUT: something else is at its place
+     Note: there is another folder at its place now, which is scanned. The next scan takes this entry out of the list: name the folder that is to be left out, if one is
+```
+
+The next scan of the folder above read the file in the new `games`
+with the one next to it, and began with a note, which goes to standard
+error:
+
+```
+note: 1 folder of the list of what scans leave out was not left out by this scan: it was not there, was not the folder that was named, or could not be looked at. The service has taken 1 folder out of that list: the folder that was named is gone, or something else is at its place. Name the folder again if it is to be left out. `warden service exclusions` shows the list, and `warden service changes` what was taken out of it, to an administrator.
+...
+Scanned     2 files, 12 B in 0.0 ms
+...
+No threats found.
+```
+
+After it the list was empty, and `warden service changes` had who
+named the folder and what became of the entry:
+
+```
+2026-12-23T03:55:11Z  uid 0  exclusions.added: null -> {"id":1,"as":"/tmp/try5/files/games","place":"/tmp/try5/files/games"}
+2026-12-23T03:55:11Z  the service  exclusions.ended: {"id":1,"as":"/tmp/try5/files/games","place":"/tmp/try5/files/games","named_by":"uid 0","named_at":"2026-12-23T03:55:11Z"} -> null: when scan 3 started, there was another folder at its place. An entry is for the folder that was named and for no other, so the service took it out of the list; nobody asked for that. What is at that place is scanned. To leave a folder there out, name it
+```
 
 On Windows the service can be installed instead, from a terminal that
 was started with "Run as administrator":
@@ -652,10 +684,15 @@ of ten, and could not read the files. With the third step, an
 administrator names folders that scans through the service leave
 out. A path says how a file was reached and not where it is, so a
 scan asks the system where each open file really is, and an entry of
-the list keeps which folder it means, by a number that the folder has
-for as long as it exists and by who owns it: a file system may give
-such a number to a new folder later, and a user cannot make a folder
-that belongs to somebody else. A file that has a second name outside
+the list keeps which folder it means: by a number that the folder has
+for as long as it exists, by who owns it, and by a mark that the file
+system keeps with it. A review of the step as it was built showed
+that a folder made by somebody else can have the first two, and CI's
+Windows showed that the third can be carried by whoever may write
+into the folder. So an entry ends with its folder: a scan that finds
+the folder gone or replaced takes the entry out of the list, says so
+to its caller, and leaves a line in the record of changes as the
+service's own. A file that has a second name outside
 of such a folder is read by that name. The service takes every folder that it is given and
 says what it sees: who else can write into it, what it found below
 it, and whether it is a whole drive or the folder of Windows itself.
@@ -663,9 +700,11 @@ A scan names what it left out, and one that came to nothing else
 says "Nothing was scanned" and not "No threats found". On CI's
 Windows the second user's scan left the folder out by the folder
 above, by a drive letter of that user's own making and by the
-folder's own name; a link and then a new folder that the same user
-put where the folder had been were scanned; and the list was there
-after Windows had stopped the service and started it again.
+folder's own name; a new folder and then a link that the same user
+put where the folder had been were called what they are by the list,
+that user's own scan read what the link leads to, and the service
+took the entry out; and the list was there after Windows had stopped
+the service and started it again.
 
 ## How this project is built
 

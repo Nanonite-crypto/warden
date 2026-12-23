@@ -330,7 +330,7 @@ follows is about that.
 |---|---|---|
 | 1. A scan through the pipe | The service runs in a terminal, as whoever started it. `warden service scan <folder>` in a second terminal shows the scan's progress as it happens, and Ctrl+C cancels it in the service. On every system; nothing is installed | [Built](#the-first-piece-as-built) on 2026-12-17 |
 | 2. Installed, for a user without administrator rights | `warden service install` registers it with Windows. It runs as the system, and a terminal without administrator rights drives a scan. That scan sees what its user may see and nothing more | [Planned](#the-second-piece-as-planned) on 2026-12-22, in four steps. The first three are built: the service knows who is calling, it scans with the caller's rights, and `warden service install` has Windows run it as the system. The fourth is the criterion, clause by clause: [shown on CI](#the-fourth-step-so-far) but for one clause that waits for later pieces, and not yet run in the virtual machine |
-| 3. What outlasts a restart | History, settings, exclusions and schedules. A scan runs at its time with nobody logged on, and all of it is still there after a restart | [Planned](#the-third-piece-as-planned) on 2026-12-22, in five steps. [The first is built](#the-third-pieces-first-step-as-built): the service keeps its settings, with a record of who changed them, and the first setting is whether scans look inside archives. So is [the second](#the-third-pieces-second-step-as-built): every scan leaves two lines in a history, of which a user is shown that user's own scans and an administrator everybody's, and a scan that the end of the service cut off is there as one that did not finish. [The third](#the-third-pieces-third-step-as-built) is built but for the author's word on who may read its list: an administrator names folders that scans leave out, each for where it really is and for which folder it is, and a scan says what it left out |
+| 3. What outlasts a restart | History, settings, exclusions and schedules. A scan runs at its time with nobody logged on, and all of it is still there after a restart | [Planned](#the-third-piece-as-planned) on 2026-12-22, in five steps. [The first is built](#the-third-pieces-first-step-as-built): the service keeps its settings, with a record of who changed them, and the first setting is whether scans look inside archives. So is [the second](#the-third-pieces-second-step-as-built): every scan leaves two lines in a history, of which a user is shown that user's own scans and an administrator everybody's, and a scan that the end of the service cut off is there as one that did not finish. [The third](#the-third-pieces-third-step-as-built) is built but for the author's word on who may read its list: an administrator names folders that scans leave out, each for where it really is and for which folder it is, a scan says what it left out, and an entry ends when its folder is gone or replaced. [A review of it as built](#the-review-of-the-step-as-it-was-built) is worked in |
 | 4. A quarantine for the machine | The quarantine moves into the service, closed to ordinary users, with what starts a file as in phase 5. The file of a program that runs can be taken, because the service stops the program first | Not begun |
 
 **What it takes.**
@@ -1571,7 +1571,7 @@ how it is tested.
 | A file is left out if the place where it really is, asked of the open file, lies in one of them, whatever path it was reached by | The engine asks where an open file is through a seam of its own, and goes by [five rules](ARCHITECTURE.md#the-scan-pipeline). The service brings Windows' answer, and before every scan it looks whether each folder of the list is still the folder that was named | The engine's tests with a stand-in that knows files by what they are, and with Linux's own answers. On CI's Windows through the installed service: by the folder above, by a drive letter that the second user made up, and by the folder's own name |
 | The report says what was left out, and a scan of which everything was left out does not end like a clean one | Layout 7 of the report: a fifth list, of what was left out by the path that led there, and counts of folders and of files apart. A scan that read no file and left something out says "Nothing was scanned" where a clean one says "No threats found", and `warden service scan` ends with the exit code 3. The history has the counts and says it the same way | With the two programs on every system, and on CI's Windows as a program that the second user starts |
 | A user is refused the change and is not shown the list | Each of the three requests is refused to a caller without an administrator's rights at the installed service, with the code for it, and every caller is told how many folders there are. **Whether a user is shown the list is the author's to say:** see above | In memory, and on CI's Windows with the second user as a thread and as a program |
-| On Windows, with a link that a user puts where an excluded folder was | The entry rests: a link at its place is not the folder that was named. What the link leads to is scanned, from above as a link that is not followed and where it really is, and by the name that the folder had | On CI's Windows: the second user makes the link, of the kind that every user may make. And a folder that the same user makes under that name is another folder, and is scanned |
+| On Windows, with a link that a user puts where an excluded folder was | The entry is over: a link at its place is not the folder that was named. What the link leads to is scanned, from above as a link that is not followed and where it really is, and by the name that the folder had. The scan that sees it takes the entry out of the list and says so | On CI's Windows: the second user makes the link, of the kind that every user may make, and before that a folder under the same name, which the list calls another folder |
 
 **What the plan said of the exclusions, and what became of it.** A
 place that is asked of the open folder, and a folder that is not
@@ -1589,11 +1589,14 @@ One sentence of the plan was built otherwise. It says that the service
 looks whether anybody but an administrator can write to the folder
 "or put another in its place", and warns. The service does not look
 at the folders above an entry at all. An entry keeps the folder's own
-number and who owns it, and counts only while the folder at its place
-has both: whoever puts another folder there, or in the place of one
-above it, gets a folder that is scanned. That is stronger than a
-warning, and it is why a folder on a file system without such a
-number cannot be left out.
+number, who owns it and a mark that the file system keeps with it, and
+counts only while the folder at its place has all three: whoever puts
+another folder there, or in the place of one above it, gets a folder
+that is scanned, and the entry ends. That is stronger than a warning,
+and it is why a folder on a file system without such a number or
+without such a mark cannot be left out. How far it holds, and where it
+does not, is in [the review of the step as it was
+built](#the-review-of-the-step-as-it-was-built).
 
 **What the review of the layout asked for**, before the first line of
 it was written, and where it is.
@@ -1606,7 +1609,7 @@ it was written, and where it is.
 | The engine: no question about a file on another computer with the service's rights | On Windows the first question about a file is whether it is on this computer, and one that is not has no place |
 | The service: say once for a scan when the system did not say where something is | One line in the log for the scan, with the count and the first reason |
 | Never a number of files next to a folder that was passed over | The report counts folders and files apart, and the command line says that what is in a folder that was left out was not counted |
-| The service: an entry must mean the folder that was named, and not whatever is at its place later | The folder's own number and its owner, looked at before every scan: decision 1 below |
+| The service: an entry must mean the folder that was named, and not whatever is at its place later | The folder's own number, its owner and its mark, looked at before every scan, and an entry that ends with its folder: decisions 1, 7 and 8 below |
 | The service: look below the folder when it is named, say what is to be said by name, and never call a folder safe | The look below at that moment, bounded; sentences for a whole drive, the folder of Windows and the users' folders; and no sentence says that nobody can write somewhere. It says what was found in what was looked at |
 | The service: an entry that lost its volume or its names must not read as more than it was; bound what is kept and measure the file | Neither field has a default: such a file cannot be used, and then nothing is left out. The path, the place and every text of an entry have bounds, and a part of the state refuses to write a file that the next start would refuse to read for its size |
 | Smaller: show where the folder really is next to what was written; one line of plain words for who can write; no lock on the state while a folder is opened; a link at the end of a place is not followed; `remove` says what it removed; "it lies in number N of this list"; the history says "nothing was scanned"; a sentence for a drive that can be taken out; `status` tells every caller how many | Each is built. Each has a test but the lock, which is how the code is written |
@@ -1645,11 +1648,12 @@ with the other measurements.
   says of all of them that a file system is free to use a number
   again once its file is gone. Somebody who may make folders where an
   entry's folder was could then make and remove them until the number
-  comes round, and have a folder of that user's own left out. Nobody
-  tried how long that takes. An entry now keeps who owns the folder as
-  well, and a folder with the number and another owner is not the
-  folder that was named: a user without administrator rights cannot
-  make a folder that belongs to somebody else.
+  comes round, and have a folder of that user's own left out. An
+  entry then kept who owns the folder as well: a user without
+  administrator rights cannot make a folder that belongs to somebody
+  else. That is true, and [the review of the step as it was
+  built](#the-review-of-the-step-as-it-was-built) showed that it is
+  not enough, and how fast a number can be steered.
 - **The caller's half of the protocol did not take the new answer.**
   Every request about the list failed in the service's own tests,
   which is where it was found. The crate that has the caller's half
@@ -1673,9 +1677,10 @@ with the other measurements.
 **Decisions of this step**, made by the agent and open to the author's
 word, each also in [the list](#decisions):
 
-1. An entry means the folder that was named. Its own number and its
-   owner are kept, and before every scan the folder at its place has
-   to have both. A folder that changes hands has to be named again.
+1. An entry means the folder that was named. Its own number, its
+   owner and, since the review of the step as built, its mark are
+   kept, and before every scan the folder at its place has to have all
+   of them. A folder that changes hands has to be named again.
 2. A folder on a file system that gives folders no such number is
    refused. The review offered to go by the place alone there, with a
    warning; a folder that anybody can replace by another is not one
@@ -1691,14 +1696,38 @@ word, each also in [the list](#decisions):
 6. A part of the state refuses to write a file that is larger than a
    start reads.
 
+And of [the review of the step as it was
+built](#the-review-of-the-step-as-it-was-built):
+
+7. A folder that is named is given a mark by the file system if it has
+   none, which is the one thing that the service writes to a folder of
+   the list, and a folder on a file system that keeps no such mark is
+   refused. That takes in ReFS, by Microsoft's description of it, and
+   with it a Dev Drive of Windows 11.
+8. An entry ends with its folder. A look that finds the folder gone
+   from a volume that is there, or something else at its place, takes
+   the entry out of the list, with a line in the record of changes as
+   the service's own. Any scan can cause that, a user's too. Only an
+   answer does: a drive that is away or a folder that could not be
+   looked at leaves the entry resting.
+9. The folders of the list are not held open while a scan runs. They
+   are looked at once more when it has ended.
+10. A scan tells its caller how many folders of the list it did not
+    leave out, and the status tells a caller who may read the list how
+    its folders stand at that moment.
+
 **Not built, and written down.** A look for files in a folder of the
 list that others may write to: only folders are looked at. Working
 out an entry of an access list that refuses against the ones that
-allow. A sentence for a disk in a case with a cable, which Windows
-calls a fixed disk. A look at what is below a folder that is repeated
-after the day it was named. And leaving a file out for its kind, or
-for the program that opens it: those belong to protection that
-watches files, as the plan says.
+allow. A look at what is below a folder that is repeated after the day
+it was named. A look at the folders of the list now and then without a
+scan, which would shorten the time in which an entry whose folder is
+gone is still in the list. Taking a folder on a file system without
+marks by its number alone, which on ReFS is 128 bits wide. Telling a
+disk that is plugged in by a connection which is also used inside a
+computer from one that is built in. And leaving a file out for its
+kind, or for the program that opens it: those belong to protection
+that watches files, as the plan says.
 
 **What CI ran.** Five runs, and the last two were green. `d5adbcc`, the
 step: Linux passed, and on Windows every test that asks where a file
@@ -1725,7 +1754,120 @@ the fuzz targets as before. On CI's Windows a folder that the test
 made belongs to the administrators' group, and that is what the
 installed service wrote into its list.
 
-**A review of the step as it was built** is still to come.
+##### The review of the step as it was built
+
+The review read the step on 2026-12-23, tried on a Windows 11 of its
+own what it doubted, and said that the step can go on to the next with
+one thing changed first. It found five more that should change and
+five smaller ones. A second exchange followed, about what the first
+change turned out not to settle. Both are here, with what was done.
+
+| The review found | What was done |
+|---|---|
+| **The number and the owner are not enough to know a folder by.** The number of a folder on NTFS is the place of its record and a count of 16 bits, and which number a new folder gets can be steered: a program made and removed 941 folders a second in one record, and a folder that was made on purpose 3,000 uses on had the number that was predicted for it. The whole round of 65,535 was not run to its end. A user can have a folder that belongs to the administrators without having made it: the reviewer renamed one, moved it and wrote into it, without administrator rights. And a folder that a program with an administrator's rights made there belonged to the user's own account, so that often the owner says nothing. The review asked for a third thing, the object identifier that NTFS keeps with a file | An entry keeps a mark: decision 7. A folder that is named is given one if it has none, as the last step, and before a scan the mark is only read. On CI's Windows a new folder had none, kept the one it was given under another name, and a mark of the test's own choosing was refused. Then it turned out that a mark can be carried: see below |
+| The sentences about who can write could crowd out the ones that matter most, because at most eight were sent | What a folder is comes first, the sentences about who can write are bounded with a count of the rest, the folders of the list that an entry lies in are one sentence, and the bound on the whole is one that cannot be reached. A test has a whole drive that can be taken out, with the system and the users' folders on it, six who can write, a folder below that was open, and three entries around it: all of it is said |
+| "The side on which nothing is given away" is not so. A user's scan of a whole drive is told every folder of the list that it comes to, because the report names what it left out | The report stays as it is: one that did not name them would call a scan clean that read nothing. The sentence is gone from the code and from these documents, which now say what only the list tells, and the question to the author says it too |
+| That an entry rests is only in the log | A scan tells its caller how many folders of the list it did not leave out, the history has it with the scan, and the log has it at the scan's start and its end. The status says how long the list is, in those words, and to a caller who may read the list how many of its folders are left out at that moment and how many are not |
+| Who else can write into a folder is looked at when the list is read, and not before a scan | Before every scan each folder is asked, without the names of who, so that nothing is asked of another computer. The log says into how many folders others can write, and the status tells a caller who may read the list. One that could not be looked at counts with the open ones |
+| The top of every NTFS volume has the same number, and a disk in a case with a cable is a fixed disk to Windows | A drive counts as one that can be taken out if its disk is connected by USB, by FireWire or as a card. CI's Windows said of its own disk how it is connected. No drive that can be taken out was at hand |
+| Keep the folders open while a scan runs, and ask their places again when it ends | Not built as asked: decision 9. A folder that scans leave out should not be one that cannot be removed or made anew because of the scanner. The folders are looked at once more when the scan has ended, and the log says if one is no longer the same. The reviewer agreed |
+| The status points every user to the list, which refuses a user | A caller who may not read the list is told that it is told to administrators |
+| A drive that is away reads as a folder that is gone | Told apart, on Windows by whether the volume is there and its top opens, and elsewhere by the volume of the nearest folder above the place. The entry of a drive that is away rests and stays |
+| Taking a folder back asks how its place is written while it holds the lock on the state | Asked before the lock. Under it, the entry is compared with the one that was looked at |
+| Ask a second way whether a file is on another computer: by the device that it is on | Built, and either look saying "not here" is enough. On CI each said so by itself of a folder reached through the computer's own share. It costs a third of a millionth of a second for a file |
+
+**What the mark turned out not to settle.** Windows carries a mark
+from one file to another by itself: a program that has moved a file
+by copying it tells Windows so, and Windows gives the copy the mark of
+the original, so that a shortcut still finds the file. Microsoft
+describes it for a move between two volumes of one computer. A test
+that runs on CI only asked Windows what it does when a program says
+that of two things it can write to, without the right to restore
+files. In each of three runs the mark went from the one to the other
+six times of six: from a file or a folder to another, within a volume
+and between two. The reviewer then asked the same as a user without an
+administrator's token, on one volume: the mark went over three times
+of three where both were opened to read and to write, and did not
+where they were opened for less.
+
+So a mark cannot be made up, and it can be carried. It tells the
+folder that was named from one that somebody made who never could
+write into it, which is the case that the review's finding was about,
+and it does not tell it from one that was made by somebody who could.
+Such a user can take the mark off and keep it, and an entry that rests
+in the list is what a folder with the number, the owner and the mark
+would bring back to life. So is the old entry of a folder that was
+named again, which the list kept beside the new one.
+
+**So an entry ends with its folder**: decision 8. A look that finds
+the folder gone, or something else at its place, takes the entry out
+of the list. The reviewer agreed that this is to be built before the
+next step, and set what it has to hold:
+
+| The reviewer's condition | As built |
+|---|---|
+| Only on an answer: the volume is there and opened, and the folder is not found, or it was opened and its number, owner or mark was read and is not the entry's. Everything else rests as before | So. A drive that is away, a folder that cannot be opened, and a number, an owner or a mark that the system does not tell leave the entry resting. On Linux a place that another volume lies over had been "a folder on another volume", which would have ended the entry: it is a volume that is away |
+| The look is done without the lock, so compare the whole entry under it | Field for field. One function of the list does it, and a test has an entry that was named anew under another number and under the same |
+| If the shorter list cannot be written, the entry stays and rests, the log says so, and the scan goes on | So, with a test that puts something in the way of the list's new file |
+| The line in the record has what an administrator needs to name the folder again, and does not read like an administrator's act | `exclusions.ended`, by the service: the path as the folder was named, who named it and when, and what was seen. Such a change does not count as an administrator having seen to a list that was put aside |
+| At the look when a scan ends as well, and once when the service starts | Both |
+| Say that any user's scan can now cause a change of the list | [Said](ARCHITECTURE.md#the-folders-that-scans-leave-out). It only ever leads to more being scanned, and nobody brings it about without having changed the folder first |
+
+What it costs: an entry does not outlive a folder that a program
+replaces with a new one, as an updater may, and the reviewer added
+that it does not outlive one that is moved away at the moment a scan
+starts and back a moment later either. What stays open is the time
+between a folder going and the next look. A look now and then without
+a scan would shorten it, and is not built.
+
+**Found while this was built.**
+
+- **A test that depended on who runs it.** The first push of the mark
+  failed on CI, on Linux and on Windows, in one test of the command
+  line: the status says in one sentence whether others can write into
+  a folder of the list, the tests' folder is one that others can write
+  into where the tests do not run as root, and they run as root where
+  the agent builds. The tests of the service and of the command line
+  are run as a user who is not root as well before a push, since
+  then.
+- **A list that is full** opened the folder before it said so. With a
+  mark that would have been written to a folder which is then not
+  taken, so the list says so first.
+- **ReFS keeps no such mark**, by Microsoft's description of it, so a
+  folder on a Dev Drive of Windows 11 cannot be left out. Before the
+  mark it could have been, by its number, though no test ever met such
+  a volume. That is a step back for somebody who builds on such a
+  drive, and it is written down as what was not looked into.
+- **A link in the documents that nobody had opened.** The page about
+  NTFS's numbers was first cited by an address that was made up from
+  the pattern of its neighbours. It was replaced by the address that
+  the page was then read at.
+- **A comment that said more than is so.** Taking a folder back
+  compares the entry under the lock with the one that was looked up a
+  moment before, and the comment said when the two can differ. They
+  cannot while the service runs, because the list gives a number out
+  once. A change to the code that no test noticed showed it, and the
+  comment now says what the comparison is kept for.
+
+**What CI ran.** Three runs, and the last was green in every job.
+`5cb23c2`, the mark and the smaller points: one test of the command
+line failed on Linux and on Windows, the one that depended on who runs
+it, and the other 922 tests on Linux and 991 on Windows passed.
+`f46dd40`, with that test put right: 923 and 993, and the fuzz
+targets. The rehearsal of the kit did not run to its end there,
+because the next push stopped it. `e4a92aa`, with which an entry ends
+with its folder: 927 tests on Linux and 997 on Windows, 15 and 20 more
+than before the review, the fuzz targets, and the rehearsal of the
+kit, in which the installed service's test runs once more, in the
+release build. In that test the second user makes a folder and then a
+link where a folder of the list was, the list calls each what it is,
+that user's own scan reads what the link leads to and is told that the
+service took the entry out, and the record has the service's line.
+[TESTING.md](TESTING.md#the-folders-that-scans-leave-out-with-two-real-users)
+has what it printed, [what Windows answered about
+marks](TESTING.md#what-windows-answered-about-folders), and the
+[changes to the code](TESTING.md#the-folders-that-scans-leave-out-and-their-tests)
+that were made to see whether a test fails.
 
 ## Decisions
 
@@ -1898,6 +2040,11 @@ installed service wrote into its list.
 | 2026-12-23 | A scan that read no file and left something out says "Nothing was scanned", and `warden service scan` ends with the exit code 3. It is the first exit code of a scan besides 0, 1 and 2, and it is the service's alone: `warden scan` has no list. Asked for by the review of the plan; the number was chosen by the agent. |
 | 2026-12-23 | The protocol is at version 4 with the folders that scans leave out, and a scan's report at layout 7. A report of an older layout is read as one that left nothing out. |
 | 2026-12-23 | A part of the service's state refuses to write a file that is larger than a start of the service reads. Found while the list was built: such a file would have been put aside at the next start, and with it everything that it said. Made by the agent. |
+| 2026-12-23 | An entry of the list keeps a third thing by which its folder is known: the object identifier that NTFS keeps with a file, called its mark here. A folder that is named is given one if it has none, which is the one thing that the service writes to a folder of the list, and before a scan the mark is only read. A folder on a file system that keeps no such mark cannot be left out. That takes in ReFS, by Microsoft's description of it, and with it a Dev Drive of Windows 11. Asked for by the review of the step as it was built, which had steered the number that a new folder gets and shown that the owner of a folder often says nothing; made by the agent, and open to the author's word. |
+| 2026-12-23 | An entry of the list ends with its folder. A look that finds the folder gone from a volume that is there, or something else at its place, takes the entry out of the list and writes a line into the record of changes as the service's own, with what an administrator needs to name the folder again. The looks are when a scan starts, when it ends, and when the service starts. Any scan can cause it, a user's too, and it only ever leads to more being scanned. A drive that is away, or a folder that could not be looked at, leaves the entry resting. The reason is what CI's Windows showed: whoever may write into a folder can carry its mark to another one, so an entry that rests is one that a made-up folder could bring back. Proposed by the agent after that run; the review agreed, said that it is to be built before the next step, and set its bounds. Open to the author's word. |
+| 2026-12-23 | The folders of the list are not held open while a scan runs: a folder that scans leave out should not be one that cannot be removed or made anew because of the scanner. They are looked at once more when the scan has ended, and the log says if one is no longer the folder that was named. The review had asked that they be held open, and agreed to this. |
+| 2026-12-23 | A scan tells its caller how many folders of the list it did not leave out and how many the service took out of the list, and the history keeps the first with the scan. The status tells every caller how long the list is, and a caller who may read the list how many of its folders are left out at that moment, how many are not, and into how many of them others can write. The counts are fields of the protocol's version 4, which no release has carried, and are left out when they are zero. Asked for by the review. |
+| 2026-12-23 | A drive counts as one that can be taken out also by how its disk is connected: by USB, by FireWire or as a card. And whether a file is on another computer is asked in two ways, by the device that it is on and by the protocol that it is reached by, of which either saying so is enough. Asked for by the review. |
 
 ## Open decisions
 
@@ -1910,7 +2057,15 @@ installed service wrote into its list.
   how many folders there are and that a scan left one out, and cannot
   look up which they are. [As built](#the-third-pieces-third-step-as-built),
   the list is shown to administrators only, in one function, and the
-  table is unchanged. The author's to say.
+  table is unchanged. [The review of the step](#the-review-of-the-step-as-it-was-built)
+  pointed out what that does not keep from a user: a scan of a whole
+  drive names the folders of the list that it comes to, up to the
+  bound of what a report names, because a report says what it passed
+  over. What only the list tells is who named a folder and when, what
+  the service sees of it, how it stands, and the folders that the
+  user's scan does not come to. So most of the map is to be had by
+  asking for a scan, and the question is a smaller one than when it
+  was asked. The author's to say.
 - **Real samples, scanned and never run.** Asked on 2026-11-25: whether
   Warden's detection can be measured on real malware, scanned inside the
   offline virtual machine and never executed. The evaluation says it can,
