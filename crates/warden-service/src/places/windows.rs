@@ -19,12 +19,15 @@
 //!
 //! # Which folder it is
 //!
-//! NTFS and ReFS give every file and folder a number that stays with it
-//! for as long as it exists, and say of themselves that a file can be
-//! opened by it. With the number of the volume it is the folder's own.
-//! A file system that does not say that of itself, FAT and exFAT among
-//! them, has no such number, and a folder on it cannot be told from one
-//! that is put in its place.
+//! A file system says of itself whether a file on it can be opened by
+//! its number, and that takes a number that stays with the file for as
+//! long as it exists. NTFS says so, and Microsoft documents that a file
+//! there keeps its number until it is deleted. With the number of the
+//! volume, it is the folder's own. A file system that does not say so
+//! is taken to have no such number, and a folder on it cannot be told
+//! from one that is put in its place: of FAT, Microsoft documents that
+//! the number is made up from where a file's entry lies, and can
+//! change. Only NTFS has been met in a test.
 //!
 //! # Who can write into a folder
 //!
@@ -141,9 +144,9 @@ impl Windows {
 
 /// The answer to the question whether a file is on another computer,
 /// in memory that begins where a 64-bit number may begin. The
-/// structure by itself may begin at any fourth byte, and asked with it
-/// like that, Windows on CI answered "invalid access to memory
-/// location" (998) for every file.
+/// structure by itself may begin at any fourth byte. In a build that
+/// had it somewhere like that, Windows on CI answered "invalid access
+/// to memory location" (998) for every file. With this it answers.
 #[repr(C, align(8))]
 struct RemoteAnswer(FILE_REMOTE_PROTOCOL_INFO);
 
@@ -438,6 +441,42 @@ impl System for Windows {
         let mut written = format!("{:016x}-", number.VolumeSerialNumber);
         for byte in number.FileId.Identifier {
             written.push_str(&format!("{byte:02x}"));
+        }
+        Ok(written)
+    }
+
+    fn owner_of(&self, open: &File) -> io::Result<String> {
+        let mut owner: PSID = ptr::null_mut();
+        let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
+        // SAFETY: the handle is open for as long as `open` lives. Only
+        // the owner is asked for, so the pointers for the group and the
+        // two lists may be null. `owner` and `descriptor` are each a
+        // place for one pointer, which the function fills in on
+        // success.
+        let status = unsafe {
+            GetSecurityInfo(
+                open.as_raw_handle(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                &raw mut owner,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &raw mut descriptor,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return Err(io::Error::from_raw_os_error(status.cast_signed()));
+        }
+        // The owner is a pointer into this memory, which lives to the
+        // end of the function.
+        let _descriptor = Local(descriptor);
+        if owner.is_null() {
+            return Err(io::Error::other("Windows names no owner for it"));
+        }
+        let written = sid_text(owner);
+        if !written.starts_with("S-") {
+            return Err(io::Error::other("Windows does not write down who owns it"));
         }
         Ok(written)
     }
@@ -843,10 +882,12 @@ mod tests {
         assert_eq!(place.names.len(), 1, "{place:?}");
     }
 
-    /// What the two questions about a file cost a scan that leaves a
-    /// folder out, which asks them of every file that it opens: timed
-    /// on files of Windows' own, opened as a scan opens them. Nothing
-    /// is asked of the times. They are printed, for the documents.
+    /// What the two questions about a file cost. A scan that leaves a
+    /// folder out asks the first, where a file is, of every file that
+    /// it opens, and the second, how many names it has, only of a file
+    /// that lies in such a folder. Timed on files of Windows' own,
+    /// opened as a scan opens them. Nothing is asked of the times.
+    /// They are printed, for the documents.
     #[test]
     fn what_the_two_questions_about_a_file_cost() {
         if std::env::var("WARDEN_SERVICE_INSTALL_TESTS").as_deref()
@@ -972,6 +1013,21 @@ mod tests {
                 .number_of(&windows.open(&asked(&games)).unwrap())
                 .unwrap(),
             first
+        );
+        // Who owns it is told of the same folder, in the form that
+        // Windows writes a user or group in, and of the folder next to
+        // it, which the same program made, it is the same.
+        let owner = windows
+            .owner_of(&windows.open(&asked(&games)).unwrap())
+            .unwrap();
+        say(format_args!("and it belongs to {owner}"));
+        assert!(owner.starts_with("S-1-"), "{owner}");
+        fs::create_dir(dir.path().join("next")).unwrap();
+        assert_eq!(
+            windows
+                .owner_of(&windows.open(&asked(&dir.path().join("next"))).unwrap())
+                .unwrap(),
+            owner
         );
         // Another spelling of its name, another place, something in it.
         fs::rename(&games, dir.path().join("Games")).unwrap();
@@ -1191,11 +1247,11 @@ mod tests {
         );
         // Who else can write into the folder of Windows itself: nobody
         // into the folder, on a Windows as it is installed.
-        let others = windows
-            .others_who_can_write(&windows.open(system).unwrap())
-            .unwrap();
+        let open = windows.open(system).unwrap();
+        let others = windows.others_who_can_write(&open).unwrap();
         say(format_args!(
-            "who else can write into the folder of Windows: {others:?}"
+            "who else can write into the folder of Windows: {others:?}; it belongs to {:?}",
+            windows.owner_of(&open)
         ));
     }
 }

@@ -605,15 +605,16 @@ fn the_list_is_there_after_a_restart_and_a_file_that_cannot_be_used_leaves_nothi
     assert_eq!(entry["names"], json!(place.names));
     assert_eq!(entry["as"], json!(text(&dir.join("found"))));
     assert_eq!(entry["by"], json!(ADMINISTRATOR));
-    assert!(
-        entry["number"]
-            .as_str()
-            .is_some_and(|number| !number.is_empty())
-    );
+    for own in ["number", "owner"] {
+        assert!(
+            entry[own].as_str().is_some_and(|text| !text.is_empty()),
+            "{own}: {entry}"
+        );
+    }
     assert_eq!(entry["below"], json!({"looked_at": 0, "all": true}));
     assert_eq!(
         entry.as_object().unwrap().len(),
-        8,
+        9,
         "a field that this test does not know of: {entry}"
     );
     for kept in kept_files(&service.state) {
@@ -1360,5 +1361,124 @@ fn a_folder_below_that_cannot_be_listed_leaves_the_look_incomplete_and_the_entry
     assert_eq!(
         on_disk(&service.state)["folders"][0]["below"],
         serde_json::json!({"looked_at": 2, "all": false})
+    );
+}
+
+/// A folder is known by its number and by who owns it. A file system
+/// may give the number of a folder that is gone to a new one, and
+/// somebody who makes folders and removes them often enough can wait
+/// for that. Such a folder has the number and not the owner: nobody
+/// without an administrator's rights can make a folder that belongs to
+/// another. No test can make a number come round, so the stand-in says
+/// of the folder, which has its number, that it belongs to somebody
+/// else now.
+#[test]
+fn a_folder_with_the_number_of_the_one_that_was_named_and_another_owner_is_not_left_out() {
+    let mut service = Service::new();
+    let (_keep, dir) = folder();
+    let games = dir.join("games");
+    with_a_threat(&games, 1);
+    let (mut admin, mut user_) = (service.administrator(), service.user());
+    admin.exclude(text(&games)).unwrap();
+    // Who owns it is in the file, as the system writes it.
+    let owner = on_disk(&service.state)["folders"][0]["owner"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(scan(&mut user_, &dir).detections.is_empty());
+
+    // The number, and another owner.
+    service.system.is_owned_by("games", Some("somebody else"));
+    let entry = admin.exclusions().unwrap().folders.remove(0);
+    assert_eq!(entry.stands, Stands::AnotherFolder);
+    assert_eq!(
+        entry.notes,
+        [
+            "there is a folder with another owner at its place now, which is scanned: name it \
+             again if it is what is meant"
+        ]
+    );
+    let report = scan(&mut user_, &dir);
+    assert!(report.left_out.is_empty());
+    assert_eq!(report.stats.detections, 1);
+    assert!(
+        lines(&service.log)
+            .iter()
+            .any(|line| line.contains(", 1 folder of the list not: ")),
+        "{:?}",
+        lines(&service.log)
+    );
+
+    // If the system does not say whose it is, the service could not
+    // look, and nothing is left out for the entry either.
+    service.system.is_owned_by("games", None);
+    let entry = admin.exclusions().unwrap().folders.remove(0);
+    assert_eq!(entry.stands, Stands::NotLookedAt);
+    assert_eq!(
+        entry.notes,
+        [
+            "the service could not look at the folder (the system does not say who owns it: \
+             the stand-in does not say whose it is): nothing is left out for this entry while \
+             that is so"
+        ]
+    );
+    assert_eq!(scan(&mut user_, &dir).stats.detections, 1);
+
+    // With its owner again, it is the folder that was named.
+    service.system.is_owned_by("games", Some(&owner));
+    assert_eq!(
+        admin.exclusions().unwrap().folders[0].stands,
+        Stands::LeftOut
+    );
+    assert!(scan(&mut user_, &dir).detections.is_empty());
+
+    // A folder that changed hands for good is named again, as what it
+    // is now. The old entry rests next to the new one until somebody
+    // takes it back.
+    service.system.is_owned_by("games", Some("somebody else"));
+    let named = admin.exclude(text(&games)).unwrap();
+    assert_eq!(named.added, Some(2));
+    assert_eq!(
+        named
+            .folders
+            .iter()
+            .map(|folder| folder.stands)
+            .collect::<Vec<_>>(),
+        [Stands::AnotherFolder, Stands::LeftOut]
+    );
+    assert_eq!(
+        on_disk(&service.state)["folders"][1]["owner"],
+        "somebody else"
+    );
+    assert!(scan(&mut user_, &dir).detections.is_empty());
+    // And as that, it is in the list once.
+    let (code, message) = refusal(admin.exclude(text(&games)));
+    assert_eq!(code, ErrorCode::BadRequest);
+    assert!(
+        message.ends_with("it is left out already, as number 2"),
+        "{message}"
+    );
+    // A list with one folder in it twice, as what it was and as what it
+    // is, is one that the service wrote: the next start reads it.
+    drop((admin, user_));
+    service.started_again();
+    let (mut admin, mut user_) = (service.administrator(), service.user());
+    let listed = admin.exclusions().unwrap();
+    assert_eq!(listed.folders.len(), 2);
+    assert!(listed.notes.is_empty(), "{:?}", listed.notes);
+    assert!(scan(&mut user_, &dir).detections.is_empty());
+
+    // A folder of which the system does not say whose it is cannot be
+    // named.
+    with_a_threat(&dir.join("nobodys"), 2);
+    service.system.is_owned_by("nobodys", None);
+    let (code, message) = refusal(admin.exclude(text(&dir.join("nobodys"))));
+    assert_eq!(code, ErrorCode::BadRequest);
+    assert!(
+        message.contains(
+            "the system does not say who owns it (the stand-in does not say whose it is), and \
+             a folder is known by that and its number"
+        ),
+        "{message}"
     );
 }

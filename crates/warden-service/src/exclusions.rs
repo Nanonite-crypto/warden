@@ -11,20 +11,30 @@
 //! # An entry means one folder
 //!
 //! An entry holds the place where the folder really was when it was
-//! named, which the system said of the open folder, and the number that
-//! the folder has for as long as it is that folder. Both are needed.
+//! named, which the system said of the open folder; the number that the
+//! folder has for as long as it is that folder; and who owns it. All
+//! three are needed.
 //!
 //! The place is what a scan compares. But a place is only where
 //! something is: a folder that an administrator named a year ago can be
 //! gone, and whoever may make a folder at that place could make one
 //! there now and have it left out. So before every scan, each entry's
 //! place is opened once, and the entry counts only if the folder there
-//! has the entry's number. Then the scan leaves out the place that this
-//! very folder has at that moment, which also covers a folder whose
-//! name was written in other letters since. If nothing is there, or
-//! something else, the entry rests: nothing is left out for it, and the
-//! list says so. What is put there while a scan runs is, for that scan,
-//! what was there when it started.
+//! has the entry's number and its owner. Then the scan leaves out the
+//! place that this very folder has at that moment, which also covers a
+//! folder whose name was written in other letters since. If nothing is
+//! there, or something else, the entry rests: nothing is left out for
+//! it, and the list says so. What is put there while a scan runs is,
+//! for that scan, what was there when it started.
+//!
+//! The number alone would not do. A file system may give the number of
+//! a folder that is gone to a new one, and somebody who makes folders
+//! and removes them often enough can wait for that. What such a user
+//! cannot make is a folder that belongs to somebody else: the folder
+//! with the right number then has the wrong owner. A folder that
+//! belongs to a user without an administrator's rights is no better
+//! for it, and needs no trick: that user can write into it as it is,
+//! and the entry says so.
 //!
 //! A folder on a file system that gives its folders no such number
 //! cannot be left out at all, because it could not be told from another
@@ -126,6 +136,9 @@ pub struct Folder {
     /// The number that the folder itself has: see
     /// [`System::number_of`].
     pub number: String,
+    /// Who owned the folder when it was named, in the form that the
+    /// system writes a user or group in: see [`System::owner_of`].
+    pub owner: String,
     /// The path by which it was named.
     #[serde(rename = "as")]
     pub written: String,
@@ -223,10 +236,10 @@ impl TryFrom<Unchecked> for List {
             if folder.id == 0 || folder.id >= read.next {
                 return wrong("has a number that the list has not given out");
             }
-            if read.folders[..index]
-                .iter()
-                .any(|before| before.id == folder.id || before.number == folder.number)
-            {
+            if read.folders[..index].iter().any(|before| {
+                before.id == folder.id
+                    || (before.number == folder.number && before.owner == folder.owner)
+            }) {
                 return wrong("is in the list twice");
             }
             if folder.volume.is_empty() || folder.volume.contains('\0') {
@@ -240,6 +253,9 @@ impl TryFrom<Unchecked> for List {
             }
             if folder.number.is_empty() || folder.number.len() > 200 {
                 return wrong("has no number of its own");
+            }
+            if folder.owner.is_empty() || folder.owner.len() > 200 {
+                return wrong("names no owner");
             }
             if folder.written.len() > WRITTEN_BYTES || folder.at.len() > 64 || folder.by.len() > 512
             {
@@ -290,10 +306,13 @@ impl List {
         at: &str,
         by: &str,
     ) -> Result<(Self, u64), NotAdded> {
+        // The same folder is the same number and the same owner. A
+        // folder that changed hands since it was named can be named
+        // again, and its old entry rests until somebody takes it back.
         if let Some(there) = self
             .folders
             .iter()
-            .find(|folder| folder.number == found.number)
+            .find(|folder| folder.number == found.number && folder.owner == found.owner)
         {
             return Err(NotAdded::Twice(there.id));
         }
@@ -307,6 +326,7 @@ impl List {
             volume: found.place.volume,
             names: found.place.names,
             number: found.number,
+            owner: found.owner,
             written: written.to_owned(),
             at: at.to_owned(),
             by: by.to_owned(),
@@ -344,6 +364,8 @@ pub struct Found {
     pub place: Place,
     /// Its own number.
     pub number: String,
+    /// Who owns it.
+    pub owner: String,
     /// What the look below it found.
     pub below: Below,
 }
@@ -403,10 +425,17 @@ pub fn find(system: &dyn System, asked: &File, look_below: u64) -> Result<Found,
             "what is at its place changed while it was looked at; nothing was added".to_owned(),
         );
     }
+    let owner = system.owner_of(&open).map_err(|error| {
+        format!(
+            "the system does not say who owns it ({error}), and a folder is known by that \
+             and its number"
+        )
+    })?;
     let below = look_below_it(system, &place, look_below, Instant::now() + LOOK_TIME);
     Ok(Found {
         place,
         number,
+        owner,
         below,
     })
 }
@@ -495,6 +524,16 @@ fn now(system: &dyn System, folder: &Folder) -> Now {
         Ok(number) if number == folder.number => {}
         Ok(_) => return Now::Other("another folder"),
         Err(error) => return Now::Unknown(error.to_string()),
+    }
+    // The same number and another owner: a folder that somebody made
+    // when the number came round again, or one that changed hands.
+    // Either way it is not the folder that was vouched for.
+    match system.owner_of(&open) {
+        Ok(owner) if owner == folder.owner => {}
+        Ok(_) => return Now::Other("a folder with another owner"),
+        Err(error) => {
+            return Now::Unknown(format!("the system does not say who owns it: {error}"));
+        }
     }
     // Where this very folder is now. Its names can be written in other
     // letters than when it was named, and it is still the same folder.
@@ -725,6 +764,7 @@ mod tests {
             volume: "volume 1".to_owned(),
             names: names.iter().map(|&name| name.to_owned()).collect(),
             number: format!("number-{id}"),
+            owner: "uid 0".to_owned(),
             written: format!("/{}", names.join("/")),
             at: "2026-12-23T01:00:00Z".to_owned(),
             by: "uid 0".to_owned(),
@@ -743,6 +783,7 @@ mod tests {
                 names: names.iter().map(|&name| name.to_owned()).collect(),
             },
             number: number.to_owned(),
+            owner: "uid 0".to_owned(),
             below: Below::default(),
         }
     }
@@ -832,13 +873,13 @@ mod tests {
                 "folders": [
                     {
                         "id": 1, "volume": "volume 1", "names": ["games"],
-                        "number": "number-1", "as": "/games",
+                        "number": "number-1", "owner": "uid 0", "as": "/games",
                         "at": "2026-12-23T01:00:00Z", "by": "uid 0",
                         "below": {"looked_at": 3, "all": true}
                     },
                     {
                         "id": 3, "volume": "volume 1", "names": ["users", "a", "Mods"],
-                        "number": "number-3", "as": "/users/a/Mods",
+                        "number": "number-3", "owner": "uid 0", "as": "/users/a/Mods",
                         "at": "2026-12-23T01:00:00Z", "by": "uid 0",
                         "below": {
                             "looked_at": 12, "all": false,
@@ -857,8 +898,8 @@ mod tests {
     #[test]
     fn a_list_that_the_service_could_not_have_written_is_not_read() {
         let good = json!({
-            "id": 1, "volume": "volume 1", "names": ["games"], "number": "n", "as": "/games",
-            "at": "then", "by": "uid 0", "below": {"looked_at": 0, "all": true}
+            "id": 1, "volume": "volume 1", "names": ["games"], "number": "n", "owner": "uid 0",
+            "as": "/games", "at": "then", "by": "uid 0", "below": {"looked_at": 0, "all": true}
         });
         let list = |folders: serde_json::Value, next: u64| {
             serde_json::from_value::<List>(json!({"next": next, "folders": folders}))
@@ -875,9 +916,11 @@ mod tests {
             entry
         };
         // Every field has to be there: an entry without its names would
-        // be the whole volume, and one without its number would be
-        // whatever folder is at its place.
-        for field in ["id", "volume", "names", "number", "as", "at", "by", "below"] {
+        // be the whole volume, and one without its number or its owner
+        // would be whatever folder is at its place.
+        for field in [
+            "id", "volume", "names", "number", "owner", "as", "at", "by", "below",
+        ] {
             assert!(list(json!([without(field)]), 2).is_err(), "without {field}");
         }
         // And nothing that the service does not write.
@@ -906,6 +949,7 @@ mod tests {
                 "longer than the list takes",
             ),
             (with("number", json!("")), "no number of its own"),
+            (with("owner", json!("")), "names no owner"),
             (
                 with("as", json!("x".repeat(WRITTEN_BYTES + 1))),
                 "longer than the list takes",
@@ -963,6 +1007,10 @@ mod tests {
 
     impl System for OnlyDrives {
         fn open(&self, _place: &Place) -> Result<File, NotOpened> {
+            unreachable!("not asked here")
+        }
+
+        fn owner_of(&self, _open: &File) -> std::io::Result<String> {
             unreachable!("not asked here")
         }
 

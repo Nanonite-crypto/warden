@@ -948,6 +948,15 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
             .unwrap(),
         "Games"
     );
+    // And who owns the folder: a folder is known by its number and by
+    // that.
+    assert!(
+        file["folders"][0]["owner"]
+            .as_str()
+            .unwrap()
+            .starts_with("S-1-"),
+        "{file}"
+    );
     // The command line of the installed service shows the list to the
     // test, which is an administrator.
     let shown = Command::new(&installed_command_line)

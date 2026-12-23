@@ -115,6 +115,10 @@ impl System for Unix {
         Ok(format!("{:x}-{:x}-{made:x}", about.dev(), about.ino()))
     }
 
+    fn owner_of(&self, open: &File) -> io::Result<String> {
+        Ok(format!("uid {}", open.metadata()?.uid()))
+    }
+
     fn others_who_can_write(&self, open: &File) -> io::Result<Vec<String>> {
         let about = open.metadata()?;
         let mode = about.mode();
@@ -303,6 +307,11 @@ mod tests {
                 "it belongs to the user uid {own}, who can put files into it and change who else may"
             )]
         };
+        // Who owns it, as an entry of the list keeps it.
+        assert_eq!(
+            Unix.owner_of(&File::open(&games).unwrap()).unwrap(),
+            format!("uid {own}")
+        );
         // Closed to everybody but its owner.
         assert_eq!(look(0o755), owner);
         // Open to everybody, with and without the mark that keeps one

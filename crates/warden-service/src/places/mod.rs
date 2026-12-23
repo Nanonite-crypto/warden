@@ -92,12 +92,32 @@ pub trait System: Places {
     /// folder that is made under the name of one that was removed has
     /// another.
     ///
+    /// It is not a number for all time. A file system may give the
+    /// number of a folder that is gone to a new one, sooner or later,
+    /// so the number says which folder it is only together with
+    /// [`owner_of`](Self::owner_of).
+    ///
     /// # Errors
     ///
     /// If the system does not say, or if the folder's file system has
     /// no such number: such a folder cannot be told from another that
     /// is put in its place.
     fn number_of(&self, open: &File) -> io::Result<String>;
+
+    /// Who owns the open folder, in the form that the system writes a
+    /// user or group in.
+    ///
+    /// A folder is known by its number and by this. A folder that
+    /// somebody makes is that somebody's, and nobody without the rights
+    /// of an administrator can make a folder that belongs to another.
+    /// So whoever makes folders and removes them until the number of
+    /// one that is gone comes round again has a folder with that number
+    /// and the wrong owner.
+    ///
+    /// # Errors
+    ///
+    /// If the system does not say who owns the folder.
+    fn owner_of(&self, open: &File) -> io::Result<String>;
 
     /// Who can put something into the open folder, or change who may,
     /// other than the system and those who administer the computer: a

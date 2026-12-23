@@ -690,6 +690,7 @@ pub struct Asked {
     without_a_number: std::sync::Mutex<Vec<String>>,
     without_a_place: std::sync::Mutex<Vec<String>>,
     not_opened: std::sync::Mutex<Vec<String>>,
+    owners: std::sync::Mutex<Vec<(String, String)>>,
     refused: std::sync::atomic::AtomicU64,
     not_listed: std::sync::Mutex<Vec<String>>,
     elsewhere: std::sync::Mutex<Vec<(String, PathBuf)>>,
@@ -705,6 +706,7 @@ impl Asked {
             without_a_number: std::sync::Mutex::new(Vec::new()),
             without_a_place: std::sync::Mutex::new(Vec::new()),
             not_opened: std::sync::Mutex::new(Vec::new()),
+            owners: std::sync::Mutex::new(Vec::new()),
             refused: std::sync::atomic::AtomicU64::new(0),
             not_listed: std::sync::Mutex::new(Vec::new()),
             elsewhere: std::sync::Mutex::new(Vec::new()),
@@ -751,6 +753,17 @@ impl Asked {
     /// by its place.
     pub fn cannot_be_opened(&self, name: &str) {
         self.not_opened.lock().unwrap().push(name.to_owned());
+    }
+
+    /// Says that every folder called `name` belongs to `owner` from
+    /// here on, and `None` that the system does not say whose it is.
+    /// What a test cannot make for real: a folder that changed hands,
+    /// and a new folder that was given the number of one that is gone.
+    pub fn is_owned_by(&self, name: &str, owner: Option<&str>) {
+        self.owners
+            .lock()
+            .unwrap()
+            .push((name.to_owned(), owner.unwrap_or_default().to_owned()));
     }
 
     /// How often the service was refused a folder that it tried to
@@ -838,6 +851,19 @@ impl System for Asked {
             ));
         }
         self.real.number_of(open)
+    }
+
+    fn owner_of(&self, open: &fs::File) -> io::Result<String> {
+        let name = self.name_of(open)?;
+        // The last that a test said of a folder of this name holds.
+        let owners = self.owners.lock().unwrap();
+        match owners.iter().rev().find(|(folder, _)| *folder == name) {
+            Some((_, owner)) if owner.is_empty() => {
+                Err(io::Error::other("the stand-in does not say whose it is"))
+            }
+            Some((_, owner)) => Ok(owner.clone()),
+            None => self.real.owner_of(open),
+        }
     }
 
     fn others_who_can_write(&self, open: &fs::File) -> io::Result<Vec<String>> {
