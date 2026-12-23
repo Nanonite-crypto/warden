@@ -242,7 +242,10 @@ impl System for Unix {
 
     fn folders_in(&self, place: &Place) -> io::Result<Listed> {
         // Opened as every folder of the list is, through no link, and
-        // listed through what was opened.
+        // listed through what was opened. Once, where a look at an
+        // entry asks twice: nothing ends by this answer, and a folder
+        // that is not found is a look below that did not get
+        // everywhere.
         let open = open_once(place).map_err(|not_opened| match not_opened {
             NotOpened::Failed(error) => error,
             NotOpened::NotThere => io::Error::from(io::ErrorKind::NotFound),

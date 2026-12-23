@@ -132,11 +132,11 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
     FILE_ATTRIBUTE_TAG_INFO, FILE_ID_BOTH_DIR_INFO, FILE_ID_INFO, FILE_LIST_DIRECTORY,
     FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_REMOTE_PROTOCOL_INFO, FILE_SHARE_DELETE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FileAttributeTagInfo,
-    FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FileIdInfo, FileRemoteProtocolInfo,
-    GetDriveTypeW, GetFileInformationByHandle, GetFileInformationByHandleEx,
-    GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, GetVolumePathNamesForVolumeNameW,
-    READ_CONTROL, SYNCHRONIZE, VOLUME_NAME_GUID, WRITE_DAC, WRITE_OWNER,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FileAttributeTagInfo, FileIdBothDirectoryInfo,
+    FileIdBothDirectoryRestartInfo, FileIdInfo, FileRemoteProtocolInfo, GetDriveTypeW,
+    GetFileInformationByHandle, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
+    GetVolumeInformationByHandleW, GetVolumePathNamesForVolumeNameW, READ_CONTROL, SYNCHRONIZE,
+    VOLUME_NAME_GUID, WRITE_DAC, WRITE_OWNER,
 };
 use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
 use windows_sys::Win32::System::Ioctl::{
@@ -805,11 +805,25 @@ fn who_else_can_write(open: &File, named: fn(PSID) -> String) -> io::Result<Vec<
 /// The usual layer writes `\\?\`, which that layer looks up among the
 /// names of whoever the thread is at that moment first, and a user can
 /// define a name there that looks like a volume's.
+///
+/// Three questions still go by the usual layer's name of a volume:
+/// whether a volume [is there](is_there), how [its disk](disk_of) is
+/// connected, and where the two folders are that Windows itself names,
+/// when the module is made. None of them is asked while a thread acts
+/// with a caller's rights, so the names are looked up among those of
+/// the service's own account, which no user defines. A question that
+/// is ever asked with a caller's rights on must not go that way.
 const FOR_EVERYBODY: &str = r"\GLOBAL??\Volume{";
 
 /// What a folder on the way to a place is opened for: to be asked what
-/// it is, and to be passed through.
-const ON_THE_WAY: u32 = FILE_READ_ATTRIBUTES | FILE_TRAVERSE | SYNCHRONIZE;
+/// it is, and no more. The next name is opened from it without a right
+/// to pass through on this handle, for a program that Windows lets
+/// pass through folders anyway: that is every program unless somebody
+/// took the privilege away, and the installed service keeps it by its
+/// registration. A whole path asks no folder on its way for more, so
+/// the way name by name stops at no folder that a whole path goes
+/// through.
+const ON_THE_WAY: u32 = FILE_READ_ATTRIBUTES | SYNCHRONIZE;
 
 /// What the folder at a place is opened for: to be asked what it is
 /// and who may do what with it.
@@ -1344,7 +1358,9 @@ impl System for Windows {
     fn folders_in(&self, place: &Place) -> io::Result<Listed> {
         // Opened as every folder of the list is, from the top of its
         // volume and through no link, and listed through what was
-        // opened.
+        // opened. Once, where a look at an entry asks twice: nothing
+        // ends by this answer, and a folder that is not found is a
+        // look below that did not get everywhere.
         let open = Self::open_once(place, TO_LIST).map_err(|not_opened| match not_opened {
             NotOpened::Failed(error) => error,
             NotOpened::NotThere => io::Error::from(io::ErrorKind::NotFound),
@@ -1595,6 +1611,24 @@ mod tests {
         assert!(windows.folders_in(&place).is_err());
         fs::remove_dir(&a).unwrap();
         fs::rename(&kept, &a).unwrap();
+        assert_eq!(how(&windows, &place), "opened");
+
+        // A folder on the way that lets its owner read it and set its
+        // rights, and gives nobody the right to pass through. A whole
+        // path goes through it, because Windows lets every program
+        // pass through folders unless somebody took that away, and so
+        // does the way name by name, which asks such a folder for no
+        // more than what it is.
+        rights(&b, "D:P(A;;0x160089;;;OW)");
+        let name_by_name = how(&windows, &place);
+        say(format_args!(
+            "a folder on the way that gives nobody the right to pass through: name by name, \
+             {name_by_name}; as one path, {:?}",
+            the_old_way(&place).map(|_| "opened")
+        ));
+        assert_eq!(name_by_name, "opened");
+        assert!(the_old_way(&place).is_ok());
+        rights(&b, "D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
         assert_eq!(how(&windows, &place), "opened");
 
         // The folder itself, closed to whoever asks: no answer. Its
