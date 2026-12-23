@@ -1849,6 +1849,46 @@ mod tests {
         )
         .unwrap();
         let below = place.names.join(r"\");
+        // What the two that carry a mark are marked with, asked of
+        // each as what it is.
+        for (what, rest) in [
+            (
+                "the file that is kept compressed",
+                r"plain\games\kept small.bin",
+            ),
+            ("the link", "linked"),
+        ] {
+            let it = in_the_layer_below(
+                held.as_raw_handle(),
+                &units(&format!(r"{below}\{rest}")),
+                FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                options | FILE_OPEN_REPARSE_POINT,
+                OBJ_CASE_INSENSITIVE,
+            );
+            say(format_args!(
+                "{what} has the attributes and the mark {:x?}; a link by its mark: {:?}",
+                it.as_ref()
+                    .map(|(it, _)| what_it_is(it.as_raw_handle()))
+                    .map_err(|status| status.cast_unsigned()),
+                it.as_ref().ok().and_then(|(it, _)| {
+                    what_it_is(it.as_raw_handle())
+                        .ok()
+                        .map(|(attributes, mark)| is_a_link(attributes, mark))
+                }),
+            ));
+            // And opened as what it is, with no link to be gone
+            // through: whether the one call can still look at a link.
+            say(format_args!(
+                "{what}, opened as what it is and with no link to be gone through: {}",
+                said(in_the_layer_below(
+                    held.as_raw_handle(),
+                    &units(&format!(r"{below}\{rest}")),
+                    FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                    options | FILE_OPEN_REPARSE_POINT,
+                    OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE,
+                ))
+            ));
+        }
         for (what, rest) in [
             ("a file behind plain folders", r"plain\games\file.bin"),
             (
