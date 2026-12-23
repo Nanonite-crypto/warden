@@ -1610,6 +1610,37 @@ fn another_medium_in_the_drive_ends_no_entry() {
 }
 
 #[test]
+fn a_medium_that_is_changed_for_the_moment_of_a_look_ends_no_entry() {
+    let service = Service::new();
+    let (_keep, dir) = folder();
+    let games = dir.join("games");
+    with_a_threat(&games, 1);
+    let (mut admin, mut user_) = (service.administrator(), service.user());
+    assert_eq!(admin.exclude(text(&games)).unwrap().added, Some(1));
+
+    // Another card is in the drive at the moment of a look, and the
+    // folder's own is back when the volume is asked: the look finds
+    // nothing, and the volume says that it is the folder's. That "yes"
+    // is about another medium than the look was. So the place is
+    // looked at again, the folder is found, and it is left out.
+    service.system.is_not_found_for("games", 1);
+    let result = user_.scan(vec![text(&dir)], &mut |_| {}).unwrap();
+    assert_eq!((result.list_resting, result.list_taken_out), (0, 0));
+    let report: ScanReport = serde_json::from_value(result.report).unwrap();
+    assert!(report.detections.is_empty());
+    assert_eq!(report.stats.folders_left_out, 1);
+    let entry = admin.exclusions().unwrap().folders.remove(0);
+    assert_eq!((entry.id, entry.stands), (1, Stands::LeftOut));
+
+    // Nothing there at both looks, on the folder's own volume, is an
+    // answer: the entry ends.
+    service.system.is_not_found_for("games", 2);
+    let result = user_.scan(vec![text(&dir)], &mut |_| {}).unwrap();
+    assert_eq!((result.list_resting, result.list_taken_out), (1, 1));
+    assert_eq!(admin.exclusions().unwrap().folders, []);
+}
+
+#[test]
 fn a_service_that_starts_looks_at_its_list_when_it_is_told_to_and_not_before() {
     let service = Service::new();
     let (_keep, dir) = folder();

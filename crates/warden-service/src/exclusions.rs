@@ -679,13 +679,21 @@ impl Now {
 /// the volume that the folder was named on can say that the folder is
 /// gone. Which volume that is, the entry knows: a folder's number
 /// begins with its volume's own.
+///
+/// The volume is asked after the look, so the medium can have been
+/// changed between the two: then "it is the volume" would confirm an
+/// answer that was given about another one. So the place is looked at
+/// once more after the volume has said yes, and what that look finds
+/// is the answer. The look, the volume, the look: to end an entry
+/// wrongly, a medium would have to be changed twice by hand within
+/// that moment.
 fn now(system: &dyn System, folder: &Folder) -> Now {
-    let seen = seen(system, folder);
-    if seen.over().is_none() {
-        return seen;
+    let first = seen(system, folder);
+    if first.over().is_none() {
+        return first;
     }
     match system.is_the_volume_of(&folder.place(), &folder.number) {
-        Ok(true) => seen,
+        Ok(true) => seen(system, folder),
         Ok(false) => Now::OtherVolume,
         Err(error) => Now::Unknown(format!(
             "the system does not say whether the volume at its place is the one that it was \

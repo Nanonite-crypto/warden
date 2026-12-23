@@ -703,6 +703,8 @@ pub struct Asked {
     made: std::sync::atomic::AtomicU64,
     without_marks: std::sync::Mutex<Vec<String>>,
     never_marked: std::sync::Mutex<Vec<String>>,
+    /// Folders at whose place nothing is found, for so many looks.
+    not_found: std::sync::Mutex<Vec<(String, u32)>>,
     /// Folders whose drive has another medium in it, and those of
     /// which the system does not say which volume is there.
     other_media: std::sync::Mutex<Vec<String>>,
@@ -734,6 +736,7 @@ impl Asked {
             made: std::sync::atomic::AtomicU64::new(0),
             without_marks: std::sync::Mutex::new(Vec::new()),
             never_marked: std::sync::Mutex::new(Vec::new()),
+            not_found: std::sync::Mutex::new(Vec::new()),
             other_media: std::sync::Mutex::new(Vec::new()),
             volumes_not_told: std::sync::Mutex::new(Vec::new()),
             fading: std::sync::Mutex::new(Vec::new()),
@@ -873,6 +876,17 @@ impl Asked {
         self.volumes_gone.lock().unwrap().push(name.to_owned());
     }
 
+    /// Says that nothing is found at the place of a folder called
+    /// `name` for the next `looks` looks, and what is there after
+    /// that: what a look finds while another medium is in the drive
+    /// for a moment.
+    pub fn is_not_found_for(&self, name: &str, looks: u32) {
+        self.not_found
+            .lock()
+            .unwrap()
+            .push((name.to_owned(), looks));
+    }
+
     /// Says that the drive of every folder called `name` has another
     /// medium in it than the one that the folder is on, as a card
     /// reader has with another card: the volume is there under its
@@ -981,6 +995,16 @@ impl System for Asked {
         let name = place.names.last().cloned().unwrap_or_default();
         if self.volumes_gone.lock().unwrap().contains(&name) {
             return Err(NotOpened::NoVolume);
+        }
+        {
+            let mut not_found = self.not_found.lock().unwrap();
+            if let Some(at) = not_found.iter().position(|(folder, _)| *folder == name) {
+                not_found[at].1 -= 1;
+                if not_found[at].1 == 0 {
+                    not_found.remove(at);
+                }
+                return Err(NotOpened::NotThere);
+            }
         }
         if self.not_opened.lock().unwrap().contains(&name) {
             self.refused
