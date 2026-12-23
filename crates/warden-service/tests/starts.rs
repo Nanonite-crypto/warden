@@ -487,6 +487,9 @@ fn a_scan_that_is_told_to_stop_opens_no_further_start() {
     assert_eq!(report.stats.files_scanned, 0);
     // The first was asked for, and neither of the other two.
     assert_eq!(asked.starts().len(), 1);
+    // The report names all three all the same: they are what the scan
+    // was asked for.
+    assert_eq!(report.roots, names.map(|name| dir.join(name)));
 
     // Without a word to stop, all three are opened and scanned.
     asked.at_each_start(|_| {});

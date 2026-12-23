@@ -2582,9 +2582,10 @@ pub(crate) fn scan_on_what_is_open(
             },
         });
     }
+    let opened = starts.len();
     let tree: &dyn Tree = system;
     let places: &dyn Places = system;
-    scanner.scan_open_folders_as(
+    let mut report = scanner.scan_open_folders_as(
         starts,
         tree,
         observer,
@@ -2595,7 +2596,20 @@ pub(crate) fn scan_on_what_is_open(
             places,
         }),
         DEEPEST,
-    )
+    )?;
+    if opened < roots.len() {
+        // Told to stop while its starts were being opened. The report
+        // names every path that the scan was asked for, as the report
+        // of a scan by paths that is cut short does, and not only the
+        // ones that it came to open: the engine knows of those alone.
+        report.roots = roots
+            .iter()
+            .map(|root| {
+                warden_path::exact(root).map_or_else(|_| root.clone(), warden_path::into_shown)
+            })
+            .collect();
+    }
+    Ok(report)
 }
 
 /// What a line of the log says about the folders of the list that a
@@ -3546,14 +3560,16 @@ mod tests {
         let report = scan(&told_to_stop);
         assert!(report.cancelled);
         assert_eq!(report.stats.files_scanned, 0);
-        assert_eq!(report.roots, [dir.path().to_path_buf()]);
+        // The report names both paths that were asked for, and not
+        // only the one that the scan came to open.
+        assert_eq!(report.roots, [dir.path().to_path_buf(), file.clone()]);
 
         // Not told to stop: both paths, and the file read once for
         // each.
         let report = scan(&CancelToken::new());
         assert!(!report.cancelled);
         assert_eq!(report.stats.files_scanned, 2);
-        assert_eq!(report.roots.len(), 2);
+        assert_eq!(report.roots, [dir.path().to_path_buf(), file.clone()]);
     }
 
     #[test]
