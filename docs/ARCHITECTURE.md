@@ -1143,6 +1143,15 @@ in; on Linux the names are looked up through the link that the system
 keeps to an open file, with the option not to go through a link. In
 the same test the pipe now sees nobody.
 
+A folder on the way is opened to be asked what it is, and for nothing
+more. The next name is opened from it without a right to pass through,
+because Windows lets a program pass through folders anyway, unless
+somebody took that privilege away, and the installed service keeps it
+by its registration. A whole path asks no folder on its way for more,
+so the way name by name stops at no folder that a whole path goes
+through: on CI a folder that gives nobody the right to pass through
+was passed both ways.
+
 What it costs: an opening for each name of a place at each look. And
 one thing that the first builds did is gone: a folder that was moved,
 and was still reached by its old name through a link that somebody
@@ -1193,8 +1202,8 @@ out to have a limit of its own.
   [Asked on CI's Windows](TESTING.md#what-windows-answered-about-folders)
   by a program that could write to both and had not switched on the
   right to restore files, the mark went from a file or a folder to
-  another within a volume every time, thirty times in ten runs, and
-  between two volumes on six machines of ten. The
+  another within a volume every time, thirty-six times in twelve
+  runs, and between two volumes on seven machines of twelve. The
   reviewer asked as a user without an administrator's token, on one
   volume of a Windows 11: the mark went over where both were opened to
   read and to write, three times of three, and did not where they
@@ -1410,8 +1419,8 @@ two looks.
 
 **What it costs.** A scan through a service whose list is empty asks
 nothing. With a folder in the list, every file that a scan opens is
-asked where it is: between 21 and 41 millionths of a second for a file
-on CI's Windows, in thirteen runs, and half a second in a scan of sixteen
+asked where it is: between 20 and 41 millionths of a second for a file
+on CI's Windows, in fifteen runs, and half a second in a scan of sixteen
 on Linux.
 [BENCHMARKS.md](BENCHMARKS.md#what-leaving-a-folder-out-costs-a-scan)
 has both.

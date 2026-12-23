@@ -1937,7 +1937,7 @@ something that runs:
 | Part | Ends with |
 |---|---|
 | 1. The service opens what a user can move without following a link, anywhere on the way. A mend of what is built, on its own, before the rest. [Built](#the-first-part-of-it-as-built) | The looks at the list and the look below a folder open the top of the volume, which no user can move, and go down from there, name by name, each opened from the folder before it and as what it is; a link on the way ends the look, and the entry rests. On CI's Windows a link further up leads to a pipe that the test holds, and the pipe sees nobody: that tests the contact, and not only the result |
-| 2. A scan that reads with the service's own rights lists and opens in the same way, and no scan waits for a file that another program holds back | The engine's part. How it is done is laid out when the first part has shown what Windows does: see below |
+| 2. A scan that reads with the service's own rights lists and opens in the same way, and no scan waits for a file that another program holds back | The engine's part. [Laid out](#the-second-part-of-it-as-laid-out) when the first part had shown what Windows does, in four steps, and not built |
 | 3. Scans on a schedule | The rest of this layout |
 
 **Two ways are known for the first two parts**, and what is not known
@@ -1945,7 +1945,9 @@ about them is to be tried on CI before either is chosen. Windows can
 refuse every link on a path in one call. Whether that also refuses a
 volume's own name, a folder that a cloud service fills in, or a file
 that Windows keeps compressed, each of which carries a mark of the
-kind that a link carries, was not tried. The other way is the one in
+kind that a link carries, was not tried when this was written. It is
+tried since, and [the second part](#the-second-part-of-it-as-laid-out)
+has what was seen. The other way is the one in
 the table: name by name, each opened from the one before. It is sure,
 and it costs an opening for each name. For the engine that means
 opening each file from the folder that it is listed in, which is also
@@ -2325,12 +2327,13 @@ put where a folder above it had been, was left out where it then was.
 Its entry now rests, and the folder is scanned. The test that asked
 for the old behaviour asks for this.
 
-**Not known.** Whether Windows needs the right to pass through on the
-handle of a folder from which the next name is opened: it is asked
-for, as the reviewer advised, and no run was made without it. What a
-folder on the way does that refuses that right to the system. What
-Windows answers when another program holds a folder of the way back.
-And a folder that a cloud service fills in was not at hand.
+**Not known** when it was built: whether Windows needs the right to
+pass through on the handle of a folder from which the next name is
+opened, which was asked for, as the reviewer had advised; and what a
+folder on the way does that refuses that right to the system. Both are
+answered [by the review](#the-review-of-the-first-part). Still not
+known: what Windows answers when another program holds a folder of the
+way back. And a folder that a cloud service fills in was not at hand.
 
 **What CI ran.** `33b35c6`, the mend: 934 tests on Linux and 1006 on
 Windows, one and three more than before it, the fuzz targets, and the
@@ -2347,6 +2350,153 @@ the tests printed, and the
 [changes to the code](TESTING.md#the-folders-that-scans-leave-out-and-their-tests)
 that were made to see whether a test fails: one of them no longer made
 any test fail after the mend, and a test was written for it.
+
+###### The review of the first part
+
+The reviewer read the change, the test of the contact, the test of the
+stops and the documents, and tried the doubtful points with a program
+of his own on a Windows 11. Nothing has to change, he found, and three
+small things could:
+
+| What the review said | What was done |
+|---|---|
+| The right to pass through is not needed on a folder of the way: tried, the next name opens from a folder that was opened without it, for a program that Windows lets pass through folders anyway. Without it the way refuses no more than a whole path did | A folder on the way is opened to be asked what it is and for nothing more. On CI the test of the stops has a folder on the way that gives nobody the right to pass through, and the way name by name opens the place, as a whole path does. The installed service keeps the privilege by its registration, and its test passed in the rehearsal |
+| Three questions still go by the usual layer's name of a volume: whether a volume is there, how its disk is connected, and where the two folders are that Windows names. No way in was seen, and the reason should be written | It is written where the volume's name for everybody is: none of the three is asked while a thread acts with a caller's rights, so the names are looked up among those of the service's own account. A question that is ever asked with a caller's rights on must not go that way |
+| On Linux the look below a folder asks once, where a look at an entry asks twice. If that is on purpose, it should say so | It says so, on both systems: nothing ends by that answer |
+
+From the run of `ae6959b`:
+
+```text
+a folder on the way that gives nobody the right to pass through: name by name, opened; as one path, Ok("opened")
+```
+
+**What CI ran since the part was built.** `2ce2a1e`, with a test for
+the one line that the mend had left without one: 935 tests on Linux
+and 1007 on Windows. `ae6959b`, with what the review led to: 935 and
+1007 again. Both were green in every job, with the fuzz targets and
+the rehearsal of the kit, in which the service that Windows starts
+looked at its list, name by name and without the right to pass
+through, left a folder out of the second user's scan, and called a
+folder and then a link at its place what they are.
+
+##### The second part of it, as laid out
+
+Written on 2026-12-23, when the first part had run on CI's Windows and
+a review had read it, and before any of this part is code. It is the
+engine's part: how a scan lists folders and opens files when it reads
+with the service's own rights. No scan does that yet. A scan through
+the service reads with its caller's rights, and the first that will
+read with the service's own is a scan on a schedule. So this is built
+before the schedules, and nothing runs on a schedule before its four
+steps are done. The reviewer was asked which of the two ways he would
+take, and what follows has his answer in it.
+
+**What it has to keep out.** A scan with its caller's rights can be
+led nowhere that the caller could not have gone. A scan with the
+system's rights can be led to what no user may read, and its report
+would tell of it, and to a pipe or to another computer, as
+[the first part](#the-first-part-of-it-as-built) showed for the looks
+at the list. A scan does not go into a link: it lists a folder and
+leaves the links in it where they are. But it opens every file by its
+whole path, a moment or a minute after the listing, and Windows goes
+through a path anew at every opening. A folder on the way that was a
+folder when it was listed can be a link when the file is opened.
+
+**The way: a walk on what is open.** What is listed and what is opened
+are in the same folder by how they are opened, and not because two
+readings of a path agree.
+
+| What | How it is opened |
+|---|---|
+| A folder that a scan starts at | As the first part opens a place: from the top of its volume, name by name, through no link |
+| A folder below it | By its one name, from the open folder that it was listed in, as what it is. A link is left where it is and counted as one that was not followed, as today |
+| A file | By its one name, from the open folder that it was listed in, with Windows told to go through no link, and without the option that opens a thing as what it is |
+| What the engine is handed for such a scan | No path. For each start an open folder and a name to show for it. What a report shows as a path is put together from the names that were listed |
+
+The engine asks the system nothing of this kind by itself, as it asks
+nothing about rights or about where a file is. It says where it needs
+a folder listed and a name opened, and the service hands it what does
+that: on Windows the layer below the usual one, which the first part
+uses, and on Linux the openings that take an open folder and a name.
+
+**Why a file is not opened as what it is.** That option does two
+things. It opens a link itself and not what the link leads to, which
+is what the walk wants of a folder. And it tells the parts of Windows
+that put a file's content together to stay out of the way. Of a file
+that a server keeps in pieces to save room, Microsoft says for backup
+programs that what is then read is not the file's content: that is the
+reviewer's memory of it, and was not tried. A scan would check other
+bytes than the file has, and could call it clean. Told to go through
+no link instead, Windows refuses a link by itself, before anything is
+spoken to, and what puts content together does its work. So nothing is
+read through an opening that was made as what it is.
+
+**What is known of that call**, and from where:
+
+| What | Where it was seen |
+|---|---|
+| It refuses a volume's own name, so it has to start from an open folder | CI's Windows, in every run since `33b35c6` |
+| From an open folder it opens a file and a folder behind plain folders. It refuses a junction, and what is behind one | CI's Windows, in every run since `33b35c6` |
+| A file that `compact` keeps compressed opens, and shows a program no mark of that: `20` for its attributes and `0` for the mark. `compact` said that it stored 65,536 bytes in 8,192, so the file was kept compressed, and Windows keeps the mark from a program that asks | CI's Windows, in the runs of `2ce2a1e` and `ae6959b` |
+| The content of such a file reads as it is, by this call and by the two other ways of opening | The reviewer, on a Windows 11 |
+| A cloud service's folder, a file in it that is on the disk and one that is not: each opens, asked for its attributes only, with nothing read and so nothing fetched. Their marks have not the part that says that a name stands for another, and the file that is not on the disk keeps the attribute by which the engine leaves such a file unread | The reviewer, on a Windows 11 |
+| A file that a server keeps in pieces, and a cloud service's folder that is not on the disk | Nobody: none was at hand |
+
+**A file that another program holds back.** A program can ask Windows
+to be told before anybody else opens its file, and to be given time
+for it. It takes no right but to open the file. An opening then waits
+for as long as that program likes. So every opening of a file by a
+scan through the service is told not to wait, a caller's scan
+included. The reviewer tried what Windows does then: it answers at
+once and says that the file is held, and a read through what was
+opened so waits until the holder lets go. Such an opening is therefore
+closed without a read, and the file is put aside. When everything else
+is read, each file that was put aside is tried once more: a program
+that held its file for an honest reason has let go by then. One that
+is still held is not read, and the report names it with a reason of
+its own, held back by another program, apart from a file that is in
+use. Left unsaid, holding a file back would be a way to hide it from a
+scan that takes no right at all, and a scan with such files must not
+read like one that saw everything. The reports are at layout 8 with
+that reason. The command line's own scan, without the service, opens
+as it did.
+
+**What an open folder costs others.** While a folder is open, Windows
+lets it be renamed and refuses to rename a folder above it: the
+reviewer tried that. The walk has the folders open from where a scan
+starts down to where it is, and a folder stays open until the last
+file that was listed in it has been read. For that long nobody can
+rename or move a folder above. A scan as its caller has up to ten
+folders open for their listings today, so by what Windows does with an
+open folder this is more of what there is, and not something new. It
+is kept short: nothing above a start is
+held, a folder without files is closed when it has been listed, and
+the queue between listing and reading is bounded, so that the walk
+cannot run far ahead of the readers with folders open behind it. What
+remains is measured when it is built, and said.
+
+**The four steps**, in the order that the reviewer proposed, each with
+something that runs:
+
+| Step | Ends with |
+|---|---|
+| 1. The opening of a file by its name from an open folder | On both systems. The test of the contact has it as a third way: a link where a file was listed leads to a pipe that the test holds, and the pipe sees nobody. A file that `compact` keeps compressed and that the tests' signature database names is opened so and scanned, and the finding is asserted, so that the content is tested and not only the opening |
+| 2. The walk, and a scan that is handed open folders | One test scans the same tree by both walks, and the two reports are the same but for their times. The scan as its caller keeps the walk that it has: it opens with its caller's rights, and has nothing to gain |
+| 3. Files that are held back | Put aside, tried once more, and named in the report. On CI's Windows a test holds a file back, the scan ends without waiting for it, and a caller's scan does too |
+| 4. What else goes by a path | A scan that is handed open folders is handed no path at all, so that the compiler finds whatever still wants one. Known by reading: the question what a link leads to, which goes through the link; the question where a folder is, which opens the folder by its path; and the check of who signed a file, which opens the files of a package by their paths and hands Windows a path beside the open file. Each is asked of what is open, or is left out for such a scan, and the report says what was left out. A quarantine from such a scan goes by a path as well, and is not in this part |
+
+**Looked at and not taken.** *The one call from an open folder at the
+top, with the whole rest of the path.* It goes through no link either,
+and costs less. But it goes down the whole path again for every file,
+it can meet another folder than the one that was listed, and it says
+that there was a link and not where. *Opening by the number that a
+file has on its volume*, which needs no folder held open: it is not
+there on every file system, and Linux has nothing like it for a
+program without special rights, so it would be a second walk beside
+this one. It stays a way to shorten what an open folder costs others,
+if that turns out to matter. *The setting of Windows for a process
+that refuses junctions which a user without rights made* is a second
+belt, and not looked up yet.
 
 ## Decisions
 
@@ -2526,6 +2676,8 @@ any test fail after the mend, and a test was written for it.
 | 2026-12-23 | Only the volume that a folder of the list was named on can say that the folder is gone. The name of a volume can stand for a drive and not for what is in it, so an answer that would end an entry is held against the volume that is there, by the serial number that the folder's number begins with; under another volume the entry rests. The entries of a volume that was made anew under its old name therefore stay until an administrator takes them back: nothing is left out for them, and no folder of the new volume can be made to fit them. Proposed by the review, which had read and not tried it; made by the agent, and open to the author's word. |
 | 2026-12-23 | The service looks at its list once when it has started, beside its callers and after it has told Windows that it runs, and "nothing is there" has to be said twice before it ends an entry. Asked for by the review. |
 | 2026-12-23 | A drive counts as one that can be taken out also by how its disk is connected: by USB, by FireWire or as a card. And whether a file is on another computer is asked in two ways, by the device that it is on and by the protocol that it is reached by, of which either saying so is enough. Asked for by the review. |
+| 2026-12-23 | The service opens a folder of its list one name at a time: the top of the volume first, and every name from the folder before it, as what it is. It goes through no link on the way, and a link there leaves the entry resting. A review had found that the opening of a whole path goes through a link in the middle of it, with the service's rights and before the service can ask where it is, and a test on CI's Windows showed that it did. A folder that was moved and is still reached by its old name, through a link above it, is no longer left out: it is scanned. |
+| 2026-12-23 | A folder on the way to a place is asked for no right to pass through, so that the way name by name stops at no folder that a whole path goes through. Asked for by the review of that part, which had tried it. CI's Windows showed it, in the test and with the installed service. |
 
 ## Open decisions
 

@@ -1256,14 +1256,20 @@ itself over the same files. In the run of commit `e4a92aa`:
 So the look that was added costs a third of a millionth of a second,
 and the name is nearly all of the price. Every run has a virtual
 machine of its own, and the numbers move from run to run more than
-with the code: the ten runs since the look was added, with the same
+with the code: the twelve runs since the look was added, with the same
 code for this question, had it at 33.1, 41.4, 27.0, 22.1, 27.4, 39.7,
-25.7, 39.1, 32.7 and 20.9 millionths of a second, and the count of a
-file's names, in which nothing changed, at 5.2, 6.1, 5.2, 5.2, 6.4,
-6.0, 5.1, 6.0, 5.6 and 4.7 against 4.5 in the run above. Two runs
-between the run above and those ten had 37.5 and 40.0 for the whole
-question. Between 21 and 41 millionths of a second for a file is what
-all thirteen runs say.
+25.7, 39.1, 32.7, 20.9, 29.5 and 19.8 millionths of a second, and the
+count of a file's names, in which nothing changed, at 5.2, 6.1, 5.2,
+5.2, 6.4, 6.0, 5.1, 6.0, 5.6, 4.7, 5.5 and 4.7 against 4.5 in the run
+above. Two runs between the run above and those twelve had 37.5 and
+40.0 for the whole question. Between 20 and 41 millionths of a second
+for a file is what all fifteen runs say.
+
+Much of that is which machine a run was given. Those twelve runs
+printed how the machine's disk is connected. The five whose disk says
+the way that Windows numbers 17, which its headers call NVMe, had
+between 19.8 and 27.4 millionths of a second, and the seven whose disk
+says the way numbered 10 between 27.0 and 41.4.
 
 **What the list itself costs a scan** is not in these numbers and is
 small by its bound: before a scan, and again when it has ended, each
