@@ -24,7 +24,8 @@ pub(crate) fn open_for_scan(path: &Path) -> io::Result<File> {
 }
 
 /// Opens a folder to ask the system about it, and for nothing else:
-/// nothing is listed or read through what this returns.
+/// nothing is listed or read through what this returns. No scan opens a
+/// folder so; see [`places::open_to_ask`](crate::places::open_to_ask).
 ///
 /// A link at the end of `path` is followed, as it is when the folder is
 /// listed by that path.

@@ -17,7 +17,12 @@
 //!
 //! # The rules
 //!
-//! A scan is handed the folders to leave out as [`LeaveOut`].
+//! A scan is handed the folders to leave out as [`LeaveOut`]. The scan
+//! that takes them is the one that walks on what is open,
+//! [`Scanner::scan_open_folders_as`](crate::Scanner::scan_open_folders_as):
+//! it is handed the folders to start at open, and it opens every folder
+//! below by its name from the open folder above, so what it asks is what
+//! it lists and reads. A scan by paths leaves no folder out in this way.
 //!
 //! 1. Without folders to leave out, nothing is asked, and a scan is
 //!    what it is without this module.
@@ -29,16 +34,17 @@
 //!    the folder while it is used by the other, so it is scanned. So is
 //!    a file whose place cannot be asked, and one whose place has a
 //!    name that is not text: see below.
-//! 3. A folder that the scan was given is opened and asked. If it lies
-//!    in one of the folders, all of it is left out. A file that the
-//!    scan was given goes by rule 2, like every file.
+//! 3. A folder that the scan was given is asked, and what is asked is
+//!    the folder that the scan was handed open. If it lies in one of the
+//!    folders, all of it is left out. A file that the scan was given
+//!    goes by rule 2, like every file.
 //! 4. Below a folder that the scan was given, the listing keeps for
 //!    each folder the place that it should have: the real place of the
 //!    folder that the scan was given, and the names walked from there.
-//!    Only when that lies in one of the folders is the folder opened
-//!    and asked, and it is passed over only if the answer agrees. If it
-//!    does not, or if there is no answer, the folder is walked, and
-//!    rule 2 decides for each file in it. If the folder that the scan
+//!    Only when that lies in one of the folders is the folder asked,
+//!    once it is open, and it is passed over only if the answer agrees.
+//!    If it does not, or if there is no answer, the folder is walked,
+//!    and rule 2 decides for each file in it. If the folder that the scan
 //!    was given has no place, there is nothing to count the names from:
 //!    no folder below it is passed over, and rule 2 decides alone.
 //! 5. Links are not followed, as in every scan.
@@ -135,11 +141,13 @@ impl Place {
 
 /// Opens the folder at `path` to ask the system about it, and for
 /// nothing else: nothing is listed or read through what this returns.
-/// It is how a scan opens a folder of rules 3 and 4, for whoever wants
-/// to ask about a folder what a scan would be told.
+/// It is for whoever has a path and wants to know where the folder at
+/// it is, such as a program that takes down the folders that its scans
+/// are to leave out. No scan opens a folder so: a scan asks the folders
+/// that it has open.
 ///
-/// A link at the end of `path` is followed, as it is when a scan lists
-/// the folder by that path. On Windows the folder is opened with no
+/// A link at the end of `path` is followed, as it is when a program
+/// lists the folder by that path. On Windows the folder is opened with no
 /// right to what is in it: nobody needs the right to list a folder to
 /// be told where it is.
 ///

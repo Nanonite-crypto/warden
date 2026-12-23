@@ -12,12 +12,18 @@
 //! system nothing of the kind. So the engine only says where it matters,
 //! as [`Rights`], and a client hands it something that can do it.
 //!
+//! Only a scan that walks on what is open takes rights: see
+//! [`Scanner::scan_open_folders_as`](crate::Scanner::scan_open_folders_as).
+//! It is handed what it starts at open, so the first thing that is
+//! done by a name, the opening of each path that somebody asked for, is
+//! done by whoever hands the scan its starts, and it is theirs to do it
+//! with these rights on.
+//!
 //! # Where the rights are taken on
 //!
 //! Where the engine finds or opens something by its name, and nowhere
 //! else:
 //!
-//! - when it asks whether the paths to scan are there,
 //! - in the thread that lists the folders, which does nothing but list,
 //! - around the opening of each file, in the threads that read them, and
 //! - in a [`TrustCheck`](crate::TrustCheck), which is handed each file
@@ -37,11 +43,12 @@
 //!
 //! # If the rights cannot be taken on
 //!
-//! Then what was to be done with them is not done. Before the scan has
-//! started, that is the end of it: [`ScanError::Rights`]. After that, a
-//! file is reported as skipped and a listing as broken off. What never
-//! happens is that the thing is done with the program's own rights
-//! instead. That is the mistake this seam is there to prevent.
+//! Then what was to be done with them is not done. A file is reported
+//! as skipped and a listing as broken off, and whoever opens what a scan
+//! starts at ends the scan before it starts: [`ScanError::Rights`] is
+//! the error for that. What never happens is that the thing is done with
+//! the program's own rights instead. That is the mistake this seam is
+//! there to prevent.
 //!
 //! [`ScanError::Rights`]: crate::ScanError::Rights
 
@@ -80,15 +87,6 @@ impl<'a> Whose<'a> {
         match self {
             Self::Theirs(rights) => Some(rights),
             Self::OwnAndTheirs | Self::Own => None,
-        }
-    }
-
-    /// Whether the scan may go by a name beside what it has open.
-    #[must_use]
-    pub fn goes_by_names(self) -> bool {
-        match self {
-            Self::Theirs(_) | Self::OwnAndTheirs => true,
-            Self::Own => false,
         }
     }
 }

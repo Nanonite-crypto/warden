@@ -18,7 +18,7 @@ use crate::file;
 use crate::finding::{Finding, Member, Verdict};
 use crate::places::{Answer, LeaveOut};
 use crate::report::{Partial, PartialReason, SkipReason};
-use crate::rights::{self, Rights, Whose};
+use crate::rights::Whose;
 use crate::scanner::Scanner;
 use crate::trust::{ByName, TrustAnswer};
 
@@ -180,13 +180,10 @@ pub struct ScanSession<'s> {
     /// The flag of the scan that this session works for, if it works for
     /// one. A file that is being read when the flag goes up is left.
     cancel: Option<CancelToken>,
-    /// The rights that files are opened with, if they are not the
-    /// program's own.
-    rights: Option<&'s dyn Rights>,
-    /// Whether the path of a file that was handed over open may be
-    /// gone by: only in a scan on what is open that reads with the
-    /// rights of whoever asked for it.
-    handed_by_name: bool,
+    /// Whose scan this session works for, if it is a scan on what is
+    /// open. Only such a scan is handed rights, and only in such a scan
+    /// is a file handed to a session whose path may be gone by.
+    whose: Option<Whose<'s>>,
     /// The folders that the scan leaves out, if it leaves any out.
     leave_out: Option<LeaveOut<'s>>,
     /// Whether the file at hand was left because of that flag.
@@ -206,35 +203,27 @@ impl<'s> ScanSession<'s> {
             chunk: vec![0u8; STREAM_CHUNK_BYTES],
             members: Vec::new(),
             cancel: None,
-            rights: None,
-            handed_by_name: false,
+            whose: None,
             leave_out: None,
             abandoned: false,
         }
     }
 
-    /// A session for a worker of a scan that `cancel` stops, that opens
-    /// its files with `rights`, if there are any, and that leaves out
-    /// what lies in the folders of `leave_out`, if there are any.
-    pub(crate) fn for_scan(
-        scanner: &'s Scanner,
-        cancel: &CancelToken,
-        rights: Option<&'s dyn Rights>,
-        leave_out: Option<LeaveOut<'s>>,
-    ) -> Self {
+    /// A session for a worker of a scan by paths that `cancel` stops.
+    /// Such a scan opens its files by their paths, with the program's
+    /// own rights, and leaves no folder out by where it is.
+    pub(crate) fn for_scan(scanner: &'s Scanner, cancel: &CancelToken) -> Self {
         Self {
             cancel: Some(cancel.clone()),
-            rights,
-            leave_out,
             ..Self::new(scanner)
         }
     }
 
-    /// A session for a worker of a scan on what is open: as
-    /// [`for_scan`](Self::for_scan), and told whose scan it is. A file
-    /// that is handed to such a session open has a path that it is
-    /// shown under, and whether anything may go by that path is what
-    /// `whose` says.
+    /// A session for a worker of a scan on what is open that `cancel`
+    /// stops and that leaves out what lies in the folders of
+    /// `leave_out`, if there are any. Its files are handed to it open.
+    /// Each has a path that it is shown under, and whether anything may
+    /// go by that path, and with whose rights, is what `whose` says.
     pub(crate) fn on_what_is_open(
         scanner: &'s Scanner,
         cancel: &CancelToken,
@@ -242,8 +231,10 @@ impl<'s> ScanSession<'s> {
         leave_out: Option<LeaveOut<'s>>,
     ) -> Self {
         Self {
-            handed_by_name: whose.goes_by_names(),
-            ..Self::for_scan(scanner, cancel, whose.rights(), leave_out)
+            cancel: Some(cancel.clone()),
+            whose: Some(whose),
+            leave_out,
+            ..Self::new(scanner)
         }
     }
 
@@ -370,7 +361,7 @@ impl<'s> ScanSession<'s> {
         })
     }
 
-    /// [`scan_file`](Self::scan_file) for the worker of a scan.
+    /// [`scan_file`](Self::scan_file) for the worker of a scan by paths.
     ///
     /// The file is left if the scan was cancelled before it was done: a
     /// large file is not read to its end and an archive is not unpacked
@@ -381,27 +372,16 @@ impl<'s> ScanSession<'s> {
     /// What is not cut short is one pass of the detectors over one file
     /// or one member of an archive, which the limits on their sizes bound.
     ///
-    /// And the file is left out, unread, if the scan has folders to
-    /// leave out and the file lies in one: see
-    /// [`places`](crate::places).
+    /// No file is left out here: a scan by paths has no folders to
+    /// leave out. Only a scan on what is open has, and its worker comes
+    /// by [`scan_open_unless_cancelled`](Self::scan_open_unless_cancelled).
     pub(crate) fn scan_file_unless_cancelled(
         &mut self,
         path: &Path,
     ) -> Result<Looked, (SkipReason, String)> {
         self.abandoned = false;
-        // The one moment at which the rights of the scan count for this
-        // file: what is open is read from with no further question.
-        let file = rights::with(self.rights, || file::open_for_scan(path))
-            .map_err(|error| {
-                (
-                    SkipReason::InternalError,
-                    format!(
-                        "not opened: the rights that the scan was to read with could not be taken on: {error}"
-                    ),
-                )
-            })?
+        let file = file::open_for_scan(path)
             .map_err(|error| (file::classify_io_error(&error), error.to_string()))?;
-        // With the program's own rights again from here on.
         self.looked_at(path, file, true)
     }
 
@@ -602,12 +582,14 @@ impl<'s> ScanSession<'s> {
     ///
     /// The check is handed the file as it was read, still open, and
     /// never opens it by its path. What it may do by a name besides
-    /// follows from how the scan came to the file, and from whose scan
-    /// it is. A file that the session opened by its path is the scan's
-    /// to go to by that path, with the rights that it has. A file that
-    /// was handed over open was come to by other means than its path.
-    /// A scan for somebody whose rights it reads with may go by that
-    /// path all the same, as they could. Any other goes by no name.
+    /// follows from whose scan it is. In a scan on what is open that
+    /// is said outright: such a scan goes by a file's path with the
+    /// rights that it was handed, or with the program's own where
+    /// those are the rights of whoever asked for it, or not at all.
+    /// Outside of one, a file that the session opened by its path is
+    /// gone to by that path, with the program's own rights, which is
+    /// how it was come to. And a file that was handed open to a session
+    /// of no scan was come to by other means: nothing goes by its path.
     fn ask_about_trust(
         &self,
         view: &FileView<'_>,
@@ -622,10 +604,12 @@ impl<'s> ScanSession<'s> {
         if !self.scanner.policy.asks_about_trust(found) {
             return None;
         }
-        let by_name = match (self.rights, at_hand.by_its_path || self.handed_by_name) {
-            (Some(rights), _) => ByName::As(view.path(), rights),
-            (None, true) => ByName::AsItself(view.path()),
-            (None, false) => ByName::Never,
+        let by_name = match self.whose {
+            Some(Whose::Theirs(rights)) => ByName::As(view.path(), rights),
+            Some(Whose::OwnAndTheirs) => ByName::AsItself(view.path()),
+            Some(Whose::Own) => ByName::Never,
+            None if at_hand.by_its_path => ByName::AsItself(view.path()),
+            None => ByName::Never,
         };
         Some(check.check(at_hand.open, view.sha256(), by_name))
     }
