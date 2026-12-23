@@ -3070,6 +3070,88 @@ stands by itself, one that is held gets a second try, the rest is
 scanned, and a start that is missing is said in the last lines and in
 the history as loudly as a finding.
 
+###### The fourth step of it, as laid out
+
+Not built. Written on 2026-12-23, before any code, to be read by the
+reviewer first.
+
+**What still goes by a path.** In a scan that walks on what is open,
+folders and files are listed and opened by one name from what is open,
+where a folder or a file is, is asked of what is open, and the
+detectors are handed a file's bytes and its name. That was read again
+for this step, and one thing is left: the check of who signed a file.
+It is asked about a file whose finding gives way to a signature, and
+it does three things by a name.
+
+| What the check does by a name today | With whose rights |
+|---|---|
+| It opens the file a second time, by its path, so that nobody can write to the file while it is checked | The scan's |
+| It hands Windows the path beside the open file, and Windows opens its own catalogues by paths of its own | Windows is asked with the program's own rights, about what is open |
+| It finds a file's package by going up the path, and reads the two files that describe the package by their paths | The scan's |
+
+The first is the one that matters. In a scan for a caller it is the
+caller's path with the caller's rights, and leads nowhere that the
+caller could not go. But the path is gone through anew, so the check
+can be about another file than the scan read; then the two differ in
+their bytes and the check says so, which is safe and proves nothing.
+And it is an opening of the usual kind, which by what the reviewer
+tried for the third step a program can keep waiting. Whether a
+program can do that to a file while the scan has the file open is not
+known, and is tried in this step. In a scan with the service's own
+rights, which a scan on a schedule will be, it would be the service
+opening a path that others can lead elsewhere.
+
+**The way.**
+
+| What | How |
+|---|---|
+| The file for the check | It is not opened by its path any more, in no scan. The scan hands the check the file as it read it, still open. The check has the system open that same file once more: from the open file, by no name, shared for reading only, and told not to wait. It reads through that second opening, compares the bytes with what was scanned, as today, and Windows is asked about it |
+| Why a second opening, and not the scan's own | The scan's opening shares everything, so that it keeps nobody out. Through it, somebody could write other bytes into the file between the comparison with what was scanned and Windows' reading, and the answer would be about bytes that no finding was made in. An opening that shares only reading is what keeps the file as it is for that long, and it is refused if somebody has the file open to write, as today |
+| Whose position in the file | The second opening has its own. The scan has read the file to its end by then and does not read it again, and the check goes back to the start of its own opening before each reading, as it does today |
+| With whose rights the second opening is made | The scan's: a caller's rights are on for it, as for every opening of a caller's scan |
+| A file that a program holds when the check comes | Not waited for. The check answers that the file could not be checked, in words that say why, and the finding is reported: nobody vouched for the file |
+| The path that Windows is handed beside the open file | It stays, as a name: Windows' interface takes one. A test on CI's Windows has asked about signed files of Windows with a path that is not there and with the path of a file that nobody signed, and got the answers that the right path got. This step adds the other direction, a file that nobody signed with the path of a signed one, which must not be vouched for, and names with other endings. In a scan on what is open the name is put together from the names that were listed, so its ending is the file's own |
+| Windows' catalogues | As today. The hash by which Windows lists a file is made from the open file. The catalogue is Windows' own file, opened by Windows by a path that Windows gives, with the program's own rights: the check is never called with a caller's rights on |
+| A file's package | It is found by names, and stays so where a scan may go by names. One rule, with no third kind of scan: a scan that was handed rights looks for the package with those rights, as today, and so does `warden scan`, which goes by its user's paths with its user's rights. A scan on what is open that reads with the program's own rights goes by no name at all: it does not look for a package, and where no other signature vouches, the answer says that a package was not looked for |
+
+**What that rule costs.** A service in a terminal scans as itself, on
+what is open, so it no longer looks for a file's package. A file of an
+app from the Store that a published rule matches is then reported by a
+scan through that service where `warden scan` would have kept the
+match on record. The installed service scans as its callers and loses
+nothing. A scan on a schedule will read with the service's own rights
+and will not look for packages; finding a package on what is open,
+folder by folder upwards, is possible and is not in this step.
+
+**What is not known, and is tried on CI before the rest is built.**
+Windows has a function that opens an open file once more, and it has
+no word not to wait. The same in the layer below, with the open file
+as the place to start from and no name, is what this step needs. A
+test asks it of CI's Windows first: that it opens the same file; that
+it is refused while a program has the file open to write; that nobody
+can open the file to write while it lasts; and that it comes back at
+once where a program holds the file in the way that makes the usual
+opening wait, with the usual opening as the control.
+
+**What shows it.**
+
+- The engine's tests: the check is handed the file that the scan
+  read, and what it may do by a name, in each of the walks.
+- On Linux, with a stand-in for Windows: after a file was read, the
+  path is given to another file, and then to a pipe that a program
+  waits to write to. The check answers about the bytes that were
+  scanned, and the program at the pipe is still waiting.
+- On CI's Windows: the four things above. And the test of the contact
+  for this check: a scan on what is open with the program's own
+  rights, the real check, and a link at the file's path that leads to
+  a pipe which the test holds. The pipe sees nobody.
+- The tests of the check by a path, which `warden trust` and the
+  quarantine use, pass as they are.
+
+**Not in it.** A quarantine from such a scan, which goes by a path. A
+package found on what is open. And the check by a path that a person
+asks for with a command keeps opening by that path.
+
 ## Decisions
 
 | Date | Decision |
