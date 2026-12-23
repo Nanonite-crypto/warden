@@ -136,6 +136,16 @@ so they are read with a limit on every size, the block map is parsed only
 after Windows has accepted the signature, and a block map with a document
 type declaration is refused.
 
+A package is found by names: by the folders above a file, and by the two
+files' names in one of them. The check goes there only where the scan
+that asks says that it may, which is every scan that reads with the
+rights of whoever asked for it. A scan that reads with more rights than
+the people who can write where it scans goes by no name, since whoever
+may write there could lead a name elsewhere. Such a scan looks for no
+package, and where nothing else vouches for a file, the reason says "a
+package was not looked for, because this scan goes by no name". No scan
+is of that kind yet; a scan on a schedule will be.
+
 ### Files that are no executables
 
 A signature inside a file is only looked for in Windows executables, and
@@ -146,15 +156,39 @@ that is no executable can be trusted as part of a package and no other way.
 
 ## The same bytes
 
-A scan reads a file, and the check opens it again a moment later. Between
-the two, the file could be swapped for one with a good signature and
-swapped back. Two things rule that out:
+The check has to be about the bytes that the scan read, and the file
+must not change while the check lasts. A path does not give that. It is
+gone through anew every time something is opened by it, so between the
+scan's reading and the check the file at a path can be another one,
+with a good signature, and be the first again afterwards. And the usual
+opening of a file by its path can be kept waiting by another program
+for as long as that program likes.
 
-- The check opens the file so that nobody can write to it, rename it or
-  delete it until the check is done, and hands Windows that open file, not
-  the path.
-- The check computes the SHA-256 of what it opened and compares it with the
-  SHA-256 the scan computed. If they differ, the file is not trusted.
+So a scan does not hand the check a path. It hands over the file as it
+read it, still open, and the check goes by that:
+
+- It has the system open that same file once more, from the open file
+  and by no name. What is opened so is the file that was read, whatever
+  has its name by now. On Windows this is one call of the layer below
+  the usual one.
+- That second opening shares the file with readers only. Until the
+  check is done, nobody can open the file to write to it, to rename it
+  or to delete it, and if somebody has it open in such a way already,
+  the opening is refused and the check says that it could not be made.
+- It does not wait for another program. A file that a program holds
+  back is said to be held, the check could not be made, and the finding
+  is reported.
+- The check computes the SHA-256 of what it reads through that opening
+  and compares it with the SHA-256 the scan computed. If they differ,
+  the file is not trusted. Windows is asked through the same opening.
+
+For a scan that reads with rights that it was handed, the second
+opening is made with those rights on: Windows asks who is asking at
+every opening, also when a file is opened from itself.
+
+The check that somebody asks for by naming a file, with
+`warden trust` or before a quarantine, opens the file by that path,
+shared with readers only, with the rights of whoever runs the program.
 
 This is the one place where Warden keeps other programs from writing to a
 file, for as long as one check takes. A scan asks about very few files, see
@@ -176,6 +210,17 @@ needed. From the answer it reads:
   (`CERT_CHAIN_POLICY_MICROSOFT_ROOT`). A root that somebody installed
   under Microsoft's name does not pass it, because it has another key;
 - **whether revocation was checked** for every certificate below the root.
+
+Windows takes a name beside the open file that it is to read. It reads
+the file through what is open, and the name picks one thing: for kinds
+of files that Windows tells by the ending of their name, scripts for
+one, which of its readers of signatures looks at the file. A signed
+program that is called a script is read as a script, and its signature
+does not fit: a review of this project tried that, and CI's Windows
+showed the same. So Warden tells Windows one name of its own for every
+file, `checked.exe`, which says no more than what Warden has seen for
+itself before it asks, that the file is a Windows executable. The
+file's path does not reach Windows.
 
 All of this is in one module,
 [`windows.rs`](../crates/warden-trust/src/windows.rs), the only one in the
@@ -413,6 +458,12 @@ file is part of Windows. It leaves such a file where it is
   signature is of a publisher on the list.
 - **Files that are no executables**, outside a package: signed scripts and
   installer packages are not recognised as signed.
+- **A file that another program has open to change it, or holds back.**
+  It cannot be opened for the check in a way that keeps it as it is, so
+  it is not checked, and its finding is reported.
+- **Packages, in a scan that goes by no name.** See
+  [above](#package): a file of an app from the Store that a rule matches
+  is reported by such a scan.
 - **Machines that are offline.** Without stored answers about revocation,
   no signature counts.
 - **The machine's own Windows is believed.** Whoever controls Windows as an
@@ -425,4 +476,6 @@ file is part of Windows. It leaves such a file where it is
 Without Windows, with a stand-in that answers for it; with damaged input
 for the three readers; and on Windows in CI against signatures that are
 made there for the purpose, including the ones that have to be turned down.
-See [TESTING.md](TESTING.md#signatures).
+See [TESTING.md](TESTING.md#signatures). What a scan hands to the check,
+and what the second opening of a file is on Windows, is in
+[the tests of the check in a scan on what is open](TESTING.md#who-signed-a-file-in-a-scan-on-what-is-open).

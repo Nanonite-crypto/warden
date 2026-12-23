@@ -2158,7 +2158,7 @@ went over as in every run before it.
 
 Every run since has had a machine of one kind or the other, and each
 answered as its kind had before. Run by run, up to the run of
-`10552fa`: how the machine's disk says that it is connected, what
+`920089b`: how the machine's disk says that it is connected, what
 became of the mark between the two volumes, and what the two questions
 about a file cost on that machine, in millionths of a second for a
 file ([BENCHMARKS.md](BENCHMARKS.md#what-leaving-a-folder-out-costs-a-scan)
@@ -2195,11 +2195,17 @@ says what is timed):
 | `0769913` | 17 | stayed, three times of three | 27.0 | 5.5 |
 | `bd6c2bf` | 17 | stayed, three times of three | 19.3 | 3.5 |
 | `10552fa` | 17 | stayed, three times of three | 19.2 | 4.2 |
+| `49d9ff2` | 10 | went over, three times of three | 38.5 | 6.3 |
+| `2229543` | 17 | stayed, three times of three | 24.8 | 5.4 |
+| `114c87e` | 10 | went over, three times of three | 35.4 | 6.0 |
+| `1138c35` | 17 | stayed, three times of three | 23.8 | 5.5 |
+| `eca7a53` | 10 | went over, three times of three | 42.2 | 6.8 |
+| `920089b` | 17 | stayed, three times of three | 27.2 | 5.9 |
 
-Within a volume the mark went over in every one of the twenty-nine runs,
-three times of three: eighty-seven of eighty-seven. Between two volumes it
-went over on each of the fifteen machines whose disk says 10, and on
-none of the fourteen whose disk says 17. What one of those printed, in
+Within a volume the mark went over in every one of the thirty-five runs,
+three times of three: a hundred and five of a hundred and five. Between
+two volumes it went over on each of the eighteen machines whose disk
+says 10, and on none of the seventeen whose disk says 17. What one of those printed, in
 the fourth run:
 
 ```text
@@ -2225,7 +2231,7 @@ the machine of the sixth run, which carried the mark between its two
 volumes, both said NTFS with the same flags as well, and both disks
 the way numbered 10, which is what the first disk of the three
 machines before had said. So the way the disks are connected and the
-kind of name of the second volume go together in all twenty-nine runs: these
+kind of name of the second volume go together in all thirty-five runs: these
 runs cannot tell which of the two matters, or whether something else
 does that was not printed. One machine with the two mixed would. An entry of the list and a folder that is made to fit it are on
 one volume, so the answer within a volume is the one that matters
@@ -3189,6 +3195,199 @@ computer that has one: on CI no file was found held, and the test of a
 start on Windows asks again for a while if a new file is. And nothing
 of Windows' side is among the changes to the code, which are run on
 Linux.
+
+### Who signed a file, in a scan on what is open
+
+[The fourth step](ROADMAP.md#the-fourth-step-of-it-as-built): the check
+of who signed a file is handed the file that the scan read, still
+open, and goes by that. What is tested is what each scan hands to the
+check, what the check does with an open file, and on Windows what the
+second opening of a file is.
+
+**What a scan hands to the check.** A stand-in for the check notes
+what it is handed, reads the file through the opening that it got, and
+holds the digest of what it read against the one that came with it.
+
+- The engine, `tests/trust.rs`: a file that a session opened by its
+  path comes with that path; a file that was handed to the session
+  open comes with no path; and nobody is asked about bytes in memory.
+  A whole scan by paths hands over each file's path.
+- The walk on what is open, `tests/walks.rs` of the service, in each
+  of the three kinds of scan: handed rights, it hands them on with the
+  path; with the program's own rights that are its user's, the path
+  and no rights; with the program's own and nobody to say that, no
+  path. Each for a file that is read at the first try, for one that
+  is held and read at the second, and after a worker began anew
+  because a detector had a fault.
+- Through the service, `tests/starts.rs`: a service that scans with
+  its callers' rights hands the check those rights and the path, and
+  one that scans as itself hands it the path. No scan that a caller
+  asks for goes by no name.
+- Where the service says whose a scan is, in its own tests: with the
+  settings of the installed service a caller's scan reads with that
+  caller's rights or there is no scan, whatever the connection hands
+  over, and it is never said to read with the service's own; with the
+  settings of the service in a terminal it reads with the service's
+  own, which are its user's.
+
+**The check, with a stand-in for Windows.** In the trust crate, on
+every system. The stand-in opens a file once more through the link
+that Linux keeps to an open file, which gives an opening with a place
+of its own, and elsewhere as a second handle to the same opening.
+
+- *The file that was read, whatever its path leads to.* A signed
+  program is read, then given another name, and a program that nobody
+  signed is put under the first name. The check through what is open
+  finds the signature. The check by the path, which is how a scan
+  checked before, finds that the file changed.
+- *Nothing is opened at the path.* On Linux and the like: after the
+  file was read, its path is given to a pipe, and a program waits to
+  write to that pipe, which it can from the moment that anybody opens
+  it to read. The check answers, by the path and by no name, with a
+  signature and without, and the program is still waiting.
+- *By no name, no package.* A script and a library in a package's
+  folder, of which the package's signature holds. By their paths the
+  package vouches for both. By no name it is not asked, the route
+  says that no package was looked for, and so does the reason for
+  which nobody vouches. The same through a scan of the engine: a file
+  that the engine opened by its path is clean, with its finding on
+  record, and the same file handed over open is reported, with those
+  words.
+- *The rights.* For a scan that was handed rights, the second opening
+  is made with them on, Windows is asked with the program's own, and
+  rights that cannot be taken on are not replaced: the file is not
+  opened once more, and the answer says why. A file's package is found
+  and read with them, and not kept for the next check, as before.
+- *A file that cannot be opened once more.* The stand-in refuses as
+  Windows does for a file that is held. The answer is that the check
+  could not be made, in those words, no route was tried, and Windows
+  was not asked. The check by the path of the same file is another
+  matter, and goes through.
+
+**Windows itself.** Four tests in the one module that calls Windows,
+two beside the other tests against Windows, and one in the service.
+They were written without a Windows to run them on. From their first
+run on CI, in the run of `eca7a53`:
+
+```text
+9 signatures, each asked about under three names with the same answer: cmd.exe in a catalogue, whoami.exe in a catalogue, notepad.exe in a catalogue, ntdll.dll in the file, ntdll.dll in a catalogue, explorer.exe in the file, explorer.exe in a catalogue, pwsh.exe in the file, dotnet.exe in the file
+the signature in ntdll.dll, asked about under names with other endings: checked.exe: holds; checked.dll: holds; checked: holds; checked.txt: holds; checked.msi: holds; checked.ps1: holds; checked.js: Invalid { why: "the file was changed after it was signed (Windows error 0x80096010)" }; checked.vbs: Invalid { why: "the file was changed after it was signed (Windows error 0x80096010)" }
+```
+
+That is the test of the names: files of Windows whose signature holds
+under the check's own name are asked about under a path that is not
+there and under the path of a file that nobody signed, and the answers
+have to be the same; and a file that nobody signed is asked about
+under the paths of all of those, and must be valid under none. The
+line about the endings is printed and not judged. It is why the check
+tells Windows a name of its own choosing.
+
+```text
+a file that a program has mapped to write to, with no handle to it: not opened: The process cannot access the file because it is being used by another process. (os error 32); with the mapping taken away: opened after 69µs
+a file that was removed while a scan has it open: opened
+```
+
+Those two are printed by the test of what the second opening is. What
+it asserts is in the list of the fourth step: the same file, a place
+of its own, readers beside it and nobody else, refused where somebody
+could already change the file, the file that was read and not the one
+that has its name, and refused once reading was taken from everybody.
+The file that was removed while a scan has it open is not judged:
+opened, it has to be the file that was read, which it was.
+
+```text
+a file that a scan has open, and that a program then holds open to remove it, shared with readers, to be told before anybody else gets it: opened once more: not opened: The process cannot access the file because it is being used by another process. (os error 32) in 48.5µs; Windows had told the holder by then: false; the usual opening: still waiting after three seconds: true; Windows had told the holder by then: true; opened once more while the usual opening waited: not opened: The process cannot access the file because it is being used by another process. (os error 32) in 111.5µs; when the holder let go, the usual opening: opened after 3.1045124s
+a file that a scan has open, and that a program then opens for what is known of it only, to be told before anybody reads or writes: opened once more: not opened: another program holds the file back, and the check does not wait for that in 76.4µs; Windows had told the holder by then: true
+a file that a program holds, having been alone with it, opened beside the holder for what is known of it only: Windows had told the holder by then: false; opened once more from there: not opened: another program holds the file back, and the check does not wait for that in 129µs; Windows had told the holder by then: true
+```
+
+Three ways in which a program holds a file. The first two are taken
+after the scan opened the file, as a program would that wants the
+check to wait, and for the first the test fails if Windows does not
+give the hold. The usual opening by the path is the control, on a
+thread of its own that nobody waits for without a bound. The second is
+tried and may be given or not, since it was known from one Windows 11
+only; CI's Windows gave it. The third is one that Windows gives for
+certain, taken while nobody else has the file open, and it is where
+the test asserts what the second opening does with the one answer of
+Windows that comes with an open file and means "not yet": the opening
+is closed unread, and the file is said to be held.
+
+```text
+a copy of C:\Windows\System32\ntdll.dll that was read and then given another name, with a file that a program holds put under its first name: checked through what is open, by its path: Trusted { publisher: "Microsoft Windows", route: Embedded }; by no name: Trusted { publisher: "Microsoft Windows", route: Embedded }; Windows had told the holder by then: false; the file at the path, opened by the path: opened after 1.104652s; Windows had told the holder by then: true
+```
+
+The whole check, with the list of publishers that is built in. What
+is asserted is that Windows finds the signature in the file by both
+ways, that a package was looked for by the path and not by no name,
+that Windows did not tell the holder of the file at the path, that the
+control did reach it, and that with another digest than the file's the
+answer is that the file changed.
+
+The two tests beside the others ask about files of Windows through
+what is open and by no name, and hold each route's answer against the
+check by the path: the same, but for the package, which was not looked
+for. And for a text file and a program of the signed test package: by
+their paths the package's signature is found for them, and by no name
+the reason for the program is "no signature was found in the file or
+in a catalogue of Windows; a package was not looked for, because this
+scan goes by no name", and for the text file "the file is no Windows
+executable, and a package was not looked for, because this scan goes
+by no name; signatures of other files are not looked for".
+
+And in the service, a scan as the service makes them with the real
+check, in each of the three kinds, from the run of `920089b`:
+
+```text
+a scan as the service makes them, with the program's own rights and by no name: a copy of a library of Windows: Trusted { publisher: "Microsoft Windows", route: "embedded", detail: "signed for Microsoft Windows, found in the file itself" }; a text file: NotTrusted { reason: "no_signature", detail: "the file is no Windows executable, and a package was not looked for, because this scan goes by no name; signatures of other files are not looked for" }
+a scan as the service makes them, with the program's own rights, which are its user's: a copy of a library of Windows: Trusted { publisher: "Microsoft Windows", route: "embedded", detail: "signed for Microsoft Windows, found in the file itself" }; a text file: NotTrusted { reason: "no_signature", detail: "the file is no Windows executable and no package vouches for it; signatures of other files are not looked for" }
+a scan as the service makes them, with rights that it was handed: a copy of a library of Windows: Trusted { publisher: "Microsoft Windows", route: "embedded", detail: "signed for Microsoft Windows, found in the file itself" }; a text file: NotTrusted { reason: "no_signature", detail: "the file is no Windows executable and no package vouches for it; signatures of other files are not looked for" }
+```
+
+The scan opens each file by its one name from an open folder, in the
+layer below, and the check has Windows open that file once more from
+there. Both files have a finding that gives way: the detector is a
+stand-in that finds something in every file. That the copy is trusted
+in the end is asserted on a machine for tests only, since it takes an
+answer about revocation; everywhere, the check has to have got as far
+as an answer of Windows'.
+
+
+**Changes to the code.** Sixteen were made on Linux to see whether a
+test fails, and each did: a file that was handed over open gone to by
+its path whatever the scan is; a file that the scan opened by its path
+checked by no name; a scan with rights handing its check the path and
+no rights; a scan for its user going by no name, and one that nobody
+vouches for going by names; a session that forgets which of the two it
+is; the service in a terminal scanning as one that nobody vouches for,
+and a caller's scan said to be the program's own; the second opening
+made with the program's own rights; the file opened by its path where
+the check has one; a file that cannot be opened once more checked
+through the scan's own opening, and such a file counted as one that
+nobody signed; by no name, the answer saying that no package vouches,
+and the route saying that it found nothing; a package looked for with
+the program's own rights; and what was scanned not compared with what
+is checked. Two of the earlier list changed their text with this step
+and were made again in the new one, and each still makes a test fail:
+the walk telling its sessions nothing of whose scan it is, and the
+service not handing the walk the rights of the scan.
+
+One more had been made for the report of a scan that is cut short
+while its starts are opened, which names every path that was asked
+for: with only the opened starts named, two tests fail. With that one
+and these sixteen the list is at 270, and 266 of them make a test
+fail.
+
+**Not tested.** A second user's rights at the second opening: the
+test takes the right to read from everybody and shows that Windows
+asks anew. A share. A program of a real second user that holds a file
+in a scan for a caller. Windows' side of the changes to the code,
+which are run on Linux: that the second opening shares the file with
+readers only, that it is told not to wait, and that an opening which
+comes with "not yet" is closed, are each asserted by a test on Windows
+and were not taken out to see it fail. And what a resident antivirus
+does to these tests on a computer that has one: where a test's own
+file has to be opened once more, it asks again for up to two seconds.
 
 ### What of the service is not tested
 

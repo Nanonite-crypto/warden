@@ -379,10 +379,10 @@ where it does something by a name, and nowhere else:
 
 | Where | For how long |
 |---|---|
-| The opening of each path that the caller named | That one opening. It is the only thing that a scan through the service opens by a path of the caller's, but for the check below |
+| The opening of each path that the caller named | That one opening. It is the only thing that a scan through the service opens by a path of the caller's. The check below looks for a file's package by the names of the folders above the file, and opens no file by its path |
 | The thread that lists the folders and opens them, each by its one name | For as long as it walks. It does nothing else |
 | The opening of each file, by its one name from its open folder | The opening. What is open is read without them: Windows asks who is asking when a file is opened, and not again when it is read |
-| The check of who signed a file | Each time that check finds or opens something by a name: the file once more, and for a file in a package's folder the search for that folder and the two files that describe the package |
+| The check of who signed a file | Each time that check opens something: the file once more, from the open file and by no name, and for a file in a package's folder the search for that folder and the two files that describe the package, by their names |
 
 Everything else runs with the service's own rights: the detectors,
 unpacking, and every question that the signature check puts to Windows.
@@ -1843,10 +1843,12 @@ with the service's own rights, which is what a scan on a schedule will
 be, has to open what it listed and nothing else:
 [the plan for it](ROADMAP.md#the-second-part-of-it-as-laid-out).
 
-Three of its four steps are built, and since the third every scan
-through the service goes so, a caller's as well: an opening by a path
-also waits where another program holds what is there, and an opening
-by name from an open folder can be told not to. The engine has a
+Its four steps are built, and since the third every scan through the
+service goes so, a caller's as well: an opening by a path also waits
+where another program holds what is there, and an opening by name
+from an open folder can be told not to. Since the fourth, the check
+of [who signed a file](#who-signed-a-file) is handed each file open
+and opens none by its path. The engine has a
 fourth seam, `Tree`, with three
 questions: the file called by one name in an open folder, to be read;
 the folder called by one name there, to be listed; and the listing of
@@ -2130,6 +2132,25 @@ Implemented in `warden-trust`, behind the engine's `TrustCheck` trait.
   about the bytes that were scanned. It looks through the part of an
   executable that no signature covers. It follows a package's signature
   down to the bytes of the file.
+- **In a scan, through what is open.** A scan hands the check the file
+  as it read it, still open, and no path to open. The check has the
+  system open that same file once more, from the open file and by no
+  name, shared with readers only and told not to wait for a program
+  that holds the file: on Windows one call of the layer below the usual
+  one. So the check is about the file that was read, whatever has its
+  name by then, and no program decides how long it takes. A file that
+  cannot be opened so is not checked another way: the answer is that
+  it could not be checked, and the finding is reported. Windows is told
+  one name of the check's own beside the open file, and no path.
+- **By a name, only for whoever asked.** One route goes by names: a
+  file's package is found by the folders above the file. A scan says
+  with each question whether the check may go there. A scan with the
+  rights of whoever asked for it may: the command line's, a scan
+  through the service with its caller's rights, and one through the
+  service in a terminal, whose rights are its user's. A scan that
+  reads with more rights than the people who can write where it scans,
+  which a scan on a schedule will be, goes by no name. It looks for no
+  package, and the reason that is reported with a finding says so.
 - **A valid signature is not trust.** A list that is compiled into the
   program names the publishers that count, each by the two names in its
   certificate and by what its chain has to pass through, each with a real
@@ -2138,10 +2159,11 @@ Implemented in `warden-trust`, behind the engine's `TrustCheck` trait.
 - **It is asked rarely.** Only about a file with a rule match that would
   otherwise be reported, never about a file inside an archive.
 - **For somebody else, with their rights.** A scan that reads with
-  rights it was handed hands them on to the check. The check then finds
-  and opens with them what it finds and opens by a name, and asks
-  Windows about the open file with the program's own. What it learned
-  of a package that way it does not keep for the next check.
+  rights it was handed hands them on to the check. The check then
+  opens with them what it opens, the file once more and what it finds
+  by a name, and asks Windows about the open file with the program's
+  own. What it learned of a package that way it does not keep for the
+  next check.
 
 Everything but the module that calls Windows runs and is tested on any
 system, with a stand-in that answers for Windows.

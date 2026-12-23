@@ -3017,6 +3017,7 @@ see whether a test fails.
   takes the scan as long.
 - *The fourth step.* What checks who signed a file still opens the
   file a second time by its path, with the rights of the scan.
+  [Built since](#the-fourth-step-of-it-as-built).
 - A report does not say which walk it is of. Every scan through the
   service is of the one now, so that matters for the third part only,
   where a scan with the service's own rights is to say more in its
@@ -3072,8 +3073,10 @@ the history as loudly as a finding.
 
 ###### The fourth step of it, as laid out
 
-Not built. Written on 2026-12-23, before any code, to be read by the
-reviewer first.
+Written on 2026-12-23, before any code, to be read by the reviewer
+first. [Built since](#the-fourth-step-of-it-as-built), with three things
+otherwise than they stand here. Each is marked where it stands, and
+the reasons are with what was built.
 
 **What still goes by a path.** In a scan that walks on what is open,
 folders and files are listed and opened by one name from what is open,
@@ -3110,9 +3113,9 @@ opening a path that others can lead elsewhere.
 | Whose position in the file | The second opening has its own. The scan has read the file to its end by then and does not read it again, and the check goes back to the start of its own opening before each reading, as it does today |
 | With whose rights the second opening is made | The scan's: a caller's rights are on for it, as for every opening of a caller's scan |
 | A file that a program holds when the check comes | Not waited for. The check answers that the file could not be checked, in words that say why, and the finding is reported: nobody vouched for the file |
-| The path that Windows is handed beside the open file | It stays, as a name: Windows' interface takes one. A test on CI's Windows has asked about signed files of Windows with a path that is not there and with the path of a file that nobody signed, and got the answers that the right path got. This step adds the other direction, a file that nobody signed with the path of a signed one, which must not be vouched for, and names with other endings. In a scan on what is open the name is put together from the names that were listed, so its ending is the file's own |
+| The path that Windows is handed beside the open file | It stays, as a name: Windows' interface takes one. A test on CI's Windows has asked about signed files of Windows with a path that is not there and with the path of a file that nobody signed, and got the answers that the right path got. This step adds the other direction, a file that nobody signed with the path of a signed one, which must not be vouched for, and names with other endings. In a scan on what is open the name is put together from the names that were listed, so its ending is the file's own. *Built otherwise, after the review: Windows is told one name of the check's own for every file, and no path* |
 | Windows' catalogues | As today. The hash by which Windows lists a file is made from the open file. The catalogue is Windows' own file, opened by Windows by a path that Windows gives, with the program's own rights: the check is never called with a caller's rights on |
-| A file's package | It is found by names, and stays so where a scan may go by names. One rule, with no third kind of scan: a scan that was handed rights looks for the package with those rights, as today, and so does `warden scan`, which goes by its user's paths with its user's rights. A scan on what is open that reads with the program's own rights goes by no name at all: it does not look for a package, and where no other signature vouches, the answer says that a package was not looked for |
+| A file's package | It is found by names, and stays so where a scan may go by names. One rule, with no third kind of scan: a scan that was handed rights looks for the package with those rights, as today, and so does `warden scan`, which goes by its user's paths with its user's rights. A scan on what is open that reads with the program's own rights goes by no name at all: it does not look for a package, and where no other signature vouches, the answer says that a package was not looked for. *Built otherwise: a scan is told whose it is, in three kinds, and only one of them goes by no name* |
 
 **What that rule costs.** A service in a terminal scans as itself, on
 what is open, so it no longer looks for a file's package. A file of an
@@ -3122,6 +3125,9 @@ match on record. The installed service scans as its callers and loses
 nothing. A scan on a schedule will read with the service's own rights
 and will not look for packages; finding a package on what is open,
 folder by folder upwards, is possible and is not in this step.
+*Built otherwise: the service in a terminal says that its rights are
+its caller's, and looks for packages as before. For a scan on a
+schedule the paragraph holds.*
 
 **What is not known, and is tried on CI before the rest is built.**
 Windows has a function that opens an open file once more, and it has
@@ -3144,13 +3150,206 @@ opening wait, with the usual opening as the control.
 - On CI's Windows: the four things above. And the test of the contact
   for this check: a scan on what is open with the program's own
   rights, the real check, and a link at the file's path that leads to
-  a pipe which the test holds. The pipe sees nobody.
+  a pipe which the test holds. The pipe sees nobody. *Built otherwise:
+  with a file at the path that a program holds, of which Windows tells
+  that program.*
 - The tests of the check by a path, which `warden trust` and the
   quarantine use, pass as they are.
 
 **Not in it.** A quarantine from such a scan, which goes by a path. A
 package found on what is open. And the check by a path that a person
 asks for with a command keeps opening by that path.
+
+###### The fourth step of it, as built
+
+Built on 2026-12-23, after the review of the layout above. In every
+scan, the check of who signed a file is handed the file that the scan
+read, still open. Nothing opens that file by its path for the check
+any more, and Windows is told no path.
+
+| The layout asked for | What was built |
+|---|---|
+| The scan hands the check the file as it read it, still open | So. The engine's question to a check takes the open file, the digest of what was scanned, and what the check may do by a name. The file's path comes with that last part and nowhere else, so a check that is to go by no name has none to go by. Bytes in memory and what is packed in an archive are no open file, and nobody is asked about them, as before |
+| The system opens the same file once more: from the open file, by no name, shared for reading only, and told not to wait | On Windows, one call of the layer below, with the open file as the place to start from and no name. It asks to read the file and what the system knows of it, shares the file with readers only, says that what is opened is to be no folder, and is told to come back at once. The check compares what it reads through that opening with what was scanned, asks Windows through it, and closes it |
+| With the scan's rights | They are on for that opening, and after it only where the check looks for a file's package and reads the two files that describe one, as before. Windows is asked with the program's own. If the rights cannot be taken on, the file is not opened with the program's own in their place: the check says that it could not be made |
+| A file that a program holds is not waited for | Windows either refuses, or opens the file while the holder is still being asked. Then the opening is closed unread and the file is said to be held. Either way the answer is that the file could not be checked, with the reason. That is another answer than that nobody signed the file, and the finding is reported |
+| The path beside the open file stays, as a name | Changed by the review, see below: Windows is told one name of the check's own, for every file |
+| Windows' catalogues as today | So |
+| A scan that may go by names looks for a file's package, and one that may not says that it did not look | So. At the route the answer says "a package was not looked for: this scan goes by no name, and a file's package is found by names". Where nothing else vouches for the file, the reason that goes into the report with the finding says the same, and not that no package vouches. Which scans go by no name is not as laid out, see below |
+
+**What was built otherwise than laid out.**
+
+- *A third kind of scan after all.* The layout took one rule, "a scan
+  on what is open that reads with the program's own rights goes by no
+  name", and named what it costs: the service in a terminal scans as
+  itself, would look for no file's package any more, and would report
+  what `warden scan` keeps on record. As built, a scan on what is open
+  is told whose it is, in one of three ways: with rights that it was
+  handed; with the program's own, where those are the rights of
+  whoever asked for the scan; or with the program's own and nobody to
+  say that of them. Only the third goes by no name. The service in a
+  terminal is its user's own program, which is what its setting to
+  scan as itself has said of it since the second piece: "no more
+  rights than its callers". So every scan that a caller asks for is of
+  the first or the second kind, and that cost is gone. The third kind
+  is what a scan on a schedule will be, and it is what a scan gets
+  that says nothing. The reason behind the rule is untouched: a name
+  can be led elsewhere by whoever may write where a scan goes, and
+  that matters only where the scan has rights that they have not. What
+  this costs is one more word that a caller of the engine can get
+  wrong.
+- *The name that Windows is told.* The layout kept the file's path
+  there. The reviewer tried what a name does, on a Windows 11: no file
+  became valid by a name, and nothing was contacted that a name leads
+  to. But a signed program under a name that ends as a script's does
+  was read as a script, and its signature did not fit. He asked for
+  one fixed name. Windows is now told `checked.exe` for every file,
+  which says no more than what the check has seen for itself before it
+  asks: that the file is a Windows executable by its own bytes. The
+  file's path does not reach the code that asks Windows.
+- *The test of the contact.* Laid out as a link at the file's path
+  that leads to a pipe. Built with a file at the file's path that a
+  program holds, of which Windows tells that program before anybody
+  opens it. It shows the same thing, that nothing is opened at the
+  path, and takes no right to make links, so it runs on every Windows
+  and not only where the machine may be changed. It is a test of the
+  check, with Windows itself. That a scan as the service makes them
+  hands the check a file which can be opened once more, and that
+  Windows reads a signature through that, is a test of its own.
+
+And one thing that the layout did not speak of: *the check by a path
+with somebody else's rights is gone.* It was what a scan as its caller
+used, and no scan comes that way now. What is left by a path is the
+check for somebody who names a file, with the program's own rights:
+`warden trust`, and the quarantine's question whether a file is the
+system's.
+
+**The review of the layout.** The reviewer read it before any code,
+tried its two open points on a Windows 11 with small programs of his
+own, and said to build it as laid out with one change, the fixed
+name. By what he tried, the second opening is the same file with a
+place in it of its own; nobody opens the file to write or to remove
+it while the opening lasts; it is refused beside somebody who has the
+file open so, and while a program has the file mapped to write to;
+it gives the file that was read when another has its name; and it is
+refused when reading was taken from everybody since the first
+opening, so the rights are asked anew. And a program can make the
+usual second opening of a file wait while a scan has the file open,
+in two ways that he found; the call of the layer below came back at
+once in both, in one of them with the file open and the holder not
+done, which is why such an opening is closed unread. He set two
+conditions for the rule about packages: that it is said at the
+finding, which it is, and that it does not reach a scan on a schedule
+unnoticed, which is the open point below.
+
+**What CI ran.** The tests against Windows itself were written
+without a Windows to run them on. In the first run, of `eca7a53`,
+those of the check passed, each on its first run. Two tests of the
+service failed on Windows in that run, and passed on Linux: they
+compared the path that the check is handed with the form for people,
+and a scan hands the form in which every name is taken as it is
+written, as it always did. The expectation was wrong. `920089b`
+corrects it, adds the one test of the service against Windows itself,
+which passed on its first run too, and ran green: 980 tests on Linux
+and 1062 on Windows, six and eleven more than before the step, with
+the fuzz targets and the rehearsal of the kit.
+
+- *What the second opening is.* The same file by its number on the
+  volume, with a place of its own at the start, while the scan's
+  opening stood at the end. While it lasted, an opening to write, a
+  removal and a renaming were each refused as in use, and a reader
+  got in. Beside a program that has the file open to write, and
+  beside one that has it open to remove it, both sharing it with
+  everybody, it was refused as in use. So it was while a program had
+  the file mapped to write to through memory, with no handle left,
+  and 69 millionths of a second after the mapping was taken away it
+  came about again. With another file under the name of the one that
+  was read, it gave the one that was read. After reading was taken
+  from everybody, it was refused with Windows' word for no access,
+  and the scan's own opening still read.
+- *A program that holds the file, having come after the scan.* Open to
+  remove the file, shared with readers, and asking to be told before
+  anybody else gets it: Windows gave the hold. The second opening was
+  refused as in use in under 50 millionths of a second, and Windows
+  had not told the holder. The usual opening by the path was still waiting
+  after three seconds, with the holder told, and came about when the
+  holder let go. Open for what is known of the file only, and asking
+  to be told before anybody reads or writes: Windows gave that too.
+  The second opening came back in 76 millionths of a second, held,
+  and the holder had been told.
+- *The names.* Nine signatures, of files of Windows and of two
+  programs of Microsoft's that the machine has, in the file and in a
+  catalogue, each with the same answer under the check's name,
+  under a path that is not there, and under the path of a file that
+  nobody signed. A file that nobody signed was valid under none of
+  those files' paths. And a signed library of Windows held under names
+  that end in `.exe`, `.dll`, `.txt`, `.msi` and `.ps1` and under one
+  without an ending, and did not under `.js` and `.vbs`: "the file was
+  changed after it was signed". That is what the reviewer saw.
+- *The whole check.* A copy of a library of Windows was read as a scan
+  reads, then given another name, and a file that a program holds was
+  put under the first name. Checked through what is open, by its path
+  and by no name, it was trusted by the signature in the file, and
+  Windows had not told the holder. Opened by the path, as the check
+  was made before, the holder was told.
+- *A scan as the service makes them, with the real check.* In each of
+  the three kinds, a copy of a library of Windows that the walk opened
+  by its one name from an open folder was opened once more from there
+  and trusted by the signature in the file. Of a text file beside it,
+  the scan that goes by no name said that it had looked for no
+  package, and the other two that no package vouches for it.
+
+[TESTING.md](TESTING.md#who-signed-a-file-in-a-scan-on-what-is-open)
+has what the tests printed and the changes to the code that were made
+to see whether a test fails.
+
+**The review of the step as built.** The reviewer read the changes to
+the engine, to the check and to the service, and the new tests against
+Windows, and found nothing that must change. Of the third kind of scan
+he said that it stays: it says something that is true and that decides
+about names; the mistake that hurts falls on the safe side, since a
+scan that says nothing goes by no name; and a service in a terminal
+takes only callers that have its rights. He asked for one thing
+because of it, which is done in `6063f7f`. The service had made "the
+program's own rights, which are its caller's" out of the fact that no
+rights were handed over. A scan on a schedule has none to be handed
+either, and sent the same way one day it would have gone by names
+without anybody having said so. The service now says whose a caller's
+scan is in one place, by how it reads for that caller, and a test
+holds that the service as it is installed never says that its own
+rights are its callers'. He read the second opening word for word and
+would change nothing. And he tried one more thing on a Windows 11:
+that the file itself is made into a link after the scan opened it,
+which Windows allowed only for a file that was emptied first. The
+second opening was refused, and a pipe behind such a link was not
+contacted. No test here does that; it takes the right to make links.
+
+**Not shown, and not promised.**
+
+- *A second user at the second opening.* The test takes the right to
+  read from everybody and shows that Windows asks anew. That it asks
+  the caller's rights where a scan has them on follows from how it
+  asks at every opening, and no test here has a second user open a
+  file once more.
+- *A file on another computer.* The reviewer tried the second opening
+  over a share of the same computer, and it came about. CI has no
+  share.
+- *What a resident antivirus does to it.* The tests ask again for a
+  while where a file of their own is not opened once more at once.
+  They passed on CI, and whether they had to ask again there was not
+  noted.
+- *A quarantine from such a scan.* It goes by a path, and is not in
+  this part.
+
+**For the third part.** A scan on a schedule reads with the service's
+own rights and goes by no name, so it looks for no file's package: a
+file of an app from the Store that a published rule matches is
+reported by it, with a reason that says so. That must not reach people
+unnoticed. The layout of the schedules has to close it before a
+schedule is given to anybody: by finding a package on what is open,
+for which the reviewer has an idea that nobody has tried, to ask the
+open file where it is and open the folders above from there, name by
+name and through no link; or by saying it where a schedule is set.
 
 ## Decisions
 
@@ -3339,6 +3538,9 @@ asks for with a command keeps opening by that path.
 | 2026-12-23 | A report ends with "No threats found." alone only when the scan went into every folder that it came to, no file was held back and no part of the scan broke down. Otherwise the result is "No threats found in what was scanned." Folders that lie too deep, files that were held back and folders that were held each have a line with their number before the result. A folder that is closed to the scan has none in a scan as its caller; in a scan with the service's own rights it is to have one, which waits for a report that says which kind of scan it is of. |
 | 2026-12-23 | Every scan through the service walks on what is open, a caller's with the caller's rights on. A scan by paths waits where a program holds a folder or a file, for as long as that program likes, which the review showed for a folder and CI's Windows showed again. This takes back a sentence of the layout, that a caller's scan keeps the walk that it has. The command line's own scan, without the service, goes by paths and waits as any program does. The review of the layout found nothing that must change. |
 | 2026-12-23 | What a scan through the service starts at is opened by its path once, with the rights of the scan on, and a path that cannot be opened is an error of the request, with nothing scanned of the other paths either. A folder that is closed to the caller and was named as a path used to give a report with one folder that was not opened. The error's code is `not_found` for whatever is the matter with what is at the path, and `bad_request` for a path that is written in a way that no scan starts at. |
+| 2026-12-23 | The check of who signed a file is handed the file that a scan read, still open, and has the system open that file once more from the open file, by no name, shared with readers only and told not to wait. A path is gone through anew at every opening and can lead to another file by then, and the usual second opening can be kept waiting by a program for as long as that program likes: the review found two ways, and CI's Windows showed both. A file that cannot be opened so is not checked another way, and its finding is reported. |
+| 2026-12-23 | Windows is told one name of the check's own beside the open file, `checked.exe`, and no path of the file. The ending of a name picks Windows' reader of signatures for kinds of files that it tells by their ending, so a name that a caller wrote would pick it. Asked for by the review, which had tried it; CI's Windows showed the same. |
+| 2026-12-23 | A scan on what is open is told whose it is: handed somebody's rights, the program's own where those are the rights of whoever asked, or the program's own with nobody to say that. Only the last goes by no name: it looks for no file's package, and the reason that is reported with a finding says so. Laid out as one rule without the second kind, at the price that the service in a terminal looks for no package; built with it, and the review of what was built agreed. The service says whose a caller's scan is in one place, by how it reads for that caller, and the installed service never says the second. |
 
 ## Open decisions
 
