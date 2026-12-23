@@ -85,6 +85,22 @@ pub(crate) fn twice<T>(mut look: impl FnMut() -> Result<T, NotOpened>) -> Result
     }
 }
 
+/// What is said of a place with a link at one of the names on the way
+/// to it: which name, counted from the top, and not the name itself.
+/// No answer about the folder: it may be where it was, behind a name
+/// that somebody changed, and the service does not go through the link
+/// to see. A whole path is resolved by the system in one go, through
+/// any link in the middle of it, and what the link leads to has been
+/// spoken to before anybody can ask where it is: so a place is opened
+/// one name at a time, each from the folder before it and as what it
+/// is.
+pub(crate) fn a_link_on_the_way(name_from_the_top: usize, names: usize) -> NotOpened {
+    NotOpened::Failed(io::Error::other(format!(
+        "there is a link on the way to it, at name {name_from_the_top} of {names} from the top, \
+         and the service does not go through a link to see what is behind it"
+    )))
+}
+
 /// The part of a folder's number that is its volume's own: what the
 /// numbers of all folders of one volume begin with, on every system
 /// that this crate has answers for. See [`System::number_of`].
@@ -112,7 +128,12 @@ pub struct Listed {
 pub trait System: Places {
     /// Opens the folder that is at `place` at this moment, to ask about
     /// it. What is at the end of the place is opened as what it is: a
-    /// link there is not followed, and is no folder.
+    /// link there is not followed, and is no folder. And no link on the
+    /// way to it is gone through: the place is opened from the top, one
+    /// name at a time, each from the folder before it, so that nothing
+    /// which a link leads to is spoken to. A link on the way is no
+    /// answer about the folder, and comes back as a failure that says
+    /// at which name it is.
     ///
     /// # Errors
     ///
@@ -223,11 +244,13 @@ pub trait System: Places {
         Ok(!self.others_who_can_write(open)?.is_empty())
     }
 
-    /// The folders directly in the folder at `place`.
+    /// The folders directly in the folder at `place`. The folder is
+    /// opened as [`open`](Self::open) opens one, and listed through
+    /// what was opened.
     ///
     /// # Errors
     ///
-    /// If the folder cannot be listed.
+    /// If the folder cannot be opened so, or cannot be listed.
     fn folders_in(&self, place: &Place) -> io::Result<Listed>;
 
     /// Whether the volume of `place` is on a drive that can be taken

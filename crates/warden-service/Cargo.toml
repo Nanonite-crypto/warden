@@ -40,11 +40,21 @@ time.workspace = true
 # list of folders that scans leave out asks about a folder: the mark
 # that the file system keeps for one, and what kind of drive a volume
 # is on ("Ioctl"); and whether a file is on another computer, which is
-# asked of the device it is on, by the one function here that is of
-# Windows' own layer below the usual one ("Wdk"). Microsoft's own
-# bindings, and already part of the build.
+# asked of the device it is on, by a function of Windows' own layer
+# below the usual one ("Wdk"). The same layer opens a folder of the list
+# from the folder above it, one name at a time, which the usual layer
+# cannot do: it takes a whole path, and goes through a link in the
+# middle of one. Microsoft's own bindings, and already part of the
+# build.
+# The numbers of two options for opening a file, which the standard
+# library takes and does not name: not through a link, and without
+# reading. No function of it is called. Already part of the build.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
+    "Wdk_Foundation",
     "Wdk_Storage_FileSystem",
     "Wdk_System_SystemServices",
     "Win32_Foundation",

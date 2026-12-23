@@ -10,9 +10,10 @@
 //! most of what is decided from the answers is tested against a real
 //! system on the way.
 
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io;
-use std::os::unix::fs::MetadataExt;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
 
@@ -51,52 +52,109 @@ fn path_of(place: &Place) -> io::Result<PathBuf> {
     Ok(path)
 }
 
+/// What has `name` in an open folder, as a path that the system
+/// resolves from that folder and from nowhere else: through the link
+/// that it keeps to every file that a program has open. Only the one
+/// name is looked up, in the folder that is held.
+fn in_it(folder: &File, name: &str) -> PathBuf {
+    PathBuf::from(format!("/proc/self/fd/{}", folder.as_raw_fd())).join(name)
+}
+
 /// One look at what is at `place`: see [`System::open`].
+///
+/// The root of everything is opened, and every name below it from the
+/// folder before it, as what it is: a link is not gone through. What
+/// stops the way, and what that means:
+///
+/// | What is found | What it is |
+/// |---|---|
+/// | A name that is not there, or a file where a folder of the way was | Nothing is at the place, if the folder that it would be in is on the place's volume: an answer. Otherwise that volume is away |
+/// | A link at a name on the way | No answer: see [`super::a_link_on_the_way`] |
+/// | A link, or a file, at the last name | Something else is at the place: an answer |
+/// | What is at the last name, on another volume | The place's volume is away, or another lies over it |
+/// | The system refuses | No answer |
 fn open_once(place: &Place) -> Result<File, NotOpened> {
-    let path = path_of(place).map_err(NotOpened::Failed)?;
-    // A path leads to whatever volume is there now: another one,
-    // where one is mounted over a folder or the place's own is
-    // away. Only what is on the volume that the place names says
-    // anything about the folder that was named.
+    // Checked as a whole first: one name means one name.
+    path_of(place).map_err(NotOpened::Failed)?;
     let on_its_volume = |about: &fs::Metadata| format!("{DEVICE}{}", about.dev()) == place.volume;
-    let not_there = |error: io::Error| {
-        if error.kind() != io::ErrorKind::NotFound {
-            return NotOpened::Failed(error);
+    // Without reading, and without going through a link: a folder on
+    // the way is only passed through.
+    let on_the_way = libc::O_PATH | libc::O_NOFOLLOW | libc::O_DIRECTORY;
+    let mut at = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
+        .open("/")
+        .map_err(NotOpened::Failed)?;
+    if place.names.is_empty() {
+        let about = at.metadata().map_err(NotOpened::Failed)?;
+        if !on_its_volume(&about) {
+            return Err(NotOpened::NoVolume);
         }
-        // "Nothing is there" is an answer about the place only if
-        // the nearest folder above it that is there is on the
-        // place's volume. Otherwise that volume is away.
-        let above = path
-            .ancestors()
-            .skip(1)
-            .find_map(|above| fs::symlink_metadata(above).ok());
-        match above {
-            Some(above) if on_its_volume(&above) => NotOpened::NotThere,
-            _ => NotOpened::NoVolume,
+        return File::open("/").map_err(NotOpened::Failed);
+    }
+    for (index, name) in place.names.iter().enumerate() {
+        let last = index + 1 == place.names.len();
+        let here = in_it(&at, name);
+        // "Nothing is there" is an answer about the place only if the
+        // folder that it would be in is on the place's volume.
+        // Otherwise that volume is away.
+        let nothing = |at: &File| match at.metadata() {
+            Ok(above) if on_its_volume(&above) => NotOpened::NotThere,
+            Ok(_) => NotOpened::NoVolume,
+            Err(error) => NotOpened::Failed(error),
+        };
+        // What has the name, itself: a link is not gone through.
+        let seen = match fs::symlink_metadata(&here) {
+            Ok(seen) => seen,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(nothing(&at)),
+            Err(error) => return Err(NotOpened::Failed(error)),
+        };
+        if last {
+            // A path leads to whatever volume is there now. Only what
+            // is on the volume that the place names says anything
+            // about the folder that was named.
+            if !on_its_volume(&seen) {
+                return Err(NotOpened::NoVolume);
+            }
+            if seen.is_symlink() {
+                return Err(NotOpened::NoFolder("a link"));
+            }
+            if !seen.is_dir() {
+                return Err(NotOpened::NoFolder("a file"));
+            }
+        } else {
+            if seen.is_symlink() {
+                return Err(super::a_link_on_the_way(index + 1, place.names.len()));
+            }
+            // A file where a folder of the way was: the folder of the
+            // place is not there.
+            if !seen.is_dir() {
+                return Err(nothing(&at));
+            }
         }
-    };
-    // What is there, asked without following a link at the end.
-    let seen = fs::symlink_metadata(&path).map_err(not_there)?;
-    if !on_its_volume(&seen) {
-        return Err(NotOpened::NoVolume);
+        let next = OpenOptions::new()
+            .read(true)
+            .custom_flags(if last {
+                // To be read, for its listing. Not through a link, and
+                // without waiting for anything that it might have
+                // become since the look.
+                libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_NONBLOCK
+            } else {
+                on_the_way
+            })
+            .open(&here)
+            .map_err(NotOpened::Failed)?;
+        // If what was opened is not what was looked at a moment ago,
+        // something was put there between the two.
+        let opened = next.metadata().map_err(NotOpened::Failed)?;
+        if (opened.dev(), opened.ino()) != (seen.dev(), seen.ino()) {
+            return Err(NotOpened::Failed(io::Error::other(
+                "what is on the way to the place changed while it was being opened",
+            )));
+        }
+        at = next;
     }
-    if seen.is_symlink() {
-        return Err(NotOpened::NoFolder("a link"));
-    }
-    if !seen.is_dir() {
-        return Err(NotOpened::NoFolder("a file"));
-    }
-    let open = File::open(&path).map_err(not_there)?;
-    // The opening follows a link. If what was opened is not what
-    // was looked at a moment ago, something was put there between
-    // the two.
-    let opened = open.metadata().map_err(NotOpened::Failed)?;
-    if (opened.dev(), opened.ino()) != (seen.dev(), seen.ino()) {
-        return Err(NotOpened::Failed(io::Error::other(
-            "what is at the place changed while it was being opened",
-        )));
-    }
-    Ok(open)
+    Ok(at)
 }
 
 impl Places for Unix {
@@ -183,8 +241,16 @@ impl System for Unix {
     }
 
     fn folders_in(&self, place: &Place) -> io::Result<Listed> {
+        // Opened as every folder of the list is, through no link, and
+        // listed through what was opened.
+        let open = open_once(place).map_err(|not_opened| match not_opened {
+            NotOpened::Failed(error) => error,
+            NotOpened::NotThere => io::Error::from(io::ErrorKind::NotFound),
+            NotOpened::NoVolume => io::Error::other("the volume that it is on is not there"),
+            NotOpened::NoFolder(what) => io::Error::other(format!("there is {what} at its place")),
+        })?;
         let mut listed = Listed::default();
-        for entry in fs::read_dir(path_of(place)?)? {
+        for entry in fs::read_dir(format!("/proc/self/fd/{}", open.as_raw_fd()))? {
             let entry = entry?;
             // What the entry is, without following a link.
             if !entry.file_type()?.is_dir() {
@@ -316,6 +382,106 @@ mod tests {
                 "{bad:?}"
             );
         }
+    }
+
+    /// How a look at a place went, in a few words.
+    fn how(place: &Place) -> String {
+        match Unix.open(place) {
+            Ok(_) => "opened".to_owned(),
+            Err(NotOpened::NotThere) => "not there".to_owned(),
+            Err(NotOpened::NoVolume) => "no volume".to_owned(),
+            Err(NotOpened::NoFolder(what)) => format!("no folder: {what}"),
+            Err(NotOpened::Failed(error)) => format!("no answer: {error}"),
+        }
+    }
+
+    #[test]
+    fn the_way_to_a_place_goes_through_no_link_and_each_stop_is_what_it_is() {
+        let (_keep, dir) = folder();
+        let (a, b) = (dir.join("a"), dir.join("a").join("b"));
+        let games = b.join("games");
+        fs::create_dir_all(games.join("saves")).unwrap();
+        let place = place_at(&games);
+        let names = place.names.len();
+        assert_eq!(how(&place), "opened");
+        // What is in it, read through what was opened.
+        assert_eq!(Unix.folders_in(&place).unwrap().folders, ["saves"]);
+        // And the root of everything is a place like any other.
+        let root = Place {
+            volume: place_at(std::path::Path::new("/")).volume,
+            names: Vec::new(),
+        };
+        assert_eq!(how(&root), "opened");
+
+        // Somewhere else, with folders of the same names in it, for
+        // links to lead to: whoever goes through a link finds a folder
+        // of the right name there, with another folder in it.
+        let elsewhere = dir.join("elsewhere");
+        fs::create_dir_all(elsewhere.join("b").join("games").join("behind a link")).unwrap();
+        fs::create_dir_all(elsewhere.join("games").join("behind a link")).unwrap();
+        let kept = dir.join("kept");
+        let on_the_way = |name_from_the_top: usize| {
+            format!(
+                "no answer: there is a link on the way to it, at name {name_from_the_top} of \
+                 {names} from the top, and the service does not go through a link to see what \
+                 is behind it"
+            )
+        };
+
+        // A link at the last name. Something else is at the place: an
+        // answer.
+        fs::rename(&games, &kept).unwrap();
+        symlink(elsewhere.join("games"), &games).unwrap();
+        assert_eq!(how(&place), "no folder: a link");
+        assert!(Unix.folders_in(&place).is_err());
+        fs::remove_file(&games).unwrap();
+        fs::rename(&kept, &games).unwrap();
+        assert_eq!(how(&place), "opened");
+
+        // A link at the name above it. No answer: the folder may be
+        // where it was, behind a name that somebody changed. And what
+        // is behind the link is not listed, which a whole path opened
+        // in one go would list.
+        fs::rename(&b, &kept).unwrap();
+        symlink(elsewhere.join("b"), &b).unwrap();
+        assert_eq!(how(&place), on_the_way(names - 1));
+        let listed = Unix.folders_in(&place);
+        assert!(listed.is_err(), "{listed:?}");
+        let through: Vec<_> = fs::read_dir(&games)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(through, ["behind a link"]);
+        fs::remove_file(&b).unwrap();
+        fs::rename(&kept, &b).unwrap();
+        assert_eq!(how(&place), "opened");
+
+        // And at the name above that.
+        fs::rename(&a, &kept).unwrap();
+        symlink(&elsewhere, &a).unwrap();
+        assert_eq!(how(&place), on_the_way(names - 2));
+        assert!(Unix.folders_in(&place).is_err());
+        fs::remove_file(&a).unwrap();
+        fs::rename(&kept, &a).unwrap();
+        assert_eq!(how(&place), "opened");
+
+        // A file at the last name: something else is at the place.
+        fs::remove_dir_all(&games).unwrap();
+        fs::write(&games, "x").unwrap();
+        assert_eq!(how(&place), "no folder: a file");
+        // A name that is not there: nothing is at the place. The last
+        // name, a name on the way, and a file where a folder of the way
+        // was.
+        fs::remove_file(&games).unwrap();
+        assert_eq!(how(&place), "not there");
+        fs::remove_dir(&b).unwrap();
+        assert_eq!(how(&place), "not there");
+        fs::write(&b, "x").unwrap();
+        assert_eq!(how(&place), "not there");
+        // A link to a file where a folder of the way was is a link.
+        fs::remove_file(&b).unwrap();
+        symlink(dir.join("kept"), &b).unwrap();
+        assert_eq!(how(&place), on_the_way(names - 1));
     }
 
     #[test]

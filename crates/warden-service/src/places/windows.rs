@@ -21,6 +21,28 @@
 //! by which protocol it is reached, which only one that goes over a
 //! network answers.
 //!
+//! # How a place is opened
+//!
+//! With the service's own rights, so never in one go. Windows resolves
+//! a whole path through any link in the middle of it, and the option
+//! that opens a link as what it is holds for the last name only: by
+//! the time anybody can ask where the opened file is, what the link
+//! leads to has been spoken to, and that can be another computer or a
+//! pipe that a user holds. Somebody who may write above a folder of
+//! the list can put such a link there.
+//!
+//! So a place is opened from the top of its volume, by the volume's
+//! own name among the names that hold for everybody, and every name
+//! below it from the folder before it, as what it is. What was opened
+//! is asked what it is, and a link ends the way there: on the way it
+//! is no answer about the folder, and at the last name it is something
+//! else at the place. The call is of Windows' layer below the usual
+//! one, which is the layer that takes one name and a folder to look it
+//! up in. It does not wait for a program that holds a file back, and
+//! it tells whatever answers at a name that it may learn who asks and
+//! no more. The folders in a folder are listed through the open
+//! folder, and not by its path.
+//!
 //! # Which folder it is
 //!
 //! A file system says of itself whether a file on it can be opened by
@@ -77,37 +99,44 @@
 #![allow(unsafe_code)]
 
 use std::ffi::c_void;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::io::AsRawHandle;
-use std::path::PathBuf;
+use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::ptr;
 
+use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
-    FileFsDeviceInformation, NtQueryVolumeInformationFile,
+    FILE_COMPLETE_IF_OPLOCKED, FILE_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_FOR_BACKUP_INTENT,
+    FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT, FileFsDeviceInformation, NtCreateFile,
+    NtQueryVolumeInformationFile,
 };
 use windows_sys::Wdk::System::SystemServices::{FILE_FS_DEVICE_INFORMATION, FILE_REMOTE_DEVICE};
 use windows_sys::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_SUCCESS, GENERIC_ALL, GENERIC_WRITE,
-    HANDLE, RtlNtStatusToDosError,
+    ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, ERROR_SUCCESS, GENERIC_ALL,
+    GENERIC_WRITE, HANDLE, NTSTATUS, OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError,
+    STATUS_NOT_A_DIRECTORY, STATUS_OBJECT_NAME_NOT_FOUND, STATUS_OBJECT_PATH_NOT_FOUND,
+    STATUS_OPLOCK_BREAK_IN_PROGRESS, UNICODE_STRING,
 };
 use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
     CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, GetAce, GetAclInformation, INHERIT_ONLY_ACE,
     LookupAccountSidW, OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    WinAuthenticatedUserSid, WinBuiltinAdministratorsSid, WinBuiltinUsersSid,
-    WinCreatorOwnerRightsSid, WinCreatorOwnerSid, WinInteractiveSid, WinLocalSystemSid,
-    WinWorldSid,
+    SECURITY_QUALITY_OF_SERVICE, SecurityIdentification, WinAuthenticatedUserSid,
+    WinBuiltinAdministratorsSid, WinBuiltinUsersSid, WinCreatorOwnerRightsSid, WinCreatorOwnerSid,
+    WinInteractiveSid, WinLocalSystemSid, WinWorldSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, BusType1394, BusTypeMmc, BusTypeSd, BusTypeUsb, FILE_ADD_FILE,
-    FILE_ADD_SUBDIRECTORY, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO,
-    FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_REMOTE_PROTOCOL_INFO, FileIdInfo,
-    FileRemoteProtocolInfo, GetDriveTypeW, GetFileInformationByHandle,
-    GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW,
-    GetVolumePathNamesForVolumeNameW, READ_CONTROL, VOLUME_NAME_GUID, WRITE_DAC, WRITE_OWNER,
+    FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_ATTRIBUTE_TAG_INFO, FILE_ID_BOTH_DIR_INFO, FILE_ID_INFO, FILE_LIST_DIRECTORY,
+    FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_REMOTE_PROTOCOL_INFO, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FileAttributeTagInfo,
+    FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FileIdInfo, FileRemoteProtocolInfo,
+    GetDriveTypeW, GetFileInformationByHandle, GetFileInformationByHandleEx,
+    GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, GetVolumePathNamesForVolumeNameW,
+    READ_CONTROL, SYNCHRONIZE, VOLUME_NAME_GUID, WRITE_DAC, WRITE_OWNER,
 };
 use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
 use windows_sys::Win32::System::Ioctl::{
@@ -350,8 +379,11 @@ fn as_a_place(name: &[u16]) -> io::Result<Place> {
     })
 }
 
-/// The path that leads to `place`, by the name of its volume.
-fn path_of(place: &Place) -> io::Result<PathBuf> {
+/// The path that leads to `place`, by the name of its volume, for the
+/// usual layer: what the service opened before it went name by name,
+/// and what a test still opens to show what that reaches.
+#[cfg(test)]
+fn path_of(place: &Place) -> io::Result<std::path::PathBuf> {
     let volume = place
         .volume
         .strip_prefix(VOLUME)
@@ -373,7 +405,7 @@ fn path_of(place: &Place) -> io::Result<PathBuf> {
         }
         path.push_str(name);
     }
-    Ok(PathBuf::from(path))
+    Ok(std::path::PathBuf::from(path))
 }
 
 impl Places for Windows {
@@ -768,68 +800,443 @@ fn who_else_can_write(open: &File, named: fn(PSID) -> String) -> io::Result<Vec<
     Ok(others)
 }
 
-/// Opens what is at `path` as what it is: a link at the end is not
-/// followed, and a folder can be opened at all only when that is asked
-/// for. With the right to read who may do what with it, which the look
-/// at its access rights takes.
-fn as_it_is(path: &std::path::Path) -> io::Result<File> {
-    OpenOptions::new()
-        .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
+/// The names of volumes that hold for everybody, in Windows' own layer
+/// below the usual one: `\GLOBAL??\Volume{...}\` is the top of a volume.
+/// The usual layer writes `\\?\`, which that layer looks up among the
+/// names of whoever the thread is at that moment first, and a user can
+/// define a name there that looks like a volume's.
+const FOR_EVERYBODY: &str = r"\GLOBAL??\Volume{";
+
+/// What a folder on the way to a place is opened for: to be asked what
+/// it is, and to be passed through.
+const ON_THE_WAY: u32 = FILE_READ_ATTRIBUTES | FILE_TRAVERSE | SYNCHRONIZE;
+
+/// What the folder at a place is opened for: to be asked what it is
+/// and who may do what with it.
+const TO_ASK: u32 = READ_CONTROL | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+
+/// And to be listed besides.
+const TO_LIST: u32 = TO_ASK | FILE_LIST_DIRECTORY;
+
+/// The part of the mark on a file that stands for another place which
+/// says so: junctions and symbolic links have it, and so has every
+/// other mark of that kind, whoever made it. A folder that a cloud
+/// service fills in carries a mark without it, and is a folder.
+const STANDS_FOR_ANOTHER_NAME: u32 = 0x2000_0000;
+
+/// How one step of the way to a place went, when it did not open
+/// anything.
+enum Stopped {
+    /// Nothing of that name is there, or what is above it is no folder.
+    NotFound,
+    /// A folder was asked for, and what is there is none.
+    NoFolder,
+    /// Another program holds it in a way that makes Windows ask that
+    /// program first, and has not let go.
+    Held,
+    /// Windows refused, with what it said.
+    Refused(io::Error),
+}
+
+/// Opens one name: `name` in the folder that `from` is open on, or, if
+/// `from` is null, the whole name of the top of a volume.
+///
+/// What has the name is opened as what it is. A link is not gone
+/// through: it is opened as the link, and [`what_it_is`] then says so.
+/// Nothing that the name leads to is spoken to if it is a link, which
+/// is the point of going one name at a time: a whole path is resolved
+/// by Windows in one go, through any link in the middle of it, and
+/// what is at the end of the link has been spoken to before the
+/// service can ask where it is.
+///
+/// The open does not wait for a program that holds the file back, and
+/// if the name is a pipe after all, what answers there learns who
+/// asked and cannot act for the service.
+fn one_name(from: HANDLE, name: &[u16], access: u32, a_folder: bool) -> Result<File, Stopped> {
+    let mut options = FILE_OPEN_REPARSE_POINT
+        | FILE_SYNCHRONOUS_IO_NONALERT
+        | FILE_OPEN_FOR_BACKUP_INTENT
+        | FILE_COMPLETE_IF_OPLOCKED;
+    if a_folder {
+        options |= FILE_DIRECTORY_FILE;
+    }
+    // Upper and lower case as the usual layer has them: a folder whose
+    // name is written in other letters since it was named is still
+    // found.
+    match in_the_layer_below(from, name, access, options, OBJ_CASE_INSENSITIVE) {
+        // Opened, and another program is still being asked to let go:
+        // the handle is there, and reading through it would wait for
+        // that program. It is closed, and the service does not wait.
+        Ok((_, STATUS_OPLOCK_BREAK_IN_PROGRESS)) => Err(Stopped::Held),
+        Ok((open, _)) => Ok(open),
+        Err(STATUS_OBJECT_NAME_NOT_FOUND | STATUS_OBJECT_PATH_NOT_FOUND) => Err(Stopped::NotFound),
+        Err(STATUS_NOT_A_DIRECTORY) => Err(Stopped::NoFolder),
+        Err(status) => Err(Stopped::Refused(in_words(status))),
+    }
+}
+
+/// What Windows' layer below says with a number, as an error of the
+/// usual kind.
+fn in_words(status: NTSTATUS) -> io::Error {
+    // SAFETY: the function takes a number and gives a number.
+    io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(status) } as i32)
+}
+
+/// Opens what is there under `name`, in the folder that `from` is open
+/// on or, with a null `from`, by a whole name of Windows' layer below:
+/// the one call of that layer that this module makes to open anything.
+/// Returns what was opened with what Windows said, which is not always
+/// plain success, or what it said when nothing was opened.
+fn in_the_layer_below(
+    from: HANDLE,
+    name: &[u16],
+    access: u32,
+    options: u32,
+    how_the_name_is_read: u32,
+) -> Result<(File, NTSTATUS), NTSTATUS> {
+    let Ok(bytes) = u16::try_from(name.len() * 2) else {
+        // Longer than the layer takes a name: no such name is there.
+        return Err(STATUS_OBJECT_NAME_NOT_FOUND);
+    };
+    let name = UNICODE_STRING {
+        Length: bytes,
+        MaximumLength: bytes,
+        Buffer: name.as_ptr().cast_mut(),
+    };
+    // If what is opened is a pipe after all, what answers there learns
+    // who asked, and cannot act for the service.
+    let whose = SECURITY_QUALITY_OF_SERVICE {
+        Length: size_of::<SECURITY_QUALITY_OF_SERVICE>() as u32,
+        ImpersonationLevel: SecurityIdentification,
+        ContextTrackingMode: 0,
+        EffectiveOnly: true,
+    };
+    let what = OBJECT_ATTRIBUTES {
+        Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+        RootDirectory: from,
+        ObjectName: &raw const name,
+        Attributes: how_the_name_is_read,
+        SecurityDescriptor: ptr::null(),
+        SecurityQualityOfService: &raw const whose,
+    };
+    let mut handle: HANDLE = ptr::null_mut();
+    let mut how_it_went = IO_STATUS_BLOCK::default();
+    // SAFETY: `handle` and `how_it_went` are places for what the
+    // function writes. `what`, and the name and the words about whose
+    // rights that it points to, live through the call, and the name's
+    // buffer is readable for the length that is given with it; the
+    // function does not write to it. `from` is null or a handle that
+    // the caller holds open. Nothing is created: the disposition is to
+    // open what is there, so no size and no extended attributes are
+    // given.
+    let status: NTSTATUS = unsafe {
+        NtCreateFile(
+            &raw mut handle,
+            access,
+            &raw const what,
+            &raw mut how_it_went,
+            ptr::null(),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            FILE_OPEN,
+            options,
+            ptr::null(),
+            0,
+        )
+    };
+    if status < 0 {
+        return Err(status);
+    }
+    // SAFETY: the call succeeded, so `handle` is an open handle that
+    // nobody else has, and the file closes it.
+    Ok((unsafe { File::from_raw_handle(handle) }, status))
+}
+
+/// What an open file is: its attributes, and the mark that it carries
+/// if it stands for something else. Asked of the open file, not of a
+/// look at its name before or after.
+fn what_it_is(handle: HANDLE) -> io::Result<(u32, u32)> {
+    let mut about = FILE_ATTRIBUTE_TAG_INFO::default();
+    // SAFETY: the handle is open for as long as the caller's file
+    // lives. `about` is writable for the length that is given with it.
+    let asked = unsafe {
+        GetFileInformationByHandleEx(
+            handle,
+            FileAttributeTagInfo,
+            (&raw mut about).cast::<c_void>(),
+            size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+        )
+    };
+    if asked == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((about.FileAttributes, about.ReparseTag))
+}
+
+/// Whether attributes and a mark are those of a link: of something
+/// that stands for another place.
+fn is_a_link(attributes: u32, mark: u32) -> bool {
+    attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 && mark & STANDS_FOR_ANOTHER_NAME != 0
+}
+
+/// The name of the top of `volume` in the layer below, and the names
+/// of a place as that layer takes them, one at a time.
+fn for_the_layer_below(place: &Place) -> io::Result<(Vec<u16>, Vec<Vec<u16>>)> {
+    let inside = place
+        .volume
+        .strip_prefix(VOLUME)
+        .and_then(|rest| rest.strip_suffix(r"}\"))
+        .filter(|inside| !inside.contains(['\\', '/', '{', '}', ':', '\0']))
+        .ok_or_else(|| {
+            io::Error::other("the place is on a volume that Windows does not name like that")
+        })?;
+    // With the stroke at its end: without it the name is the volume's,
+    // and not that of the folder at its top.
+    let top = format!(r"{FOR_EVERYBODY}{inside}}}\");
+    let mut names = Vec::with_capacity(place.names.len());
+    for name in &place.names {
+        // One name means one name. They come from Windows, and have
+        // been in a file since.
+        if name.is_empty() || name == "." || name == ".." || name.contains(['\\', '/', ':', '\0']) {
+            return Err(io::Error::other(
+                "the place has a name in it that is no name of a file",
+            ));
+        }
+        names.push(name.encode_utf16().collect());
+    }
+    Ok((top.encode_utf16().collect(), names))
 }
 
 impl Windows {
-    /// One look at what is at `place`: see [`System::open`].
-    fn open_once(&self, place: &Place) -> Result<File, NotOpened> {
-        let path = path_of(place).map_err(NotOpened::Failed)?;
-        let open = as_it_is(&path).map_err(|error| {
+    /// One look at what is at `place`, opened for `access`: see
+    /// [`System::open`].
+    ///
+    /// The top of the volume is opened by the volume's own name, which
+    /// no user can move, and every name below it from the folder
+    /// before it. What stops the way, and what that means:
+    ///
+    /// | What is found | What it is |
+    /// |---|---|
+    /// | A name that is not there, or a file where a folder of the way was | Nothing is at the place: an answer |
+    /// | A link at a name on the way | No answer: the folder may be where it was, behind a name that somebody changed. The service does not go through the link to see |
+    /// | A link, or a file, at the last name | Something else is at the place: an answer |
+    /// | Windows refuses, or another program holds a folder back | No answer |
+    fn open_once(place: &Place, access: u32) -> Result<File, NotOpened> {
+        let (top, names) = for_the_layer_below(place).map_err(NotOpened::Failed)?;
+        let held = || {
+            NotOpened::Failed(io::Error::other(
+                "another program holds it back, and the service does not wait for that",
+            ))
+        };
+        let a_volume = names.is_empty();
+        let mut at = one_name(
+            ptr::null_mut(),
+            &top,
+            if a_volume { access } else { ON_THE_WAY },
+            true,
+        )
+        .map_err(|stopped| {
             // A drive that was taken out is another thing than a
-            // folder that is gone: the folder may be on it still.
+            // folder that is gone: the folder may be on it still. And
+            // a volume that Windows knows of and whose top is not to
+            // be had says nothing about what is on it.
             if !is_there(&place.volume) {
                 return NotOpened::NoVolume;
             }
-            if error.kind() != io::ErrorKind::NotFound {
-                return NotOpened::Failed(error);
-            }
-            // "Nothing is there" is an answer only from a volume that
-            // answers: one whose top opens. For the top itself, and
-            // for a volume that Windows knows of and cannot read,
-            // there is none.
-            if place.names.is_empty() {
-                return NotOpened::NoVolume;
-            }
-            match as_it_is(std::path::Path::new(&place.volume)) {
-                Ok(_) => NotOpened::NotThere,
-                Err(top) if top.kind() == io::ErrorKind::NotFound => NotOpened::NoVolume,
-                Err(top) => NotOpened::Failed(top),
+            match stopped {
+                Stopped::NotFound | Stopped::NoFolder => NotOpened::NoVolume,
+                Stopped::Held => held(),
+                Stopped::Refused(error) => NotOpened::Failed(error),
             }
         })?;
-        // A link is what Windows marks as standing for another place: a
-        // junction, a symbolic link. A folder can carry a mark of
-        // another kind, as one that a cloud service fills in does, and
-        // is a folder all the same: the listing of a scan goes into it,
-        // so it can be left out.
-        let kind = open.metadata().map_err(NotOpened::Failed)?.file_type();
-        if kind.is_symlink() {
-            return Err(NotOpened::NoFolder("a link"));
+        // From here on the volume is there: its top is held open. So
+        // "nothing is there" below is an answer from a volume that
+        // answers.
+        for (index, name) in names.iter().enumerate() {
+            let last = index + 1 == names.len();
+            let next = one_name(
+                at.as_raw_handle(),
+                name,
+                if last { access } else { ON_THE_WAY },
+                !last,
+            );
+            let next = match next {
+                Ok(next) => next,
+                Err(Stopped::NotFound) => return Err(NotOpened::NotThere),
+                Err(Stopped::Held) => return Err(held()),
+                Err(Stopped::Refused(error)) => return Err(NotOpened::Failed(error)),
+                // On the way, and no folder. A file there means that
+                // the folder of the place is gone. A link to a file is
+                // a link: it is looked at once more, as whatever it
+                // is, to tell the two apart.
+                Err(Stopped::NoFolder) => {
+                    let it = one_name(
+                        at.as_raw_handle(),
+                        name,
+                        FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                        false,
+                    );
+                    match it {
+                        Ok(it) => {
+                            let (attributes, mark) =
+                                what_it_is(it.as_raw_handle()).map_err(NotOpened::Failed)?;
+                            if is_a_link(attributes, mark) {
+                                return Err(super::a_link_on_the_way(index + 1, names.len()));
+                            }
+                            return Err(NotOpened::NotThere);
+                        }
+                        Err(Stopped::NotFound | Stopped::NoFolder) => {
+                            return Err(NotOpened::NotThere);
+                        }
+                        Err(Stopped::Held) => return Err(held()),
+                        Err(Stopped::Refused(error)) => return Err(NotOpened::Failed(error)),
+                    }
+                }
+            };
+            // A link is what Windows marks as standing for another
+            // place: a junction, a symbolic link. A folder can carry a
+            // mark of another kind, as one that a cloud service fills
+            // in does, and is a folder all the same: the listing of a
+            // scan goes into it, so it can be left out.
+            let (attributes, mark) = what_it_is(next.as_raw_handle()).map_err(NotOpened::Failed)?;
+            if is_a_link(attributes, mark) {
+                return Err(if last {
+                    NotOpened::NoFolder("a link")
+                } else {
+                    super::a_link_on_the_way(index + 1, names.len())
+                });
+            }
+            if attributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
+                // Only the last name is opened without asking for a
+                // folder.
+                return Err(NotOpened::NoFolder("a file"));
+            }
+            at = next;
         }
-        if !kind.is_dir() {
-            return Err(NotOpened::NoFolder("a file"));
-        }
-        Ok(open)
+        Ok(at)
     }
+}
+
+/// The folders that are directly in an open folder, read through the
+/// handle: the folder that is listed is the one that was opened, and
+/// not whatever a path leads to a moment later.
+fn folders_of(open: &File) -> io::Result<Listed> {
+    // In units of eight bytes, so that it begins where the structures
+    // of the answer may begin.
+    let mut answer = vec![0_u64; 8 * 1024];
+    let size = answer.len() * 8;
+    let whole = || io::Error::other("Windows answered with a listing that is not whole");
+    // One number of four bytes of the answer, wherever it lies.
+    let number = |answer: &[u64], at: usize| -> io::Result<u32> {
+        if at.checked_add(4).is_none_or(|end| end > size) {
+            return Err(whole());
+        }
+        // SAFETY: the four bytes from `at` lie within `answer`, as was
+        // just asked, and a number may be read from any bytes.
+        Ok(unsafe { ptr::read_unaligned(answer.as_ptr().cast::<u8>().add(at).cast::<u32>()) })
+    };
+    let mut listed = Listed::default();
+    let mut class = FileIdBothDirectoryRestartInfo;
+    loop {
+        // SAFETY: the handle is open for as long as `open` lives, and
+        // `answer` is writable for the length that is given with it.
+        let asked = unsafe {
+            GetFileInformationByHandleEx(
+                open.as_raw_handle(),
+                class,
+                answer.as_mut_ptr().cast::<c_void>(),
+                size as u32,
+            )
+        };
+        if asked == 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error().map(i32::cast_unsigned) == Some(ERROR_NO_MORE_FILES) {
+                break;
+            }
+            return Err(error);
+        }
+        class = FileIdBothDirectoryInfo;
+        let mut at = 0_usize;
+        loop {
+            let next = number(
+                &answer,
+                at + std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, NextEntryOffset),
+            )?;
+            let attributes = number(
+                &answer,
+                at + std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileAttributes),
+            )?;
+            let length = number(
+                &answer,
+                at + std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileNameLength),
+            )? as usize;
+            // For something that stands for something else, Windows
+            // puts its mark where the size of the extended attributes
+            // is for everything else.
+            let mark = number(
+                &answer,
+                at + std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, EaSize),
+            )?;
+            let begins = at + std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileName);
+            if !length.is_multiple_of(2) || begins.checked_add(length).is_none_or(|end| end > size)
+            {
+                return Err(whole());
+            }
+            let name: Vec<u16> = (0..length / 2)
+                .map(|index| {
+                    // SAFETY: the two bytes lie within `answer`: the
+                    // whole name does, as was just asked.
+                    unsafe {
+                        ptr::read_unaligned(
+                            answer
+                                .as_ptr()
+                                .cast::<u8>()
+                                .add(begins + index * 2)
+                                .cast::<u16>(),
+                        )
+                    }
+                })
+                .collect();
+            let itself_or_above = name == [u16::from(b'.')] || name == [u16::from(b'.'); 2];
+            // A folder, and not a link to one.
+            if !itself_or_above
+                && attributes & FILE_ATTRIBUTE_DIRECTORY != 0
+                && !is_a_link(attributes, mark)
+            {
+                match String::from_utf16(&name) {
+                    Ok(name) => listed.folders.push(name),
+                    Err(_) => listed.without_a_place += 1,
+                }
+            }
+            if next == 0 {
+                break;
+            }
+            at = at.checked_add(next as usize).ok_or_else(whole)?;
+        }
+    }
+    listed.folders.sort();
+    Ok(listed)
 }
 
 impl System for Windows {
     fn open(&self, place: &Place) -> Result<File, NotOpened> {
-        super::twice(|| self.open_once(place))
+        super::twice(|| Self::open_once(place, TO_ASK))
     }
 
     fn is_the_volume_of(&self, place: &Place, number: &str) -> io::Result<bool> {
         // The top of the volume that is there now has a number like
         // every folder, and that number begins with the volume's own.
-        let top = as_it_is(std::path::Path::new(&place.volume))?;
+        let top = Self::open_once(
+            &Place {
+                volume: place.volume.clone(),
+                names: Vec::new(),
+            },
+            ON_THE_WAY,
+        )
+        .map_err(|not_opened| match not_opened {
+            NotOpened::Failed(error) => error,
+            _ => io::Error::other("the top of its volume is not to be had"),
+        })?;
         // A volume whose file system gives its folders no such number
         // is the volume of no number: another medium, of another kind.
         let (flags, _) = volume_of(top.as_raw_handle())?;
@@ -935,22 +1342,16 @@ impl System for Windows {
     }
 
     fn folders_in(&self, place: &Place) -> io::Result<Listed> {
-        let mut listed = Listed::default();
-        for entry in fs::read_dir(path_of(place)?)? {
-            let entry = entry?;
-            // What the entry is, as the listing has it: a link to a
-            // folder is a link.
-            let kind = entry.file_type()?;
-            if !kind.is_dir() || kind.is_symlink() {
-                continue;
-            }
-            match entry.file_name().into_string() {
-                Ok(name) => listed.folders.push(name),
-                Err(_) => listed.without_a_place += 1,
-            }
-        }
-        listed.folders.sort();
-        Ok(listed)
+        // Opened as every folder of the list is, from the top of its
+        // volume and through no link, and listed through what was
+        // opened.
+        let open = Self::open_once(place, TO_LIST).map_err(|not_opened| match not_opened {
+            NotOpened::Failed(error) => error,
+            NotOpened::NotThere => io::Error::from(io::ErrorKind::NotFound),
+            NotOpened::NoVolume => io::Error::other("the drive that it is on is not there"),
+            NotOpened::NoFolder(what) => io::Error::other(format!("there is {what} at its place")),
+        })?;
+        folders_of(&open)
     }
 
     fn can_be_taken_out(&self, place: &Place) -> bool {
@@ -1009,16 +1410,28 @@ impl System for Windows {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use std::path::Path;
+    use std::fs;
+    use std::path::{Path, PathBuf};
     use std::process::Command;
 
     use windows_sys::Wdk::Storage::FileSystem::{
         FILE_TRACKING_INFORMATION, FileTrackingInformation, NtSetInformationFile,
     };
-    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, GENERIC_READ};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_ACCESS_DENIED, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, GENERIC_READ,
+        INVALID_HANDLE_VALUE, OBJ_DONT_REPARSE, WAIT_OBJECT_0,
+    };
     use windows_sys::Win32::Security::{PROTECTED_DACL_SECURITY_INFORMATION, SetFileSecurityW};
-    use windows_sys::Win32::Storage::FileSystem::DELETE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_OVERLAPPED,
+        PIPE_ACCESS_INBOUND,
+    };
+    use windows_sys::Win32::System::IO::OVERLAPPED;
     use windows_sys::Win32::System::Ioctl::FSCTL_SET_OBJECT_ID;
+    use windows_sys::Win32::System::Pipes::{
+        ConnectNamedPipe, CreateNamedPipeW, PIPE_TYPE_BYTE, PIPE_WAIT,
+    };
+    use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
     use super::*;
 
@@ -1084,6 +1497,390 @@ mod tests {
         assert!(made.status.success(), "{made:?}");
     }
 
+    /// How a look at a place went, in a few words: for a test to
+    /// compare, and to print.
+    fn how(windows: &Windows, place: &Place) -> String {
+        match windows.open(place) {
+            Ok(_) => "opened".to_owned(),
+            Err(NotOpened::NotThere) => "not there".to_owned(),
+            Err(NotOpened::NoVolume) => "no volume".to_owned(),
+            Err(NotOpened::NoFolder(what)) => format!("no folder: {what}"),
+            Err(NotOpened::Failed(error)) => format!("no answer: {error}"),
+        }
+    }
+
+    /// Sets the list of access rights of what is at `path` as a whole,
+    /// from the notation that Windows has for one.
+    fn rights(path: &Path, list: &str) {
+        let descriptor = crate::win::Descriptor::from_text(list).unwrap();
+        let name = wide(path.to_str().unwrap());
+        // SAFETY: `name` ends in a zero and lives through the call. The
+        // descriptor is one that Windows made, and is there for as long
+        // as `descriptor` is. Only its list of access rights is asked
+        // to be set.
+        let set = unsafe {
+            SetFileSecurityW(
+                name.as_ptr(),
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                descriptor.as_ptr(),
+            )
+        };
+        assert_ne!(set, 0, "{}", io::Error::last_os_error());
+    }
+
+    #[test]
+    fn the_way_to_a_place_goes_through_no_link_and_each_stop_is_what_it_is() {
+        let windows = Windows::new();
+        let dir = folder();
+        let (a, b) = (dir.path().join("a"), dir.path().join("a").join("b"));
+        let games = b.join("games");
+        fs::create_dir_all(games.join("saves")).unwrap();
+        let place = asked(&games);
+        let names = place.names.len();
+        assert_eq!(how(&windows, &place), "opened");
+        // What is in it, read through what was opened.
+        assert_eq!(windows.folders_in(&place).unwrap().folders, ["saves"]);
+        // And the top of its volume is a place like any other.
+        let top = Place {
+            volume: place.volume.clone(),
+            names: Vec::new(),
+        };
+        assert_eq!(how(&windows, &top), "opened");
+
+        // Somewhere else, with folders of the same names in it, for
+        // links to lead to: whoever goes through a link finds a folder
+        // of the right name there, with another folder in it.
+        let elsewhere = dir.path().join("elsewhere");
+        fs::create_dir_all(elsewhere.join("b").join("games").join("behind a link")).unwrap();
+        fs::create_dir_all(elsewhere.join("games").join("behind a link")).unwrap();
+        let kept = dir.path().join("kept");
+        let on_the_way = |name_from_the_top: usize| {
+            format!(
+                "no answer: there is a link on the way to it, at name {name_from_the_top} of \
+                 {names} from the top, and the service does not go through a link to see what \
+                 is behind it"
+            )
+        };
+
+        // A link at the last name. Something else is at the place: an
+        // answer.
+        fs::rename(&games, &kept).unwrap();
+        junction(&games, &elsewhere.join("games"));
+        assert_eq!(how(&windows, &place), "no folder: a link");
+        assert!(windows.folders_in(&place).is_err());
+        fs::remove_dir(&games).unwrap();
+        fs::rename(&kept, &games).unwrap();
+        assert_eq!(how(&windows, &place), "opened");
+
+        // A link at the name above it. No answer: the folder may be
+        // where it was, behind a name that somebody changed. And what
+        // is behind the link is not listed.
+        fs::rename(&b, &kept).unwrap();
+        junction(&b, &elsewhere.join("b"));
+        assert_eq!(how(&windows, &place), on_the_way(names - 1));
+        let listed = windows.folders_in(&place);
+        assert!(listed.is_err(), "{listed:?}");
+        // The old way of opening goes through it, and finds the folder
+        // that is behind the link.
+        let through = the_old_way(&place).unwrap();
+        assert_ne!(windows.place_of(&through).unwrap(), place);
+        fs::remove_dir(&b).unwrap();
+        fs::rename(&kept, &b).unwrap();
+        assert_eq!(how(&windows, &place), "opened");
+
+        // And at the name above that.
+        fs::rename(&a, &kept).unwrap();
+        junction(&a, &elsewhere);
+        assert_eq!(how(&windows, &place), on_the_way(names - 2));
+        assert!(windows.folders_in(&place).is_err());
+        fs::remove_dir(&a).unwrap();
+        fs::rename(&kept, &a).unwrap();
+        assert_eq!(how(&windows, &place), "opened");
+
+        // The folder itself, closed to whoever asks: no answer. Its
+        // owner keeps the right to open it again, and no more.
+        rights(&games, "D:P(A;;0x40080;;;OW)");
+        let closed = windows.open(&place);
+        say(format_args!(
+            "a folder that is closed to whoever asks: {:?}",
+            closed.as_ref().map(|_| "opened")
+        ));
+        assert!(
+            matches!(&closed, Err(NotOpened::Failed(error))
+                if error.raw_os_error().map(i32::cast_unsigned) == Some(ERROR_ACCESS_DENIED)),
+            "{closed:?}"
+        );
+        rights(
+            &games,
+            "D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)",
+        );
+        assert_eq!(how(&windows, &place), "opened");
+
+        // A file at the last name: something else is at the place.
+        fs::remove_dir_all(&games).unwrap();
+        fs::write(&games, "x").unwrap();
+        assert_eq!(how(&windows, &place), "no folder: a file");
+        // A name that is not there: nothing is at the place. The last
+        // name, a name on the way, and a file where a folder of the way
+        // was.
+        fs::remove_file(&games).unwrap();
+        assert_eq!(how(&windows, &place), "not there");
+        fs::remove_dir(&b).unwrap();
+        assert_eq!(how(&windows, &place), "not there");
+        fs::write(&b, "x").unwrap();
+        assert_eq!(how(&windows, &place), "not there");
+    }
+
+    /// The whole path of a place, opened in one go by the usual layer:
+    /// how the service opened a folder of the list before it went name
+    /// by name. Kept here, so that a test can show what that reaches.
+    fn the_old_way(place: &Place) -> io::Result<File> {
+        OpenOptions::new()
+            .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path_of(place)?)
+    }
+
+    /// A pipe that the test holds and listens at, to see whether
+    /// anybody comes.
+    struct Pipe {
+        pipe: HANDLE,
+        told: HANDLE,
+        // Where Windows writes while it waits for a caller: it has to
+        // stay where it is for as long as the pipe is there.
+        _waiting: Box<OVERLAPPED>,
+        there_at_once: bool,
+    }
+
+    impl Pipe {
+        fn listening(name: &str) -> Self {
+            let name = wide(name);
+            // SAFETY: `name` ends in a zero and lives through the call.
+            // The pipe is made with the access rights that Windows
+            // gives one by default.
+            let pipe = unsafe {
+                CreateNamedPipeW(
+                    name.as_ptr(),
+                    PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED,
+                    PIPE_TYPE_BYTE | PIPE_WAIT,
+                    1,
+                    0,
+                    0,
+                    0,
+                    ptr::null(),
+                )
+            };
+            assert_ne!(pipe, INVALID_HANDLE_VALUE, "{}", io::Error::last_os_error());
+            // SAFETY: an event without a name and with the default
+            // rights, which stays set once it is set.
+            let told = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
+            assert!(!told.is_null(), "{}", io::Error::last_os_error());
+            let mut waiting = Box::new(OVERLAPPED {
+                hEvent: told,
+                ..Default::default()
+            });
+            // SAFETY: the pipe is open, and `waiting` stays where it
+            // is, in its box, until the pipe is closed.
+            let connected = unsafe { ConnectNamedPipe(pipe, &raw mut *waiting) };
+            let error = io::Error::last_os_error();
+            let said = error.raw_os_error().map(i32::cast_unsigned);
+            let there_at_once = connected != 0 || said == Some(ERROR_PIPE_CONNECTED);
+            assert!(there_at_once || said == Some(ERROR_IO_PENDING), "{error}");
+            Self {
+                pipe,
+                told,
+                _waiting: waiting,
+                there_at_once,
+            }
+        }
+
+        /// Whether a caller has come since the pipe began to listen,
+        /// asked once and without waiting.
+        fn somebody_came(&self) -> bool {
+            // SAFETY: the event is open for as long as `self` is.
+            self.there_at_once || unsafe { WaitForSingleObject(self.told, 0) } == WAIT_OBJECT_0
+        }
+    }
+
+    impl Drop for Pipe {
+        fn drop(&mut self) {
+            // SAFETY: both handles are open, are this value's own, and
+            // are closed once. Closing the pipe ends the waiting.
+            unsafe {
+                CloseHandle(self.pipe);
+                CloseHandle(self.told);
+            }
+        }
+    }
+
+    /// The fault that this module had: a link further up in a place was
+    /// gone through by the opening itself, and what the link led to was
+    /// spoken to before the service asked where it was. Here the link
+    /// leads to a pipe that the test holds, in two ways, and the pipe
+    /// says whether anybody came.
+    ///
+    /// The old way of opening is tried first, each time, with a pipe of
+    /// its own. If it reaches no pipe by either link, this test cannot
+    /// tell a way of opening that reaches nobody from a link that leads
+    /// nowhere, and fails.
+    #[test]
+    fn what_a_link_on_the_way_leads_to_sees_nobody() {
+        if !on_a_machine_for_tests() {
+            println!("not run: it takes the right to make a symbolic link, which CI's runner has");
+            return;
+        }
+        let windows = Windows::new();
+        let mut reached_by_the_old_way = Vec::new();
+        let mut number = 0;
+        for (which, target) in [
+            ("this computer's own pipes", r"\\.\pipe\"),
+            ("the pipes of a computer by its name", r"\\localhost\pipe\"),
+        ] {
+            for the_new_way in [false, true] {
+                number += 1;
+                let dir = folder();
+                let up = dir.path().join("up");
+                let games = up.join("games");
+                fs::create_dir_all(&games).unwrap();
+                let place = asked(&games);
+                // The pipe is called what the link leads to, with the
+                // rest of the place behind it.
+                let name = format!("warden-test-{}-{number}", std::process::id());
+                let pipe = Pipe::listening(&format!(r"\\.\pipe\{name}\games"));
+                fs::rename(&up, dir.path().join("was up")).unwrap();
+                let made = std::os::windows::fs::symlink_dir(format!("{target}{name}"), &up);
+                assert!(made.is_ok(), "the link could not be made: {made:?}");
+
+                if the_new_way {
+                    let opened = how(&windows, &place);
+                    let came = pipe.somebody_came();
+                    say(format_args!(
+                        "a link further up that leads to {which}, opened name by name: \
+                         {opened}; somebody came to the pipe: {came}"
+                    ));
+                    assert!(!came, "{opened}");
+                    assert!(
+                        opened.starts_with("no answer: there is a link on the way to it"),
+                        "{opened}"
+                    );
+                    // And the look below it.
+                    let listed = windows.folders_in(&place);
+                    assert!(listed.is_err(), "{listed:?}");
+                    assert!(!pipe.somebody_came());
+                } else {
+                    let opened = the_old_way(&place).map(|_| "opened");
+                    let came = pipe.somebody_came();
+                    say(format_args!(
+                        "a link further up that leads to {which}, opened as one path, which \
+                         is how it was done before: {opened:?}; somebody came to the pipe: \
+                         {came}"
+                    ));
+                    if came {
+                        reached_by_the_old_way.push(which);
+                    }
+                }
+                fs::remove_dir(&up).unwrap();
+            }
+        }
+        assert!(
+            !reached_by_the_old_way.is_empty(),
+            "the old way of opening reached no pipe by either link, so this test cannot tell \
+             whether the new way would"
+        );
+    }
+
+    /// Windows has a way to refuse every link on a path in one call.
+    /// Whether a scan can open that way depends on what else it
+    /// refuses: this asks, and prints what Windows said. Nothing is
+    /// asked of the answers, and nothing in the service opens so.
+    #[test]
+    fn what_windows_does_when_one_call_is_told_to_go_through_no_link() {
+        if !on_a_machine_for_tests() {
+            println!("not run: what it prints is for the documents, and is taken from CI");
+            return;
+        }
+        let dir = folder();
+        let plain = dir.path().join("plain").join("games");
+        fs::create_dir_all(&plain).unwrap();
+        fs::write(plain.join("file.bin"), vec![b'x'; 1 << 16]).unwrap();
+        fs::write(plain.join("kept small.bin"), vec![b'x'; 1 << 16]).unwrap();
+        // A file that Windows keeps compressed in the way that carries
+        // a mark, if this Windows can.
+        let compacted = Command::new("compact")
+            .args(["/c", "/exe:xpress4k"])
+            .arg(plain.join("kept small.bin"))
+            .output();
+        say(format_args!(
+            "`compact /c /exe:xpress4k` on a file ended with {:?}",
+            compacted.as_ref().map(|done| done.status.code())
+        ));
+        let behind = dir.path().join("behind");
+        fs::create_dir_all(behind.join("games")).unwrap();
+        fs::write(behind.join("games").join("file.bin"), "x").unwrap();
+        junction(&dir.path().join("linked"), &behind);
+
+        let place = asked(dir.path());
+        let (top, _) = for_the_layer_below(&place).unwrap();
+        let units = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
+        let options = FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT;
+        let said = |opened: Result<(File, NTSTATUS), NTSTATUS>| match opened {
+            Ok((_, status)) => format!("opened, {:#010x}", status.cast_unsigned()),
+            Err(status) => format!("not opened, {:#010x}", status.cast_unsigned()),
+        };
+        // The whole name of a volume's top, which is itself a name
+        // that stands for another.
+        say(format_args!(
+            "the top of a volume by its whole name, with no link to be gone through: {}",
+            said(in_the_layer_below(
+                ptr::null_mut(),
+                &top,
+                ON_THE_WAY,
+                options | FILE_DIRECTORY_FILE,
+                OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE,
+            ))
+        ));
+        // From the top, held open, the rest of a path in one call.
+        let (held, _) = in_the_layer_below(
+            ptr::null_mut(),
+            &top,
+            ON_THE_WAY,
+            options | FILE_DIRECTORY_FILE,
+            OBJ_CASE_INSENSITIVE,
+        )
+        .unwrap();
+        let below = place.names.join(r"\");
+        for (what, rest) in [
+            ("a file behind plain folders", r"plain\games\file.bin"),
+            (
+                "a file that is kept compressed",
+                r"plain\games\kept small.bin",
+            ),
+            ("a folder behind plain folders", r"plain\games"),
+            ("a file behind a link", r"linked\games\file.bin"),
+            ("the link itself", "linked"),
+        ] {
+            let name = units(&format!(r"{below}\{rest}"));
+            say(format_args!(
+                "{what}, from the top of the volume in one call: with no link to be gone \
+                 through, {}; and without that, {}",
+                said(in_the_layer_below(
+                    held.as_raw_handle(),
+                    &name,
+                    FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                    options,
+                    OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE,
+                )),
+                said(in_the_layer_below(
+                    held.as_raw_handle(),
+                    &name,
+                    FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                    options,
+                    OBJ_CASE_INSENSITIVE,
+                )),
+            ));
+        }
+    }
+
     #[test]
     fn a_name_of_windows_is_read_as_a_volume_and_names() {
         let units = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
@@ -1093,11 +1890,15 @@ mod tests {
         assert_eq!(place.names, ["Users", "a", "Games"]);
         // The top of a volume has no names.
         assert_eq!(as_a_place(&units(volume)).unwrap().names, [""; 0]);
-        // And the way back.
+        // And the way back, for the layer below: the top of the
+        // volume by the name that holds for everybody, with its stroke
+        // at the end, and the names one by one.
+        let (top, names) = for_the_layer_below(&place).unwrap();
         assert_eq!(
-            path_of(&place).unwrap(),
-            PathBuf::from(format!(r"{volume}Users\a\Games"))
+            top,
+            units(r"\GLOBAL??\Volume{0f4b2e1c-0000-0000-0000-100000000000}\")
         );
+        assert_eq!(names, [units("Users"), units("a"), units("Games")]);
         // What is not named by its volume is no place.
         for other in [r"\\?\C:\Users", r"C:\Users", r"\\?\UNC\server\share\x", ""] {
             assert!(as_a_place(&units(other)).is_err(), "{other}");
@@ -1128,8 +1929,30 @@ mod tests {
                 volume: volume.to_owned(),
                 names: vec![r"a\b".to_owned()],
             },
+            Place {
+                volume: volume.to_owned(),
+                names: vec![String::new()],
+            },
+            Place {
+                volume: volume.to_owned(),
+                names: vec![".".to_owned()],
+            },
+            Place {
+                volume: volume.to_owned(),
+                names: vec!["a/b".to_owned()],
+            },
+            // A name with a colon in it would name a stream of a file,
+            // and one in a volume's name another volume.
+            Place {
+                volume: volume.to_owned(),
+                names: vec!["a:b".to_owned()],
+            },
+            Place {
+                volume: r"\\?\Volume{0f4b:1c}\".to_owned(),
+                names: Vec::new(),
+            },
         ] {
-            assert!(path_of(&bad).is_err(), "{bad:?}");
+            assert!(for_the_layer_below(&bad).is_err(), "{bad:?}");
         }
     }
 

@@ -2156,13 +2156,16 @@ fn a_folder_that_is_named_through_a_link_is_left_out_where_it_really_is() {
     );
 }
 
-/// A folder that was moved is still the same folder. If its old name
-/// still leads to it, through a link that was put where a folder above
-/// it was, the entry holds, and what is left out is where the folder
-/// is now.
+/// A folder that was moved is still the same folder, and its old name
+/// may still lead to it, through a link that was put where a folder
+/// above it was. The service does not go through that link to see:
+/// whoever may write above a folder of the list could send the service
+/// anywhere in that way, and what is at the end of a link has been
+/// spoken to by the time anybody can ask where it is. The entry rests
+/// and says why, and the folder is scanned where it is now.
 #[cfg(unix)]
 #[test]
-fn a_folder_that_was_moved_and_is_still_reached_by_its_old_name_is_left_out_where_it_is() {
+fn a_folder_that_is_reached_through_a_link_further_up_is_not_looked_at_and_is_scanned() {
     let service = Service::new();
     let (_keep, dir) = folder();
     let dir = fs::canonicalize(dir).unwrap();
@@ -2171,25 +2174,49 @@ fn a_folder_that_was_moved_and_is_still_reached_by_its_old_name_is_left_out_wher
     admin
         .exclude(text(&dir.join("real").join("games")))
         .unwrap();
+    let above = service.system.place_at(&dir).names.len();
 
     fs::rename(dir.join("real"), dir.join("moved")).unwrap();
     std::os::unix::fs::symlink(dir.join("moved"), dir.join("real")).unwrap();
     let entry = admin.exclusions().unwrap().folders.remove(0);
-    assert_eq!(entry.stands, Stands::LeftOut);
-    assert_eq!(entry.written, text(&dir.join("real").join("games")));
-    assert_eq!(entry.place, text(&dir.join("moved").join("games")));
+    assert_eq!(entry.stands, Stands::NotLookedAt);
+    assert_eq!(
+        entry.notes,
+        [format!(
+            "the service could not look at the folder (there is a link on the way to it, at \
+             name {} of {} from the top, and the service does not go through a link to see \
+             what is behind it): nothing is left out for this entry while that is so, and the \
+             entry stays",
+            above + 1,
+            above + 2
+        )]
+    );
+    // The folder is scanned, where a scan comes to it, and nothing is
+    // taken out of the list: a link on the way is no answer about the
+    // folder.
+    let result = user_.scan(vec![text(&dir)], &mut |_| {}).unwrap();
+    assert_eq!((result.list_resting, result.list_taken_out), (1, 0));
+    let report: ScanReport = serde_json::from_value(result.report).unwrap();
+    assert_eq!(report.stats.detections, 1);
+    assert_eq!(report.left_out, []);
+    assert_eq!(report.stats.links_not_followed, 1);
 
+    // The link is gone and the folder is back where it was: left out
+    // as before, under its number.
+    fs::remove_file(dir.join("real")).unwrap();
+    fs::rename(dir.join("moved"), dir.join("real")).unwrap();
+    let entry = admin.exclusions().unwrap().folders.remove(0);
+    assert_eq!((entry.id, entry.stands), (1, Stands::LeftOut));
     let report = scan(&mut user_, &dir);
     assert!(report.detections.is_empty());
     assert_eq!(
         report.left_out,
         [LeftOut {
-            path: dir.join("moved").join("games"),
+            path: dir.join("real").join("games"),
             folder: true,
             root: false
         }]
     );
-    assert_eq!(report.stats.links_not_followed, 1);
 }
 
 /// A path that is long is shown without its middle, in an answer and in
