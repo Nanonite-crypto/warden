@@ -52,10 +52,11 @@ const QUEUE_SLOTS_PER_THREAD: usize = 64;
 /// name and not opened its file yet.
 const NAMES_WAITING_AT_MOST: usize = 128;
 /// How many names a scan that walks on what is open puts aside to try
-/// them once more, because another program held their files back. A
-/// name that is put aside keeps its folder open like one that waits,
-/// and whoever can hold one file back can hold many: above this a file
-/// that is held back is named at once, without a second try.
+/// them once more, because another program held their files back or
+/// held the folders that they are of. A name that is put aside keeps
+/// its folder open like one that waits, and whoever can hold one file
+/// back can hold many: above this a file or a folder that is held is
+/// named at once, without a second try.
 const PUT_ASIDE_AT_MOST: usize = 64;
 /// How long after its first try a file that was held back is tried
 /// again at the earliest. The first try has told the program that holds
@@ -398,7 +399,10 @@ impl Scanner {
     /// aside, and tried once more when everything else is read. If it
     /// is held back then as well, the file is in the report as one that
     /// was not scanned, with a reason of its own:
-    /// [`SkipReason::HeldBack`].
+    /// [`SkipReason::HeldBack`]. A folder that another program holds
+    /// is tried once more in the same way, before those files, and what
+    /// is in it is walked then if it was let go of. Held again, it is in
+    /// the report as a folder that is in use.
     ///
     /// `leave_out` is as for [`scan_leaving_out`](Self::scan_leaving_out).
     ///
@@ -445,7 +449,16 @@ impl Scanner {
             NAMES_WAITING_AT_MOST,
             move |jobs, outcomes| {
                 walk_open_guarded(
-                    folders, tree, leave_out, max_depth, &jobs, &outcomes, cancel,
+                    folders,
+                    &OpenWalk {
+                        tree,
+                        leave_out,
+                        max_depth,
+                        jobs: &jobs,
+                        outcomes: &outcomes,
+                        cancel,
+                        aside,
+                    },
                 );
             },
             |jobs, outcomes| self.work_open(&jobs, &outcomes, cancel, tree, leave_out, aside),
@@ -730,6 +743,19 @@ impl Aside {
         kept.put += 1;
         kept.names.push_back((job, Instant::now()));
         Ok(())
+    }
+
+    /// Counts a folder that the walk keeps for a second try: folders
+    /// and files are put aside out of the same number, because each
+    /// keeps a folder open. `false` if the scan has put aside as many
+    /// as a scan puts aside.
+    fn reserve(&self) -> bool {
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        if kept.put >= PUT_ASIDE_AT_MOST {
+            return false;
+        }
+        kept.put += 1;
+        true
     }
 
     /// The name that was put aside before all others that are still
@@ -1263,22 +1289,25 @@ struct Level {
     place: Option<Place>,
 }
 
+/// What a walk on what is open goes by, the same for every folder.
+struct OpenWalk<'a> {
+    tree: &'a dyn Tree,
+    leave_out: Option<LeaveOut<'a>>,
+    max_depth: usize,
+    jobs: &'a Sender<OpenJob>,
+    outcomes: &'a Sender<Outcome>,
+    cancel: &'a CancelToken,
+    aside: &'a Aside,
+}
+
 /// Walker thread body of a scan that walks on what is open, with the
 /// same panic isolation as the workers.
-fn walk_open_guarded(
-    starts: Vec<(File, PathBuf)>,
-    tree: &dyn Tree,
-    leave_out: Option<LeaveOut<'_>>,
-    max_depth: usize,
-    jobs: &Sender<OpenJob>,
-    outcomes: &Sender<Outcome>,
-    cancel: &CancelToken,
-) {
+fn walk_open_guarded(starts: Vec<(File, PathBuf)>, walk: &OpenWalk<'_>) {
     let attempt = panic::catch_unwind(AssertUnwindSafe(|| {
-        walk_open(starts, tree, leave_out, max_depth, jobs, outcomes, cancel);
+        walk_open(starts, walk);
     }));
     if let Err(payload) = attempt {
-        let _ = outcomes.send(Outcome::Skipped(Skipped {
+        let _ = walk.outcomes.send(Outcome::Skipped(Skipped {
             path: PathBuf::new(),
             folder: false,
             reason: SkipReason::InternalError,
@@ -1320,32 +1349,26 @@ fn folder_not_walked(path: PathBuf, reason: SkipReason, why: &str) -> Outcome {
     })
 }
 
+/// A folder that another program held when the walk came to it, kept
+/// to be tried once more: the open folder that it was listed in, with
+/// the place of that folder, its name, and how deep below a start it
+/// lies.
+struct HeldFolder {
+    above: Arc<OpenFolder>,
+    place_above: Option<Place>,
+    name: OsString,
+    depth: usize,
+    first_try: Instant,
+}
+
 /// Lists the starts and everything below them through what is open,
-/// and queues every file by its name and its open folder.
-///
-/// A loop that keeps its own list of the folders that it is in, and
-/// does not call itself once for every level: a tree can be made as
-/// deep as somebody likes. It goes into a folder when the listing names
-/// it and comes back for the next name afterwards, so nothing is
-/// collected first, however many names a folder has.
-fn walk_open(
-    starts: Vec<(File, PathBuf)>,
-    tree: &dyn Tree,
-    leave_out: Option<LeaveOut<'_>>,
-    max_depth: usize,
-    jobs: &Sender<OpenJob>,
-    outcomes: &Sender<Outcome>,
-    cancel: &CancelToken,
-) {
+/// and queues every file by its name and its open folder. Then the
+/// folders that another program held are tried once more, and what is
+/// in those that were let go of is walked.
+fn walk_open(starts: Vec<(File, PathBuf)>, walk: &OpenWalk<'_>) {
     // A closed channel means the scan is being torn down; just stop.
-    let report = |outcome: Outcome| outcomes.send(outcome).is_ok();
-    // Where a folder is, asked of the folder that is open.
-    let asked = |open: &File, leave_out: LeaveOut<'_>| -> Result<Place, String> {
-        leave_out
-            .places
-            .place_of(open)
-            .map_err(|error| format!("where it is: {error}"))
-    };
+    let report = |outcome: Outcome| walk.outcomes.send(outcome).is_ok();
+    let mut held = VecDeque::new();
 
     // Each start with its path in the form in which every name is taken
     // as it is written: the form of the paths that the scan was given,
@@ -1356,8 +1379,15 @@ fn walk_open(
             above: None,
         });
         // Rule 3: a folder that the scan was given is asked where it
-        // is.
-        let place = match leave_out.map(|leave_out| (asked(&open, leave_out), leave_out)) {
+        // is, and the folder that is open is what is asked.
+        let asked = walk.leave_out.map(|leave_out| {
+            let place = leave_out
+                .places
+                .place_of(&open)
+                .map_err(|error| format!("where it is: {error}"));
+            (place, leave_out)
+        });
+        let place = match asked {
             None => None,
             Some((Ok(place), leave_out)) => {
                 if leave_out.holds(&place) {
@@ -1375,14 +1405,91 @@ fn walk_open(
                 None
             }
         };
-        let mut levels = vec![Level {
+        let levels = vec![Level {
             folder: Arc::new(OpenFolder { open, names }),
-            listing: tree.listing(),
+            listing: walk.tree.listing(),
             place,
         }];
+        if !walk.descend(levels, 0, Some(&mut held)) {
+            return;
+        }
+    }
+
+    // The folders that another program held, each once more, and no
+    // sooner than a moment after its first try. The names of the files
+    // that were put aside come after them: the queue stays open until
+    // this is done.
+    while let Some(folder) = held.pop_front() {
+        if !waited_until(folder.first_try + SECOND_TRY_AFTER, walk.cancel) {
+            return;
+        }
+        let HeldFolder {
+            above,
+            place_above,
+            name,
+            depth,
+            ..
+        } = folder;
+        let outcome = match walk.below(&above, place_above.as_ref(), name, false) {
+            Below::Into(next, not_told) => {
+                if let Some(why) = not_told
+                    && !report(Outcome::PlaceNotTold(why))
+                {
+                    return;
+                }
+                // What is in it is walked now. A folder in it that is
+                // held is named at once: a second try for it would be
+                // one more wait, and whoever holds folders one inside
+                // the other would have as many as they like.
+                if !walk.descend(vec![next], depth, None) {
+                    return;
+                }
+                continue;
+            }
+            // Held again, or not to be gone into by now.
+            Below::Held(_, outcome) | Below::Not(outcome) => outcome,
+        };
+        if !report(outcome) {
+            return;
+        }
+    }
+}
+
+/// What a walk does with a folder that a listing named.
+enum Below {
+    /// It goes into it. With it, why the system did not say where the
+    /// folder is, if it was asked and did not.
+    Into(Level, Option<String>),
+    /// It does not, and says this about it.
+    Not(Outcome),
+    /// Another program holds the folder of this name. This is what is
+    /// said of it if it is not tried again, or is held again then.
+    Held(OsString, Outcome),
+}
+
+impl OpenWalk<'_> {
+    /// Walks what is below the folders in `levels`, of which each is in
+    /// the one before it and the first lies `base` folders below a
+    /// start. A loop that keeps its own list of the folders that it is
+    /// in, and does not call itself once for every level: a tree can be
+    /// made as deep as somebody likes. It goes into a folder when the
+    /// listing names it and comes back for the next name afterwards, so
+    /// nothing is collected first, however many names a folder has.
+    ///
+    /// A folder that another program holds is put into `held` for a
+    /// second try, if there is such a place and the scan puts aside as
+    /// many, and is named otherwise. `false` if the walk is to stop:
+    /// the scan was cancelled or is being taken down.
+    fn descend(
+        &self,
+        mut levels: Vec<Level>,
+        base: usize,
+        mut held: Option<&mut VecDeque<HeldFolder>>,
+    ) -> bool {
+        let report = |outcome: Outcome| self.outcomes.send(outcome).is_ok();
         while let Some(level) = levels.last_mut() {
-            if cancel.is_cancelled() {
-                return;
+            if self.cancel.is_cancelled() {
+                return false;
             }
             let entry = match level.listing.next(&level.folder.open) {
                 None => {
@@ -1395,7 +1502,7 @@ fn walk_open(
                     let broken = folder_not_listed(level.folder.names.path(), &error);
                     levels.pop();
                     if !report(broken) {
-                        return;
+                        return false;
                     }
                     continue;
                 }
@@ -1424,8 +1531,8 @@ fn walk_open(
                         folder: Arc::clone(&level.folder),
                         name: entry.name,
                     };
-                    if jobs.send(job).is_err() {
-                        return;
+                    if self.jobs.send(job).is_err() {
+                        return false;
                     }
                     continue;
                 }
@@ -1440,16 +1547,10 @@ fn walk_open(
                     detail: "what is in it is not stored on this disk".to_owned(),
                 }),
                 Kind::Folder => {
-                    let depth = levels.len();
-                    let level = &levels[depth - 1];
-                    match below(
-                        tree,
-                        leave_out,
-                        level,
-                        entry.name,
-                        depth > max_depth,
-                        max_depth,
-                    ) {
+                    let depth = base + levels.len();
+                    let level = &levels[levels.len() - 1];
+                    let too_deep = depth > self.max_depth;
+                    match self.below(&level.folder, level.place.as_ref(), entry.name, too_deep) {
                         Below::Into(next, not_told) => {
                             levels.push(next);
                             match not_told {
@@ -1458,110 +1559,125 @@ fn walk_open(
                             }
                         }
                         Below::Not(outcome) => outcome,
+                        Below::Held(name, outcome) => match &mut held {
+                            Some(held) if self.aside.reserve() => {
+                                held.push_back(HeldFolder {
+                                    above: Arc::clone(&level.folder),
+                                    place_above: level.place.clone(),
+                                    name,
+                                    depth,
+                                    first_try: Instant::now(),
+                                });
+                                continue;
+                            }
+                            _ => outcome,
+                        },
                     }
                 }
             };
             if !report(outcome) {
-                return;
+                return false;
             }
         }
+        true
     }
-}
 
-/// What a walk does with a folder that a listing named.
-enum Below {
-    /// It goes into it. With it, why the system did not say where the
-    /// folder is, if it was asked and did not.
-    Into(Level, Option<String>),
-    /// It does not, and says this about it.
-    Not(Outcome),
-}
-
-/// A folder that the listing of `level` named, `name`: opened by its
-/// name from the folder that is open, and passed over if the scan
-/// leaves it out.
-fn below(
-    tree: &dyn Tree,
-    leave_out: Option<LeaveOut<'_>>,
-    level: &Level,
-    name: OsString,
-    too_deep: bool,
-    max_depth: usize,
-) -> Below {
-    let path = level.folder.names.path_of(&name);
-    if too_deep {
-        return Below::Not(Outcome::Skipped(Skipped {
-            path,
-            folder: true,
-            reason: SkipReason::TooDeep,
-            detail: format!(
-                "it lies more than {max_depth} folders below where the scan started, and this \
-                 scan goes no deeper"
-            ),
-        }));
-    }
-    let open = match tree.folder(&level.folder.open, &name) {
-        Ok(open) => open,
-        // A link has the name since the folder was listed.
-        Err(Unopened::Link) => return Below::Not(Outcome::LinkNotFollowed),
-        Err(Unopened::Failed(error)) => return Below::Not(folder_not_listed(path, &error)),
-        Err(Unopened::NotThere) => {
-            return Below::Not(folder_not_walked(
+    /// A folder that a listing of `above` named, `name`: opened by its
+    /// name from the folder that is open, and passed over if the scan
+    /// leaves it out. `place_above` is the place that `above` has or
+    /// should have.
+    fn below(
+        &self,
+        above: &Arc<OpenFolder>,
+        place_above: Option<&Place>,
+        name: OsString,
+        too_deep: bool,
+    ) -> Below {
+        let path = above.names.path_of(&name);
+        if too_deep {
+            return Below::Not(Outcome::Skipped(Skipped {
                 path,
-                SkipReason::NotFound,
-                "it was listed, and is not there any more",
-            ));
+                folder: true,
+                reason: SkipReason::TooDeep,
+                detail: format!(
+                    "it lies more than {} folders below where the scan started, and this scan \
+                     goes no deeper",
+                    self.max_depth
+                ),
+            }));
         }
-        Err(Unopened::Other(what)) => {
-            return Below::Not(folder_not_walked(
-                path,
-                SkipReason::WalkError,
-                &format!("there is {what} where a folder was listed"),
-            ));
-        }
-        Err(Unopened::Held) => {
-            return Below::Not(folder_not_walked(
-                path,
-                SkipReason::InUse,
-                "another program holds it back, and the scan does not wait for that",
-            ));
-        }
-    };
-    // Rule 4: the place that the folder should have is put together
-    // from names, and only a folder that should lie in a folder to
-    // leave out is asked where it is. What counts then is the answer.
-    let guess = level
-        .place
-        .as_ref()
-        .and_then(|above| name.to_str().map(|name| above.of(name)));
-    let (place, not_told) = match (leave_out, guess) {
-        (Some(leave_out), Some(guess)) if leave_out.holds(&guess) => {
-            match leave_out.places.place_of(&open) {
-                Ok(place) if leave_out.holds(&place) => {
-                    return Below::Not(Outcome::LeftOut { path, folder: true });
-                }
-                Ok(place) => (Some(place), None),
-                Err(error) => (None, Some(format!("where it is: {error}"))),
+        let open = match self.tree.folder(&above.open, &name) {
+            Ok(open) => open,
+            // A link has the name since the folder was listed.
+            Err(Unopened::Link) => return Below::Not(Outcome::LinkNotFollowed),
+            // Held so that nobody else may list it, which Windows says
+            // with its number for a file in use.
+            Err(Unopened::Failed(error)) if why_not_listed(&error) == SkipReason::InUse => {
+                return Below::Held(name, folder_not_listed(path, &error));
             }
-        }
-        // No other folder is asked. It keeps the place that it should
-        // have, right or not: every file below is asked for its own.
-        (_, guess) => (guess, None),
-    };
-    Below::Into(
-        Level {
-            folder: Arc::new(OpenFolder {
-                open,
-                names: Arc::new(Names {
+            Err(Unopened::Failed(error)) => return Below::Not(folder_not_listed(path, &error)),
+            Err(Unopened::NotThere) => {
+                return Below::Not(folder_not_walked(
+                    path,
+                    SkipReason::NotFound,
+                    "it was listed, and is not there any more",
+                ));
+            }
+            Err(Unopened::Other(what)) => {
+                return Below::Not(folder_not_walked(
+                    path,
+                    SkipReason::WalkError,
+                    &format!("there is {what} where a folder was listed"),
+                ));
+            }
+            // Held with a word to be told first.
+            Err(Unopened::Held) => {
+                return Below::Held(
                     name,
-                    above: Some(Arc::clone(&level.folder.names)),
+                    folder_not_walked(
+                        path,
+                        SkipReason::InUse,
+                        "another program holds it back, and the scan does not wait for that",
+                    ),
+                );
+            }
+        };
+        // Rule 4: the place that the folder should have is put together
+        // from names, and only a folder that should lie in a folder to
+        // leave out is asked where it is. What counts then is the
+        // answer.
+        let guess =
+            place_above.and_then(|place_above| name.to_str().map(|name| place_above.of(name)));
+        let (place, not_told) = match (self.leave_out, guess) {
+            (Some(leave_out), Some(guess)) if leave_out.holds(&guess) => {
+                match leave_out.places.place_of(&open) {
+                    Ok(place) if leave_out.holds(&place) => {
+                        return Below::Not(Outcome::LeftOut { path, folder: true });
+                    }
+                    Ok(place) => (Some(place), None),
+                    Err(error) => (None, Some(format!("where it is: {error}"))),
+                }
+            }
+            // No other folder is asked. It keeps the place that it
+            // should have, right or not: every file below is asked for
+            // its own.
+            (_, guess) => (guess, None),
+        };
+        Below::Into(
+            Level {
+                folder: Arc::new(OpenFolder {
+                    open,
+                    names: Arc::new(Names {
+                        name,
+                        above: Some(Arc::clone(&above.names)),
+                    }),
                 }),
-            }),
-            listing: tree.listing(),
-            place,
-        },
-        not_told,
-    )
+                listing: self.tree.listing(),
+                place,
+            },
+            not_told,
+        )
+    }
 }
 
 /// Everything the collecting thread accumulates.
