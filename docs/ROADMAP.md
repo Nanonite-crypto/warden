@@ -2389,7 +2389,10 @@ the service reads with its caller's rights, and the first that will
 read with the service's own is a scan on a schedule. So this is built
 before the schedules, and nothing runs on a schedule before its four
 steps are done. The reviewer was asked which of the two ways he would
-take, and what follows has his answer in it.
+take, and what follows has his answer in it. He then read this layout,
+found its order right, and asked for six things to be written into it
+before the code: they are in it, and
+[listed](#what-the-review-of-this-layout-added) at its end.
 
 **What it has to keep out.** A scan with its caller's rights can be
 led nowhere that the caller could not have gone. A scan with the
@@ -2410,7 +2413,7 @@ readings of a path agree.
 |---|---|
 | A folder that a scan starts at | As the first part opens a place: from the top of its volume, name by name, through no link |
 | A folder below it | By its one name, from the open folder that it was listed in, as what it is. A link is left where it is and counted as one that was not followed, as today |
-| A file | By its one name, from the open folder that it was listed in, with Windows told to go through no link, and without the option that opens a thing as what it is |
+| A file | By its one name, from the open folder that it was listed in, with Windows told to go through no link and to open nothing that is a folder, and without the option that opens a thing as what it is. Whether its content is on this disk is then asked of what was opened, before the first byte is read, and not taken from the listing: between the two a file can have become one that a cloud service would have to fetch |
 | What the engine is handed for such a scan | No path. For each start an open folder and a name to show for it. What a report shows as a path is put together from the names that were listed |
 
 The engine asks the system nothing of this kind by itself, as it asks
@@ -2451,15 +2454,33 @@ included. The reviewer tried what Windows does then: it answers at
 once and says that the file is held, and a read through what was
 opened so waits until the holder lets go. Such an opening is therefore
 closed without a read, and the file is put aside. When everything else
-is read, each file that was put aside is tried once more: a program
-that held its file for an honest reason has let go by then. One that
-is still held is not read, and the report names it with a reason of
-its own, held back by another program, apart from a file that is in
-use. Left unsaid, holding a file back would be a way to hide it from a
-scan that takes no right at all, and a scan with such files must not
-read like one that saw everything. The reports are at layout 8 with
-that reason. The command line's own scan, without the service, opens
-as it did.
+is read, each file that was put aside is tried once more. By what the
+review knows of Windows, the first try has already told the holder to
+let go, so the second is a fair one: a program that held its file for
+an honest reason has let go by then. One that is still held is not read, and the report names it with
+a reason of its own, held back by another program, apart from a file
+that is in use. Left unsaid, holding a file back would be a way to
+hide it from a scan that takes no right at all, and a scan with such
+files must not read like one that saw everything. So the last lines of
+a report say it, and not only the list of what was not read: "No
+threats found" does not stand alone over files that were held back.
+How many files are put aside has a bound, so that nobody fills the
+service's memory with them: above it a held file is named at once,
+without a second try. The reports are at layout 8 with that reason.
+The command line's own scan, without the service, opens as it did.
+
+A caller's scan cannot be told not to wait in the layer that programs
+usually call, so it opens in the layer below as well. There its path
+is looked up among the names of whoever the thread is at that moment,
+and not among the names that hold for everybody: a drive letter, a
+letter that a user defined and a network drive are the caller's own,
+and with the caller's rights on they are found as they are today.
+Among the names for everybody the caller's own would be "not found",
+without a word of why. And a caller's path is gone through as a whole,
+links in the middle included, as today: it is the caller's scan, with
+the caller's rights. For a file on another computer it is that
+computer that decides whether an opening waits, so this holds for the
+files of this computer.
 
 **What an open folder costs others.** While a folder is open, Windows
 lets it be renamed and refuses to rename a folder above it: the
@@ -2475,15 +2496,25 @@ the queue between listing and reading is bounded, so that the walk
 cannot run far ahead of the readers with folders open behind it. What
 remains is measured when it is built, and said.
 
+**A tree that is very deep.** A user can make folders some thousand
+levels deep, and every level is an open folder for the walk. So the
+walk is a loop that keeps its own list of where it is, and does not
+call itself once for every level; it goes no deeper than a bound, and
+a folder below the bound is named in the report with a reason of its
+own. And what waits in the queue for a reader is the file's one name
+and its open folder, not a path: the path that a report shows is put
+together when the report needs it, from the names on the way. A path
+for every waiting file would grow with the square of the depth.
+
 **The four steps**, in the order that the reviewer proposed, each with
 something that runs:
 
 | Step | Ends with |
 |---|---|
-| 1. The opening of a file by its name from an open folder | On both systems. The test of the contact has it as a third way: a link where a file was listed leads to a pipe that the test holds, and the pipe sees nobody. A file that `compact` keeps compressed and that the tests' signature database names is opened so and scanned, and the finding is asserted, so that the content is tested and not only the opening |
-| 2. The walk, and a scan that is handed open folders | One test scans the same tree by both walks, and the two reports are the same but for their times. The scan as its caller keeps the walk that it has: it opens with its caller's rights, and has nothing to gain |
-| 3. Files that are held back | Put aside, tried once more, and named in the report. On CI's Windows a test holds a file back, the scan ends without waiting for it, and a caller's scan does too |
-| 4. What else goes by a path | A scan that is handed open folders is handed no path at all, so that the compiler finds whatever still wants one. Known by reading: the question what a link leads to, which goes through the link; the question where a folder is, which opens the folder by its path; and the check of who signed a file, which opens the files of a package by their paths and hands Windows a path beside the open file. Each is asked of what is open, or is left out for such a scan, and the report says what was left out. A quarantine from such a scan goes by a path as well, and is not in this part |
+| 1. The opening of a file by its name from an open folder | On both systems. The test of the contact has it as a third way: a link at the last name, where a file was listed, leads to a pipe that the test holds, and the pipe sees nobody. Its control is its own, because the one that is there goes by a whole path and shows nothing about this opening: the same opening without the word to go through no link, which has to reach the pipe. A folder that stands under the name since the listing is refused. A file that `compact` keeps compressed and that the tests' signature database names is opened so and scanned, and the finding is asserted, so that the content is tested and not only the opening |
+| 2. The walk, and a scan that is handed open folders | One test scans the same tree by both walks, and the two reports are the same but for their times, each sorted first, because two listings need not come in one order. The tree has in it a junction, a link to a file, a folder with nothing in it, a folder that may not be listed, a name that is no text, a very long path and a folder of the list. A tree deeper than the bound is walked to the bound, and the report says so. The scan as its caller keeps the walk that it has: it opens with its caller's rights, and has nothing to gain |
+| 3. Files that are held back | Put aside, tried once more, and named in the report. On CI's Windows a test holds a file back in three ways: a holder that lets go when it is told, whose file is scanned at the second try and is not among the held ones; one that never lets go, whose file is named; and one that lets go and takes the file again at once, whose file is named, and the scan ends. More held files than are put aside are named at once. A caller's scan ends without waiting as well, and a drive letter that only the caller has is scanned with the same report as before |
+| 4. What else goes by a path | A scan that is handed open folders is handed no path at all, so that the compiler finds whatever still wants one. Known by reading: the question what a link leads to, which goes through the link; the question where a folder is, which opens the folder by its path; and the check of who signed a file, which opens the files of a package by their paths and hands Windows a path beside the open file. Each is asked of what is open, or is left out for such a scan, and the report says what was left out. The signature of a package is left out at first, with a word in the report. A quarantine from such a scan goes by a path as well, and is not in this part |
 
 **Looked at and not taken.** *The one call from an open folder at the
 top, with the whole rest of the path.* It goes through no link either,
@@ -2497,6 +2528,26 @@ this one. It stays a way to shorten what an open folder costs others,
 if that turns out to matter. *The setting of Windows for a process
 that refuses junctions which a user without rights made* is a second
 belt, and not looked up yet.
+
+###### What the review of this layout added
+
+The reviewer read the layout as it was first written, and built or
+tried nothing for it. He would change nothing in its order, and asked
+for six things to be written into it before any code:
+
+1. A caller's scan opens in the layer below too, by the caller's own
+   names for drives, with a test of a drive letter that only the
+   caller has, and the promise holds for the files of this computer.
+2. The opening of a file refuses a folder, and what was opened is
+   asked whether its content is on this disk, not the listing.
+3. The third way in the test of the contact has the link at the last
+   name, and a control of its own.
+4. Held files: three ways of holding in the test, a bound on how many
+   are put aside, and the last lines of a report say it.
+5. A tree that is very deep: a loop, a bound, and no path for every
+   file that waits.
+6. What the tree for the two walks has in it, and that the reports are
+   sorted before they are compared.
 
 ## Decisions
 
