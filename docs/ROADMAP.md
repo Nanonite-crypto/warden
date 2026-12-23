@@ -1937,7 +1937,7 @@ something that runs:
 | Part | Ends with |
 |---|---|
 | 1. The service opens what a user can move without following a link, anywhere on the way. A mend of what is built, on its own, before the rest. [Built](#the-first-part-of-it-as-built) | The looks at the list and the look below a folder open the top of the volume, which no user can move, and go down from there, name by name, each opened from the folder before it and as what it is; a link on the way ends the look, and the entry rests. On CI's Windows a link further up leads to a pipe that the test holds, and the pipe sees nobody: that tests the contact, and not only the result |
-| 2. A scan that reads with the service's own rights lists and opens in the same way, and no scan waits for a file that another program holds back | The engine's part. [Laid out](#the-second-part-of-it-as-laid-out) when the first part had shown what Windows does, in four steps. [The first](#the-first-step-of-it-as-built) and [the second](#the-second-step-of-it-as-built) of them are built: the opening of a file by its name from an open folder, and the walk on what is open, which is held against the walk by paths and which no scan of the service uses yet. [Of the third](#the-third-step-of-it-so-far), that walk does not wait for a file that another program holds back; a caller's scan still does |
+| 2. A scan that reads with the service's own rights lists and opens in the same way, and no scan waits for a file that another program holds back | The engine's part. [Laid out](#the-second-part-of-it-as-laid-out) when the first part had shown what Windows does, in four steps. [The first](#the-first-step-of-it-as-built) and [the second](#the-second-step-of-it-as-built) of them are built: the opening of a file by its name from an open folder, and the walk on what is open, which is held against the walk by paths and which no scan of the service uses yet. [Of the third](#the-third-step-of-it-so-far), that walk does not wait for a file or a folder that another program holds; a caller's scan still does, and [what changes that](#the-second-half-of-the-third-step-as-laid-out) is laid out |
 | 3. Scans on a schedule | The rest of this layout |
 
 **Two ways are known for the first two parts**, and what is not known
@@ -2823,6 +2823,84 @@ were read, in 582 thousandths of a second.
 [TESTING.md](TESTING.md#files-and-folders-that-another-program-holds)
 has what the tests printed and the changes to the code that were made
 to see whether a test fails.
+
+###### The second half of the third step, as laid out
+
+Not built. Written before any code, because it takes back one sentence
+of the layout above: "the scan as its caller keeps the walk that it
+has: it opens with its caller's rights, and has nothing to gain".
+
+**It has something to gain.** The reviewer showed that a program can
+keep the usual listing of a folder waiting for as long as it likes, and
+the usual opening of a file too. A scan as its caller lists
+and opens in the usual way, so one program of one user, with no right
+but to open its own folder, can stop that user's scan through the
+service for good, and with it one of the places that the service has
+for scans. The walk on what is open does not wait at either. So every
+scan through the service is to walk on what is open: a caller's with
+the caller's rights on, as today, and no scan through the service by
+paths any more. The command line's own scan, without the service,
+keeps the walk by paths and waits as any program does.
+
+**What it changes for a caller, and what not.** The tests of the
+second step hold the two walks against each other, and they give the
+same report of a tree that both can read. Three things are new for a
+scan as its caller. A file that is held back is tried twice and then
+named, and a folder that is held is named, where the scan waited. A
+tree deeper than the bound, 1,024 folders on Windows, is walked to the
+bound and the report says so. And what somebody puts in the way
+between a listing and an opening is not read, which for a scan with
+its caller's rights protects nobody and costs nothing.
+
+**The rights.** The walk takes the caller's rights on for as long as
+it lists and opens folders, and a reader takes them on for the opening
+of a file and lays them down before the file is asked where it is and
+read. That is how the walk by paths does it, and the same part of the
+engine is to do it for both.
+
+**Where a scan starts.** A caller names a path, and the walk needs
+something open. So a start is opened by its path, once, with the
+caller's rights on:
+
+| What holds for the opening of a start | How, on Windows |
+|---|---|
+| It is the path that the caller named, among the caller's own names for drives | One call of the layer below the usual one, with the engine's exact form of the path under the name that this layer has for the drives of whoever the thread is at that moment. The reviewer tried it: with a user's rights on, a letter of that user's session is found, and one of another session of the same user is not, as with the usual opening. The option by which the service's own letters would be used instead is never given |
+| Links on the way and at its end are gone through | It is the caller's path, with the caller's rights: as today. Whatever a link leads to learns who asked and cannot act for the caller, by the same words that the way to a folder of the list is opened with |
+| It does not wait | The call is told to come back at once. A start that another program holds is an error of the request, said at once: the caller named it, and nothing is put aside for it |
+| It is a folder to walk or a file to read | What was opened is asked what it is. A file is read through that opening, as the only file of the scan. Anything else is refused |
+| Only an exact path is opened so | A path that is not in the engine's exact form is refused before the call, and so is a name that ends in a colon, which in that layer opens a whole volume |
+| No right is used that the caller's rights do not give | The word for a program that may back files up is left out, as in the opening of a folder and of a file by its name |
+
+On Linux a start is opened by its path and told not to wait, links
+gone through, and what was opened is asked whether it is a folder or a
+file.
+
+**What is not promised.** The service takes paths on drives, and a
+letter of the caller's can lead to another computer. By the reviewer's
+trial the word not to wait does nothing there: the other computer
+decides. A scan of such a path can wait as it does today, and nothing
+is built against that.
+
+**What shows it.**
+
+- On both systems, the tests of the service that scan through it give
+  the reports that they gave: they are not changed for this.
+- A start that is a file; one that is a link to a folder; one that is
+  held, which is an error at once.
+- On CI's Windows, with the installed service and the second user: the
+  scan by a drive letter of that user's own making, which is tested
+  already, gives the report that it gave.
+- On CI's Windows: a folder that a program holds without sharing it,
+  with a word to be told first. The control is the usual listing in a
+  thread of the test, which has to be still waiting after a time that
+  the walk needs many times over; the scan names the folder as in use
+  and ends. And a file that a program holds back in a scan as its
+  caller: tried twice, named, and not waited for.
+
+**In which order.** The rights in the walk on what is open, and the
+opening of a start on both systems, with their tests. Then the
+service's scans by that walk, and CI. The check of who signed a file
+still goes by a path, and is the fourth step's.
 
 ## Decisions
 
