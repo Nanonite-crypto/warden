@@ -1910,7 +1910,11 @@ has what the step ends with, and why it is built after the second
 piece's run in the virtual machine. This is how it is to be built
 where the plan left that open. It departs from the plan in three
 places, and in one it gives a user less than the phase's table does:
-each is marked. Nothing of it is built.
+each is marked. Two things were added to the third part on the same
+day, when the second part was built and its steps had left notes for
+this one: that each place of a schedule stands by itself, and how a
+scheduled scan comes to a file's package. Each is marked as well.
+Nothing of the third part is built.
 
 **It begins with a fault in what is built**, which the review of this
 layout found. The first writing said that a folder which a schedule
@@ -2114,8 +2118,141 @@ something: the history says that nothing was scanned, as it does for
 a scan of which everything was left out, and what every caller is
 told about the last scheduled scan says so too.
 
+**Each place of a schedule by itself.** Added on 2026-12-23, when the
+second part was built. Since [the second half of its third
+step](#the-second-half-of-the-third-step-as-built) a scan that a
+caller asks for fails as a whole when one of its paths cannot be
+opened: a scan that left a path out would be another scan than the one
+that was asked for, and the caller is there to be told. A schedule has
+nobody there, and the review of that half said what follows if it
+ended as a whole: whoever can hold one of its folders for a moment, or
+give one another name, would stop the scan of all the others, night
+after night. So a scheduled scan opens each of its places by itself,
+and scans what it could open.
+
+| A place of the schedule | What the scan does |
+|---|---|
+| It is opened | It is scanned |
+| Nothing is there, or a file, or a link at the place or on the way | It is not scanned, as above, and the others are |
+| Another program holds it | It is put aside and tried once more, when the other places are open and two seconds after the first try at the earliest. Held again, it is not scanned, and the others are |
+| None could be opened | Nothing was scanned, as above |
+
+A place that was not scanned is said as loudly as a finding. To keep a
+folder from being scanned is what somebody with something to hide in
+it would do, and the tables above say that a user who may write above
+a folder can:
+
+- The report names each such place with its reason, in a list of its
+  own, and its last lines have a line with their number before the
+  result. The result of such a scan is never "No threats found." alone.
+- The history keeps the number with the scan, and the entry does not
+  read as that of a scan which found nothing.
+- `status` tells every caller that the last scheduled scan did not
+  scan all that its schedule names, and how many places it did not.
+  Which places is for whoever may read the folders that a schedule
+  names.
+- The log has a line for each.
+
+Four smaller things that the steps of the second part left for this
+one:
+
+| Asked for | So |
+|---|---|
+| The history of a scheduled scan carries each of these numbers by itself, with a path or two of each kind, and does not read as clean when one of them is above nought: folders that lay too deep, files that were held back, folders that another program held, and folders that are not on this disk | So. They are in the last lines of a report as for every scan, and the history keeps them with the scan |
+| The time before a second try is the scan's own to say: two seconds for a scheduled scan, since nobody waits for it | The engine's walk has one number for it, half a second. It is to take the time from whoever starts the scan, and a caller's scan keeps the half second |
+| A scan with the service's own rights counts the files that are in use in its last lines as well, because a program can open its own file without sharing it | A line with their number before the result, as for the files that were held back |
+| A report says which kind of scan it is of | A report says whether a caller asked for the scan or a schedule did, and so with whose rights it read and whether it went by a name. Whoever reads the history then knows why a finding of the night says that a package was not looked for, if one still says that |
+
+To be measured before scans on a schedule are on for anybody: for how
+long a real scan keeps a folder above the one that it is in from being
+given another name.
+
+**A file's package, without a name.** Added on 2026-12-23, with [the
+fourth step of the second part](#the-fourth-step-of-it-as-built). A
+scheduled scan reads with the service's own rights and with nobody
+else's, so it is the kind of scan that goes by no name. The check of
+who signed a file is handed the open file and no path, and it looks
+for no package: a package is found by the names of the folders above a
+file, and with the service's rights a name can lead to what only the
+service may read. A finding in a file of an app from the Store is then
+reported, with a reason that says that a package was not looked for.
+
+That must not reach people so. A scan of everything is the scan that
+reads the folder in which Windows keeps those apps. A scan without an
+administrator's rights sees that folder and cannot list it: a run in
+phase 4 showed that, and its repeat with an administrator's rights
+found more than fifty thousand files there
+([TESTING.md](TESTING.md#false-positives)). It is where a published
+rule that matches a file of a signed package has to give way, and
+where [the package's signature](TRUST.md#package) was first needed.
+
+Two ways are known. The first is to be tried, and the second is what
+is left if the first does not hold.
+
+*By where the open file is.* The engine's question stays as it is, by
+no name. The service gives the check a second way to a package, which
+goes by what the system says of the open file and by nothing that
+anybody wrote:
+
+1. The open file is asked where it is, as the files of a scan are
+   asked for the sake of the list: its volume, and the names from the
+   top.
+2. The folders on that way are opened from the top of the volume,
+   name by name, each from the one before it and as what it is, with
+   no link followed: as [the first part](#the-first-part-of-it-as-built)
+   opens a place.
+3. In such a folder the two files that describe a package are opened
+   by their names from the open folder, as files, without waiting for
+   a program that holds one, and not at all if their content is not on
+   this disk: as the walk opens a file.
+4. What they say is held against the bytes that were scanned, as
+   today. The signature has to hold and to lead to a publisher of the
+   list, the list of the package's files has to be the one that was
+   signed, and the blocks of the scanned file have to be in it, under
+   the names that lead from the package's folder to the file.
+
+Nothing is trusted for where it lies. Whoever can write above a file
+can put two such files there, and they are read, by readers that are
+fuzzed; a signature that Windows does not trace to a publisher of the
+list vouches for nothing, as in a caller's scan. What the way there
+must not do is open something with the service's rights that a user
+chose by a name, and it does not: it opens the folders that are on the
+real way from the top of the volume to the open file, and in them two
+names of the check's own.
+
+Not known, and to be tried on CI's Windows before any of it is built:
+
+- Whether an open file in a package's folder is told a place whose
+  names lead back to it. A file with a second name is told one of its
+  names, and if that is the one outside the package, no package is
+  found, which is the safe side.
+- Whether the folders above such a file are opened one by one with
+  the rights that the installed service has.
+- Whether CI's Windows has a package of the Store to try it on. A
+  package of the test's own making is signed by nobody whom the
+  machine trusts, and to make the machine trust the test would be a
+  change to its list of certificates. Without a package there, the way
+  is tested with a stand-in for what Windows says of the signature, as
+  the route by names is today, and its first real package is on the
+  author's computer, in a run that is his to make.
+- What it costs for a file. The check is asked only about a file with
+  a finding that a signature could outweigh, which is few files.
+
+*By saying it.* If the first way does not hold, a scheduled scan looks
+for no package, and that is said where somebody decides and where
+somebody reads: when a schedule is set, in what `schedules` shows, in
+the last lines of the report of each scheduled scan, with the number
+of findings for which a package was not looked for, and in the
+history. A finding of that kind is told apart from the others wherever
+findings are counted.
+
+Either way, no scan with the service's own rights goes by a name.
+
 **Nothing of a scheduled scan is told to a user** but what the plan
-says: when the last one ran, and whether it came to its end. What it
+says: when the last one ran, and whether it came to its end. Added
+with the first of the two blocks above: and how many of the places
+that its schedule names it did not scan, because a scan that passed a
+folder over has not come to the end that a user counts on. What it
 found is in the administrators' history, and `status` gives a caller
 with an administrator's rights its counts. Nobody is told unasked: the
 app of phase 7 is where a finding of the night reaches somebody.
@@ -2244,7 +2381,15 @@ schedule, and the scan is in the administrators' file.
   written, which is written later; a start that cannot be written,
   which keeps the scan from starting; a scan that does not move, which
   is given up; what a user is told and what a user is refused; and a
-  schedule none of whose folders is there.
+  schedule none of whose folders is there. Added with the two blocks
+  above: a schedule one of whose places is not there, is a link, or is
+  held at both tries, of which the others are scanned and that one is
+  named, counted before the result and kept in the history; a place
+  that is held at the first try and let go of before the second, which
+  is scanned; and a file with a finding in a folder with the two files
+  of a package, with a stand-in for what Windows says of the
+  signature, which a scheduled scan clears by where the file is and
+  not by what it is called.
 - *As the programs*, with the real clock and a schedule for the next
   minute: the service's program is ended from outside in the middle of
   a scheduled scan, twice.
@@ -2255,7 +2400,8 @@ schedule, and the scan is in the administrators' file.
   link is not scanned, and nothing behind the link is opened; and the
   service's process is ended from outside and Windows starts it again
   by itself, which would be the first time that a test here waits for
-  Windows to do that.
+  Windows to do that. Added: the three things that are not known about
+  the way to a package, before any of it is built.
 - *In the virtual machine*, with the fifth step: a moment that passes
   while the machine is off.
 
@@ -2289,6 +2435,16 @@ it, not built, and open to the author's word:
 8. No scan waits for a file that another program holds back, and a
    scheduled scan that does not move for 30 minutes is given up.
 9. The folders of the list are looked at once an hour without a scan.
+10. Added on 2026-12-23: a scheduled scan opens each of its places by
+    itself and scans what it could open. A place that is held gets a
+    second try, and one that was not scanned is said as loudly as a
+    finding. A caller's scan still fails as a whole.
+11. Added the same day: a scheduled scan finds a file's package by
+    where the open file is, on what is open, if what is not known
+    about that holds on CI's Windows. If it does not, such a scan
+    looks for no package and says so wherever a schedule is set and a
+    scheduled scan is read. It goes by no name either way, and
+    schedules are given to nobody before one of the two is built.
 
 ##### The first part of it, as built
 
@@ -2941,7 +3097,9 @@ what a scan starts at is opened by its path, once.
   them cannot be opened: a scan that left a path out would be another
   scan than the one that was asked for. For a schedule that names
   several folders that is a question of its own, and the third part's
-  layout has to answer it.
+  layout has to answer it. [It does
+  since](#the-third-pieces-fourth-step-as-laid-out): each place of a
+  schedule stands by itself.
 - *The error's code.* `not_found` is for everything that is about what
   is at the path, and `bad_request` for a path that is written in a
   way that no scan starts at. Until now `not_found` was for a path at
@@ -3070,7 +3228,8 @@ whole when one of its folders cannot be opened, or whoever can hold or
 rename one folder stops the scan of all the others. There each start
 stands by itself, one that is held gets a second try, the rest is
 scanned, and a start that is missing is said in the last lines and in
-the history as loudly as a finding.
+the history as loudly as a finding. [The
+layout](#the-third-pieces-fourth-step-as-laid-out) has it since.
 
 ###### The fourth step of it, as laid out
 
@@ -3351,6 +3510,9 @@ schedule is given to anybody: by finding a package on what is open,
 for which the reviewer has an idea that nobody has tried, to ask the
 open file where it is and open the folders above from there, name by
 name and through no link; or by saying it where a schedule is set.
+[The layout](#the-third-pieces-fourth-step-as-laid-out) has both
+since, the first to be tried and the second if the first does not
+hold.
 
 ###### After the fourth step: one scan by paths
 

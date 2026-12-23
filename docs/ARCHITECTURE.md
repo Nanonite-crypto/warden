@@ -1736,10 +1736,11 @@ at any time and still returns a report of what it covered.
 **Two scans.** The engine has two. The steps above hold for both, and
 they differ in how a file is come to. `Scanner::scan` finds its files
 by their paths, with the rights of the program, and is the scan of a
-program that its user runs: the command line. `Scanner::scan_open_folders_as` is handed open folders
-and files to start at and no path, and opens everything below by its
-one name from an open folder: [the walk on what is
-open](#the-walk-on-what-is-open), which is how the service scans. The
+program that its user runs: the command line.
+`Scanner::scan_open_folders_as` is handed open folders and files to
+start at and no path, and opens everything below by its one name from
+an open folder: [the walk on what is open](#the-walk-on-what-is-open),
+which is how the service scans. The
 two things below belong to the second alone. Both were built for the
 scan by paths first, and that scan could be handed them until the walk
 on what is open had taken everything over that the service does. Then

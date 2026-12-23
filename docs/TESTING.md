@@ -2163,7 +2163,7 @@ went over as in every run before it.
 
 Every run since has had a machine of one kind or the other, and each
 answered as its kind had before. Run by run, up to the run of
-`b4d34ac`: how the machine's disk says that it is connected, what
+`64f065d`: how the machine's disk says that it is connected, what
 became of the mark between the two volumes, and what the two questions
 about a file cost on that machine, in millionths of a second for a
 file ([BENCHMARKS.md](BENCHMARKS.md#what-leaving-a-folder-out-costs-a-scan)
@@ -2208,11 +2208,12 @@ says what is timed):
 | `920089b` | 17 | stayed, three times of three | 27.2 | 5.9 |
 | `8a61d38` | 10 | went over, three times of three | 36.4 | 5.9 |
 | `b4d34ac` | 10 | went over, three times of three | 26.0 | 5.4 |
+| `64f065d` | 17 | stayed, three times of three | 26.6 | 5.5 |
 
-Within a volume the mark went over in every one of the thirty-seven runs,
-three times of three: a hundred and eleven of a hundred and eleven. Between
+Within a volume the mark went over in every one of the thirty-eight runs,
+three times of three: a hundred and fourteen of a hundred and fourteen. Between
 two volumes it went over on each of the twenty machines whose disk
-says 10, and on none of the seventeen whose disk says 17. What one of those printed, in
+says 10, and on none of the eighteen whose disk says 17. What one of those printed, in
 the fourth run:
 
 ```text
@@ -2238,7 +2239,7 @@ the machine of the sixth run, which carried the mark between its two
 volumes, both said NTFS with the same flags as well, and both disks
 the way numbered 10, which is what the first disk of the three
 machines before had said. So the way the disks are connected and the
-kind of name of the second volume go together in all thirty-seven runs: these
+kind of name of the second volume go together in all thirty-eight runs: these
 runs cannot tell which of the two matters, or whether something else
 does that was not printed. One machine with the two mixed would. An entry of the list and a folder that is made to fit it are on
 one volume, so the answer within a volume is the one that matters
@@ -3476,9 +3477,10 @@ The reviewer then tried that on a Windows 11, on NTFS:
 | The folder itself, shared for all three | Yes. Without sharing for removing, no: "in use" |
 | A listing of the folder by its path that is under way | Yes |
 | A file in it that is only mapped, with no opening left | Yes |
-| A file in it that was opened by a second name outside the folder | Yes: what counts is the name that it was opened by |
+| A file in it that was opened by a second name outside the folder | Yes: what counts is the name that it was opened by. The same file, opened by its name in the folder: no, "access denied" |
 
-The last three rows were tried on one disk and in three of the four
+The last three rows, and what is said of the folder itself without
+sharing for removing, were tried on one disk and in three of the four
 ways. So the first version would have failed. The control as built
 moves a folder with nothing open below it, and the tries that it makes
 for the new name are there for another program that has a file of the
