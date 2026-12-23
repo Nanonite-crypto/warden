@@ -777,6 +777,11 @@ impl Asked {
         self.not_opened.lock().unwrap().push(name.to_owned());
     }
 
+    /// Says that a folder called `name` can be opened again.
+    pub fn can_be_opened_again(&self, name: &str) {
+        self.not_opened.lock().unwrap().retain(|shut| shut != name);
+    }
+
     /// Says that every folder called `name` belongs to `owner` from
     /// here on, and `None` that the system does not say whose it is.
     /// What a test cannot make for real: a folder that changed hands,
@@ -843,6 +848,14 @@ impl Asked {
     /// taken out.
     pub fn is_on_a_drive_that_is_gone(&self, name: &str) {
         self.volumes_gone.lock().unwrap().push(name.to_owned());
+    }
+
+    /// Says that the drive of every folder called `name` is back.
+    pub fn its_drive_is_back(&self, name: &str) {
+        self.volumes_gone
+            .lock()
+            .unwrap()
+            .retain(|gone| gone != name);
     }
 
     /// How often the service was refused a folder that it tried to

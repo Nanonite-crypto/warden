@@ -1324,9 +1324,8 @@ fn folders_that_scans_leave_out_are_named_shown_and_taken_back_through_the_comma
     let said = String::from_utf8(scan.stderr).unwrap();
     assert!(!said.contains("note:"), "{said}");
 
-    // The folder goes. Its entry stays in the list and rests: the
-    // status says so, and a scan says that a folder of the list was
-    // not left out, next to its report and not in it.
+    // The folder goes. Until a scan has seen that, its entry is in the
+    // list and rests, and the status says so.
     std::fs::remove_dir_all(&nested).unwrap();
     let status = stdout_of(warden().args(["service", "status", "--endpoint", at]));
     assert!(
@@ -1337,23 +1336,17 @@ fn folders_that_scans_leave_out_are_named_shown_and_taken_back_through_the_comma
         ),
         "{status}"
     );
-    const NOTE: &str = "note: 1 folder of the list of what scans leave out was not left out by \
-                        this scan: it is not there, or is not the folder that was named. `warden \
-                        service exclusions` says which, to an administrator.\n";
-    let scan = warden()
-        .args(["service", "scan", "--no-progress", "--endpoint", at])
-        .arg(&fixture.tree)
-        .assert()
-        .code(0)
-        .get_output()
-        .clone();
-    assert_eq!(String::from_utf8(scan.stderr).unwrap(), NOTE);
-    assert!(
-        !String::from_utf8(scan.stdout).unwrap().contains("note:"),
-        "the note is no part of the report"
-    );
-    // The same with the report as JSON: the report is all that is
+    // The next scan says that a folder of the list was not left out,
+    // and that the service took it out of the list: next to its report
+    // and not in it. Here the report is JSON, and is all that is
     // written where the report goes.
+    const NOTE: &str = "note: 1 folder of the list of what scans leave out was not left out by \
+                        this scan: it was not there, was not the folder that was named, or could \
+                        not be looked at. The service has taken 1 folder out of that list: the \
+                        folder that was named is gone, or something else is at its place. Name \
+                        the folder again if it is to be left out. `warden service exclusions` \
+                        shows the list, and `warden service changes` what was taken out of it, \
+                        to an administrator.\n";
     let scan = warden()
         .args([
             "service",
@@ -1371,16 +1364,43 @@ fn folders_that_scans_leave_out_are_named_shown_and_taken_back_through_the_comma
     assert_eq!(String::from_utf8(scan.stderr).unwrap(), NOTE);
     let json: Value = serde_json::from_slice(&scan.stdout).unwrap();
     assert_eq!(json["stats"]["folders_left_out"], 0);
-    // And the history has it with the scan.
-    let history =
-        stdout_of(warden().args(["service", "history", "--limit", "1", "--endpoint", at]));
-    let of_the_scan = history
-        .lines()
-        .find(|line| line.contains("  finished  "))
-        .unwrap();
+    // The list is empty from then on, and the next scan has nothing to
+    // say about it.
+    let status = stdout_of(warden().args(["service", "status", "--endpoint", at]));
     assert!(
-        of_the_scan.ends_with("; 1 folder of the list not left out"),
+        status.ends_with(
+            "Left out        nothing: the list of folders that scans leave out is empty\n"
+        ),
+        "{status}"
+    );
+    let scan = warden()
+        .args(["service", "scan", "--no-progress", "--endpoint", at])
+        .arg(&fixture.tree)
+        .assert()
+        .code(0)
+        .get_output()
+        .clone();
+    assert_eq!(String::from_utf8(scan.stderr).unwrap(), "");
+    // The history has it with the scan that saw it, and the record of
+    // changes has what the service did, as the service's own.
+    let history =
+        stdout_of(warden().args(["service", "history", "--limit", "2", "--endpoint", at]));
+    let of_the_scans: Vec<&str> = history
+        .lines()
+        .filter(|line| line.contains("  finished  "))
+        .collect();
+    assert_eq!(of_the_scans.len(), 2, "{history}");
+    assert!(
+        of_the_scans[0].ends_with("; 1 folder of the list not left out"),
         "{history}"
+    );
+    assert!(!of_the_scans[1].contains("of the list"), "{history}");
+    let changes = stdout_of(warden().args(["service", "changes", "--endpoint", at]));
+    let ended = changes.lines().last().unwrap();
+    assert!(
+        ended.contains("  the service  exclusions.ended: {\"id\":2,\"as\":")
+            && ended.contains(" started, no folder was at its place. An entry is for the folder"),
+        "{changes}"
     );
 }
 
@@ -1539,6 +1559,7 @@ fn text_from_the_other_end_cannot_rewrite_the_terminal() {
                 report,
                 omitted: 3,
                 list_resting: 0,
+                list_taken_out: 0,
             },
         ]
     };
@@ -1649,6 +1670,7 @@ fn a_report_of_another_layout_is_not_read_as_if_it_were_this_one() {
             report: json!({"schema": 99, "detections": []}),
             omitted: 0,
             list_resting: 0,
+            list_taken_out: 0,
         }]
     });
     warden()

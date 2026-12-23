@@ -171,8 +171,9 @@ fn a_long_report_comes_in_parts_that_each_fit_a_frame() {
                 report,
                 omitted,
                 list_resting,
+                list_taken_out,
             } => {
-                assert_eq!((id, omitted, list_resting), (7, 0, 0));
+                assert_eq!((id, omitted, list_resting, list_taken_out), (7, 0, 0, 0));
                 break report;
             }
             _ => {}

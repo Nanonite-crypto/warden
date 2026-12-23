@@ -23,13 +23,7 @@
 //! place is opened once, and the entry counts only if the folder there
 //! has the entry's number, its owner and its mark. Then the scan leaves
 //! out the place that this very folder has at that moment, which also
-//! covers a folder whose name was written in other letters since. If
-//! nothing is there, or something else, the entry rests: nothing is
-//! left out for it, and the list, the status and every scan say so.
-//! What is put there while a scan runs is, for that scan, what was
-//! there when it started. The folders are looked at once more when the
-//! scan has ended, and the log says if one of them is no longer the
-//! same.
+//! covers a folder whose name was written in other letters since.
 //!
 //! The number alone would not do. A file system may give the number of
 //! a folder that is gone to a new one: on NTFS, the number is where the
@@ -48,9 +42,47 @@
 //! mark up, and sets one that a caller chose only for a caller that
 //! holds the right to restore files, which the programs of an
 //! administrator can have. Giving a folder its mark is the one thing
-//! that the service ever writes to a folder of the list. Whoever may
-//! write to the folder can take the mark off again. Then the entry
-//! rests and the folder is scanned.
+//! that the service ever writes to a folder of the list.
+//!
+//! A mark cannot be made up, and it can be carried. Whoever may write
+//! to the folder can take its mark off, and Windows itself moves a
+//! mark from one file to another for whoever may write to both: that
+//! is how a shortcut still finds a file that was moved to another
+//! drive. So the mark settles it against somebody who never could
+//! write into the folder that was named, and not against somebody who
+//! could: such a user can keep the mark, and put the number, the owner
+//! and the mark on another folder once the first one is gone.
+//!
+//! # An entry ends with its folder
+//!
+//! That is why an entry does not wait for its folder to come back. If
+//! a look finds that the folder is gone from a volume that is there,
+//! or that something else is at its place, the entry is over, and the
+//! service takes it out of the list: [`List::without_the_ended`]. A
+//! folder that is put there later is another folder, whatever it is
+//! made to look like, because no entry is left that it could count
+//! for. The looks are the one before every scan, the one when a scan
+//! has ended, and one when the service starts. Reading the list or
+//! the status takes nothing out: it says what the next scan will do.
+//!
+//! Only an answer ends an entry. A drive that is not there may have
+//! the folder on it still, and a folder that could not be opened or
+//! asked may be the one that was named: such an entry rests, nothing
+//! is left out for it, and it counts again when the folder is seen to
+//! be the same.
+//!
+//! What this costs: an entry does not outlive a folder that a program
+//! replaces with a new one, nor one that is moved away at the moment a
+//! scan starts and back a moment later. The record of changes has what
+//! an administrator needs to name the folder again. And what it leaves
+//! open: the time between a folder going and the next look. A folder
+//! with the number, the owner and the mark of the one that was named,
+//! put there within that time, counts as the one that was named.
+//!
+//! This is the one change of the list that no administrator makes. It
+//! is made for whatever scan sees it, a user's too. It only ever leads
+//! to more being scanned, and nobody can bring it about without having
+//! changed the folder first.
 //!
 //! A folder on a file system that gives its folders no such number, or
 //! that keeps no mark for them, cannot be left out at all, because it
@@ -380,6 +412,35 @@ impl List {
         Ok((after, id))
     }
 
+    /// The list without the entries that a look found to be over, and
+    /// those entries with why. `looked_at` is the list as it was when
+    /// the folders were looked at, and `over` is what that look found:
+    /// see [`Held::over`].
+    ///
+    /// The look is done without the lock on the state, so the list may
+    /// have changed since. Only an entry that is still, field for
+    /// field, the one that was looked at is taken out: one that was
+    /// taken back and named anew in between is another entry, even
+    /// under the same number, and stays.
+    #[must_use]
+    pub fn without_the_ended(
+        &self,
+        looked_at: &[Folder],
+        over: &[(u64, String)],
+    ) -> (Self, Vec<(Folder, String)>) {
+        let mut after = self.clone();
+        let mut ended = Vec::new();
+        for (id, why) in over {
+            let Some(seen) = looked_at.iter().find(|folder| folder.id == *id) else {
+                continue;
+            };
+            if let Some(at) = after.folders.iter().position(|folder| folder == seen) {
+                ended.push((after.folders.remove(at), why.clone()));
+            }
+        }
+        (after, ended)
+    }
+
     /// The list without the folder that has the number `id`, and that
     /// folder. `None` if no folder has it.
     #[must_use]
@@ -576,6 +637,25 @@ enum Now {
     Unknown(String),
 }
 
+impl Now {
+    /// Why the entry is over, if it is: the folder that was named is
+    /// not at its place, on a volume that is there, or what is there
+    /// was asked and is not that folder. As the end of a sentence that
+    /// begins with when it was seen.
+    ///
+    /// Only an answer counts. A drive that is away may have the folder
+    /// on it still, and a folder that could not be opened or asked may
+    /// be the one that was named: such an entry rests, and may count
+    /// again.
+    fn over(&self) -> Option<String> {
+        match self {
+            Self::NotThere => Some("no folder was at its place".to_owned()),
+            Self::Other(what) => Some(format!("there was {what} at its place")),
+            Self::Same(..) | Self::NoVolume | Self::Unknown(_) => None,
+        }
+    }
+}
+
 fn now(system: &dyn System, folder: &Folder) -> Now {
     let open = match system.open(&folder.place()) {
         Ok(open) => open,
@@ -631,9 +711,15 @@ pub struct Held {
     /// where that folder is at this moment: of every entry whose folder
     /// is there and is the one that was named.
     pub folders: Vec<(u64, Place)>,
-    /// How many entries rest: their folder is not there, is not the
-    /// one that was named, or could not be looked at.
+    /// How many entries do not count: their folder is not there, is
+    /// not the one that was named, or could not be looked at.
     pub resting: usize,
+    /// Of those, the entries that are over, by their numbers in the
+    /// list and with why: the folder that was named is gone from a
+    /// volume that is there, or something else is at its place. Such
+    /// an entry never counts again, and is to be taken out of the
+    /// list: see [`List::without_the_ended`].
+    pub over: Vec<(u64, String)>,
     /// Of the folders that count, into how many somebody other than an
     /// administrator can write at this moment. One that could not be
     /// looked at for that is counted with them.
@@ -674,7 +760,12 @@ pub fn held(system: &dyn System, folders: &[Folder]) -> Held {
                 }
                 held.folders.push((folder.id, place));
             }
-            _ => held.resting += 1,
+            other => {
+                held.resting += 1;
+                if let Some(why) = other.over() {
+                    held.over.push((folder.id, why));
+                }
+            }
         }
     }
     held
@@ -770,8 +861,9 @@ fn entry(
         }
         Now::NotThere => {
             notes.push(
-                "no folder is at its place: nothing is left out for this entry while that is \
-                 so, and a folder that is made there is another folder"
+                "no folder is at its place: nothing is left out for this entry, and the next \
+                 scan takes it out of the list. A folder that is made there is another folder: \
+                 name it, if it is to be left out"
                     .to_owned(),
             );
             (Stands::NotThere, folder.place())
@@ -779,22 +871,22 @@ fn entry(
         Now::NoVolume => {
             notes.push(
                 "the drive that it is on is not there: nothing is left out for this entry \
-                 while that is so"
+                 while that is so, and the entry stays for when the drive is back"
                     .to_owned(),
             );
             (Stands::NotThere, folder.place())
         }
         Now::Other(what) => {
             notes.push(format!(
-                "there is {what} at its place now, which is scanned: name it again if it is \
-                 what is meant"
+                "there is {what} at its place now, which is scanned. The next scan takes this \
+                 entry out of the list: name the folder that is to be left out, if one is"
             ));
             (Stands::AnotherFolder, folder.place())
         }
         Now::Unknown(why) => {
             notes.push(format!(
                 "the service could not look at the folder ({why}): nothing is left out for \
-                 this entry while that is so"
+                 this entry while that is so, and the entry stays"
             ));
             (Stands::NotLookedAt, folder.place())
         }
@@ -1065,6 +1157,66 @@ mod tests {
     }
 
     #[test]
+    fn only_an_entry_that_is_still_the_one_that_was_looked_at_is_taken_out() {
+        let looked_at = vec![
+            folder(1, &["games"]),
+            folder(2, &["mods"]),
+            folder(3, &["maps"]),
+        ];
+        let list = |folders: &[Folder]| List {
+            next: 10,
+            folders: folders.to_vec(),
+        };
+        let over = |ids: &[u64]| -> Vec<(u64, String)> {
+            ids.iter().map(|id| (*id, format!("why {id}"))).collect()
+        };
+        // Nothing is over: the list is as it was.
+        let (after, ended) = list(&looked_at).without_the_ended(&looked_at, &[]);
+        assert_eq!(after, list(&looked_at));
+        assert!(ended.is_empty());
+        // Two are over, and the list is as it was looked at: both go,
+        // each with why, and the third stays.
+        let (after, ended) = list(&looked_at).without_the_ended(&looked_at, &over(&[1, 3]));
+        assert_eq!(after.folders(), &looked_at[1..2]);
+        assert_eq!(after.next, 10);
+        assert_eq!(
+            ended,
+            [
+                (looked_at[0].clone(), "why 1".to_owned()),
+                (looked_at[2].clone(), "why 3".to_owned())
+            ]
+        );
+        // Between the look and now, one of them was taken back: it is
+        // not there to be taken out, and that is no error.
+        let (after, ended) = list(&looked_at[1..]).without_the_ended(&looked_at, &over(&[1, 3]));
+        assert_eq!(after.folders(), &looked_at[1..2]);
+        assert_eq!(ended.len(), 1);
+        // And one was taken back and named anew, which makes another
+        // entry of it: with another number, as it always is while the
+        // file of the list lasts, or with the same one after the list
+        // was begun anew. Either way the entry that is there now is not
+        // the one that was looked at, and it stays.
+        let named_anew = Folder {
+            mark: "another mark".to_owned(),
+            ..folder(1, &["games"])
+        };
+        let renumbered = Folder {
+            id: 7,
+            ..folder(1, &["games"])
+        };
+        for now in [named_anew, renumbered] {
+            let current = list(&[now.clone(), looked_at[1].clone()]);
+            let (after, ended) = current.without_the_ended(&looked_at, &over(&[1]));
+            assert_eq!(after, current, "{now:?}");
+            assert!(ended.is_empty());
+        }
+        // A number that the look did not have is nobody's.
+        let (after, ended) = list(&looked_at).without_the_ended(&looked_at, &over(&[9]));
+        assert_eq!(after, list(&looked_at));
+        assert!(ended.is_empty());
+    }
+
+    #[test]
     fn folders_of_the_list_are_named_by_their_numbers_in_one_sentence() {
         assert_eq!(numbered(&[]), "");
         assert_eq!(numbered(&[3]), "number 3");
@@ -1099,6 +1251,7 @@ mod tests {
             folders: vec![(1, at(&["games"])), (2, at(&["mods"])), (5, at(&["maps"]))],
             resting: 1,
             open: 0,
+            over: Vec::new(),
         };
         assert_eq!(
             before.places(),
@@ -1111,6 +1264,7 @@ mod tests {
             folders: vec![(2, at(&["Mods"])), (5, at(&["maps"])), (7, at(&["new"]))],
             resting: 1,
             open: 0,
+            over: vec![(1, "no folder was at its place".to_owned())],
         };
         assert_eq!(before.not_as_in(&after), [1, 2]);
         assert_eq!(before.not_as_in(&Held::default()), [1, 2, 5]);

@@ -312,6 +312,12 @@ pub enum ServerMessage {
         /// the service says it here.
         #[serde(default, skip_serializing_if = "is_zero")]
         list_resting: u64,
+        /// How many folders the service took out of that list because
+        /// of what it saw when this scan started or ended: the folder
+        /// that was named was gone, or something else was at its
+        /// place. Such an entry would never count again.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        list_taken_out: u64,
     },
     /// The answer to `cancel`.
     Cancelled {
@@ -1046,12 +1052,14 @@ mod tests {
                 report: json!({"cancelled": false}),
                 omitted: 0,
                 list_resting: 0,
+                list_taken_out: 0,
             },
             ServerMessage::Finished {
                 id: 1,
                 report: json!({"cancelled": true}),
                 omitted: 2,
                 list_resting: 1,
+                list_taken_out: 1,
             },
             ServerMessage::Cancelled {
                 id: 2,
@@ -1646,6 +1654,7 @@ mod tests {
             report: json!({}),
             omitted: 0,
             list_resting: 0,
+            list_taken_out: 0,
         };
         let value = serde_json::to_value(&finished).unwrap();
         assert_eq!(value, json!({"type": "finished", "id": 7, "report": {}}));

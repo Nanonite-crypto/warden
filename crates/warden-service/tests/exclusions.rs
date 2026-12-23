@@ -763,7 +763,7 @@ fn the_list_is_there_after_a_restart_and_a_file_that_cannot_be_used_leaves_nothi
 }
 
 #[test]
-fn a_folder_that_is_gone_or_was_replaced_is_not_left_out() {
+fn a_folder_that_is_gone_or_was_replaced_is_scanned_and_its_entry_is_taken_out() {
     let service = Service::new();
     let (_keep, dir) = folder();
     let games = dir.join("games");
@@ -776,33 +776,60 @@ fn a_folder_that_is_gone_or_was_replaced_is_not_left_out() {
     let stands = |admin: &mut Client<memory::Stream>| -> Exclusion {
         admin.exclusions().unwrap().folders.remove(0)
     };
+    // A scan of `dir` for the user: its report, how many folders of the
+    // list it did not leave out, and how many the service took out.
+    let scanned = |user_: &mut Client<memory::Stream>| -> (ScanReport, u64, u64) {
+        let result = user_.scan(vec![text(&dir)], &mut |_| {}).unwrap();
+        (
+            serde_json::from_value(result.report).unwrap(),
+            result.list_resting,
+            result.list_taken_out,
+        )
+    };
+    // The last line of the record of changes.
+    let last_change =
+        |admin: &mut Client<memory::Stream>| admin.changes(0).unwrap().changes.pop().unwrap();
 
-    // The folder goes. The entry stays, and rests.
+    // The folder goes. Until a scan has seen that, the entry is in the
+    // list, and the list says what is there and what comes of it.
+    // Reading the list or the status changes nothing.
     fs::remove_dir_all(&games).unwrap();
     let entry = stands(&mut admin);
     assert_eq!(entry.stands, Stands::NotThere);
     assert_eq!(
         entry.notes,
         [
-            "no folder is at its place: nothing is left out for this entry while that is so, \
-             and a folder that is made there is another folder"
+            "no folder is at its place: nothing is left out for this entry, and the next scan \
+             takes it out of the list. A folder that is made there is another folder: name it, \
+             if it is to be left out"
         ]
     );
-    assert!(scan(&mut user_, &dir).left_out.is_empty());
+    let status = admin.status().unwrap();
+    assert_eq!(
+        (status.exclusions, status.exclusions_resting),
+        (Some(1), Some(1))
+    );
+    assert_eq!(admin.exclusions().unwrap().folders.len(), 1);
 
     // Somebody makes a folder under its name, which every user can do
-    // in many places. It is another folder, and it is scanned.
+    // in many places. It is another folder, and the list says so.
     with_a_threat(&games, 3);
     let entry = stands(&mut admin);
     assert_eq!(entry.stands, Stands::AnotherFolder);
     assert_eq!(
         entry.notes,
         [
-            "there is another folder at its place now, which is scanned: name it again if it \
-             is what is meant"
+            "there is another folder at its place now, which is scanned. The next scan takes \
+             this entry out of the list: name the folder that is to be left out, if one is"
         ]
     );
-    let report = scan(&mut user_, &dir);
+
+    // A scan sees it, and it is a user's: the new folder is scanned,
+    // the caller is told that a folder of the list was not left out and
+    // that the service took one out of the list, and the entry is gone
+    // from the list and from its file.
+    let (report, resting, taken_out) = scanned(&mut user_);
+    assert_eq!((resting, taken_out), (1, 1));
     assert!(report.left_out.is_empty());
     assert_eq!(report.stats.folders_left_out, 0);
     assert_eq!(report.stats.detections, 2);
@@ -814,60 +841,115 @@ fn a_folder_that_is_gone_or_was_replaced_is_not_left_out() {
         "{:?}",
         report.detections
     );
-    // Asked for by its name, too.
-    assert_eq!(scan(&mut user_, &games).stats.detections, 1);
-    // The log of the scan says that the list has a folder that is not
-    // left out.
+    assert_eq!(admin.exclusions().unwrap().folders, []);
+    assert_eq!(user_.status().unwrap().exclusions, Some(0));
+    assert_eq!(on_disk(&service.state)["folders"], json!([]));
+    // The log has the scan's line, which says that the list has a
+    // folder that is not left out, and the service's own about what it
+    // did to the list.
+    let log = lines(&service.log);
     assert!(
-        lines(&service.log).iter().any(|line| line.contains(
+        log.iter().any(|line| line.contains(
             "with the caller's rights, 1 folder of the list not: it is not there, or is not \
              the folder that was named"
         )),
-        "{:#?}",
-        lines(&service.log)
+        "{log:#?}"
     );
-    // Every caller is still told that the list has one folder.
-    assert_eq!(user_.status().unwrap().exclusions, Some(1));
+    assert!(
+        log.iter().any(|line| line
+            .starts_with("exclusions: number 1 taken out of the list by the service: ")
+            && line.contains("games: when scan ")
+            && line.ends_with(" started, there was another folder at its place")),
+        "{log:#?}"
+    );
+    // The record of changes has it as the service's own and nobody
+    // else's, with what an administrator needs to name the folder
+    // again: as what it was named, by whom and when.
+    let ended = last_change(&mut admin);
+    assert_eq!(ended.what, "exclusions.ended");
+    assert_eq!(ended.by, By::Service);
+    assert_eq!(ended.who, "");
+    assert_eq!(ended.to, Value::Null);
+    assert_eq!(ended.from["id"], json!(1));
+    assert_eq!(ended.from["as"], json!(text(&games)));
+    assert_eq!(ended.from["named_by"], json!(ADMINISTRATOR));
+    assert!(ended.from["named_at"].as_str().unwrap().ends_with('Z'));
+    assert!(ended.from["place"].as_str().unwrap().ends_with("games"));
+    assert_eq!(ended.from.as_object().unwrap().len(), 5, "{}", ended.from);
+    let reason = ended.reason.unwrap();
+    assert!(reason.starts_with("when scan "), "{reason}");
+    assert!(
+        reason.ends_with(
+            " started, there was another folder at its place. An entry is for the folder that \
+             was named and for no other, so the service took it out of the list; nobody asked \
+             for that. What is at that place is scanned. To leave a folder there out, name it"
+        ),
+        "{reason}"
+    );
+    // The next scan has nothing to say about the list, and the folder
+    // is scanned when it is asked for by its name, too.
+    let (_, resting, taken_out) = scanned(&mut user_);
+    assert_eq!((resting, taken_out), (0, 0));
+    assert_eq!(scan(&mut user_, &games).stats.detections, 1);
 
-    // A file under its name is no folder.
+    // If it is the new folder that is meant, it is named, and gets a
+    // number of its own: a number is not given out twice.
+    assert_eq!(admin.exclude(text(&games)).unwrap().added, Some(2));
+    assert_eq!(scan(&mut user_, &dir).stats.folders_left_out, 1);
+
+    // A file under its name is no folder, and a link is none either.
+    // Each ends the entry at the next scan, with its own reason.
     fs::remove_dir_all(&games).unwrap();
     fs::write(&games, "not a folder").unwrap();
     let entry = stands(&mut admin);
     assert_eq!(entry.stands, Stands::AnotherFolder);
     assert!(entry.notes[0].starts_with("there is a file at its place now"));
+    let (_, resting, taken_out) = scanned(&mut user_);
+    assert_eq!((resting, taken_out), (1, 1));
+    let reason = last_change(&mut admin).reason.unwrap();
+    assert!(
+        reason.contains(" started, there was a file at its place. "),
+        "{reason}"
+    );
     fs::remove_file(&games).unwrap();
 
-    // If it is the new folder that is meant, it is named again, and
-    // gets a number of its own. The old entry rests next to it until
-    // somebody takes it back.
+    // And so does nothing at all, at a place whose volume is there.
     with_a_threat(&games, 4);
-    assert_eq!(admin.exclude(text(&games)).unwrap().added, Some(2));
-    let listed = admin.exclusions().unwrap();
-    assert_eq!(
-        listed
-            .folders
-            .iter()
-            .map(|folder| (folder.id, folder.stands))
-            .collect::<Vec<_>>(),
-        [(1, Stands::AnotherFolder), (2, Stands::LeftOut)]
+    assert_eq!(admin.exclude(text(&games)).unwrap().added, Some(3));
+    fs::remove_dir_all(&games).unwrap();
+    let (_, resting, taken_out) = scanned(&mut user_);
+    assert_eq!((resting, taken_out), (1, 1));
+    let ended = last_change(&mut admin);
+    assert_eq!(ended.from["id"], json!(3));
+    let reason = ended.reason.unwrap();
+    assert!(
+        reason.contains(" started, no folder was at its place. "),
+        "{reason}"
     );
-    assert_eq!(scan(&mut user_, &dir).stats.folders_left_out, 1);
+    assert_eq!(admin.exclusions().unwrap().folders, []);
 
-    // A folder that the service cannot look at is not left out either:
-    // here, one of which the system no longer says where it is.
+    // A folder that the service cannot look at is not left out either,
+    // and its entry stays, because nothing was seen: here, one of which
+    // the system no longer says where it is.
+    with_a_threat(&games, 5);
+    assert_eq!(admin.exclude(text(&games)).unwrap().added, Some(4));
     service.system.has_no_place("games");
     let listed = admin.exclusions().unwrap();
-    assert_eq!(listed.folders[1].stands, Stands::NotLookedAt);
+    assert_eq!(listed.folders[0].stands, Stands::NotLookedAt);
     assert_eq!(
-        listed.folders[1].notes,
+        listed.folders[0].notes,
         [
             "the service could not look at the folder (the system does not say where it is: \
-             the stand-in does not say): nothing is left out for this entry while that is so"
+             the stand-in does not say): nothing is left out for this entry while that is so, \
+             and the entry stays"
         ]
     );
-    let report = scan(&mut user_, &dir);
+    let (report, resting, taken_out) = scanned(&mut user_);
+    assert_eq!((resting, taken_out), (1, 0));
     assert_eq!(report.stats.folders_left_out, 0);
     assert_eq!(report.stats.detections, 2);
+    assert_eq!(admin.exclusions().unwrap().folders.len(), 1);
+    assert_eq!(last_change(&mut admin).what, "exclusions.added");
 }
 
 /// A folder that was only written in other letters since it was named
@@ -894,7 +976,10 @@ fn a_folder_whose_name_is_written_in_other_letters_is_still_left_out() {
 }
 
 /// Elsewhere a name in other letters is another name: the folder is not
-/// at its place any more, and the entry rests.
+/// at its place any more. An entry is for a folder at its place and
+/// does not follow it to another, so the folder is scanned, and the
+/// scan that sees it takes the entry out. Under its old name again, it
+/// is a folder that is in no list.
 #[cfg(not(windows))]
 #[test]
 fn a_folder_that_was_renamed_is_not_at_its_place_and_is_scanned() {
@@ -909,9 +994,18 @@ fn a_folder_that_was_renamed_is_not_at_its_place_and_is_scanned() {
         admin.exclusions().unwrap().folders[0].stands,
         Stands::NotThere
     );
+    // Back before a scan has seen it gone: nothing has happened.
+    fs::rename(dir.join("GAMES"), dir.join("games")).unwrap();
+    assert!(scan(&mut user_, &dir).detections.is_empty());
+    // Away while a scan starts, which costs the entry, also when the
+    // folder is back a moment later.
+    fs::rename(dir.join("games"), dir.join("GAMES")).unwrap();
     let report = scan(&mut user_, &dir);
     assert!(report.left_out.is_empty());
     assert_eq!(report.stats.detections, 1);
+    fs::rename(dir.join("GAMES"), dir.join("games")).unwrap();
+    assert_eq!(admin.exclusions().unwrap().folders, []);
+    assert_eq!(scan(&mut user_, &dir).stats.detections, 1);
 }
 
 #[test]
@@ -1155,7 +1249,7 @@ fn a_folder_without_the_mark_of_the_one_that_was_named_is_not_left_out() {
     // The folder at its place has the number and the owner, and not the
     // mark: one that was made to look like the folder that was named,
     // or that folder after somebody who may write to it took the mark
-    // off. Either way it is scanned, and the list says what is there.
+    // off. The list says what is there.
     service.system.is_marked(&games, None);
     let entry = admin.exclusions().unwrap().folders.remove(0);
     assert_eq!(entry.stands, Stands::AnotherFolder);
@@ -1163,12 +1257,10 @@ fn a_folder_without_the_mark_of_the_one_that_was_named_is_not_left_out() {
         entry.notes,
         [
             "there is a folder without the mark that the one that was named carries at its \
-             place now, which is scanned: name it again if it is what is meant"
+             place now, which is scanned. The next scan takes this entry out of the list: name \
+             the folder that is to be left out, if one is"
         ]
     );
-    let report = scan(&mut user_, &dir);
-    assert!(report.left_out.is_empty());
-    assert_eq!(report.stats.detections, 1);
     service
         .system
         .is_marked(&games, Some("a mark of somebody's choosing"));
@@ -1178,17 +1270,13 @@ fn a_folder_without_the_mark_of_the_one_that_was_named_is_not_left_out() {
         entry.notes,
         [
             "there is a folder with another mark than the one that was named at its place \
-             now, which is scanned: name it again if it is what is meant"
+             now, which is scanned. The next scan takes this entry out of the list: name the \
+             folder that is to be left out, if one is"
         ]
     );
-    assert_eq!(scan(&mut user_, &dir).stats.detections, 1);
-    // Looking never gives a folder a mark: neither reading the list,
-    // nor a scan, nor the status.
-    admin.status().unwrap();
-    assert_eq!(service.system.marks_made(), 1);
-
     // If the system does not say which mark the folder carries, the
-    // service could not look, and nothing is left out either.
+    // service could not look. Nothing is left out for the entry, and it
+    // stays, through a scan as well: no answer is not an answer.
     service.system.keeps_no_mark("games");
     let entry = admin.exclusions().unwrap().folders.remove(0);
     assert_eq!(entry.stands, Stands::NotLookedAt);
@@ -1197,36 +1285,102 @@ fn a_folder_without_the_mark_of_the_one_that_was_named_is_not_left_out() {
         [
             "the service could not look at the folder (the system does not say which mark it \
              carries: its file system (the stand-in's) keeps no mark for a folder): nothing \
-             is left out for this entry while that is so"
+             is left out for this entry while that is so, and the entry stays"
         ]
     );
-    assert_eq!(scan(&mut user_, &dir).stats.detections, 1);
+    let result = user_.scan(vec![text(&dir)], &mut |_| {}).unwrap();
+    assert_eq!((result.list_resting, result.list_taken_out), (1, 0));
+    let report: ScanReport = serde_json::from_value(result.report).unwrap();
+    assert_eq!(report.stats.detections, 1);
+    assert_eq!(admin.exclusions().unwrap().folders.len(), 1);
+    // Looking never gives a folder a mark: neither reading the list,
+    // nor a scan, nor the status.
+    admin.status().unwrap();
     assert_eq!(service.system.marks_made(), 1);
 }
 
 #[test]
-fn a_folder_whose_mark_was_taken_off_is_named_again_as_what_it_is_now() {
+fn a_mark_that_is_carried_away_and_back_does_not_bring_an_entry_back() {
     let mut service = Service::new();
     let (_keep, dir) = folder();
     let games = dir.join("games");
     with_a_threat(&games, 1);
     let (mut admin, mut user_) = (service.administrator(), service.user());
     assert_eq!(admin.exclude(text(&games)).unwrap().added, Some(1));
-    let first = service.system.mark_at(&games).unwrap();
+    let mark = service.system.mark_at(&games).unwrap();
+    let scanned = |user_: &mut Client<memory::Stream>| -> (u64, u64, u64) {
+        let result = user_.scan(vec![text(&dir)], &mut |_| {}).unwrap();
+        let report: ScanReport = serde_json::from_value(result.report).unwrap();
+        (
+            report.stats.detections,
+            result.list_resting,
+            result.list_taken_out,
+        )
+    };
 
-    // With its mark again, it is the folder that was named.
+    // Whoever may write into a folder can take its mark off and put it
+    // back, and Windows carries a mark from one file to another for
+    // whoever may write to both. If no scan sees the folder without its
+    // mark, nothing has happened: it is the folder that was named.
     service.system.is_marked(&games, None);
-    assert_eq!(scan(&mut user_, &dir).stats.detections, 1);
-    service.system.is_marked(&games, Some(&first));
+    assert_eq!(
+        admin.exclusions().unwrap().folders[0].stands,
+        Stands::AnotherFolder
+    );
+    service.system.is_marked(&games, Some(&mark));
     assert_eq!(
         admin.exclusions().unwrap().folders[0].stands,
         Stands::LeftOut
     );
-    assert!(scan(&mut user_, &dir).detections.is_empty());
+    assert_eq!(scanned(&mut user_), (0, 0, 0));
 
-    // Without it for good, an administrator names it again: it is
-    // given a new mark, and is in the list as what it is now. The old
-    // entry rests next to the new one until somebody takes it back.
+    // Carried away, and a scan sees the folder without it: the folder
+    // is scanned, and the entry is over.
+    service.system.is_marked(&games, None);
+    assert_eq!(scanned(&mut user_), (1, 1, 1));
+    assert_eq!(admin.exclusions().unwrap().folders, []);
+
+    // Carried back. The folder has the number, the owner and the mark
+    // of the one that was named, and there is no entry left that it
+    // could count for: it is scanned, now and after the service was
+    // stopped and started.
+    service.system.is_marked(&games, Some(&mark));
+    assert_eq!(scanned(&mut user_), (1, 0, 0));
+    drop((admin, user_));
+    service.started_again();
+    let (mut admin, mut user_) = (service.administrator(), service.user());
+    assert_eq!(admin.exclusions().unwrap().folders, []);
+    assert_eq!(scanned(&mut user_), (1, 0, 0));
+
+    // An administrator names it again, as what it is now. It carries a
+    // mark, so it is given none, and it gets a number of its own.
+    assert_eq!(admin.exclude(text(&games)).unwrap().added, Some(2));
+    assert_eq!(on_disk(&service.state)["folders"][0]["mark"], json!(mark));
+    assert_eq!(service.system.marks_made(), 1);
+    assert_eq!(scanned(&mut user_), (0, 0, 0));
+    // And as that, it is in the list once.
+    let (code, message) = refusal(admin.exclude(text(&games)));
+    assert_eq!(code, ErrorCode::BadRequest);
+    assert!(
+        message.ends_with("it is left out already, as number 2"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_folder_that_is_named_again_leaves_its_old_entry_to_the_next_look() {
+    let mut service = Service::new();
+    let (_keep, dir) = folder();
+    let games = dir.join("games");
+    with_a_threat(&games, 1);
+    let mut admin = service.administrator();
+    assert_eq!(admin.exclude(text(&games)).unwrap().added, Some(1));
+    let first = service.system.mark_at(&games).unwrap();
+
+    // Its mark is taken off, and before any scan has seen that, an
+    // administrator names the folder again. It is given a new mark, and
+    // is in the list as what it is now, next to the entry for what it
+    // was: the same number and owner, and another mark.
     service.system.is_marked(&games, None);
     let named = admin.exclude(text(&games)).unwrap();
     assert_eq!(named.added, Some(2));
@@ -1246,30 +1400,59 @@ fn a_folder_whose_mark_was_taken_off_is_named_again_as_what_it_is_now() {
     assert_eq!(file["folders"][1]["mark"], json!(second));
     assert_eq!(file["folders"][0]["number"], file["folders"][1]["number"]);
     assert_eq!(file["folders"][0]["owner"], file["folders"][1]["owner"]);
-    assert!(scan(&mut user_, &dir).detections.is_empty());
-    // And as that, it is in the list once, and is not marked again.
-    let (code, message) = refusal(admin.exclude(text(&games)));
-    assert_eq!(code, ErrorCode::BadRequest);
-    assert!(
-        message.ends_with("it is left out already, as number 2"),
-        "{message}"
-    );
-    assert_eq!(service.system.marks_made(), 2);
-    // A list with one folder in it twice, by the mark it had and the
-    // one it has, is one that the service wrote: the next start reads
-    // it.
-    drop((admin, user_));
+
+    // The old entry is what a mark that somebody kept would fit. The
+    // service is stopped and started: it reads the list with both, as
+    // one that it wrote, looks at the folders once, and takes the old
+    // entry out before anybody asks for a scan.
+    drop(admin);
     service.started_again();
     let (mut admin, mut user_) = (service.administrator(), service.user());
     let listed = admin.exclusions().unwrap();
-    assert_eq!(listed.folders.len(), 2);
     assert!(listed.notes.is_empty(), "{:?}", listed.notes);
-    assert!(scan(&mut user_, &dir).detections.is_empty());
+    assert_eq!(
+        listed
+            .folders
+            .iter()
+            .map(|folder| (folder.id, folder.stands))
+            .collect::<Vec<_>>(),
+        [(2, Stands::LeftOut)]
+    );
+    let log = lines(&service.log);
+    assert!(
+        log.iter().any(|line| line
+            .starts_with("exclusions: number 1 taken out of the list by the service: ")
+            && line.ends_with(
+                ": when the service started, there was a folder with another mark than the \
+                 one that was named at its place"
+            )),
+        "{log:#?}"
+    );
+    let ended = admin.changes(0).unwrap().changes.pop().unwrap();
+    assert_eq!(
+        (ended.what.as_str(), ended.by),
+        ("exclusions.ended", By::Service)
+    );
+    assert!(
+        ended
+            .reason
+            .unwrap()
+            .starts_with("when the service started, there was a folder with another mark"),
+    );
+    // The mark that was kept fits nothing now.
+    service.system.is_marked(&games, Some(&first));
+    let result = user_.scan(vec![text(&dir)], &mut |_| {}).unwrap();
+    // The entry for what the folder is now has not that mark, and is
+    // over in its turn: the folder is scanned.
+    assert_eq!((result.list_resting, result.list_taken_out), (1, 1));
+    let report: ScanReport = serde_json::from_value(result.report).unwrap();
+    assert_eq!(report.stats.detections, 1);
+    assert_eq!(admin.exclusions().unwrap().folders, []);
 }
 
 #[test]
-fn a_folder_on_a_drive_that_is_gone_rests_and_says_that_it_is_the_drive() {
-    let service = Service::new();
+fn a_folder_on_a_drive_that_is_gone_rests_and_its_entry_stays_for_when_the_drive_is_back() {
+    let mut service = Service::new();
     let (_keep, dir) = folder();
     let games = dir.join("games");
     with_a_threat(&games, 1);
@@ -1285,7 +1468,7 @@ fn a_folder_on_a_drive_that_is_gone_rests_and_says_that_it_is_the_drive() {
         entry.notes,
         [
             "the drive that it is on is not there: nothing is left out for this entry while \
-             that is so"
+             that is so, and the entry stays for when the drive is back"
         ]
     );
     let status = admin.status().unwrap();
@@ -1293,19 +1476,155 @@ fn a_folder_on_a_drive_that_is_gone_rests_and_says_that_it_is_the_drive() {
         (status.exclusions, status.exclusions_resting),
         (Some(1), Some(1))
     );
-    // What a scan finds at that path meanwhile is scanned.
-    assert_eq!(scan(&mut user_, &dir).stats.detections, 1);
+    // What a scan finds at that path meanwhile is scanned, and the
+    // scan takes nothing out of the list: that the drive is away is no
+    // answer about the folder. Neither does a start of the service.
+    let result = user_.scan(vec![text(&dir)], &mut |_| {}).unwrap();
+    assert_eq!((result.list_resting, result.list_taken_out), (1, 0));
+    let report: ScanReport = serde_json::from_value(result.report).unwrap();
+    assert_eq!(report.stats.detections, 1);
+    drop((admin, user_));
+    service.started_again();
+    let (mut admin, mut user_) = (service.administrator(), service.user());
+    assert_eq!(admin.exclusions().unwrap().folders.len(), 1);
+    assert!(
+        admin
+            .changes(0)
+            .unwrap()
+            .changes
+            .iter()
+            .all(|change| change.what != "exclusions.ended")
+    );
+
+    // The drive is back, with the folder on it: left out as before.
+    service.system.its_drive_is_back("games");
+    assert_eq!(
+        admin.exclusions().unwrap().folders[0].stands,
+        Stands::LeftOut
+    );
+    let result = user_.scan(vec![text(&dir)], &mut |_| {}).unwrap();
+    assert_eq!((result.list_resting, result.list_taken_out), (0, 0));
+    let report: ScanReport = serde_json::from_value(result.report).unwrap();
+    assert!(report.detections.is_empty());
+    assert_eq!(report.stats.folders_left_out, 1);
+}
+
+#[test]
+fn a_folder_that_the_service_cannot_open_rests_and_its_entry_stays() {
+    let service = Service::new();
+    let (_keep, dir) = folder();
+    let games = dir.join("games");
+    with_a_threat(&games, 1);
+    let (mut admin, mut user_) = (service.administrator(), service.user());
+    assert_eq!(admin.exclude(text(&games)).unwrap().added, Some(1));
+
+    // The look fails: the folder may be the one that was named, and
+    // nobody can say. Nothing is left out for it, and nothing is taken
+    // out of the list either.
+    service.system.cannot_be_opened("games");
+    let entry = admin.exclusions().unwrap().folders.remove(0);
+    assert_eq!(entry.stands, Stands::NotLookedAt);
+    assert_eq!(
+        entry.notes,
+        [
+            "the service could not look at the folder (the stand-in does not open it): nothing \
+             is left out for this entry while that is so, and the entry stays"
+        ]
+    );
+    let result = user_.scan(vec![text(&dir)], &mut |_| {}).unwrap();
+    assert_eq!((result.list_resting, result.list_taken_out), (1, 0));
+    let report: ScanReport = serde_json::from_value(result.report).unwrap();
+    assert_eq!(report.stats.detections, 1);
+    assert_eq!(admin.exclusions().unwrap().folders.len(), 1);
+
+    // It opens again, and is left out again.
+    service.system.can_be_opened_again("games");
+    let result = user_.scan(vec![text(&dir)], &mut |_| {}).unwrap();
+    assert_eq!((result.list_resting, result.list_taken_out), (0, 0));
+    let report: ScanReport = serde_json::from_value(result.report).unwrap();
+    assert!(report.detections.is_empty());
+}
+
+#[test]
+fn an_entry_that_cannot_be_taken_out_of_the_list_rests_until_it_can() {
+    let service = Service::new();
+    let (_keep, dir) = folder();
+    let games = dir.join("games");
+    with_a_threat(&games, 1);
+    with_a_threat(&dir.join("other"), 2);
+    let (mut admin, mut user_) = (service.administrator(), service.user());
+    assert_eq!(admin.exclude(text(&games)).unwrap().added, Some(1));
+    let scanned = |user_: &mut Client<memory::Stream>| -> (u64, u64, u64) {
+        let result = user_.scan(vec![text(&dir)], &mut |_| {}).unwrap();
+        let report: ScanReport = serde_json::from_value(result.report).unwrap();
+        (
+            report.stats.detections,
+            result.list_resting,
+            result.list_taken_out,
+        )
+    };
+
+    // The folder is replaced, and something is in the way of the new
+    // file of the list, as a disk that takes no more would be.
+    fs::remove_dir_all(&games).unwrap();
+    with_a_threat(&games, 3);
+    let in_the_way = service.state.join(format!("{EXCLUSIONS_FILE}.new"));
+    fs::create_dir(&in_the_way).unwrap();
+
+    // The scan goes on and scans the folder. The entry could not be
+    // taken out: it stays in the list and rests, the caller is not told
+    // that anything was taken out, and the log says what was tried and
+    // that it is tried again.
+    assert_eq!(scanned(&mut user_), (2, 1, 0));
+    let listed = admin.exclusions().unwrap();
+    assert_eq!(listed.folders.len(), 1);
+    assert_eq!(listed.folders[0].stands, Stands::AnotherFolder);
+    assert_eq!(
+        on_disk(&service.state)["folders"].as_array().unwrap().len(),
+        1
+    );
+    let log = lines(&service.log);
+    let tried: Vec<&String> = log
+        .iter()
+        .filter(|line| line.contains(" and could not be taken out of it: "))
+        .collect();
+    assert_eq!(tried.len(), 1, "{log:#?}");
+    assert!(
+        tried[0].starts_with("exclusions: number 1 of the list was over when scan ")
+            && tried[0].contains(" started, and could not be taken out of it: ")
+            && tried[0]
+                .ends_with(". Nothing is left out for it, and it is tried again at the next look"),
+        "{}",
+        tried[0]
+    );
+    assert!(
+        admin
+            .changes(0)
+            .unwrap()
+            .changes
+            .iter()
+            .all(|change| change.what != "exclusions.ended")
+    );
+
+    // The way is free again: the next scan takes the entry out.
+    fs::remove_dir(&in_the_way).unwrap();
+    assert_eq!(scanned(&mut user_), (2, 1, 1));
+    assert_eq!(admin.exclusions().unwrap().folders, []);
+    assert_eq!(
+        admin.changes(0).unwrap().changes.pop().unwrap().what,
+        "exclusions.ended"
+    );
 }
 
 #[test]
 fn the_status_and_every_scan_say_how_the_list_stands_at_that_moment() {
     let service = Service::new();
     let (_keep, dir) = folder();
-    for (name, number) in [("kept", 1), ("open", 2), ("gone", 3), ("unasked", 4)] {
+    for (name, number) in [("kept", 1), ("open", 2), ("away", 3), ("unasked", 4)] {
         with_a_threat(&dir.join(name), number);
     }
     let (mut admin, mut user_) = (service.administrator(), service.user());
-    for (number, name) in ["kept", "open", "gone", "unasked"].iter().enumerate() {
+    for (number, name) in ["kept", "open", "away", "unasked"].iter().enumerate() {
         assert_eq!(
             admin.exclude(text(&dir.join(name))).unwrap().added,
             Some(number as u64 + 1)
@@ -1322,7 +1641,7 @@ fn the_status_and_every_scan_say_how_the_list_stands_at_that_moment() {
         (Some(4), Some(0), Some(0))
     );
     let result = user_.scan(vec![text(&dir)], &mut |_| {}).unwrap();
-    assert_eq!(result.list_resting, 0);
+    assert_eq!((result.list_resting, result.list_taken_out), (0, 0));
     assert!(
         lines(&service.log)
             .iter()
@@ -1331,10 +1650,11 @@ fn the_status_and_every_scan_say_how_the_list_stands_at_that_moment() {
         lines(&service.log)
     );
 
-    // One is gone, somebody else can write into another now, and of a
-    // third the system does not say who can: that one counts with the
-    // open ones, because nobody can say that it is not.
-    fs::remove_dir_all(dir.join("gone")).unwrap();
+    // The drive of one is taken out, somebody else can write into
+    // another now, and of a third the system does not say who can: that
+    // one counts with the open ones, because nobody can say that it is
+    // not.
+    service.system.is_on_a_drive_that_is_gone("away");
     service.system.can_write("open", EVERYBODY);
     service.system.does_not_say_who_can_write("unasked");
     let status = admin.status().unwrap();
@@ -1371,9 +1691,10 @@ fn the_status_and_every_scan_say_how_the_list_stands_at_that_moment() {
     // its start and at its end. Whoever set the list has no other way
     // to find out that a folder is scanned after all.
     let result = user_.scan(vec![text(&dir)], &mut |_| {}).unwrap();
-    assert_eq!(result.list_resting, 1);
+    assert_eq!((result.list_resting, result.list_taken_out), (1, 0));
     let report: ScanReport = serde_json::from_value(result.report).unwrap();
     assert_eq!(report.stats.folders_left_out, 3);
+    assert_eq!(report.stats.detections, 1);
     let history = user_.history(1).unwrap();
     assert_eq!(history.scans[0].end.as_ref().unwrap().list_resting, 1);
     let log = lines(&service.log);
@@ -1387,15 +1708,9 @@ fn the_status_and_every_scan_say_how_the_list_stands_at_that_moment() {
     );
     assert!(
         log.iter().any(|line| line.contains(": finished, ")
-            && line.ends_with(&format!(
-                ", left out: 3 folders, so nothing was scanned{rests}"
-            ))),
+            && line.ends_with(&format!(", left out: 3 folders{rests}"))),
         "{log:?}"
     );
-    // A scan that failed before it began left nothing out and looked
-    // at nothing of the list.
-    let ended = user_.history(0).unwrap();
-    assert!(ended.scans.iter().all(|scan| scan.end.is_some()));
 
     // With one folder left out, and that one open, the log says it in
     // the singular.
@@ -1440,7 +1755,11 @@ fn a_folder_that_is_no_longer_the_same_when_a_scan_ends_is_in_the_log() {
     // the scan ran. The scan left the place out all the same, as it was
     // set to when it started, and whoever set the list finds out.
     service.system.loses_its_mark_after(&dir.join("mods"), 1);
-    let report = scan(&mut user_, &dir);
+    let result = user_.scan(vec![text(&dir)], &mut |_| {}).unwrap();
+    // The scan left all three out, so none "was not left out by this
+    // scan", and the caller is told that one was taken out of the list.
+    assert_eq!((result.list_resting, result.list_taken_out), (0, 1));
+    let report: ScanReport = serde_json::from_value(result.report).unwrap();
     assert_eq!(report.stats.folders_left_out, 3);
     assert!(report.detections.is_empty());
     let said = changed(&service.log);
@@ -1454,9 +1773,36 @@ fn a_folder_that_is_no_longer_the_same_when_a_scan_ends_is_in_the_log() {
         "{said:?}"
     );
     assert!(said[0].starts_with("scan "), "{said:?}");
+    // The folder that is over leaves the list then and there, and not
+    // only when the next scan starts: the record says when it was
+    // seen.
+    assert_eq!(
+        admin
+            .exclusions()
+            .unwrap()
+            .folders
+            .iter()
+            .map(|folder| folder.id)
+            .collect::<Vec<_>>(),
+        [1, 3]
+    );
+    let ended = admin.changes(0).unwrap().changes.pop().unwrap();
+    assert_eq!(ended.what, "exclusions.ended");
+    assert_eq!(ended.from["id"], json!(2));
+    let reason = ended.reason.unwrap();
+    assert!(
+        reason.starts_with("when scan ")
+            && reason.contains(
+                " ended, there was a folder without the mark that the one that was named \
+                 carries at its place. "
+            ),
+        "{reason}"
+    );
     // The next scan does not leave it out, and has nothing to say about
     // a change: it never counted for that scan.
-    let report = scan(&mut user_, &dir);
+    let result = user_.scan(vec![text(&dir)], &mut |_| {}).unwrap();
+    assert_eq!((result.list_resting, result.list_taken_out), (0, 0));
+    let report: ScanReport = serde_json::from_value(result.report).unwrap();
     assert_eq!(report.stats.folders_left_out, 2);
     assert_eq!(report.stats.detections, 1);
     assert_eq!(changed(&service.log).len(), 1);
@@ -1465,7 +1811,9 @@ fn a_folder_that_is_no_longer_the_same_when_a_scan_ends_is_in_the_log() {
     // another place.
     service.system.loses_its_mark_after(&dir.join("games"), 1);
     service.system.loses_its_mark_after(&dir.join("maps"), 1);
-    scan(&mut user_, &dir);
+    let result = user_.scan(vec![text(&dir)], &mut |_| {}).unwrap();
+    assert_eq!((result.list_resting, result.list_taken_out), (0, 2));
+    assert_eq!(admin.exclusions().unwrap().folders, []);
     let said = changed(&service.log);
     assert_eq!(said.len(), 2, "{said:?}");
     assert!(
@@ -1778,14 +2126,14 @@ fn a_folder_below_that_cannot_be_listed_leaves_the_look_incomplete_and_the_entry
     );
 }
 
-/// A folder is known by its number and by who owns it. A file system
-/// may give the number of a folder that is gone to a new one, and
-/// somebody who makes folders and removes them often enough can wait
-/// for that. Such a folder has the number and not the owner: nobody
-/// without an administrator's rights can make a folder that belongs to
-/// another. No test can make a number come round, so the stand-in says
-/// of the folder, which has its number, that it belongs to somebody
-/// else now.
+/// A folder is known by its number, by who owns it and by its mark. A
+/// file system may give the number of a folder that is gone to a new
+/// one, and somebody who makes folders and removes them often enough
+/// can bring that about. Such a folder has the number and, if its
+/// maker is not the owner of the one that was named, not the owner. No
+/// test can make a number come round, so the stand-in says of the
+/// folder, which has its number and its mark, that it belongs to
+/// somebody else now.
 #[test]
 fn a_folder_with_the_number_of_the_one_that_was_named_and_another_owner_is_not_left_out() {
     let mut service = Service::new();
@@ -1801,30 +2149,9 @@ fn a_folder_with_the_number_of_the_one_that_was_named_and_another_owner_is_not_l
         .to_owned();
     assert!(scan(&mut user_, &dir).detections.is_empty());
 
-    // The number, and another owner.
-    service.system.is_owned_by("games", Some("somebody else"));
-    let entry = admin.exclusions().unwrap().folders.remove(0);
-    assert_eq!(entry.stands, Stands::AnotherFolder);
-    assert_eq!(
-        entry.notes,
-        [
-            "there is a folder with another owner at its place now, which is scanned: name it \
-             again if it is what is meant"
-        ]
-    );
-    let report = scan(&mut user_, &dir);
-    assert!(report.left_out.is_empty());
-    assert_eq!(report.stats.detections, 1);
-    assert!(
-        lines(&service.log)
-            .iter()
-            .any(|line| line.contains(", 1 folder of the list not: ")),
-        "{:?}",
-        lines(&service.log)
-    );
-
     // If the system does not say whose it is, the service could not
-    // look, and nothing is left out for the entry either.
+    // look. Nothing is left out for the entry, and it stays, through a
+    // scan as well.
     service.system.is_owned_by("games", None);
     let entry = admin.exclusions().unwrap().folders.remove(0);
     assert_eq!(entry.stands, Stands::NotLookedAt);
@@ -1833,10 +2160,13 @@ fn a_folder_with_the_number_of_the_one_that_was_named_and_another_owner_is_not_l
         [
             "the service could not look at the folder (the system does not say who owns it: \
              the stand-in does not say whose it is): nothing is left out for this entry while \
-             that is so"
+             that is so, and the entry stays"
         ]
     );
-    assert_eq!(scan(&mut user_, &dir).stats.detections, 1);
+    let result = user_.scan(vec![text(&dir)], &mut |_| {}).unwrap();
+    assert_eq!((result.list_resting, result.list_taken_out), (1, 0));
+    let report: ScanReport = serde_json::from_value(result.report).unwrap();
+    assert_eq!(report.stats.detections, 1);
 
     // With its owner again, it is the folder that was named.
     service.system.is_owned_by("games", Some(&owner));
@@ -1846,22 +2176,59 @@ fn a_folder_with_the_number_of_the_one_that_was_named_and_another_owner_is_not_l
     );
     assert!(scan(&mut user_, &dir).detections.is_empty());
 
+    // The number, the mark, and another owner: the list says what is
+    // there, and the next scan reads the folder and takes the entry
+    // out.
+    service.system.is_owned_by("games", Some("somebody else"));
+    let entry = admin.exclusions().unwrap().folders.remove(0);
+    assert_eq!(entry.stands, Stands::AnotherFolder);
+    assert_eq!(
+        entry.notes,
+        [
+            "there is a folder with another owner at its place now, which is scanned. The \
+             next scan takes this entry out of the list: name the folder that is to be left \
+             out, if one is"
+        ]
+    );
+    let result = user_.scan(vec![text(&dir)], &mut |_| {}).unwrap();
+    assert_eq!((result.list_resting, result.list_taken_out), (1, 1));
+    let report: ScanReport = serde_json::from_value(result.report).unwrap();
+    assert!(report.left_out.is_empty());
+    assert_eq!(report.stats.detections, 1);
+    assert!(
+        lines(&service.log)
+            .iter()
+            .any(|line| line.contains(", 1 folder of the list not: ")),
+        "{:?}",
+        lines(&service.log)
+    );
+    assert_eq!(admin.exclusions().unwrap().folders, []);
+    let reason = admin
+        .changes(0)
+        .unwrap()
+        .changes
+        .pop()
+        .unwrap()
+        .reason
+        .unwrap();
+    assert!(
+        reason.contains(" started, there was a folder with another owner at its place. "),
+        "{reason}"
+    );
+    // With the owner that it had, it is not left out either: no entry
+    // is left for it.
+    service.system.is_owned_by("games", Some(&owner));
+    assert_eq!(scan(&mut user_, &dir).stats.detections, 1);
+
     // A folder that changed hands for good is named again, as what it
-    // is now. The old entry rests next to the new one until somebody
-    // takes it back.
+    // is now.
     service.system.is_owned_by("games", Some("somebody else"));
     let named = admin.exclude(text(&games)).unwrap();
     assert_eq!(named.added, Some(2));
+    assert_eq!(named.folders.len(), 1);
+    assert_eq!(named.folders[0].stands, Stands::LeftOut);
     assert_eq!(
-        named
-            .folders
-            .iter()
-            .map(|folder| folder.stands)
-            .collect::<Vec<_>>(),
-        [Stands::AnotherFolder, Stands::LeftOut]
-    );
-    assert_eq!(
-        on_disk(&service.state)["folders"][1]["owner"],
+        on_disk(&service.state)["folders"][0]["owner"],
         "somebody else"
     );
     assert!(scan(&mut user_, &dir).detections.is_empty());
@@ -1872,13 +2239,13 @@ fn a_folder_with_the_number_of_the_one_that_was_named_and_another_owner_is_not_l
         message.ends_with("it is left out already, as number 2"),
         "{message}"
     );
-    // A list with one folder in it twice, as what it was and as what it
-    // is, is one that the service wrote: the next start reads it.
+    // The next start reads the list and finds the folder as it was
+    // named.
     drop((admin, user_));
     service.started_again();
     let (mut admin, mut user_) = (service.administrator(), service.user());
     let listed = admin.exclusions().unwrap();
-    assert_eq!(listed.folders.len(), 2);
+    assert_eq!(listed.folders.len(), 1);
     assert!(listed.notes.is_empty(), "{:?}", listed.notes);
     assert!(scan(&mut user_, &dir).detections.is_empty());
 

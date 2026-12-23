@@ -52,13 +52,17 @@ pub enum Named {
 /// Why the folder at a place was not opened.
 #[derive(Debug)]
 pub enum NotOpened {
-    /// Nothing is at that place.
+    /// Nothing is at that place, on a volume that is there and
+    /// answers. An answer, and not the lack of one: an entry of the
+    /// list whose folder is "not there" is over.
     NotThere,
-    /// The volume that the place is on is not there: a drive that was
-    /// taken out, or one that this computer has not seen.
+    /// The volume that the place is on is not there, or is not where
+    /// it was: a drive that was taken out, one that this computer has
+    /// not seen, a place that another volume lies over. What is on it
+    /// may be on it still.
     NoVolume,
-    /// Something is there that is no folder: what, in a word or two
-    /// that go after "there is".
+    /// Something is there, on that volume, that is no folder: what, in
+    /// a word or two that go after "there is". An answer as well.
     NoFolder(&'static str),
     /// It could not be opened, or not asked what it is.
     Failed(io::Error),
@@ -145,7 +149,10 @@ pub trait System: Places {
     /// folder has none, or gets one that the system makes up.
     ///
     /// Whoever may write into the folder can take its mark off. Then it
-    /// is not the folder that was named, and is scanned.
+    /// is not the folder that was named, and is scanned. Such a user
+    /// can also carry the mark to another folder: it tells the folder
+    /// that was named from one that somebody made who never could
+    /// write into it, and from no other.
     ///
     /// # Errors
     ///

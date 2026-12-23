@@ -588,8 +588,8 @@ fn scan(args: &ScanArgs) -> anyhow::Result<ExitCode> {
     // The report is the engine's and knows nothing of the list. That a
     // folder of the list was scanned after all is the service's to
     // say, and whoever set the list wants to know.
-    if result.list_resting > 0 {
-        errln!("note: {}", resting_note(result.list_resting));
+    if let Some(note) = list_note(result.list_resting, result.list_taken_out) {
+        errln!("note: {note}");
     }
 
     if let Some(path) = &args.report {
@@ -807,22 +807,55 @@ fn left_out_line(in_the_list: u64, resting: Option<u64>, open: Option<u64>) -> S
     line
 }
 
-/// That a scan did not leave out every folder of the list, as a
-/// sentence.
-fn resting_note(resting: u64) -> String {
+/// What the service says about the list at the end of a scan, in
+/// sentences: how many folders of the list the scan did not leave out,
+/// and how many the service took out of the list for what it saw.
+/// Nothing, if neither.
+fn list_note(resting: u64, taken_out: u64) -> Option<String> {
+    const THE_LIST: &str = "the list of what scans leave out";
+    let mut said = Vec::new();
     if resting == 1 {
-        "1 folder of the list of what scans leave out was not left out by this scan: it is not \
-         there, or is not the folder that was named. `warden service exclusions` says which, \
-         to an administrator."
-            .to_owned()
-    } else {
-        format!(
-            "{} folders of the list of what scans leave out were not left out by this scan: \
-             they are not there, or are not the folders that were named. `warden service \
-             exclusions` says which, to an administrator.",
+        said.push(format!(
+            "1 folder of {THE_LIST} was not left out by this scan: it was not there, was not \
+             the folder that was named, or could not be looked at."
+        ));
+    } else if resting > 1 {
+        said.push(format!(
+            "{} folders of {THE_LIST} were not left out by this scan: they were not there, \
+             were not the folders that were named, or could not be looked at.",
             render::group_digits(resting)
-        )
+        ));
     }
+    if taken_out > 0 {
+        let of_which = if said.is_empty() {
+            THE_LIST
+        } else {
+            "that list"
+        };
+        said.push(if taken_out == 1 {
+            format!(
+                "The service has taken 1 folder out of {of_which}: the folder that was named is \
+                 gone, or something else is at its place. Name the folder again if it is to be \
+                 left out."
+            )
+        } else {
+            format!(
+                "The service has taken {} folders out of {of_which}: the folders that were \
+                 named are gone, or something else is at their places. Name them again if they \
+                 are to be left out.",
+                render::group_digits(taken_out)
+            )
+        });
+    }
+    if said.is_empty() {
+        return None;
+    }
+    said.push(
+        "`warden service exclusions` shows the list, and `warden service changes` what was \
+         taken out of it, to an administrator."
+            .to_owned(),
+    );
+    Some(said.join(" "))
 }
 
 /// What the service says it scans with, as a scan's report has it.
@@ -1411,18 +1444,50 @@ mod tests {
     }
 
     #[test]
-    fn a_scan_that_did_not_leave_out_every_folder_of_the_list_says_so() {
+    fn a_scan_says_what_it_did_not_leave_out_and_what_was_taken_out_of_the_list() {
+        const POINTER: &str = "`warden service exclusions` shows the list, and `warden service \
+                               changes` what was taken out of it, to an administrator.";
+        assert_eq!(list_note(0, 0), None);
+        // A folder that rests and stays: a drive that is away.
         assert_eq!(
-            resting_note(1),
-            "1 folder of the list of what scans leave out was not left out by this scan: it is \
-             not there, or is not the folder that was named. `warden service exclusions` says \
-             which, to an administrator."
+            list_note(1, 0).unwrap(),
+            format!(
+                "1 folder of the list of what scans leave out was not left out by this scan: it \
+                 was not there, was not the folder that was named, or could not be looked at. \
+                 {POINTER}"
+            )
         );
+        // One that was gone when the scan started, and was taken out.
         assert_eq!(
-            resting_note(2000),
-            "2,000 folders of the list of what scans leave out were not left out by this scan: \
-             they are not there, or are not the folders that were named. `warden service \
-             exclusions` says which, to an administrator."
+            list_note(1, 1).unwrap(),
+            format!(
+                "1 folder of the list of what scans leave out was not left out by this scan: it \
+                 was not there, was not the folder that was named, or could not be looked at. \
+                 The service has taken 1 folder out of that list: the folder that was named is \
+                 gone, or something else is at its place. Name the folder again if it is to be \
+                 left out. {POINTER}"
+            )
+        );
+        // Several, and not all of them taken out.
+        assert_eq!(
+            list_note(2000, 3).unwrap(),
+            format!(
+                "2,000 folders of the list of what scans leave out were not left out by this \
+                 scan: they were not there, were not the folders that were named, or could not \
+                 be looked at. The service has taken 3 folders out of that list: the folders \
+                 that were named are gone, or something else is at their places. Name them \
+                 again if they are to be left out. {POINTER}"
+            )
+        );
+        // One that was left out by this scan and was gone when it
+        // ended.
+        assert_eq!(
+            list_note(0, 1).unwrap(),
+            format!(
+                "The service has taken 1 folder out of the list of what scans leave out: the \
+                 folder that was named is gone, or something else is at its place. Name the \
+                 folder again if it is to be left out. {POINTER}"
+            )
         );
     }
 

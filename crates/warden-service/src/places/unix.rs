@@ -63,16 +63,34 @@ impl Places for Unix {
 
 impl System for Unix {
     fn open(&self, place: &Place) -> Result<File, NotOpened> {
+        let path = path_of(place).map_err(NotOpened::Failed)?;
+        // A path leads to whatever volume is there now: another one,
+        // where one is mounted over a folder or the place's own is
+        // away. Only what is on the volume that the place names says
+        // anything about the folder that was named.
+        let on_its_volume =
+            |about: &fs::Metadata| format!("{DEVICE}{}", about.dev()) == place.volume;
         let not_there = |error: io::Error| {
-            if error.kind() == io::ErrorKind::NotFound {
-                NotOpened::NotThere
-            } else {
-                NotOpened::Failed(error)
+            if error.kind() != io::ErrorKind::NotFound {
+                return NotOpened::Failed(error);
+            }
+            // "Nothing is there" is an answer about the place only if
+            // the nearest folder above it that is there is on the
+            // place's volume. Otherwise that volume is away.
+            let above = path
+                .ancestors()
+                .skip(1)
+                .find_map(|above| fs::symlink_metadata(above).ok());
+            match above {
+                Some(above) if on_its_volume(&above) => NotOpened::NotThere,
+                _ => NotOpened::NoVolume,
             }
         };
-        let path = path_of(place).map_err(NotOpened::Failed)?;
         // What is there, asked without following a link at the end.
         let seen = fs::symlink_metadata(&path).map_err(not_there)?;
+        if !on_its_volume(&seen) {
+            return Err(NotOpened::NoVolume);
+        }
         if seen.is_symlink() {
             return Err(NotOpened::NoFolder("a link"));
         }
@@ -88,11 +106,6 @@ impl System for Unix {
             return Err(NotOpened::Failed(io::Error::other(
                 "what is at the place changed while it was being opened",
             )));
-        }
-        // A path can lead onto another device, where one is mounted
-        // over a folder. The place is on the volume that it names.
-        if format!("{DEVICE}{}", opened.dev()) != place.volume {
-            return Err(NotOpened::NoFolder("a folder on another volume"));
         }
         Ok(open)
     }
@@ -228,16 +241,45 @@ mod tests {
             Unix.open(&place),
             Err(NotOpened::NoFolder("a link"))
         ));
-        // The same names on a volume that is not this one, and a place
-        // that is no place.
-        let elsewhere = Place {
+        // The same names on a volume that is not this one: that
+        // volume is away, whether a folder, a link, a file or nothing
+        // is at the path now. None of that is an answer about the
+        // folder that was named.
+        let on_another_volume = |path: &std::path::Path| Place {
             volume: "device 4294967295".to_owned(),
-            names: place_at(&dir.join("elsewhere")).names,
+            names: place_at(&dir)
+                .names
+                .into_iter()
+                .chain(
+                    path.strip_prefix(&dir)
+                        .unwrap()
+                        .iter()
+                        .map(|name| name.to_string_lossy().into_owned()),
+                )
+                .collect(),
         };
-        assert!(matches!(
-            Unix.open(&elsewhere),
-            Err(NotOpened::NoFolder("a folder on another volume"))
-        ));
+        fs::write(dir.join("a-file"), "x").unwrap();
+        for at in [
+            "elsewhere",
+            "games",
+            "a-file",
+            "nothing",
+            "nothing/below/it",
+        ] {
+            let opened = Unix.open(&on_another_volume(&dir.join(at)));
+            assert!(
+                matches!(opened, Err(NotOpened::NoVolume)),
+                "{at}: {opened:?}"
+            );
+        }
+        // On its own volume, nothing is there, also where the folders
+        // above it are gone as well: the nearest one that is there is
+        // on the volume.
+        let gone = Place {
+            volume: place.volume.clone(),
+            names: on_another_volume(&dir.join("nothing/below/it")).names,
+        };
+        assert!(matches!(Unix.open(&gone), Err(NotOpened::NotThere)));
         for bad in [
             Place {
                 volume: "C:".to_owned(),

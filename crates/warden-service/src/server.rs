@@ -697,7 +697,8 @@ impl Server {
     /// The same service, asking `system` where files are and about the
     /// folders that scans leave out, in place of the computer's own
     /// answers: for a test that has to say what no real folder says on
-    /// demand.
+    /// demand. To be said before the service is given its state: the
+    /// folders of the list are looked at once when that is read.
     #[must_use]
     pub fn asking(mut self, system: Arc<dyn System>) -> Self {
         self.system = system;
@@ -866,6 +867,15 @@ impl Server {
             ));
         }
         self.kept = Mutex::new(kept);
+        // The folders of the list are looked at once now, and an entry
+        // whose folder is gone or was replaced since the service last
+        // looked is taken out before anybody asks for a scan. A drive
+        // that is not there yet at this moment takes nothing out: its
+        // entries rest until it is.
+        if left_out > 0 {
+            let (list, held) = self.left_out_now();
+            self.take_out(&list, &held.over, "the service started");
+        }
 
         // The history of scans, in two files of its own.
         let (history, said) = History::open(
@@ -2004,6 +2014,125 @@ impl Server {
         (folders, held)
     }
 
+    /// Takes out of the list the entries that a look found to be over:
+    /// the folder that was named was gone from a volume that is there,
+    /// or something else was at its place. `looked_at` is the list as
+    /// that look had it, and `when` says when it was, as the words
+    /// after "when". Returns how many entries were taken out.
+    ///
+    /// An entry is for one folder. Once that folder is seen to be gone
+    /// or replaced, the entry never counts again, whatever is put at
+    /// its place later and whatever that is made to look like: so it
+    /// does not stay in the list to be found there. This is the one
+    /// change of the list that no administrator makes. It is made for
+    /// whatever scan happens to see it, a user's too, it only ever
+    /// leads to more being scanned, and the record of changes has it as
+    /// the service's own, with what an administrator needs to name the
+    /// folder again.
+    ///
+    /// If the shorter list cannot be written, the entries stay and
+    /// rest, the log says so, and the next look tries again.
+    fn take_out(
+        &self,
+        looked_at: &[exclusions::Folder],
+        over: &[(u64, String)],
+        when: &str,
+    ) -> u64 {
+        if over.is_empty() {
+            return 0;
+        }
+        // How each place is written is asked of the system before the
+        // lock is taken, as for a folder that somebody takes back.
+        let written: Vec<(u64, String)> = looked_at
+            .iter()
+            .filter(|folder| over.iter().any(|(id, _)| *id == folder.id))
+            .map(|folder| {
+                (
+                    folder.id,
+                    exclusions::in_the_record(&self.system.written(&folder.place())),
+                )
+            })
+            .collect();
+        let mut kept = self.kept();
+        // A list that could not be used has no folders, and is not the
+        // service's to write anew by itself.
+        if !matches!(kept.exclusions.standing(), Standing::Sound) {
+            return 0;
+        }
+        let (after, ended) = kept.exclusions.get().without_the_ended(looked_at, over);
+        if ended.is_empty() {
+            return 0;
+        }
+        let numbers: Vec<u64> = ended.iter().map(|(folder, _)| folder.id).collect();
+        let done = match kept.exclusions.set_by_the_service(after) {
+            Ok(done) => done,
+            Err(error) => {
+                (self.log)(&printable(
+                    &format!(
+                        "exclusions: {} of the list {} over when {when}, and could not be taken \
+                         out of it: {error}. Nothing is left out for {}, and it is tried again \
+                         at the next look",
+                        exclusions::numbered(&numbers),
+                        if numbers.len() == 1 { "was" } else { "were" },
+                        if numbers.len() == 1 { "it" } else { "them" }
+                    ),
+                    SAID_CHARS,
+                ));
+                return 0;
+            }
+        };
+        if let Some(why) = &done.not_through {
+            (self.log)(&printable(
+                &format!(
+                    "the exclusions were changed, and the folder could not be written through \
+                     to the disk ({why}): the change holds, and may not outlast the power \
+                     going at this moment"
+                ),
+                SAID_CHARS,
+            ));
+        }
+        for (folder, why) in &ended {
+            let place = written
+                .iter()
+                .find(|(id, _)| *id == folder.id)
+                .map(|(_, place)| place.clone())
+                .unwrap_or_default();
+            (self.log)(&printable(
+                &format!(
+                    "exclusions: number {} taken out of the list by the service: {place}: when \
+                     {when}, {why}",
+                    folder.id
+                ),
+                SAID_CHARS,
+            ));
+            // What an administrator needs to name the folder again: as
+            // what it was named, by whom and when. The reason begins
+            // with what was seen, which is what is left of it if the
+            // line is long.
+            let line = Change {
+                at: now(),
+                by: By::Service,
+                who: String::new(),
+                what: "exclusions.ended".to_owned(),
+                from: json!({
+                    "id": folder.id,
+                    "as": exclusions::in_the_record(&folder.written),
+                    "place": place,
+                    "named_by": printable(&folder.by, 100),
+                    "named_at": printable(&folder.at, 64),
+                }),
+                to: Value::Null,
+                reason: Some(format!(
+                    "when {when}, {why}. An entry is for the folder that was named and for no \
+                     other, so the service took it out of the list; nobody asked for that. \
+                     What is at that place is scanned. To leave a folder there out, name it"
+                )),
+            };
+            kept.write(&line, &self.log);
+        }
+        ended.len() as u64
+    }
+
     /// Runs one scan for a caller: the request is checked, the scan gets
     /// its number, runs, and its report goes back in parts.
     fn scan<S: Read + Write + Send + Timeouts>(
@@ -2064,6 +2193,9 @@ impl Server {
         let (list, held) = self.left_out_now();
         let leave_out = held.places();
         let resting = held.resting as u64;
+        // An entry whose folder is gone, or is not the folder that was
+        // named, is over: it leaves the list here, where it was seen.
+        let mut taken_out = self.take_out(&list, &held.over, &format!("scan {number} started"));
         // The line about its start is in the history, and on the disk,
         // before the scan begins: one that the end of the service cuts
         // off is then there as one that did not finish. If the line
@@ -2235,7 +2367,12 @@ impl Server {
                 // at that place while the scan ran was left out with
                 // it, and whoever set the list finds out here.
                 if !held.folders.is_empty() {
-                    let moved = held.not_as_in(&exclusions::held(&*self.system, &list));
+                    let at_the_end = exclusions::held(&*self.system, &list);
+                    let moved = held.not_as_in(&at_the_end);
+                    // What is over by now leaves the list at once, and
+                    // not only when the next scan starts.
+                    taken_out +=
+                        self.take_out(&list, &at_the_end.over, &format!("scan {number} ended"));
                     if !moved.is_empty() {
                         (self.log)(&format!(
                             "scan {number}: {} of the list {} left out when the scan started, \
@@ -2278,7 +2415,7 @@ impl Server {
                 if !caller_is_there {
                     return Err(Gone);
                 }
-                caller.send_report(id, report, resting)
+                caller.send_report(id, report, resting, taken_out)
             }
             Err(error) => {
                 let why = chain(&error);
@@ -2801,6 +2938,7 @@ impl<S: Read + Write + Timeouts> Line<S> {
         id: u64,
         mut report: ScanReport,
         list_resting: u64,
+        list_taken_out: u64,
     ) -> Result<(), Gone> {
         let detections = std::mem::take(&mut report.detections);
         let recorded = std::mem::take(&mut report.recorded);
@@ -2821,6 +2959,7 @@ impl<S: Read + Write + Timeouts> Line<S> {
                 report,
                 omitted,
                 list_resting,
+                list_taken_out,
             }),
             Err(_) => self.refuse(id, ErrorCode::Internal, "the report could not be written"),
         }

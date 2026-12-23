@@ -1155,19 +1155,41 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
         assert_eq!(by_its_name_there.stats.scanned_with_more_names, 1);
         logged_on.act(|| fs::remove_file(&second_name)).unwrap();
 
-        // The folder goes, and the second user puts a link where it
-        // was, to a folder of its own with a threat in it. The link is
-        // of the kind that every user may make. A script of the test's
-        // makes it, started by the user: the command interpreter has
-        // the one command for it.
+        // The folder goes, and the second user makes a folder under its
+        // name, with a threat in it. It is another folder, and the list
+        // says so to the administrator. Reading the list changes
+        // nothing.
+        fs::remove_dir_all(&games).unwrap();
+        logged_on
+            .act(|| {
+                fs::create_dir(&games)?;
+                fs::write(games.join("threat.bin"), threat(15))
+            })
+            .unwrap();
+        let entry = administrator.exclusions().unwrap().folders.remove(0);
+        println!(
+            "with a folder of the user's under its name: {:?}: {:?}",
+            entry.stands, entry.notes
+        );
+        assert_eq!(entry.stands, Stands::AnotherFolder);
+        assert!(
+            entry.notes[0].starts_with("there is another folder at its place now"),
+            "{:?}",
+            entry.notes
+        );
+        // In its place the user then puts a link, to a folder of its
+        // own with a threat in it. The link is of the kind that every
+        // user may make. A script of the test's makes it, started by
+        // the user: the command interpreter has the one command for it.
         let users_own = left.join("users-own");
         logged_on
             .act(|| {
+                fs::remove_file(games.join("threat.bin"))?;
+                fs::remove_dir(&games)?;
                 fs::create_dir(&users_own)?;
                 fs::write(users_own.join("threat.bin"), threat(14))
             })
             .unwrap();
-        fs::remove_dir_all(&games).unwrap();
         let link = printed.join("link.cmd");
         fs::write(&link, "@mklink /J %1 %2\r\n").unwrap();
         let linked = user
@@ -1188,6 +1210,69 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
             "{:?}",
             entry.notes
         );
+        // The list has its folder still, and nothing is left out for
+        // it: the status says so to an administrator.
+        let status = administrator.status().unwrap();
+        assert_eq!(
+            (status.exclusions, status.exclusions_resting),
+            (Some(1), Some(1))
+        );
+
+        // The user's own scan sees it. It says that a folder of the
+        // list was not left out, and that the service took it out of
+        // the list: a folder that is made there later is another
+        // folder, whatever it is made to look like.
+        let scan = user
+            .run(
+                &installed_command_line,
+                &["service", "scan", &text(&left), "--no-progress"],
+                &printed,
+            )
+            .unwrap();
+        println!(
+            "`warden service scan` of the folder above, started by the second user, with a \
+             link where the folder of the list was: exit code {}; {}",
+            scan.code,
+            scan.stderr.trim()
+        );
+        assert_eq!(scan.code, 1, "{}", scan.stderr);
+        assert!(
+            scan.stderr.contains(
+                "note: 1 folder of the list of what scans leave out was not left out by this \
+                 scan: it was not there, was not the folder that was named, or could not be \
+                 looked at. The service has taken 1 folder out of that list: "
+            ),
+            "{}",
+            scan.stderr
+        );
+        assert_eq!(administrator.exclusions().unwrap().folders, []);
+        let status = administrator.status().unwrap();
+        assert_eq!(
+            (status.exclusions, status.exclusions_resting),
+            (Some(0), Some(0))
+        );
+        // The record of changes has it as the service's own, with what
+        // an administrator needs to name the folder again.
+        let ended = administrator.changes(0).unwrap().changes.pop().unwrap();
+        println!(
+            "the record of changes, about the folder that was taken out: {} by {:?} {:?}: {} -> \
+             {}: {:?}",
+            ended.what, ended.by, ended.who, ended.from, ended.to, ended.reason
+        );
+        assert_eq!(ended.what, "exclusions.ended");
+        assert_eq!(ended.by, By::Service);
+        assert_eq!(ended.from["id"], serde_json::json!(1));
+        assert_eq!(ended.from["named_by"], serde_json::json!(caller.user));
+        assert!(
+            ended
+                .reason
+                .as_deref()
+                .unwrap()
+                .contains(" started, there was a link at its place. "),
+            "{:?}",
+            ended.reason
+        );
+
         // From above, the link is a link and is not followed, and the
         // user's folder is scanned where it is. Asked for by the name
         // that the folder had, what the link leads to is scanned.
@@ -1208,61 +1293,6 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
         assert!(from_above.left_out.is_empty());
         assert_eq!(by_the_old_name.stats.detections, 1);
         assert!(by_the_old_name.left_out.is_empty());
-
-        // And a folder that the second user makes under that name, in
-        // place of the link: another folder, and scanned.
-        logged_on
-            .act(|| {
-                fs::remove_dir(&games)?;
-                fs::create_dir(&games)?;
-                fs::write(games.join("threat.bin"), threat(15))
-            })
-            .unwrap();
-        let entry = administrator.exclusions().unwrap().folders.remove(0);
-        println!(
-            "with a folder of the user's under its name: {:?}: {:?}",
-            entry.stands, entry.notes
-        );
-        assert_eq!(entry.stands, Stands::AnotherFolder);
-        assert!(
-            entry.notes[0].starts_with("there is another folder at its place now"),
-            "{:?}",
-            entry.notes
-        );
-        let report = report_of(&mut second_user, &left);
-        assert_eq!(report.stats.detections, 4);
-        assert!(report.left_out.is_empty());
-        // The list has its folder still, and nothing is left out for
-        // it: the status says so to an administrator, and the user's
-        // own scan says that a folder of the list was scanned after
-        // all.
-        let status = administrator.status().unwrap();
-        assert_eq!(
-            (status.exclusions, status.exclusions_resting),
-            (Some(1), Some(1))
-        );
-        let scan = user
-            .run(
-                &installed_command_line,
-                &["service", "scan", &text(&left), "--no-progress"],
-                &printed,
-            )
-            .unwrap();
-        println!(
-            "`warden service scan` of the folder above, started by the second user, with \
-             another folder where the one of the list was: exit code {}; {}",
-            scan.code,
-            scan.stderr.trim()
-        );
-        assert_eq!(scan.code, 1, "{}", scan.stderr);
-        assert!(
-            scan.stderr.contains(
-                "note: 1 folder of the list of what scans leave out was not left out by this \
-                 scan: it is not there, or is not the folder that was named."
-            ),
-            "{}",
-            scan.stderr
-        );
     }
 
     // A second folder, which stays in the list to the end. Its name is
@@ -1278,8 +1308,9 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
     );
     assert_eq!(entry.stands, Stands::LeftOut);
     assert!(entry.place.ends_with("\\VAULT"), "{}", entry.place);
-    // With a second user, the folder of games was replaced above and
-    // rests. Without one it is still the folder that was named.
+    // With a second user, the folder of games was replaced above, and
+    // its entry was taken out of the list. Without one it is still the
+    // folder that was named, and in the list.
     let left_out_now = if second.is_some() { 1 } else { 2 };
     let report = report_of(&mut administrator, &left);
     assert_eq!(
@@ -1544,9 +1575,13 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
             .collect::<Vec<_>>()
     );
     assert_eq!(kept, exclusions_before_the_stop);
-    assert_eq!(caller.status().unwrap().exclusions, Some(2));
+    assert_eq!(caller.status().unwrap().exclusions, Some(left_out_now));
     assert!(
-        log_of(&layout).contains(" exclusions: the list has 2 folders"),
+        log_of(&layout).contains(if left_out_now == 1 {
+            " exclusions: the list has 1 folder"
+        } else {
+            " exclusions: the list has 2 folders"
+        }),
         "{}",
         log_of(&layout)
     );
@@ -1606,18 +1641,20 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
             ("settings.archives", serde_json::json!(true))
         ]
     );
+    // And, where a second user replaced the first of them, that the
+    // service took that one out of the list.
+    let mut expected = vec!["settings.archives", "exclusions.added"];
+    if second.is_some() {
+        expected.push("exclusions.ended");
+    }
+    expected.extend(["exclusions.added", "settings.archives"]);
     assert_eq!(
         record
             .changes
             .iter()
             .map(|change| change.what.as_str())
             .collect::<Vec<_>>(),
-        [
-            "settings.archives",
-            "exclusions.added",
-            "exclusions.added",
-            "settings.archives"
-        ]
+        expected
     );
 
     // A scan of this run has a name of this run: the moment at which

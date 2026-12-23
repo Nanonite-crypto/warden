@@ -45,10 +45,23 @@
 //! administrators have, and that no two files of a volume have the
 //! same. A folder that is named is given one if it has none: that is
 //! the one thing the service writes to a folder that scans leave out.
-//! Whoever may write to the folder can take the mark off again, and
-//! then the folder is scanned. A file system that keeps no such mark
-//! has no folder that can be left out: Microsoft describes ReFS as
-//! one, and no test has met it.
+//!
+//! A mark cannot be made up, and it can be carried. Whoever may write
+//! to the folder can take the mark off again, and then the folder is
+//! scanned. And Windows moves a mark from one file to another when a
+//! program tells it that the first was moved to the second: Microsoft
+//! describes that for a move between two volumes of one computer, and
+//! it is how a shortcut still finds a file after such a move. Asked on
+//! CI's Windows, by a program that could write to both and had not
+//! switched on the right to restore files, the mark went from a file
+//! or a folder to another, within a volume and between two. A review
+//! saw the same for a user without an administrator's token on a
+//! Windows 11, which CI did not try. So a mark tells the folder that
+//! was named from one that somebody made who never could write into
+//! it, and from no other.
+//!
+//! A file system that keeps no such mark has no folder that can be
+//! left out: Microsoft describes ReFS as one, and no test has met it.
 //!
 //! # Who can write into a folder
 //!
@@ -761,21 +774,34 @@ impl System for Windows {
         // a folder can be opened at all only when that is asked for.
         // With the right to read who may do what with it, which the
         // look at its access rights takes.
-        let open = OpenOptions::new()
-            .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(&path)
-            .map_err(|error| {
-                // A drive that was taken out is another thing than a
-                // folder that is gone: the folder may be on it still.
-                if !is_there(&place.volume) {
-                    NotOpened::NoVolume
-                } else if error.kind() == io::ErrorKind::NotFound {
-                    NotOpened::NotThere
-                } else {
-                    NotOpened::Failed(error)
-                }
-            })?;
+        let as_it_is = |path: &std::path::Path| {
+            OpenOptions::new()
+                .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(path)
+        };
+        let open = as_it_is(&path).map_err(|error| {
+            // A drive that was taken out is another thing than a
+            // folder that is gone: the folder may be on it still.
+            if !is_there(&place.volume) {
+                return NotOpened::NoVolume;
+            }
+            if error.kind() != io::ErrorKind::NotFound {
+                return NotOpened::Failed(error);
+            }
+            // "Nothing is there" is an answer only from a volume that
+            // answers: one whose top opens. For the top itself, and
+            // for a volume that Windows knows of and cannot read,
+            // there is none.
+            if place.names.is_empty() {
+                return NotOpened::NoVolume;
+            }
+            match as_it_is(std::path::Path::new(&place.volume)) {
+                Ok(_) => NotOpened::NotThere,
+                Err(top) if top.kind() == io::ErrorKind::NotFound => NotOpened::NoVolume,
+                Err(top) => NotOpened::Failed(top),
+            }
+        })?;
         // A link is what Windows marks as standing for another place: a
         // junction, a symbolic link. A folder can carry a mark of
         // another kind, as one that a cloud service fills in does, and
@@ -1375,7 +1401,11 @@ mod tests {
     ///
     /// Nothing is asked of the answers. The service does the same
     /// whatever they are; what the documents say about how far a mark
-    /// can be trusted is taken from what is printed here.
+    /// can be trusted is taken from what is printed here. A review
+    /// asked the same on a Windows 11 as a user without an
+    /// administrator's token, which is not tried here: the mark went
+    /// to the target there too, where both were opened to read and to
+    /// write, and did not where they were opened for less.
     #[test]
     fn whether_a_mark_goes_to_another_file_when_windows_is_told_that_a_file_moved() {
         if !on_a_machine_for_tests() {

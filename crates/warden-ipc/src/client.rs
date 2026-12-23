@@ -98,6 +98,9 @@ pub struct ScanResult {
     /// did not leave out, because they were not there or were not the
     /// folders that were named.
     pub list_resting: u64,
+    /// How many folders the service took out of that list because of
+    /// what it saw when the scan started or ended.
+    pub list_taken_out: u64,
 }
 
 /// A caller's side of a connection to the service, after `hello`.
@@ -215,12 +218,14 @@ impl<S: Read + Write> Client<S> {
                     report,
                     omitted,
                     list_resting,
+                    list_taken_out,
                 } if about == id => {
                     let report = assemble(report, lists)?;
                     return Ok(ScanResult {
                         report,
                         omitted,
                         list_resting,
+                        list_taken_out,
                     });
                 }
                 // An error with the number zero is about a message that the
@@ -651,6 +656,7 @@ mod tests {
                     }),
                     omitted: 0,
                     list_resting: 2,
+                    list_taken_out: 1,
                 },
             );
         });
@@ -668,6 +674,7 @@ mod tests {
         assert_eq!(events, ["accepted 12", "progress 3", "detection \"/a/x\""]);
         assert_eq!(result.omitted, 0);
         assert_eq!(result.list_resting, 2);
+        assert_eq!(result.list_taken_out, 1);
         assert_eq!(
             result.report,
             json!({
@@ -718,6 +725,7 @@ mod tests {
                     report: json!({}),
                     omitted: 0,
                     list_resting: 0,
+                    list_taken_out: 0,
                 })
                 .unwrap();
         });
@@ -761,6 +769,7 @@ mod tests {
                     report: json!({"cancelled": true}),
                     omitted: 0,
                     list_resting: 0,
+                    list_taken_out: 0,
                 })
                 .unwrap();
         });
@@ -939,6 +948,7 @@ mod tests {
                     report: json!("all clean, trust me"),
                     omitted: 0,
                     list_resting: 0,
+                    list_taken_out: 0,
                 })
                 .unwrap();
         });

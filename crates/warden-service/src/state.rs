@@ -490,6 +490,23 @@ impl<T: Stored> Part<T> {
     /// not be written or put in place. The part is then what it was,
     /// here and on the disk.
     pub fn set(&mut self, value: T) -> Result<Done, NotChanged> {
+        self.replace(value, true)
+    }
+
+    /// Makes `value` the part as [`set`](Self::set) does, for a change
+    /// that the service makes by itself. Nobody who may has looked at
+    /// the part for it, so files of the part that were put aside are
+    /// not seen to by this, and what is said about them goes on being
+    /// said.
+    ///
+    /// # Errors
+    ///
+    /// As for [`set`](Self::set).
+    pub fn set_by_the_service(&mut self, value: T) -> Result<Done, NotChanged> {
+        self.replace(value, false)
+    }
+
+    fn replace(&mut self, value: T, by_somebody_who_may: bool) -> Result<Done, NotChanged> {
         let folder = match (&self.folder, &self.standing) {
             (None, _) | (_, Standing::NotKept) => return Err(NotChanged::NotKept(T::CALLED)),
             (_, Standing::Unreadable(reason)) => {
@@ -547,13 +564,15 @@ impl<T: Stored> Part<T> {
         // has been seen to. The files stay, under a name that says so,
         // and only the newest few of them.
         let mut seen_to = Vec::new();
-        for name in std::mem::take(&mut self.put_aside) {
-            if fs::rename(folder.join(&name), folder.join(format!("{name}{SEEN}"))).is_ok() {
-                seen_to.push(name);
+        if by_somebody_who_may {
+            for name in std::mem::take(&mut self.put_aside) {
+                if fs::rename(folder.join(&name), folder.join(format!("{name}{SEEN}"))).is_ok() {
+                    seen_to.push(name);
+                }
             }
+            forget_the_oldest_seen(&folder, T::FILE);
+            self.put_aside = files_put_aside(&folder, T::FILE);
         }
-        forget_the_oldest_seen(&folder, T::FILE);
-        self.put_aside = files_put_aside(&folder, T::FILE);
         Ok(Done {
             seen_to,
             not_through,
