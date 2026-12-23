@@ -1519,6 +1519,41 @@ fn a_folder_on_a_drive_that_is_gone_rests_and_its_entry_stays_for_when_the_drive
     assert_eq!(report.stats.folders_left_out, 1);
 }
 
+/// A folder is left out where the system says that it is now, which
+/// need not be, letter for letter, where its entry has it. A system
+/// that takes two spellings of a name for the same finds a folder
+/// whose name was written in other letters at its entry's place, and
+/// says its name as it is written now. Linux tells the two spellings
+/// apart, so the stand-in finds the folder for it here. Windows does
+/// that by itself, in the test of a name in other letters.
+#[test]
+fn a_folder_is_left_out_where_the_system_says_that_it_is_now() {
+    let service = Service::new();
+    let (_keep, dir) = folder();
+    with_a_threat(&dir.join("games"), 1);
+    let (mut admin, mut user_) = (service.administrator(), service.user());
+    let named = admin.exclude(text(&dir.join("games"))).unwrap();
+    assert!(named.folders[0].place.ends_with("games"));
+
+    fs::rename(dir.join("games"), dir.join("GAMES")).unwrap();
+    service.system.is_found_as("games", "GAMES");
+    // The entry is for the same folder, and says where that is now.
+    let entry = admin.exclusions().unwrap().folders.remove(0);
+    assert_eq!(entry.stands, Stands::LeftOut);
+    assert!(entry.place.ends_with("GAMES"), "{}", entry.place);
+    // And that is where a scan leaves it out. By the spelling that the
+    // entry has, nothing that the scan comes to would be in a folder
+    // of the list.
+    let result = user_.scan(vec![text(&dir)], &mut |_| {}).unwrap();
+    assert_eq!((result.list_resting, result.list_taken_out), (0, 0));
+    let report: ScanReport = serde_json::from_value(result.report).unwrap();
+    assert_eq!(report.stats.folders_left_out, 1);
+    assert!(report.detections.is_empty());
+    // The file of the list keeps the folder as it was named.
+    let kept = fs::read_to_string(service.state.join("exclusions.json")).unwrap();
+    assert!(kept.contains("games") && !kept.contains("GAMES"), "{kept}");
+}
+
 #[test]
 fn another_medium_in_the_drive_ends_no_entry() {
     let mut service = Service::new();

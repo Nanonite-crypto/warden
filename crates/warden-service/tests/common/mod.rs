@@ -721,6 +721,9 @@ pub struct Asked {
     taken_out: std::sync::atomic::AtomicBool,
     /// How often a folder was opened by its place.
     opened: std::sync::atomic::AtomicU64,
+    /// Names that are found under another spelling: as a place has
+    /// them, and as they are written on the disk.
+    found_as: std::sync::Mutex<Vec<(String, String)>>,
 }
 
 impl Asked {
@@ -748,6 +751,7 @@ impl Asked {
             named: std::sync::Mutex::new(Vec::new()),
             taken_out: std::sync::atomic::AtomicBool::new(false),
             opened: std::sync::atomic::AtomicU64::new(0),
+            found_as: std::sync::Mutex::new(Vec::new()),
         })
     }
 
@@ -954,6 +958,30 @@ impl Asked {
         self.named.lock().unwrap().push((which, place));
     }
 
+    /// Says that what a place calls `name` is found under
+    /// `on_the_disk`, which is how the name is written there now: what
+    /// a system does that takes two spellings of a name for the same.
+    /// Where something is, the computer says by itself, as it is
+    /// written.
+    pub fn is_found_as(&self, name: &str, on_the_disk: &str) {
+        self.found_as
+            .lock()
+            .unwrap()
+            .push((name.to_owned(), on_the_disk.to_owned()));
+    }
+
+    /// `place` with every name as it is written on the disk.
+    fn on_the_disk(&self, place: &Place) -> Place {
+        let found = self.found_as.lock().unwrap();
+        let mut place = place.clone();
+        for name in &mut place.names {
+            if let Some((_, on_the_disk)) = found.iter().find(|(asked, _)| asked == name) {
+                name.clone_from(on_the_disk);
+            }
+        }
+        place
+    }
+
     /// Says that every drive can be taken out.
     pub fn drives_can_be_taken_out(&self) {
         self.taken_out
@@ -992,6 +1020,7 @@ impl System for Asked {
     fn open(&self, place: &Place) -> Result<fs::File, NotOpened> {
         self.opened
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let place = &self.on_the_disk(place);
         let name = place.names.last().cloned().unwrap_or_default();
         if self.volumes_gone.lock().unwrap().contains(&name) {
             return Err(NotOpened::NoVolume);
@@ -1021,6 +1050,7 @@ impl System for Asked {
     }
 
     fn is_the_volume_of(&self, place: &Place, number: &str) -> io::Result<bool> {
+        let place = &self.on_the_disk(place);
         let name = place.names.last().cloned().unwrap_or_default();
         if self.volumes_not_told.lock().unwrap().contains(&name) {
             return Err(io::Error::other("the stand-in does not say"));
@@ -1106,6 +1136,7 @@ impl System for Asked {
     }
 
     fn folders_in(&self, place: &Place) -> io::Result<Listed> {
+        let place = &self.on_the_disk(place);
         let name = place.names.last().cloned().unwrap_or_default();
         if self.not_listed.lock().unwrap().contains(&name) {
             return Err(io::Error::other("the stand-in does not list it"));
