@@ -15,6 +15,13 @@
 //! opened are in the same folder by how they are opened, and not because
 //! two readings of a path agree.
 //!
+//! There is a second reason to walk so, and it holds for every scan that
+//! a program makes for others, with whose rights ever. An opening by a
+//! path waits where another program holds what is there, for as long as
+//! that program likes. An opening by name from an open folder can be
+//! told not to wait, and a scan that walks so is not kept from its end
+//! by a program that holds one file or one folder.
+//!
 //! How a name is opened from an open folder is a question for the
 //! operating system, and this crate asks the operating system nothing of
 //! the kind, as with [`Rights`](crate::Rights) and
@@ -22,9 +29,11 @@
 //! a client hands it something that can do it.
 //!
 //! [`Scanner::scan_open_folders`](crate::Scanner::scan_open_folders) is
-//! the scan that walks so. It is handed open folders to start at, and
-//! no path: what its report shows as a path is put together from the
-//! names that it listed.
+//! the scan that walks so, and
+//! [`Scanner::scan_open_folders_as`](crate::Scanner::scan_open_folders_as)
+//! the same with rights that it is handed. It is handed open folders
+//! and open files to start at, and no path: what its report shows as a
+//! path is put together from the names that it listed.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;

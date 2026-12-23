@@ -27,13 +27,18 @@
 //!
 //! A scan reads with the rights of the program that runs it. A program
 //! that scans for somebody with fewer rights than its own, as a service
-//! does, hands the scan that somebody's [`Rights`] with
-//! [`Scanner::scan_as`], and every folder is then listed and every file
-//! opened with those: see [`rights`].
+//! does, hands the scan that somebody's [`Rights`], and every folder is
+//! then listed and every file opened with those: see [`rights`].
 //!
 //! A scan can be told to leave folders out by where they really are, which
 //! a path does not say: [`Scanner::scan_leaving_out`], and see [`places`]
 //! for what it asks the system and when.
+//!
+//! [`Scanner::scan`] finds its files by their paths, and where another
+//! program holds a folder or a file it waits, as any program does. A scan
+//! that must not be led elsewhere between a listing and an opening, or
+//! that must not be kept waiting by another program, walks on what is
+//! open: [`Scanner::scan_open_folders_as`], and see [`tree`].
 //!
 //! # Example
 //!

@@ -375,16 +375,16 @@ impl Scanner {
         ))
     }
 
-    /// A scan that walks on what is open: it is handed open folders to
-    /// start at and no path, lists each folder through what is open,
-    /// and opens every folder and every file by its one name from the
-    /// open folder that it was listed in. See [`tree`](crate::tree)
-    /// for why, and for what `tree` has to do.
+    /// A scan that walks on what is open: it is handed open folders
+    /// and open files to start at and no path, lists each folder
+    /// through what is open, and opens every folder and every file by
+    /// its one name from the open folder that it was listed in. See
+    /// [`tree`](crate::tree) for why, and for what `tree` has to do.
     ///
-    /// It reads with the program's own rights, and is for a program
-    /// that has more of them than the people who can write where it
-    /// scans: such a scan must open what it listed and nothing else. A
-    /// link is never gone through. What the report shows as a path is
+    /// It reads with the program's own rights. A program that has more
+    /// of them than the people who can write where it scans has to
+    /// scan so: such a scan must open what it listed and nothing else.
+    /// A link is never gone through. What the report shows as a path is
     /// put together from the path that a start is to be shown under and
     /// the names that were listed below it.
     ///
@@ -429,7 +429,12 @@ impl Scanner {
     /// down before a file is asked where it is and read, as in
     /// [`scan_as`](Self::scan_as): what is open is read from with no
     /// further question, and the question where a file is, is the
-    /// program's own.
+    /// program's own. What checks who signed a file opens the file by
+    /// its path, and is handed the same rights to open with.
+    ///
+    /// What the scan starts at is open when it is handed over. With
+    /// whose rights it was opened is for whoever hands it over to see
+    /// to.
     ///
     /// # Errors
     ///
@@ -611,7 +616,12 @@ impl Scanner {
         leave_out: Option<LeaveOut<'_>>,
         aside: &Aside,
     ) {
-        let mut session = ScanSession::for_scan(self, cancel, None, leave_out);
+        // The session has the rights too: what checks who signed a file
+        // opens by a path, and has to open with the rights of the scan.
+        // Made in one place, for the first session of this worker and
+        // for every one after a fault.
+        let a_session = || ScanSession::for_scan(self, cancel, rights, leave_out);
+        let mut session = a_session();
         for job in jobs {
             if cancel.is_cancelled() {
                 // Keep draining so the walker is never blocked on a full queue.
@@ -619,9 +629,7 @@ impl Scanner {
             }
             match try_one(&mut session, tree, rights, job, Some(aside), outcomes) {
                 After::GoOn => {}
-                After::Panicked => {
-                    session = ScanSession::for_scan(self, cancel, None, leave_out);
-                }
+                After::Panicked => session = a_session(),
                 After::NobodyListens => return,
             }
         }
@@ -638,9 +646,7 @@ impl Scanner {
             }
             match try_one(&mut session, tree, rights, job, None, outcomes) {
                 After::GoOn => {}
-                After::Panicked => {
-                    session = ScanSession::for_scan(self, cancel, None, leave_out);
-                }
+                After::Panicked => session = a_session(),
                 After::NobodyListens => return,
             }
         }
