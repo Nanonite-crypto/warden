@@ -2158,7 +2158,7 @@ went over as in every run before it.
 
 Every run since has had a machine of one kind or the other, and each
 answered as its kind had before. Run by run, up to the run of
-`d8f05a2`: how the machine's disk says that it is connected, what
+`45b7960`: how the machine's disk says that it is connected, what
 became of the mark between the two volumes, and what the two questions
 about a file cost on that machine, in millionths of a second for a
 file ([BENCHMARKS.md](BENCHMARKS.md#what-leaving-a-folder-out-costs-a-scan)
@@ -2186,10 +2186,12 @@ says what is timed):
 | `1c5a096` | 10 | went over, three times of three | 46.6 | 6.2 |
 | `217e52b` | 17 | stayed, three times of three | 21.3 | 5.1 |
 | `d8f05a2` | 10 | went over, three times of three | 39.9 | 6.2 |
+| `cf04d7c` | 10 | went over, three times of three | 39.0 | 6.4 |
+| `45b7960` | 10 | went over, three times of three | 29.0 | 5.9 |
 
-Within a volume the mark went over in every one of the twenty runs,
-three times of three: sixty of sixty. Between two volumes it
-went over on each of the eleven machines whose disk says 10, and on
+Within a volume the mark went over in every one of the twenty-two runs,
+three times of three: sixty-six of sixty-six. Between two volumes it
+went over on each of the thirteen machines whose disk says 10, and on
 none of the nine whose disk says 17. What one of those printed, in
 the fourth run:
 
@@ -2216,7 +2218,7 @@ the machine of the sixth run, which carried the mark between its two
 volumes, both said NTFS with the same flags as well, and both disks
 the way numbered 10, which is what the first disk of the three
 machines before had said. So the way the disks are connected and the
-kind of name of the second volume go together in all twenty runs: these
+kind of name of the second volume go together in all twenty-two runs: these
 runs cannot tell which of the two matters, or whether something else
 does that was not printed. One machine with the two mixed would. An entry of the list and a folder that is made to fit it are on
 one volume, so the answer within a volume is the one that matters
@@ -2711,7 +2713,7 @@ paths that every scan uses.
 
 | Where | Against what | What it shows |
 |---|---|---|
-| The service's tests: 10 in `tests/walks.rs` | Both walks over the same trees on the file system of each of the two systems, with the real answers about folders and with a stand-in for some of them | The same report from both walks, below. What is put in the way between a listing and an opening is not read. A tree deeper than the walk goes is walked to the bound and says so. Every answer that an opening by name has becomes a reason in the report, and a listing that breaks off is said. A scan with nothing to start at is refused, and so is one whose scanner has paths to leave out, which this scan has no paths to compare with; a scan that was cancelled before it began reads nothing |
+| The service's tests: 10 of those in `tests/walks.rs` | Both walks over the same trees on the file system of each of the two systems, with the real answers about folders and with a stand-in for some of them | The same report from both walks, below. What is put in the way between a listing and an opening is not read. A tree deeper than the walk goes is walked to the bound and says so. Every answer that an opening by name has becomes a reason in the report, and a listing that breaks off is said. A scan with nothing to start at is refused, and so is one whose scanner has paths to leave out, which this scan has no paths to compare with; a scan that was cancelled before it began reads nothing |
 | The service's tests: 1 in `tests/open_at_once.rs`, on Linux only | The process's own count of what it has open | How many files such a scan has open at a time, below |
 | The engine: 2 unit tests in `src/scanner.rs` | The names that lead to a folder | They make the path that a report shows. A name is put behind them as it is written, so one that looks like a path of its own does not take the place of what is before it. A chain of 200,000 names comes down on a thread whose stack would not hold a call for each |
 | Linux: 1 unit test in `src/places/unix.rs` | The folder by its name and the listing, as Linux answers | A folder is opened by its name and listed through what was opened: every name once, with what it is, a link as a link whatever it leads to, and a pipe as neither file nor folder. Nothing of that name; a file; a pipe; a link to a file, to a folder and to nothing, under a folder's name: each is told apart and none is opened. What is not one name is not looked up. 3,000 names in one folder are each given once, while another folder is listed in between. A folder is moved away after it was opened and another put where it was: what is listed, and what is opened by a name, is in the folder that was opened, and a link where a folder was listed is a link |
@@ -2849,9 +2851,10 @@ fail. And the three that made none are
 [the three of the runs before](#the-folders-that-scans-leave-out-and-their-tests).
 The list is at 207 with this step's, of which 204 make a test fail.
 
-**Not tested.** A file or a folder that another program holds back:
-the walk names it at once as in use, and no test holds one back, which
-is the third step's. A file or a folder whose content a cloud service
+**Not tested.** A file or a folder that another program holds back
+was not tested in this step:
+[the third step](#files-and-folders-that-another-program-holds) holds
+them. A file or a folder whose content a cloud service
 would really have to fetch, and what a listing through an open folder
 says of a folder that such a service fills in when it is listed: the
 mark that the tests set is one that a program can set. An alias that
@@ -2859,6 +2862,91 @@ Windows made for an app, where the test's file carries a mark of its
 own. How many handles such a scan has open on Windows. And nothing of
 Windows' side is among the changes to the code, which are run on
 Linux.
+
+### Files and folders that another program holds
+
+The third step of [the second part of the schedules'
+step](ROADMAP.md#the-third-step-of-it-so-far), as far as it is built:
+what a scan that walks on what is open does with a file that another
+program holds back, and what both walks say of a folder that is held.
+A caller's scan still waits for a held file, and no second try for a
+folder is built.
+
+| Where | Against what | What it shows |
+|---|---|---|
+| The service's tests: 4 more in `tests/walks.rs`, and 1 on Windows only | A stand-in that says "held" for the files that a test names; on Windows a folder that the test has open without sharing it | A file that is held at its first try and not at its second is read, one that is held at both is named as `held_back`, and neither is tried a third time; the second try comes no sooner than half a second after the first. Of 70 files that are held for good, 64 are tried twice and six are named at once, all with the same reason, and the scan lasts at least half a second and under ten, where one wait after the other would come to half a minute. A scan that is cancelled at the first hold does not try again. A folder of which the listing says that it is not on this disk is named and never opened. On Windows: both walks give the same report of a tree with a folder that a program holds, below |
+| Linux: 1 unit test in `src/places/unix.rs` | A real lease on a file | Below |
+| Windows: 1 unit test in `src/places/windows.rs` | Three programs that each hold a file by an oplock, as threads of the test | Below |
+| The command line: the test of the last lines in `src/render.rs` | Reports that the test writes | Files that were held back and folders that were held are said before the result, each with its number, and the folders apart. "No threats found." stands alone only when no folder was passed over, no file was held back and no part of the scan broke down; a file that is in use for an everyday reason changes nothing |
+
+**A lease, on Linux.** A program that wants to be told before another
+opens its file takes a lease on it, and then has time to let go: 45
+seconds by the system's default, during which an opening that waits is
+held up. The test takes one on a file of its own. The opening by name
+comes back at once and says that the file is held, twice; with the
+lease given up the file is opened and read. Then a scan: with a holder
+that never lets go the file is named as held back after two tries,
+half a second apart and well under ten seconds; with a holder that
+lets go when the first try found the file held, the file is read at
+the second try and nothing is named. With the opening changed so that
+it waits, the same test took 48 seconds.
+
+**Three holders, on Windows.** A program holds a file by asking Windows
+to tell it before anybody else opens the file, which Windows calls a
+batch oplock; whoever opens the file then waits until the holder has
+let go, unless the opening says that it does not wait. The test has
+four files and three holders. One lets go when it is told, which is
+what a program does that held its file for an honest reason. One does
+nothing, ever. One lets go and takes hold of the file again at once.
+From the run of `45b7960`, the first of this code on any Windows:
+
+```text
+a file that a program holds and never lets go of, opened by its name twice: held, then held, in 71.3µs
+a scan of four files, of which three are held by a program each: 2 read, and not read [("kept.bin", HeldBack), ("taken again.bin", HeldBack)], in 501.8021ms
+Windows told the holders to let go: the one that lets go 1 times, the one that never does 1 times, the one that takes the file again 2 times
+```
+
+So the opening came back at once both times, the scan read the file
+that nobody held and the one that was let go of, named the other two,
+and took the half second that the second tries wait and no more. The
+holder that takes its file again was told twice, once by each try.
+
+**A folder that a program holds, on Windows.** A folder that is opened
+without a word about sharing it cannot be listed by anybody else, and
+that takes no right but to open it. The reviewer tried it, and by the code both
+walks gave such a folder the reason of a walk that failed. From the same
+run, where both now say that it is in use, in the same words, and
+count it as a folder that was held:
+
+```text
+a folder that a program holds without sharing it: the walk by paths says [Skipped { path: "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\.tmphZkMvO\\tree\\held", folder: true, reason: InUse, detail: "IO error for operation on C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\.tmphZkMvO\\tree\\held: The process cannot access the file because it is being used by another process. (os error 32)" }]; the walk on what is open, [Skipped { path: "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\.tmphZkMvO\\tree\\held", folder: true, reason: InUse, detail: "IO error for operation on C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\.tmphZkMvO\\tree\\held: The process cannot access the file because it is being used by another process. (os error 32)" }]
+```
+
+**Changes to the code.** Fourteen were made on Linux to see whether a
+test fails: a held file named without a second try, a second try at
+once, a cancelled scan that waits and tries again, any number of names
+put aside, a file that is held twice called in use, the lines before
+the result left out, the bare sentence over a folder that was passed
+over and over a part of the scan that broke down, a held folder not
+counted apart, a folder that is not on this disk gone into, and on
+Linux an opening that waits and one that calls a held file a failure.
+Each made a test fail. The list is at 221 with them, of which 218 make
+a test fail.
+
+One fault was found by running the tests together and not by a change
+to the code: the bound on what is put aside counted the names that were
+put aside at that moment, so a reader that had taken a name to try it
+again made room for one more, and of 70 held files five were named at
+once in one run and six in the others. It counts over the whole scan
+now.
+
+**Not tested.** A folder that a program holds by an oplock: the walk
+has an answer for it, and no test holds a folder so. A folder that a
+cloud service has not filled in: the listing's word is made up in the
+test, and the reviewer's real folder had none. What a resident
+antivirus does to these tests on a computer that has one: on CI no
+file was found held. And nothing of Windows' side is among the changes to
+the code, which are run on Linux.
 
 ### What of the service is not tested
 

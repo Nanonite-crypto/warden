@@ -1890,14 +1890,17 @@ test, a file with a finding that was put there in between.
 | No more than 128 names wait, however many readers the scan has | Every name that waits keeps its folder open. A scan by paths lets 64 paths wait for every reader, and a path costs nothing but its length |
 | A reader lets go of the folder before it reads the file | A folder is held for as long as a name in it waits to be opened, not for as long as its files take to be read |
 | The listing is asked whether a file's content is on this disk, before the file is opened, and the open file is asked again | By Microsoft's description, opening such a file can fetch content already, and only a listing says so beforehand |
+| A folder of which the listing says that it is not on this disk is named and not gone into | Listing it would have a cloud service fetch what is in it, for as long as that service likes |
+| A file that another program holds back is not waited for: its name is put aside and tried once more, half a second after the first try at the earliest and when everything else is read | How long a holder keeps a file is the holder's to decide: on Windows a program that never lets go keeps an opening that waits for as long as Windows gives it, and Linux gives a holder 45 seconds. The first try has told the holder to let go, so one that held the file for an honest reason has let go by the second |
+| It puts aside 64 names at the most, over a whole scan, and names a held file beyond them at once | A name that is put aside keeps its folder open, and whoever can hold one file can hold many |
 
 With that a scan has at most this many folders open at a time: one for
 every level that the walk is in, one for every name that waits, and
 one for every reader that has taken a name and not opened its file
 yet. On Linux a test counts what the process has open, and it was what
-the bounds come to: 137 or 138 more than before the scan for 1,200
-folders with one file each and four readers, and 512 or 513 for 256
-folders one in the other.
+the bounds come to: at most 138 more than before the scan for 1,200
+folders with one file each and four readers, and at most 515 for 256
+folders one in the other, in the runs so far.
 
 **What an open folder costs others.** On Windows nobody can rename or
 move a folder above one that is open; the open folder itself can be
@@ -1913,12 +1916,21 @@ for a tree that both can read, which a test asserts for a tree with
 links, a folder that may not be listed, a name that is no text, a long
 path and a folder that scans leave out. A folder below the bound has
 a reason of its own, `too_deep`, in layout 8 of the report, and the
-last lines of a report say it next to the result: such a scan does not
-end with "No threats found" alone. A file that another program holds
-back is named at once as in use by this walk, where the walk by paths
-waits for it. That is the next step.
+last lines of a report say it next to the result. A file that was held
+back at both tries has the reason `held_back`, and a folder that
+another program holds is `in_use` in both walks and counted apart from
+the files, because it can hide any number of them. Each of the three
+has a line with its number before the result. And "No threats found."
+stands alone only over a scan that went into every folder that it came
+to, in which no file was held back and no part of which broke down:
+otherwise the result is "No threats found in what was scanned." The
+walk by paths still waits for a file that is held back, so the two do
+not say the same of such a file yet, and a folder that is held gets no
+second try yet.
 [TESTING.md](TESTING.md#the-walk-on-what-is-open) has what was run and
-what Windows said.
+what Windows said, and
+[here](TESTING.md#files-and-folders-that-another-program-holds) for
+what is held.
 
 ### Detection layers
 
