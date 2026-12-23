@@ -139,12 +139,21 @@ impl Windows {
     }
 }
 
+/// The answer to the question whether a file is on another computer,
+/// in memory that begins where a 64-bit number may begin. The
+/// structure by itself may begin at any fourth byte, and asked with it
+/// like that, Windows on CI answered "invalid access to memory
+/// location" (998) for every file.
+#[repr(C, align(8))]
+struct RemoteAnswer(FILE_REMOTE_PROTOCOL_INFO);
+
 /// Fails for a file that is not on this computer.
 fn on_this_computer(handle: HANDLE) -> io::Result<()> {
-    let mut answer = FILE_REMOTE_PROTOCOL_INFO::default();
+    let mut answer = RemoteAnswer(FILE_REMOTE_PROTOCOL_INFO::default());
     // SAFETY: the handle is open for as long as the caller's file
-    // lives. `answer` is writable for the length that is given with
-    // it, and the function writes no further.
+    // lives. `answer` begins with the structure that the function
+    // fills in and is writable for the length that is given with it,
+    // which is that structure's, and the function writes no further.
     let remote = unsafe {
         GetFileInformationByHandleEx(
             handle,
