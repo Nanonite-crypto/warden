@@ -3004,9 +3004,14 @@ see whether a test fails.
 **Not shown, and not promised.**
 
 - *A path on another computer.* A letter of the caller's can lead to a
-  share. Whether the opening of a start opens anything there, with the
-  words by which the other end only learns who asks, was not tried.
-  And by the reviewer's trial the word not to wait does nothing there.
+  share. The reviewer tried the opening of a start over a share of the
+  same computer, by a letter that he gave it for the trial: a folder
+  and a file open, with and without the rights of another taken on,
+  the folder is listed through what was opened, and a name in it is
+  opened from it. That is one computer talking to itself. A second
+  computer, a storage box, and the service going out to the network
+  with a caller's rights were not tried, and by his earlier trial the
+  word not to wait does nothing there.
 - *A file that is slow to read.* The scan does not wait to open a
   file. What is open is read as before, and a read that takes long
   takes the scan as long.
@@ -3016,6 +3021,54 @@ see whether a test fails.
   service is of the one now, so that matters for the third part only,
   where a scan with the service's own rights is to say more in its
   last lines.
+
+**The review of this half as built.** The reviewer read the engine's
+and the service's changes, the tests of where a scan starts and the
+documents, built nothing and ran none of the tests, and found nothing
+that must change. Two things that he pointed at are done, in
+`2229543`:
+
+- *A link that leads to a whole volume or a disk.* He tried it on a
+  Windows 11: the opening of a start goes through, what was opened is
+  of a disk, and the question whether it is a folder or a file fails,
+  in words of Windows that are of the same kind as those for a path
+  that is written wrongly. So the caller was told `bad_request` for a
+  path that was written correctly. A question that what was opened
+  does not answer is now told in words that say so, with the system's
+  own behind them, and `bad_request` is only for a path that the
+  service refused itself, without asking the system, or of which the
+  system says that a name is no name. Nothing was read through such an
+  opening before, and nothing is now. A test on CI's
+  Windows makes such a link, to the volume that its folder is on: the
+  start was refused with "what was opened does not say whether it is a
+  folder or a file", Windows' own "The parameter is incorrect" behind
+  it, and the code of a path that cannot be scanned. The test runs on
+  CI and in the virtual machine only, since it opens a whole volume.
+- *A scan that is told to stop while its starts are opened.* The loop
+  over the paths of a request did not look. Where another computer
+  decides how long an opening takes, a request with many paths could
+  wait once for each. A scan that was told to stop now opens no
+  further start. It always opens the first, so that there is a scan to
+  cut short: with none, the caller would be told that it asked for
+  nothing.
+
+He agreed with what the layout had not said: an error of the whole
+request for a start that cannot be opened, the two codes, and every
+colon refused. Of the engine's walk by paths with rights he said: keep
+it through the fourth step, as the control that it now is, and take it
+out then; the command line keeps its own scan. It says of itself now
+that it is kept for the tests.
+
+CI ran `2229543` green: 974 tests on Linux and 1051 on Windows, two
+and three more than before, with the fuzz targets and the rehearsal of
+the kit.
+
+**For the third part**, from this review: a schedule must not end as a
+whole when one of its folders cannot be opened, or whoever can hold or
+rename one folder stops the scan of all the others. There each start
+stands by itself, one that is held gets a second try, the rest is
+scanned, and a start that is missing is said in the last lines and in
+the history as loudly as a finding.
 
 ## Decisions
 

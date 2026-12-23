@@ -2997,11 +2997,11 @@ once.
 | Where | Against what | What it shows |
 |---|---|---|
 | The service's tests of a scan through it, as they were | The service in memory, and on CI's Windows the installed service with the second user | None was changed for this, and all pass: a scan through the service gives the report that it gave. On CI's Windows that includes the scan that the second user asks for by a drive letter of that user's own making |
-| The service's tests: 6 in `tests/starts.rs`, one of them not on Windows | The service in memory; a stand-in for the system that notes each question about a start; on Linux a pipe | A scan starts at a folder, at a file, at a link to either and at a path that goes through a link, and names what it finds by the path that was asked for. A path that cannot be opened is an error with the code `not_found`, alone and together with a path that can be opened and has findings in it, of which the caller is told none. A pipe: "there is a pipe, and a scan starts at a folder or a file". A start that is held: the words of the error, and the system is asked once and not again. Each start is asked for once, in the exact form, with the caller's rights on in a service that scans as its callers and without them in one that scans as itself. And a tree that is one folder deeper than the service's bound is scanned down to the bound, and the folder below is named |
+| The service's tests: 7 in `tests/starts.rs`, one of them not on Windows | The service in memory; a stand-in for the system that notes each question about a start; on Linux a pipe | A scan starts at a folder, at a file, at a link to either and at a path that goes through a link, and names what it finds by the path that was asked for. A path that cannot be opened is an error with the code `not_found`, alone and together with a path that can be opened and has findings in it, of which the caller is told none. A pipe: "there is a pipe, and a scan starts at a folder or a file". A start that is held: the words of the error, and the system is asked once and not again. Each start is asked for once, in the exact form, with the caller's rights on in a service that scans as its callers and without them in one that scans as itself. A tree that is one folder deeper than the service's bound is scanned down to the bound, and the folder below is named. And a scan of three paths that is told to stop while its first start is being opened asks for no further start, and ends as a scan that was cut short, with nothing read |
 | 1 more in `tests/walks.rs` | A check of who signed a file that notes what it is handed, and a detector that fails at one file | Below |
 | Linux: 3 unit tests in `src/places/unix.rs` | Real files, links, a pipe, a socket, a device, and a lease | Below |
-| Windows: 3 unit tests in `src/places/windows.rs` | Real files and folders, a junction, and programs that hold a file and a folder, as threads of the test | Below |
-| 1 unit test in `src/server.rs` | Errors that the test makes | Which code the error of a start has: `not_found` when nothing is there and when what is there is closed, held, in use or neither a folder nor a file, and `bad_request` for a path that is written wrongly |
+| Windows: 4 unit tests in `src/places/windows.rs` | Real files and folders, a junction, programs that hold a file and a folder, as threads of the test, and a link that leads to a whole volume | Below |
+| 2 unit tests in `src/server.rs` | Errors that the test makes, and a scan that is told to stop before it begins | Which code the error of a start has: `not_found` when nothing is there, when what is there is closed, held, in use or neither a folder nor a file, and when the system calls a question wrong that was asked of what is there; `bad_request` for a path that is written wrongly. And a scan that was told to stop before it began opens its first start and no other, reads nothing, and is a scan that was cut short |
 
 **The rights reach the check of who signed a file.** That check opens
 the file by its path, so in a scan for a caller it has to open with
@@ -3094,6 +3094,23 @@ folder and while the listing did. Windows had not told the holder when
 the first scan had come and gone, and had told it when the listing
 waited. The reviewer had seen the same on a Windows 11.
 
+**A link that leads to a whole volume.** A link can lead to a volume
+or a disk, and what is opened then is of a disk and is neither a
+folder nor a file. The reviewer had tried it on a Windows 11. The test
+makes a link to the volume that its own folder is on and names it as a
+start. It runs where a test may open a whole volume: on CI and in the
+virtual machine. From the run of `2229543`, the first with this test:
+
+```text
+a link that leads to the whole volume C:, as the start of a scan: failed: what was opened does not say whether it is a folder or a file: The parameter is incorrect. (os error 87); and the scan says: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\.tmpOwAkbM\to a volume: what was opened does not say whether it is a folder or a file: The parameter is incorrect. (os error 87)
+```
+
+Windows' words for it are of the kind that a path has which is
+written wrongly, which this path is not. So the words before them say
+which question failed, and the caller is told `not_found`, the code of
+a path that cannot be scanned. Nothing is read through such an
+opening.
+
 **The second user's own drive letter.** In the test of the installed
 service the second user gives a folder a drive letter in a session of
 its own and asks for a scan of that letter. With the new opening, from
@@ -3133,9 +3150,17 @@ start is, and not what was opened, everything passed, because nothing
 in the tests put something else at the path between the two. The
 opening got a place where a test can do that, and the test above.
 
-The list is at 249 with these and with four for the two pieces of the
+Four more were made for what [the review of this
+half](ROADMAP.md#the-second-half-of-the-third-step-as-built) asked
+for, and each made a test fail: a scan that was told to stop opening
+every start all the same, and one that opens nothing when it was told
+before it began; what the system calls a wrong question given the code
+of a wrong request; and a question that what was opened does not
+answer told in the system's words alone.
+
+The list is at 253 with these and with four for the two pieces of the
 engine before them, which each made a test fail: three for the rights
-in the walk, and one for a start that is a file. 245 of the 249 make a
+in the walk, and one for a start that is a file. 249 of the 253 make a
 test fail. One more change could be made on Windows only, and was not:
 that the service asks for a start by the path as its caller wrote it
 and not in the exact form. On Linux the two are the same path.
@@ -3153,8 +3178,10 @@ refused, and given once the copy is gone. The helper of the tests now
 asks again for up to two seconds.
 
 **Not tested.** A path on another computer, by a letter of the
-caller's: whether the opening of a start opens anything there was not
-tried. A hold in a scan with a real second user's rights: the tests of
+caller's. The reviewer tried the opening of a start, the listing
+through it and an opening by name from it over a share of the same
+computer, and all three worked; no test here has a share, and a second
+computer was not tried by anybody. A hold in a scan with a real second user's rights: the tests of
 the installed service hold nothing, and the tests that hold something
 hand the scan rights that change nothing. A file that is slow to read
 once it is open. What a resident antivirus does to these tests on a

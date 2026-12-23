@@ -1912,7 +1912,9 @@ that start.
 
 A path that cannot be opened is an error of the request, and nothing
 is scanned: a scan that left one of its paths out would be another
-scan than the one that was asked for.
+scan than the one that was asked for. A scan that is told to stop
+while its paths are being opened opens no further one, and ends as a
+scan that was cut short.
 
 | What the walk does | Why |
 |---|---|
