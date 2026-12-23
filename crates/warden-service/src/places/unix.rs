@@ -442,6 +442,20 @@ mod tests {
         symlink(dir.join("outside.bin"), dir.join("moved").join("file.bin")).unwrap();
         assert_eq!(by_name(file("file.bin")), "a link");
 
+        // The folder that is held is removed, with all that is in it,
+        // and put there anew. What is asked of the one that is held is
+        // gone, and the file in the new one is not found through it.
+        let (_keep_gone, gone) = folder();
+        fs::write(gone.join("file.bin"), "x").unwrap();
+        let held = Unix.open(&place_at(&gone)).unwrap();
+        fs::remove_dir_all(&gone).unwrap();
+        fs::create_dir(&gone).unwrap();
+        fs::write(gone.join("file.bin"), "in the new folder").unwrap();
+        assert_eq!(
+            by_name(Unix.file(&held, OsStr::new("file.bin"))),
+            "not there"
+        );
+
         // A file that its owner may not read is refused, for whoever
         // the system refuses.
         fs::write(dir.join("moved").join("closed.bin"), "x").unwrap();

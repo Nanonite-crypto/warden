@@ -117,8 +117,8 @@ use windows_sys::Wdk::System::SystemServices::{FILE_FS_DEVICE_INFORMATION, FILE_
 use windows_sys::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, ERROR_SUCCESS, GENERIC_ALL,
     GENERIC_WRITE, HANDLE, NTSTATUS, OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE, RtlNtStatusToDosError,
-    STATUS_FILE_IS_A_DIRECTORY, STATUS_NOT_A_DIRECTORY, STATUS_OBJECT_NAME_NOT_FOUND,
-    STATUS_OBJECT_PATH_NOT_FOUND, STATUS_OPLOCK_BREAK_IN_PROGRESS,
+    STATUS_DELETE_PENDING, STATUS_FILE_IS_A_DIRECTORY, STATUS_NOT_A_DIRECTORY,
+    STATUS_OBJECT_NAME_NOT_FOUND, STATUS_OBJECT_PATH_NOT_FOUND, STATUS_OPLOCK_BREAK_IN_PROGRESS,
     STATUS_REPARSE_POINT_ENCOUNTERED, UNICODE_STRING,
 };
 use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
@@ -948,7 +948,15 @@ fn a_file_by_name(from: HANDLE, name: &[u16], links: u32) -> Result<File, Unopen
         // closed here, unread.
         Ok((_, STATUS_OPLOCK_BREAK_IN_PROGRESS)) => Err(Unopened::Held),
         Ok((open, _)) => Ok(open),
-        Err(STATUS_OBJECT_NAME_NOT_FOUND | STATUS_OBJECT_PATH_NOT_FOUND) => Err(Unopened::NotThere),
+        // Also a file that is being removed while another program still
+        // has it open, and any name in a folder that was removed while
+        // it is held here. Windows keeps such a name until the last
+        // program lets go, and the usual layer reads what it says of it
+        // as a refusal. It is gone, and a report should not call it
+        // closed to the scan.
+        Err(
+            STATUS_OBJECT_NAME_NOT_FOUND | STATUS_OBJECT_PATH_NOT_FOUND | STATUS_DELETE_PENDING,
+        ) => Err(Unopened::NotThere),
         Err(STATUS_REPARSE_POINT_ENCOUNTERED) => Err(Unopened::Link),
         Err(STATUS_FILE_IS_A_DIRECTORY) => Err(Unopened::Other("a folder")),
         Err(status) => Err(Unopened::Failed(in_words(status))),
@@ -1512,8 +1520,9 @@ mod tests {
     };
     use windows_sys::Win32::Security::{PROTECTED_DACL_SECURITY_INFORMATION, SetFileSecurityW};
     use windows_sys::Win32::Storage::FileSystem::{
-        DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_OVERLAPPED,
-        PIPE_ACCESS_DUPLEX, PIPE_ACCESS_INBOUND,
+        DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_DELETE_ON_CLOSE,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX,
+        PIPE_ACCESS_INBOUND,
     };
     use windows_sys::Win32::System::IO::OVERLAPPED;
     use windows_sys::Win32::System::Ioctl::{FSCTL_GET_EXTERNAL_BACKING, FSCTL_SET_OBJECT_ID};
@@ -2024,6 +2033,30 @@ mod tests {
         );
         drop(kept);
 
+        // A file that is being removed while another program still has
+        // it open. Windows keeps its name until that program lets go,
+        // and refuses whoever asks for it by its path. It is gone, and
+        // is called so.
+        fs::write(games.join("going.bin"), "x").unwrap();
+        let still_open = File::open(games.join("going.bin")).unwrap();
+        drop(
+            OpenOptions::new()
+                .access_mode(DELETE)
+                .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+                .open(games.join("going.bin"))
+                .unwrap(),
+        );
+        let by_its_path = File::open(games.join("going.bin"))
+            .map(|_| "opened")
+            .map_err(|error| error.raw_os_error());
+        let going = by_name(&file("going.bin"));
+        say(format_args!(
+            "a file that is being removed while another program has it open: by its name, \
+             {going}; by its path, {by_its_path:?}"
+        ));
+        assert_eq!(going, "not there");
+        drop(still_open);
+
         // The point of it. The folder is moved away after it was
         // opened, and another is put where it was, with a file of the
         // same name. The path now leads to that one. What is opened by
@@ -2036,6 +2069,16 @@ mod tests {
             fs::read_to_string(games.join("file.bin")).unwrap(),
             "what the path leads to now"
         );
+
+        // And the folder that is held is removed, with all that is in
+        // it. Whatever is asked of it by a name after that is gone,
+        // and not refused.
+        fs::remove_dir_all(dir.path().join("moved")).unwrap();
+        let in_a_folder_that_is_gone = by_name(&file("file.bin"));
+        say(format_args!(
+            "a name in a folder that was removed while it is held: {in_a_folder_that_is_gone}"
+        ));
+        assert_eq!(in_a_folder_that_is_gone, "not there");
     }
 
     /// The third way of the test of the contact: the opening of a file
