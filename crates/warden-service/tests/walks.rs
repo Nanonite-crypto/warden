@@ -1473,8 +1473,11 @@ impl ScanObserver for HearsWhatIsNotRead {
 /// itself up before that reader takes its first file. There it waits
 /// until the observer has heard, and then moves the folder away and
 /// puts the link. No file is open at that moment, which Windows wants
-/// of a folder that is moved. The same is then done to the walk on
-/// what is open, with the same detector.
+/// of a folder that is moved: the reviewer tried on a Windows 11, on
+/// NTFS, that a folder is not given another name while a file below
+/// it is open, however that file is shared, and that the folder being
+/// open itself, or being listed, does not stand in the way. The same
+/// is then done to the walk on what is open, with the same detector.
 #[test]
 fn what_is_put_in_the_way_between_a_listing_and_an_opening_is_not_read() {
     let system = of_this_computer();
@@ -1511,9 +1514,11 @@ fn what_is_put_in_the_way_between_a_listing_and_an_opening_is_not_read() {
                 }
                 std::thread::sleep(Duration::from_millis(1));
             }
-            // The thread that lists may not have let go of the folder
-            // yet. Tried for a while: the listing of two names is soon
-            // over.
+            // Tried for a while. On Windows a folder is not moved for
+            // as long as a file below it is open, and another program,
+            // a resident antivirus for one, can have a file of the
+            // test's open for a moment. A listing of the folder that
+            // is under way does not keep it there.
             let inner = dir.join("tree").join("inner");
             let moved = (0..200).any(|_| {
                 fs::rename(&inner, dir.join("moved away")).is_ok() || {

@@ -133,6 +133,7 @@ impl Tree for ByNames {
         Box::new(Names {
             known: Arc::clone(&self.known),
             read: None,
+            over: false,
         })
     }
 
@@ -152,27 +153,39 @@ impl Tree for ByNames {
 struct Names {
     known: Known,
     read: Option<fs::ReadDir>,
+    /// After an error a listing is over. A scan does not ask again,
+    /// and whoever did would not be told the same error for ever.
+    over: bool,
+}
+
+impl Names {
+    fn failed(&mut self, error: io::Error) -> Option<io::Result<Entry>> {
+        self.over = true;
+        Some(Err(error))
+    }
 }
 
 impl Listing for Names {
     fn next(&mut self, folder: &File) -> Option<io::Result<Entry>> {
+        if self.over {
+            return None;
+        }
         if self.read.is_none() {
-            let read = path_of(&self.known, folder).and_then(fs::read_dir);
-            match read {
+            match path_of(&self.known, folder).and_then(fs::read_dir) {
                 Ok(read) => self.read = Some(read),
-                Err(error) => return Some(Err(error)),
+                Err(error) => return self.failed(error),
             }
         }
         let entry = match self.read.as_mut()?.next()? {
             Ok(entry) => entry,
-            Err(error) => return Some(Err(error)),
+            Err(error) => return self.failed(error),
         };
         let kind = match entry.file_type() {
             Ok(kind) if kind.is_symlink() => Kind::Link,
             Ok(kind) if kind.is_dir() => Kind::Folder,
             Ok(kind) if kind.is_file() => Kind::File,
             Ok(_) => Kind::Other,
-            Err(error) => return Some(Err(error)),
+            Err(error) => return self.failed(error),
         };
         Some(Ok(Entry {
             name: entry.file_name(),
