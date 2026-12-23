@@ -1785,7 +1785,9 @@ that runs on CI only asked Windows what it does when a program says
 that of two things it can write to, without the right to restore
 files. In each of three runs the mark went from the one to the other
 six times of six: from a file or a folder to another, within a volume
-and between two. The reviewer then asked the same as a user without an
+and between two. A fourth run, on a machine whose second volume is of
+another kind, had the same within a volume and a refusal between the
+two, which nothing that was printed explains. The reviewer then asked the same as a user without an
 administrator's token, on one volume: the mark went over three times
 of three where both were opened to read and to write, and did not
 where they were opened for less.
@@ -1849,7 +1851,7 @@ a scan would shorten it, and is not built.
   once. A change to the code that no test noticed showed it, and the
   comment now says what the comparison is kept for.
 
-**What CI ran.** Three runs, and the last was green in every job.
+**What CI ran.** Four runs, and the last two were green in every job.
 `5cb23c2`, the mark and the smaller points: one test of the command
 line failed on Linux and on Windows, the one that depended on who runs
 it, and the other 922 tests on Linux and 991 on Windows passed.
@@ -1863,6 +1865,11 @@ release build. In that test the second user makes a folder and then a
 link where a folder of the list was, the list calls each what it is,
 that user's own scan reads what the link leads to and is told that the
 service took the entry out, and the record has the service's line.
+`2566ca3`, with a test for a folder that is given no mark and with
+these documents: 927 and 997 again, the fuzz targets and the
+rehearsal. In that run Windows refused to carry a mark between two
+volumes, which the three runs before it had not seen; within a volume
+it carried it as before.
 [TESTING.md](TESTING.md#the-folders-that-scans-leave-out-with-two-real-users)
 has what it printed, [what Windows answered about
 marks](TESTING.md#what-windows-answered-about-folders), and the

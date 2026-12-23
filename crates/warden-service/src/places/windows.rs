@@ -54,11 +54,12 @@
 //! it is how a shortcut still finds a file after such a move. Asked on
 //! CI's Windows, by a program that could write to both and had not
 //! switched on the right to restore files, the mark went from a file
-//! or a folder to another, within a volume and between two. A review
-//! saw the same for a user without an administrator's token on a
-//! Windows 11, which CI did not try. So a mark tells the folder that
-//! was named from one that somebody made who never could write into
-//! it, and from no other.
+//! or a folder to another within a volume in every run. Between two
+//! volumes it went over on most machines and was refused on one. A
+//! review saw the same within a volume for a user without an
+//! administrator's token on a Windows 11, which CI did not try. So a
+//! mark tells the folder that was named from one that somebody made
+//! who never could write into it, and from no other.
 //!
 //! A file system that keeps no such mark has no folder that can be
 //! left out: Microsoft describes ReFS as one, and no test has met it.
@@ -1515,6 +1516,24 @@ mod tests {
         say(format_args!(
             "between two volumes: from {} to {}",
             there.volume, at_home.volume
+        ));
+        // What each of the two says of itself. One machine of CI
+        // answered otherwise between two volumes than the three before
+        // it, and nothing that was printed said what differed.
+        let says_of_itself = |folder: &Path, volume: &str| {
+            let open = open_to_change(folder);
+            match volume_of(open.as_raw_handle()) {
+                Ok((flags, file_system)) => format!(
+                    "{file_system}, with the flags {flags:#x}, and its disk says {:?}",
+                    disk_of(volume)
+                ),
+                Err(error) => format!("nothing ({error})"),
+            }
+        };
+        say(format_args!(
+            "the volume that it comes from says of itself: {}; the one that it goes to: {}",
+            says_of_itself(other.path(), &there.volume),
+            says_of_itself(here.path(), &at_home.volume)
         ));
         for (what, source_is_a_folder, target_is_a_folder) in [
             ("a file to a file, from another volume", false, false),

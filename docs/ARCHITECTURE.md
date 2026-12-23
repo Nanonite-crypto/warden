@@ -1150,7 +1150,8 @@ out to have a limit of its own.
   [Asked on CI's Windows](TESTING.md#what-windows-answered-about-folders)
   by a program that could write to both and had not switched on the
   right to restore files, the mark went from a file or a folder to
-  another in six tries of six, within a volume and between two. The
+  another within a volume every time, twelve times in four runs, and
+  between two volumes on three machines of four. The
   reviewer asked as a user without an administrator's token, on one
   volume of a Windows 11: the mark went over where both were opened to
   read and to write, three times of three, and did not where they

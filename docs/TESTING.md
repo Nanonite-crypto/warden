@@ -2087,8 +2087,8 @@ with the same token, six times, and each time the mark went from the
 one to the other: within a volume and from the volume with the
 checked-out code to the one with the folder for temporary files, from
 a file to a file, from a file to a folder, and from a folder to a
-folder. The answer `0x00000000` is Windows' word for "done". Three
-runs of CI asked, and all eighteen answers were the same.
+folder. The answer `0x00000000` is Windows' word for "done". The first
+three runs of CI that asked had the same eighteen answers.
 
 ```text
 a file to a file, on one volume: Windows answered 0x00000000; the source had the mark b1c3b1f37ffef1118ac57c1e52471235, and after it the source has none and the target has b1c3b1f37ffef1118ac57c1e52471235: the mark went to the target
@@ -2099,6 +2099,28 @@ a file to a file, from another volume: Windows answered 0x00000000; the source h
 a file to a folder, from another volume: Windows answered 0x00000000; the source had the mark b5c3b1f37ffef1118ac57c1e52471235, and after it the source has none and the target has b5c3b1f37ffef1118ac57c1e52471235: the mark went to the target
 a folder to a folder, from another volume: Windows answered 0x00000000; the source had the mark b6c3b1f37ffef1118ac57c1e52471235, and after it the source has none and the target has b6c3b1f37ffef1118ac57c1e52471235: the mark went to the target
 ```
+
+The fourth run that asked, of `2566ca3`, had a machine whose second
+volume is named in another way than the three before it, and that
+machine answered otherwise between the two volumes: `0xc0000034`,
+which is Windows' word for a name that is not found, three times of
+three, and the mark stayed with its source. Within a volume the mark
+went over as in every run before it. That makes twelve times of twelve
+within a volume in four runs, and nine of twelve between two.
+
+```text
+between two volumes: from \\?\Volume{607550d6-f801-4d96-a16f-d6775f0213da}\ to \\?\Volume{6dac14b4-03cf-40bc-a178-4e89b2c5c4a0}\
+a file to a file, from another volume: Windows answered 0xc0000034; the source had the mark dddf9f9e84fef1118ac50022484923c4, and after it the source has dddf9f9e84fef1118ac50022484923c4 and the target has none: the mark did not go to the target
+a file to a folder, from another volume: Windows answered 0xc0000034; the source had the mark dedf9f9e84fef1118ac50022484923c4, and after it the source has dedf9f9e84fef1118ac50022484923c4 and the target has none: the mark did not go to the target
+a folder to a folder, from another volume: Windows answered 0xc0000034; the source had the mark dfdf9f9e84fef1118ac50022484923c4, and after it the source has dfdf9f9e84fef1118ac50022484923c4 and the target has none: the mark did not go to the target
+```
+
+Why that machine answered otherwise is not known: nothing that the
+test printed says what differed but the volume's name. Since then the
+test prints what each of the two volumes says of itself, its file
+system, its flags and how its disk is connected. An entry of the list
+and a folder that is made to fit it are on one volume, so the answer
+within a volume is the one that matters here.
 
 This is asked on CI only, and nothing is asserted of the answers: the
 service does the same whatever they are. It is why [an entry of the
