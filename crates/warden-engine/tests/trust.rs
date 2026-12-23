@@ -4,17 +4,22 @@
 //! The detectors and the check here are stand-ins. The detectors react to
 //! marker strings, and the check goes by the file's name, so nothing in
 //! this file is, or looks like, malware, and nothing is really signed.
+//!
+//! A real check does not go by a file's name. It is handed the file as
+//! the scan read it, still open, and the last tests here show what
+//! else it is handed: the file's path only where the scan went by that
+//! path itself.
 
 #![allow(clippy::unwrap_used)]
 
 use std::fs;
-use std::io::{Cursor, Write};
-use std::path::Path;
-use std::sync::Arc;
+use std::io::{Cursor, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use warden_engine::{
-    CancelToken, Confidence, Detector, DetectorError, FileView, Finding, NoObserver, Rights,
+    ByName, CancelToken, Confidence, Detector, DetectorError, FileView, Finding, NoObserver,
     ScanReport, Scanner, Session, Sha256, ThreatCategory, TrustAnswer, TrustCheck, TrustCheckInfo,
     Verdict,
 };
@@ -102,14 +107,22 @@ impl Session for &Exact {
     }
 }
 
+/// What is read through a file that is open, from its start.
+fn read_through(mut open: &fs::File) -> Vec<u8> {
+    let mut content = Vec::new();
+    open.seek(SeekFrom::Start(0)).unwrap();
+    open.read_to_end(&mut content).unwrap();
+    content
+}
+
 /// A check that trusts every file whose name starts with `signed-`, and
 /// counts how often it was asked.
-struct ByName {
+struct SignedByItsName {
     available: bool,
     asked: Arc<AtomicUsize>,
 }
 
-impl TrustCheck for ByName {
+impl TrustCheck for SignedByItsName {
     fn describe(&self) -> TrustCheckInfo {
         TrustCheckInfo {
             available: self.available,
@@ -118,12 +131,18 @@ impl TrustCheck for ByName {
         }
     }
 
-    fn check(&self, path: &Path, sha256: &Sha256, rights: Option<&dyn Rights>) -> TrustAnswer {
+    fn check(&self, open: &fs::File, sha256: &Sha256, by_name: ByName<'_>) -> TrustAnswer {
         self.asked.fetch_add(1, Ordering::SeqCst);
-        // A scan that reads with the program's own rights has none to
-        // hand over.
-        assert!(rights.is_none());
-        // The engine has to hand over the digest of what it scanned.
+        // A scan that goes by paths, with the program's own rights: it
+        // has no rights to hand over, and the file's path is the
+        // check's to go by.
+        let ByName::AsItself(path) = by_name else {
+            panic!("handed {by_name:?}");
+        };
+        // The engine has to hand over the file that it scanned, and the
+        // digest of what it read of it.
+        let through_it = warden_engine::sha256(&read_through(open));
+        assert_eq!(*sha256, through_it, "{}", path.display());
         let on_disk = warden_engine::sha256(&fs::read(path).unwrap());
         assert_eq!(*sha256, on_disk, "{}", path.display());
         let name = path.file_name().unwrap().to_string_lossy();
@@ -164,7 +183,7 @@ fn setup(available: bool) -> Setup {
     let scanner = Scanner::builder()
         .detector(Published)
         .detector(Exact)
-        .trust(ByName {
+        .trust(SignedByItsName {
             available,
             asked: Arc::clone(&asked),
         })
@@ -423,4 +442,85 @@ fn the_report_says_what_was_asked_and_what_was_found() {
     );
     assert_eq!(detections[1]["trust"]["answer"], "not_trusted");
     assert_eq!(detections[1]["trust"]["reason"], "no_signature");
+}
+
+/// A check that vouches for nothing and notes what it was told about
+/// names: the path that it may go by, if it may go by one. A path is
+/// noted in the form for people, which on Windows is another one than
+/// the form that a scan by paths works with.
+#[derive(Clone, Default)]
+struct NotesItsNames {
+    handed: Arc<Mutex<Vec<Option<PathBuf>>>>,
+}
+
+impl TrustCheck for NotesItsNames {
+    fn describe(&self) -> TrustCheckInfo {
+        TrustCheckInfo {
+            available: true,
+            trust_list: "00".repeat(32),
+            publishers: 0,
+        }
+    }
+
+    fn check(&self, open: &fs::File, sha256: &Sha256, by_name: ByName<'_>) -> TrustAnswer {
+        // Whichever way the scan came to the file, the check is handed
+        // the file that was scanned.
+        assert_eq!(warden_engine::sha256(&read_through(open)), *sha256);
+        // None of these scans was handed rights.
+        assert!(by_name.rights().is_none());
+        self.handed.lock().unwrap().push(
+            by_name
+                .path()
+                .map(|path| warden_path::shown(path).into_owned()),
+        );
+        TrustAnswer::NotTrusted {
+            reason: "no_signature".into(),
+            detail: "no signature was found".to_owned(),
+        }
+    }
+}
+
+/// The check is handed the file's path only where the file was opened
+/// by that path. A file that is handed over open was come to by other
+/// means, and what it is called is then a name for people and nothing
+/// to go by: the check gets no path. Bytes in memory are no file, and
+/// nobody is asked about them.
+#[test]
+fn the_check_is_handed_a_path_only_where_the_file_was_opened_by_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tool.bin");
+    fs::write(&path, PUBLISHED).unwrap();
+    let check = NotesItsNames::default();
+    let scanner = Scanner::builder()
+        .detector(Published)
+        .trust(check.clone())
+        .build();
+    let mut session = scanner.session();
+
+    let by_its_path = session.scan_file(&path).unwrap();
+    assert!(by_its_path.trust.is_some());
+    let handed_over = session
+        .scan_open(
+            Path::new("what it is called"),
+            fs::File::open(&path).unwrap(),
+        )
+        .unwrap();
+    assert!(handed_over.trust.is_some());
+    let in_memory = session.scan_bytes(PUBLISHED);
+    assert_eq!(in_memory.verdict, Verdict::Malicious);
+    assert!(in_memory.trust.is_none());
+
+    assert_eq!(*check.handed.lock().unwrap(), [Some(path.clone()), None]);
+
+    // And a whole scan that goes by paths hands over each file's path.
+    check.handed.lock().unwrap().clear();
+    let report = scanner
+        .scan(
+            &[dir.path().to_path_buf()],
+            &mut NoObserver,
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(report.stats.trust_checks, 1);
+    assert_eq!(*check.handed.lock().unwrap(), [Some(path)]);
 }

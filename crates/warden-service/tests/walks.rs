@@ -25,12 +25,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::{
-    Asked, Counted, fixture, folder, rights_are_on, scanner, scanner_that_checks_its_rights, threat,
+    Asked, Counted, FAULT, GivesWay, NotesWhatItIsHanded, PUBLISHED, fixture, folder,
+    rights_are_on, scanner, scanner_that_checks_its_rights, threat,
 };
 use warden_engine::{
-    CancelToken, Confidence, Detector, DetectorError, FileView, Finding, LeaveOut, NoObserver,
-    Rights, ScanError, ScanOptions, ScanReport, Scanner, Session, Sha256, SkipReason, Start,
-    ThreatCategory, TrustAnswer, TrustCheck, TrustCheckInfo,
+    CancelToken, LeaveOut, NoObserver, Rights, ScanError, ScanOptions, ScanReport, Scanner,
+    SkipReason, Start, Whose,
 };
 use warden_service::places::{
     DEEPEST, Entry, Listing, Place, System, Tree, Unopened, of_this_computer, open_to_ask,
@@ -1713,7 +1713,7 @@ fn a_scan_that_is_handed_rights_lists_and_opens_with_them_and_reads_without() {
                 tree,
                 &mut NoObserver,
                 &CancelToken::new(),
-                Some(rights),
+                Whose::Theirs(rights),
                 None,
                 DEEPEST,
             )
@@ -1777,91 +1777,18 @@ fn a_scan_that_is_handed_rights_lists_and_opens_with_them_and_reads_without() {
     assert_eq!(two.taken(), 2);
 }
 
-/// What a file holds that the detector below finds, and what makes that
-/// detector fail as a detector with a fault in it does.
-const PUBLISHED: &[u8] = b"WARDEN-TEST-MATCHES-A-PUBLISHED-RULE";
-const FAULT: &[u8] = b"WARDEN-TEST-MAKES-THE-DETECTOR-FAIL";
-
-/// A detector whose finding gives way to who signed the file, as the
-/// match of a published rule does.
-struct GivesWay;
-
-impl Detector for GivesWay {
-    fn id(&self) -> &'static str {
-        "gives-way"
-    }
-
-    fn needs_content(&self) -> bool {
-        true
-    }
-
-    fn session(&self) -> Box<dyn Session + '_> {
-        Box::new(self)
-    }
-}
-
-impl Session for &GivesWay {
-    fn inspect(&mut self, file: &FileView<'_>) -> Result<Vec<Finding>, DetectorError> {
-        let holds = |marker: &[u8]| {
-            file.content()
-                .is_some_and(|content| content.windows(marker.len()).any(|part| part == marker))
-        };
-        assert!(!holds(FAULT), "a fault in a detector, made on purpose");
-        if !holds(PUBLISHED) {
-            return Ok(Vec::new());
-        }
-        Ok(vec![
-            Finding::new(
-                "gives-way",
-                "Test.Published",
-                ThreatCategory::Malware,
-                Confidence::High,
-                vec!["contains a marker".to_owned()],
-            )
-            .yielding_to_trust(),
-        ])
-    }
-}
-
-/// What checks who signed a file, as a stand-in that vouches for
-/// nothing and notes whether it was handed rights to open with.
-struct NotesItsRights {
-    with: Arc<AtomicUsize>,
-    without: Arc<AtomicUsize>,
-}
-
-impl TrustCheck for NotesItsRights {
-    fn describe(&self) -> TrustCheckInfo {
-        TrustCheckInfo {
-            available: true,
-            trust_list: "00".repeat(32),
-            publishers: 0,
-        }
-    }
-
-    fn check(&self, _path: &Path, _sha256: &Sha256, rights: Option<&dyn Rights>) -> TrustAnswer {
-        // Called with the program's own rights, and handed the scan's.
-        assert!(!rights_are_on(), "the check was called with the rights on");
-        match rights {
-            Some(_) => &self.with,
-            None => &self.without,
-        }
-        .fetch_add(1, Ordering::SeqCst);
-        TrustAnswer::NotTrusted {
-            reason: "no_signature".into(),
-            detail: "no signature was found".to_owned(),
-        }
-    }
-}
-
-/// What checks who signed a file opens the file by its path. So it has
-/// to open with the rights of the scan, and a scan on what is open
-/// hands them to it as a scan by paths does: for a file that is read at
-/// the first try, for one that is read at the second, and after a
-/// worker has begun anew because a detector had a fault. A scan with
-/// the program's own rights hands over none.
+/// What checks who signed a file is handed the file as the scan read
+/// it, still open, and what it may do by a name. That follows from
+/// whose scan it is. A scan that was handed rights hands them on, with
+/// the file's path: the check may go by that path with those rights,
+/// as whoever asked for the scan could. A scan with the program's own
+/// rights, where those are the rights of whoever asked, hands over the
+/// path and no rights. And a scan with the program's own rights that
+/// nobody vouches for so hands over no path at all. Each for a file
+/// that is read at the first try, for one that is read at the second,
+/// and after a worker has begun anew because a detector had a fault.
 #[test]
-fn what_checks_who_signed_a_file_is_handed_the_rights_of_the_scan() {
+fn what_checks_who_signed_a_file_is_handed_the_open_file_and_a_path_only_for_somebody() {
     let (_keep, dir) = folder();
     // In the order in which one worker comes to them: a file with a
     // finding, the file that makes the detector fail, a file with a
@@ -1872,14 +1799,11 @@ fn what_checks_who_signed_a_file_is_handed_the_rights_of_the_scan() {
     fs::write(dir.join("3 held.bin"), PUBLISHED).unwrap();
     let system = of_this_computer();
     when_nobody_holds_a_file_in(&dir, &*system);
-    let scan = |rights: Option<&dyn Rights>| {
-        let (with, without) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let scan = |whose: Whose<'_>| {
+        let check = NotesWhatItIsHanded::default();
         let scanner = Scanner::builder()
             .detector(GivesWay)
-            .trust(NotesItsRights {
-                with: Arc::clone(&with),
-                without: Arc::clone(&without),
-            })
+            .trust(check.clone())
             .options(ScanOptions {
                 threads: 1,
                 ..ScanOptions::default()
@@ -1893,7 +1817,7 @@ fn what_checks_who_signed_a_file_is_handed_the_rights_of_the_scan() {
                 &tree,
                 &mut NoObserver,
                 &CancelToken::new(),
-                rights,
+                whose,
                 None,
                 DEEPEST,
             )
@@ -1910,12 +1834,27 @@ fn what_checks_who_signed_a_file_is_handed_the_rights_of_the_scan() {
         assert_eq!(report.skipped[0].reason, SkipReason::InternalError);
         assert_eq!(report.skipped[0].path, dir.join("1 fault.bin"));
         assert_eq!(tree.tries_of("3 held.bin").len(), 2);
-        (with.load(Ordering::SeqCst), without.load(Ordering::SeqCst))
+        // Every time, the file that it was handed was the one with the
+        // finding.
+        let handed = check.handed.lock().unwrap();
+        assert!(handed.iter().all(|handed| handed.content == PUBLISHED));
+        drop(handed);
+        check.by_name()
     };
 
     let rights = Counted::new();
-    assert_eq!(scan(Some(&*rights)), (3, 0));
-    assert_eq!(scan(None), (0, 3));
+    let each_as = |how: &str| {
+        ["0 before.bin", "2 after.bin", "3 held.bin"].map(|name| {
+            if how == "Never" {
+                how.to_owned()
+            } else {
+                format!("{how}({:?})", dir.join(name))
+            }
+        })
+    };
+    assert_eq!(scan(Whose::Theirs(&*rights)), each_as("As"));
+    assert_eq!(scan(Whose::OwnAndTheirs), each_as("AsItself"));
+    assert_eq!(scan(Whose::Own), each_as("Never"));
 }
 
 /// A scan can start at a file: it is handed over open, and is all that

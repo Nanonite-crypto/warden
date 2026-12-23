@@ -26,7 +26,7 @@ use crate::places::{LeaveOut, Place};
 use crate::report::{
     Detection, LeftOut, PartialScan, Recorded, ScanReport, ScanStats, SkipReason, Skipped,
 };
-use crate::rights::{self, Rights, Taken};
+use crate::rights::{self, Rights, Taken, Whose};
 use crate::session::{FileResult, Looked, ScanSession, Unanswered};
 use crate::tree::{Kind, Listing, Tree, Unopened};
 use crate::trust::{TrustCheck, TrustCheckInfo};
@@ -392,10 +392,11 @@ impl Scanner {
     /// its one name from the open folder that it was listed in. See
     /// [`tree`](crate::tree) for why, and for what `tree` has to do.
     ///
-    /// It reads with the program's own rights. A program that has more
-    /// of them than the people who can write where it scans has to
-    /// scan so: such a scan must open what it listed and nothing else.
-    /// A link is never gone through. What the report shows as a path is
+    /// It reads with the program's own rights, and as
+    /// [`Whose::Own`] says: by no name at all. A program that has more
+    /// rights than the people who can write where it scans has to scan
+    /// so: such a scan must open what it listed and nothing else. A
+    /// link is never gone through. What the report shows as a path is
     /// put together from the path that a start is to be shown under and
     /// the names that were listed below it.
     ///
@@ -431,17 +432,33 @@ impl Scanner {
         leave_out: Option<LeaveOut<'_>>,
         max_depth: usize,
     ) -> Result<ScanReport, ScanError> {
-        self.scan_open_folders_as(starts, tree, observer, cancel, None, leave_out, max_depth)
+        self.scan_open_folders_as(
+            starts,
+            tree,
+            observer,
+            cancel,
+            Whose::Own,
+            leave_out,
+            max_depth,
+        )
     }
 
-    /// [`scan_open_folders`](Self::scan_open_folders) with rights that
-    /// the scan is handed: those of whoever asked for it. With them on
-    /// it lists and opens folders, and opens each file. They are laid
-    /// down before a file is asked where it is and read, as in
-    /// [`scan_as`](Self::scan_as): what is open is read from with no
-    /// further question, and the question where a file is, is the
-    /// program's own. What checks who signed a file opens the file by
-    /// its path, and is handed the same rights to open with.
+    /// [`scan_open_folders`](Self::scan_open_folders) for whoever
+    /// `whose` says.
+    ///
+    /// With rights that the scan is handed, those of whoever asked for
+    /// it, it lists and opens folders and opens each file with them on.
+    /// They are laid down before a file is asked where it is and read,
+    /// as in [`scan_as`](Self::scan_as): what is open is read from with
+    /// no further question, and the question where a file is, is the
+    /// program's own.
+    ///
+    /// What checks who signed a file is handed each file as it was
+    /// read, still open, and never opens it by its path. What it may do
+    /// by a name besides, which is to look for the package that a file
+    /// belongs to, follows from `whose`: with the rights of whoever
+    /// asked for the scan it may, and with rights that can be more than
+    /// theirs it goes by no name.
     ///
     /// What the scan starts at is open when it is handed over. With
     /// whose rights it was opened is for whoever hands it over to see
@@ -457,10 +474,11 @@ impl Scanner {
         tree: &dyn Tree,
         observer: &mut dyn ScanObserver,
         cancel: &CancelToken,
-        rights: Option<&dyn Rights>,
+        whose: Whose<'_>,
         leave_out: Option<LeaveOut<'_>>,
         max_depth: usize,
     ) -> Result<ScanReport, ScanError> {
+        let rights = whose.rights();
         if starts.is_empty() {
             return Err(ScanError::NoRoots);
         }
@@ -510,7 +528,7 @@ impl Scanner {
                 );
             },
             |jobs, outcomes| {
-                self.work_open(&jobs, &outcomes, cancel, tree, rights, leave_out, aside);
+                self.work_open(&jobs, &outcomes, cancel, tree, whose, leave_out, aside);
             },
         ))
     }
@@ -623,15 +641,17 @@ impl Scanner {
         outcomes: &Sender<Outcome>,
         cancel: &CancelToken,
         tree: &dyn Tree,
-        rights: Option<&dyn Rights>,
+        whose: Whose<'_>,
         leave_out: Option<LeaveOut<'_>>,
         aside: &Aside,
     ) {
-        // The session has the rights too: what checks who signed a file
-        // opens by a path, and has to open with the rights of the scan.
-        // Made in one place, for the first session of this worker and
-        // for every one after a fault.
-        let a_session = || ScanSession::for_scan(self, cancel, rights, leave_out);
+        let rights = whose.rights();
+        // The session is told whose scan it is too: what checks who
+        // signed a file opens the file once more with the rights of
+        // the scan, and goes by a name only where the scan may. Made in
+        // one place, for the first session of this worker and for
+        // every one after a fault.
+        let a_session = || ScanSession::on_what_is_open(self, cancel, whose, leave_out);
         let mut session = a_session();
         for job in jobs {
             if cancel.is_cancelled() {

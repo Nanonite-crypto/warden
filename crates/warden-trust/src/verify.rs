@@ -28,8 +28,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use sha2::{Digest, Sha256};
-use warden_engine::Rights;
 use warden_engine::rights;
+use warden_engine::{ByName, Rights};
 
 use crate::list::{Anchor, TrustList};
 use crate::package::{self, BlockMap, PackageDigests, PackageFiles};
@@ -42,6 +42,10 @@ use crate::signature::{
 /// by file, and reading its block map once is enough.
 const PACKAGES_REMEMBERED: usize = 16;
 
+/// What the package route says in a check that may go by no name: a
+/// file's package is found by the names of the folders above it.
+const NO_PACKAGE_BY_NO_NAME: &str = "a package was not looked for: this scan goes by no name, and a file's package is found by names";
+
 /// What Windows is asked. Everything else in the check is arithmetic and
 /// the same on every system, which is what lets it be tested anywhere.
 pub(crate) trait Os: Send + Sync {
@@ -50,13 +54,26 @@ pub(crate) trait Os: Send + Sync {
         true
     }
 
+    /// The file that `open` is, opened once more for a check: from the
+    /// open file itself and by no name, so that it is that file whatever
+    /// its path leads to by now. Others may read it meanwhile and do
+    /// nothing else, so it stays as it is while the check lasts. A
+    /// program that holds the file is not waited for.
+    ///
+    /// # Errors
+    ///
+    /// If somebody has the file open to write to it or to remove it, if
+    /// a program holds it back, or if the system refuses.
+    fn once_more(&self, open: &File) -> io::Result<File>;
+
     /// Asks about the signature inside an executable. `file` is open and
-    /// cannot change.
-    fn embedded(&self, path: &Path, file: &File) -> Found;
+    /// cannot change. Windows is told no path: nothing that a caller
+    /// wrote reaches it.
+    fn embedded(&self, file: &File) -> Found;
 
     /// Looks the file up in the catalogues of Windows and asks about the
     /// signature of a catalogue that lists it.
-    fn catalog(&self, path: &Path, file: &File) -> Found;
+    fn catalog(&self, file: &File) -> Found;
 
     /// Asks about the signature of a package, given the bytes of the
     /// package's signature file.
@@ -140,7 +157,8 @@ impl Verifier {
         self.os.available()
     }
 
-    /// Checks one file and stops at the first route that makes it trusted.
+    /// Checks the file at `path` and stops at the first route that makes
+    /// it trusted: [`examine`](Self::examine), for the answer alone.
     ///
     /// `scanned` is the SHA-256 the file had when it was scanned. If the
     /// file has another one now, it is not trusted: the answer would be
@@ -150,48 +168,22 @@ impl Verifier {
         self.examine(path, scanned, false).trust
     }
 
-    /// [`trust`](Self::trust) on behalf of somebody who has fewer rights
-    /// than the program: see [`examine_as`](Self::examine_as).
-    #[must_use]
-    pub fn trust_as(
-        &self,
-        path: &Path,
-        scanned: Option<&[u8; 32]>,
-        rights: Option<&dyn Rights>,
-    ) -> Trust {
-        self.examine_as(path, scanned, false, rights).trust
-    }
-
-    /// Checks one file and reports what each route found. With
-    /// `every_route`, a route is tried even when an earlier one has
-    /// already made the file trusted.
+    /// Checks the file at `path` and reports what each route found.
+    /// With `every_route`, a route is tried even when an earlier one
+    /// has already made the file trusted.
+    ///
+    /// This is the check for somebody who names a file: it opens the
+    /// file by its path, with the program's own rights, and looks for
+    /// the file's package by that path. A scan does not come this way.
+    /// It has the file open and was not necessarily asked for by
+    /// whoever's rights the program has: see
+    /// [`examine_open`](Self::examine_open).
     #[must_use]
     pub fn examine(
         &self,
         path: &Path,
         scanned: Option<&[u8; 32]>,
         every_route: bool,
-    ) -> Examination {
-        self.examine_as(path, scanned, every_route, None)
-    }
-
-    /// [`examine`](Self::examine), with `rights` in place of the
-    /// program's own wherever the check finds or opens something by its
-    /// name: the file itself, and for a file in a package's folder the
-    /// two files that describe the package. A service that checks for a
-    /// caller hands in the caller's.
-    ///
-    /// Windows is asked with the program's own rights, about the file as
-    /// it was opened and about bytes that were read. What a package is
-    /// worth is not remembered from one such check to the next: what one
-    /// caller's rights opened is not handed to another.
-    #[must_use]
-    pub fn examine_as(
-        &self,
-        path: &Path,
-        scanned: Option<&[u8; 32]>,
-        every_route: bool,
-        rights: Option<&dyn Rights>,
     ) -> Examination {
         if !self.os.available() {
             return refused(
@@ -200,28 +192,91 @@ impl Verifier {
                 "signatures can only be checked on Windows".to_owned(),
             );
         }
-        let opened = match rights::with(rights, || open_for_check(path)) {
+        match open_for_check(path) {
+            Ok(file) => self.examine_held(file, scanned, every_route, ByName::AsItself(path)),
+            Err(error) => refused(
+                None,
+                Reason::NotChecked,
+                format!(
+                    "the file cannot be opened in a way that keeps it from changing during the check: {error}"
+                ),
+            ),
+        }
+    }
+
+    /// Checks a file that is open, as a scan has it: the scan read the
+    /// file through `open`, and the check is to be about that file and
+    /// no other. So nothing is opened by a path here. The system opens
+    /// the same file once more, from the open file and by no name, in
+    /// a way that keeps it from changing while the check lasts, and
+    /// the check reads through that.
+    ///
+    /// `by_name` says what else the check may do by a name, which is to
+    /// look for the file's package, and with whose rights. With rights
+    /// that a scan was handed, those of whoever asked for it, they are
+    /// on for everything that is opened here: for the second opening of
+    /// the file, for the search for its package's folder, and for the
+    /// two files that describe the package. Windows is asked with the
+    /// program's own, about the file as it was opened and about bytes
+    /// that were read. And what a package is worth is not remembered
+    /// from one such check to the next: what one caller's rights opened
+    /// is not handed to another.
+    ///
+    /// A check that may go by no name does not look for a package, and
+    /// says so where nothing else vouches for the file.
+    #[must_use]
+    pub fn examine_open(
+        &self,
+        open: &File,
+        scanned: Option<&[u8; 32]>,
+        every_route: bool,
+        by_name: ByName<'_>,
+    ) -> Examination {
+        if !self.os.available() {
+            return refused(
+                None,
+                Reason::Unavailable,
+                "signatures can only be checked on Windows".to_owned(),
+            );
+        }
+        // With the rights of the scan: the system asks who is asking
+        // when a file is opened, also when it is opened from itself.
+        let opened = match rights::with(by_name.rights(), || self.os.once_more(open)) {
             Ok(opened) => opened,
             Err(error) => {
                 return refused(
                     None,
                     Reason::NotChecked,
-                    format!("the file was not opened: {}", package::not_taken_on(&error)),
-                );
-            }
-        };
-        let mut file = match opened {
-            Ok(file) => file,
-            Err(error) => {
-                return refused(
-                    None,
-                    Reason::NotChecked,
                     format!(
-                        "the file cannot be opened in a way that keeps it from changing during the check: {error}"
+                        "the file was not opened once more: {}",
+                        package::not_taken_on(&error)
                     ),
                 );
             }
         };
+        match opened {
+            Ok(file) => self.examine_held(file, scanned, every_route, by_name),
+            Err(error) => refused(
+                None,
+                Reason::NotChecked,
+                format!(
+                    "the file cannot be opened once more in a way that keeps it from changing during the check: {error}"
+                ),
+            ),
+        }
+    }
+
+    /// The check itself, of a file that is open in a way that keeps it
+    /// from changing: the comparison with what was scanned, and the
+    /// routes.
+    fn examine_held(
+        &self,
+        mut file: File,
+        scanned: Option<&[u8; 32]>,
+        every_route: bool,
+        by_name: ByName<'_>,
+    ) -> Examination {
+        let rights = by_name.rights();
         let unreadable = |error: io::Error| {
             refused(
                 None,
@@ -261,10 +316,10 @@ impl Verifier {
                     SignatureArea::Untidy(why) => Found::Invalid {
                         why: format!("{why}, so what the file carries as a signature does not count"),
                     },
-                    SignatureArea::Tidy => self.os.embedded(path, &file),
+                    SignatureArea::Tidy => self.os.embedded(&file),
                 },
                 Route::WindowsCatalog => match &area {
-                    SignatureArea::NoTable => self.os.catalog(path, &file),
+                    SignatureArea::NoTable => self.os.catalog(&file),
                     SignatureArea::NotExecutable => Found::NotApplicable {
                         why: "the file is no Windows executable, and only those are looked up in the catalogues".to_owned(),
                     },
@@ -273,17 +328,23 @@ impl Verifier {
                     },
                 },
                 // Where the package's folder is, is asked of the system
-                // by name, so with the rights of whoever this is for.
-                Route::Package => match rights::with(rights, || package::locate(path)) {
-                    Ok(Some((folder, name))) => {
-                        self.in_package(&folder, &name, &mut file, &sha256, rights)
-                    }
-                    Ok(None) => Found::Nothing,
-                    Err(error) => Found::Failed {
-                        why: format!(
-                            "the file's package was not looked for: {}",
-                            package::not_taken_on(&error)
-                        ),
+                // by name, so with the rights of whoever this is for, and
+                // not at all in a check that may go by no name.
+                Route::Package => match by_name.path() {
+                    None => Found::NotApplicable {
+                        why: NO_PACKAGE_BY_NO_NAME.to_owned(),
+                    },
+                    Some(path) => match rights::with(rights, || package::locate(path)) {
+                        Ok(Some((folder, name))) => {
+                            self.in_package(&folder, &name, &mut file, &sha256, rights)
+                        }
+                        Ok(None) => Found::Nothing,
+                        Err(error) => Found::Failed {
+                            why: format!(
+                                "the file's package was not looked for: {}",
+                                package::not_taken_on(&error)
+                            ),
+                        },
                     },
                 },
             };
@@ -438,10 +499,26 @@ impl Verifier {
                 detail: why.clone(),
             };
         }
-        let detail = if *area == SignatureArea::NotExecutable {
-            "the file is no Windows executable and no package vouches for it; signatures of other files are not looked for"
-        } else {
-            "no signature was found: not in the file, not in a catalogue of Windows, and not in a package"
+        // Whether a package was looked for: a check that may go by no
+        // name does not, and "not in a package" would say more than
+        // was found out.
+        let no_package_looked_for = routes.iter().any(|report| {
+            report.route == Route::Package
+                && matches!(&report.found, Found::NotApplicable { why } if why == NO_PACKAGE_BY_NO_NAME)
+        });
+        let detail = match (*area == SignatureArea::NotExecutable, no_package_looked_for) {
+            (true, false) => {
+                "the file is no Windows executable and no package vouches for it; signatures of other files are not looked for"
+            }
+            (true, true) => {
+                "the file is no Windows executable, and a package was not looked for, because this scan goes by no name; signatures of other files are not looked for"
+            }
+            (false, false) => {
+                "no signature was found: not in the file, not in a catalogue of Windows, and not in a package"
+            }
+            (false, true) => {
+                "no signature was found in the file or in a catalogue of Windows; a package was not looked for, because this scan goes by no name"
+            }
         };
         Trust::NotTrusted {
             reason: Reason::NoSignature,
@@ -619,6 +696,23 @@ fn open_for_check(path: &Path) -> io::Result<File> {
     File::open(path)
 }
 
+/// The file that `open` is, opened once more, for what stands in for
+/// Windows in tests. On Linux through the system's own link to the open
+/// file, which gives an opening with a position of its own. Elsewhere a
+/// second handle to the same opening, which is the same file all the
+/// same: the check goes back to the start before each of its readings.
+pub(crate) fn the_same_file_again(open: &File) -> io::Result<File> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        File::open(format!("/proc/self/fd/{}", open.as_raw_fd()))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        open.try_clone()
+    }
+}
+
 fn sha256_of(file: &mut File) -> io::Result<[u8; 32]> {
     file.seek(SeekFrom::Start(0))?;
     let mut hasher = Sha256::new();
@@ -639,7 +733,6 @@ fn sha256_of(file: &mut File) -> io::Result<[u8; 32]> {
 #[doc(hidden)]
 pub mod stand_in {
     use std::fs::File;
-    use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::{Os, Verifier};
@@ -661,6 +754,8 @@ pub mod stand_in {
         pub catalog_asked: AtomicUsize,
         /// How often a package's signature was asked about.
         pub package_asked: AtomicUsize,
+        /// How often an open file was opened once more for a check.
+        pub opened_once_more: AtomicUsize,
     }
 
     impl Default for Answers {
@@ -672,17 +767,23 @@ pub mod stand_in {
                 embedded_asked: AtomicUsize::new(0),
                 catalog_asked: AtomicUsize::new(0),
                 package_asked: AtomicUsize::new(0),
+                opened_once_more: AtomicUsize::new(0),
             }
         }
     }
 
     impl Os for &'static Answers {
-        fn embedded(&self, _: &Path, _: &File) -> Found {
+        fn once_more(&self, open: &File) -> std::io::Result<File> {
+            self.opened_once_more.fetch_add(1, Ordering::Relaxed);
+            super::the_same_file_again(open)
+        }
+
+        fn embedded(&self, _: &File) -> Found {
             self.embedded_asked.fetch_add(1, Ordering::Relaxed);
             self.embedded.clone()
         }
 
-        fn catalog(&self, _: &Path, _: &File) -> Found {
+        fn catalog(&self, _: &File) -> Found {
             self.catalog_asked.fetch_add(1, Ordering::Relaxed);
             self.catalog.clone()
         }
@@ -1206,18 +1307,30 @@ machine = "a test"
     }
 
     /// Windows as the stand-in answers for it, and one thing more: it
-    /// insists on being asked with the program's own rights.
-    struct AskedAsItself(&'static Answers);
+    /// insists on being asked with the program's own rights. The one
+    /// thing that may come with the rights of a scan on is the second
+    /// opening of a file, and it counts how often that did.
+    struct AskedAsItself(&'static Answers, &'static AtomicUsize);
 
     impl Os for AskedAsItself {
-        fn embedded(&self, path: &Path, file: &File) -> Found {
-            assert!(!ON.get(), "Windows was asked with the rights on");
-            self.0.embedded(path, file)
+        fn once_more(&self, open: &File) -> io::Result<File> {
+            // The one thing that is asked with the rights of the scan
+            // on, if it has any: the system looks at who is asking when
+            // a file is opened.
+            if ON.get() {
+                self.1.fetch_add(1, Ordering::SeqCst);
+            }
+            self.0.once_more(open)
         }
 
-        fn catalog(&self, path: &Path, file: &File) -> Found {
+        fn embedded(&self, file: &File) -> Found {
             assert!(!ON.get(), "Windows was asked with the rights on");
-            self.0.catalog(path, file)
+            self.0.embedded(file)
+        }
+
+        fn catalog(&self, file: &File) -> Found {
+            assert!(!ON.get(), "Windows was asked with the rights on");
+            self.0.catalog(file)
         }
 
         fn package_signature(&self, signature_file: &[u8]) -> Found {
@@ -1227,56 +1340,439 @@ machine = "a test"
     }
 
     fn verifier_asked_as_itself(answers: Answers) -> (Verifier, &'static Answers) {
+        let (verifier, answers, _) = verifier_that_counts(answers);
+        (verifier, answers)
+    }
+
+    /// The same, with the count of how often a file was opened once
+    /// more with the rights of a scan on.
+    fn verifier_that_counts(
+        answers: Answers,
+    ) -> (Verifier, &'static Answers, &'static AtomicUsize) {
         let answers: &'static Answers = Box::leak(Box::new(answers));
+        let with_the_rights_on: &'static AtomicUsize = Box::leak(Box::new(AtomicUsize::new(0)));
         (
-            Verifier::with_os(list(), Box::new(AskedAsItself(answers))),
+            Verifier::with_os(list(), Box::new(AskedAsItself(answers, with_the_rights_on))),
             answers,
+            with_the_rights_on,
         )
     }
 
+    /// A file as a scan has it: open, and read to its end.
+    fn as_a_scan_has_it(path: &Path) -> File {
+        let mut open = File::open(path).expect("the file, open");
+        let mut read = Vec::new();
+        open.read_to_end(&mut read).expect("the file, read");
+        open
+    }
+
+    fn digest(content: &[u8]) -> [u8; 32] {
+        Sha256::digest(content).into()
+    }
+
+    /// The point of handing the check an open file. A scan read a
+    /// file, and by the time of the check the file's path leads to
+    /// another file. The check is about the file that was scanned. A
+    /// check by the path, which is how it went before, finds the other
+    /// file and can only say that something changed.
     #[test]
-    fn for_somebody_else_the_file_is_opened_with_their_rights() {
+    fn a_file_that_is_open_is_checked_whatever_its_path_leads_to_by_then() {
         let dir = tempfile::tempdir().expect("temporary folder");
         let path = write(&dir, "tool.exe", &signed_executable());
-        let (verifier, answers) = verifier_asked_as_itself(Answers {
+        let scanned = digest(&signed_executable());
+        let (verifier, answers) = verifier(
+            list(),
+            Answers {
+                embedded: valid(listed()),
+                ..Answers::default()
+            },
+        );
+        let open = as_a_scan_has_it(&path);
+
+        std::fs::rename(&path, dir.path().join("moved away.exe")).expect("another name");
+        write(&dir, "tool.exe", &unsigned_executable());
+
+        let by_what_is_open = verifier
+            .examine_open(&open, Some(&scanned), false, ByName::AsItself(&path))
+            .trust;
+        assert!(by_what_is_open.is_trusted(), "{by_what_is_open:?}");
+        assert_eq!(answers.opened_once_more.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            reason(&verifier.trust(&path, Some(&scanned))),
+            Some(Reason::Changed)
+        );
+        // And the scan's own opening is where the scan left it, on a
+        // system where the second opening has a position of its own.
+        #[cfg(target_os = "linux")]
+        {
+            let mut open = open;
+            assert_eq!(
+                open.stream_position().expect("a position"),
+                signed_executable().len() as u64
+            );
+        }
+    }
+
+    /// Nothing is opened by the path of a file that is open. Here the
+    /// path leads to a pipe by the time of the check, and a program
+    /// waits to write to the pipe, which it can from the moment that
+    /// anybody opens the pipe to read. It is still waiting when the
+    /// check has answered: with a signature in the file, and with none
+    /// anywhere, where every route is gone through.
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_opened_by_the_path_of_a_file_that_is_open() {
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let path = write(&dir, "tool.exe", &signed_executable());
+        let scanned = digest(&signed_executable());
+        let open = as_a_scan_has_it(&path);
+        std::fs::remove_file(&path).expect("the file's name, gone");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .expect("mkfifo");
+        assert!(made.success());
+        let (opened, was_opened) = mpsc::channel();
+        let writer = {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                let open = File::options().write(true).open(path);
+                let _ = opened.send(());
+                open.is_ok()
+            })
+        };
+        // Time for the program to get as far as waiting.
+        assert!(was_opened.recv_timeout(Duration::from_millis(200)).is_err());
+
+        let (signed, _) = verifier(
+            list(),
+            Answers {
+                embedded: valid(listed()),
+                ..Answers::default()
+            },
+        );
+        let trust = signed
+            .examine_open(&open, Some(&scanned), false, ByName::AsItself(&path))
+            .trust;
+        assert!(trust.is_trusted(), "{trust:?}");
+        let (unsigned, _) = verifier(list(), Answers::default());
+        for by_name in [ByName::AsItself(&path), ByName::Never] {
+            let examination = unsigned.examine_open(&open, Some(&scanned), true, by_name);
+            assert_eq!(examination.routes.len(), 3, "{examination:?}");
+            assert!(!examination.trust.is_trusted());
+        }
+        assert!(
+            was_opened.recv_timeout(Duration::from_millis(300)).is_err(),
+            "the pipe at the file's path was opened"
+        );
+
+        // The test lets the program go: it opens the pipe itself.
+        let reader = File::options()
+            .read(true)
+            .custom_flags(0o4000)
+            .open(&path)
+            .expect("the pipe, opened so that it does not wait");
+        assert!(writer.join().expect("the program at the pipe"));
+        drop(reader);
+    }
+
+    /// A check that may go by no name does not look for a file's
+    /// package, which is found by the names of the folders above the
+    /// file, and where nothing else vouches for the file it says that
+    /// it did not look. That is another answer than "no package
+    /// vouches for it".
+    #[test]
+    fn a_check_that_goes_by_no_name_looks_for_no_package_and_says_so() {
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let script = b"console.log('part of an app');".as_slice();
+        let library = unsigned_executable();
+        let root = package_folder(
+            &dir,
+            &[("app\\main.js", script), ("bin\\helper.dll", &library)],
+        );
+        let (verifier, answers) = verifier(
+            list(),
+            Answers {
+                package: valid(listed()),
+                ..Answers::default()
+            },
+        );
+        let script_path = root.join("app").join("main.js");
+        let library_path = root.join("bin").join("helper.dll");
+
+        // By its names: the package vouches for both.
+        for path in [&script_path, &library_path] {
+            let open = as_a_scan_has_it(path);
+            let trust = verifier
+                .examine_open(&open, None, false, ByName::AsItself(path))
+                .trust;
+            assert_eq!(
+                trust,
+                Trust::Trusted {
+                    publisher: "Example".to_owned(),
+                    route: Route::Package
+                },
+                "{}",
+                path.display()
+            );
+        }
+        assert_eq!(answers.package_asked.load(Ordering::Relaxed), 1);
+
+        // By no name: nobody vouches, the package was not asked about,
+        // and the answer says that it was not looked for.
+        for (path, said) in [
+            (
+                &script_path,
+                "the file is no Windows executable, and a package was not looked for, because \
+                 this scan goes by no name; signatures of other files are not looked for",
+            ),
+            (
+                &library_path,
+                "no signature was found in the file or in a catalogue of Windows; a package was \
+                 not looked for, because this scan goes by no name",
+            ),
+        ] {
+            let open = as_a_scan_has_it(path);
+            let examination = verifier.examine_open(&open, None, true, ByName::Never);
+            assert_eq!(
+                examination.trust,
+                Trust::NotTrusted {
+                    reason: Reason::NoSignature,
+                    detail: said.to_owned(),
+                },
+                "{}",
+                path.display()
+            );
+            let package = examination
+                .routes
+                .iter()
+                .find(|report| report.route == Route::Package)
+                .expect("the package route, reported");
+            assert_eq!(
+                package.found,
+                Found::NotApplicable {
+                    why: NO_PACKAGE_BY_NO_NAME.to_owned()
+                }
+            );
+        }
+        assert_eq!(answers.package_asked.load(Ordering::Relaxed), 1);
+    }
+
+    /// What stands in for Windows, with a file that it does not open
+    /// once more: another program holds it.
+    struct HeldBySomebody(&'static Answers);
+
+    impl Os for HeldBySomebody {
+        fn once_more(&self, _: &File) -> io::Result<File> {
+            Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "another program holds the file back, and the check does not wait for that",
+            ))
+        }
+
+        fn embedded(&self, file: &File) -> Found {
+            self.0.embedded(file)
+        }
+
+        fn catalog(&self, file: &File) -> Found {
+            self.0.catalog(file)
+        }
+
+        fn package_signature(&self, signature_file: &[u8]) -> Found {
+            self.0.package_signature(signature_file)
+        }
+    }
+
+    /// A file that cannot be opened once more is not checked another
+    /// way: not through the opening that the scan has, which keeps
+    /// nobody from changing the file, and not by its path. The answer
+    /// is that the check could not be made, which is another one than
+    /// that nobody signed the file, and Windows is not asked.
+    #[test]
+    fn a_file_that_cannot_be_opened_once_more_is_not_checked_another_way() {
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let path = write(&dir, "tool.exe", &signed_executable());
+        let answers: &'static Answers = Box::leak(Box::new(Answers {
             embedded: valid(listed()),
             ..Answers::default()
-        });
-        let rights = Counted::that_last(usize::MAX);
+        }));
+        let verifier = Verifier::with_os(list(), Box::new(HeldBySomebody(answers)));
+        let open = as_a_scan_has_it(&path);
 
-        let trust = verifier.trust_as(&path, None, Some(&rights));
-        assert!(trust.is_trusted(), "{trust:?}");
-        // One opening by name, and that with the rights on. Windows was
-        // asked about the open file, with the program's own: the
-        // stand-in for it checks that.
-        assert_eq!(rights.taken(), 1);
+        for by_name in [ByName::AsItself(&path), ByName::Never] {
+            let examination = verifier.examine_open(&open, None, true, by_name);
+            assert_eq!(
+                examination.trust,
+                Trust::NotTrusted {
+                    reason: Reason::NotChecked,
+                    detail: "the file cannot be opened once more in a way that keeps it from \
+                             changing during the check: another program holds the file back, \
+                             and the check does not wait for that"
+                        .to_owned(),
+                },
+                "{by_name:?}"
+            );
+            assert!(examination.routes.is_empty(), "{by_name:?}");
+        }
+        assert_eq!(answers.embedded_asked.load(Ordering::Relaxed), 0);
+
+        // The check for somebody who names the file opens it by its
+        // path, and is another matter.
+        assert!(verifier.trust(&path, None).is_trusted());
         assert_eq!(answers.embedded_asked.load(Ordering::Relaxed), 1);
     }
 
+    /// Stands in for a published rule: it finds something in every
+    /// file, of the kind that gives way to a trusted signature.
+    struct FindsSomething;
+
+    impl warden_engine::Detector for FindsSomething {
+        fn id(&self) -> &'static str {
+            "stand-in"
+        }
+
+        fn needs_content(&self) -> bool {
+            false
+        }
+
+        fn session(&self) -> Box<dyn warden_engine::Session + '_> {
+            Box::new(self)
+        }
+    }
+
+    impl warden_engine::Session for &FindsSomething {
+        fn inspect(
+            &mut self,
+            _: &warden_engine::FileView<'_>,
+        ) -> Result<Vec<warden_engine::Finding>, warden_engine::DetectorError> {
+            Ok(vec![
+                warden_engine::Finding::new(
+                    "stand-in",
+                    "Test.Published",
+                    warden_engine::ThreatCategory::Malware,
+                    warden_engine::Confidence::High,
+                    vec!["is a file".to_owned()],
+                )
+                .yielding_to_trust(),
+            ])
+        }
+    }
+
+    /// The engine and the check together, on a file of a package with a
+    /// finding that gives way to a trusted signature. Where the engine
+    /// opened the file by its path, the package vouches for it and the
+    /// finding is only on record. Where the file was handed over open,
+    /// to a scan with the program's own rights, nothing goes by a name:
+    /// the finding stands, and what is said with it is that a package
+    /// was not looked for, which is another thing than that there is
+    /// none.
     #[test]
-    fn without_their_rights_nothing_is_opened_for_somebody_else() {
+    fn in_a_scan_a_package_is_looked_for_only_where_the_scan_goes_by_names() {
+        use warden_engine::{Scanner, TrustAnswer, Verdict};
+
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let script = b"console.log('part of an app');".as_slice();
+        let root = package_folder(&dir, &[("app\\main.js", script)]);
+        let path = root.join("app").join("main.js");
+        let (verifier, answers) = verifier(
+            list(),
+            Answers {
+                package: valid(listed()),
+                ..Answers::default()
+            },
+        );
+        let scanner = Scanner::builder()
+            .detector(FindsSomething)
+            .trust(verifier)
+            .build();
+        let mut session = scanner.session();
+
+        let by_its_path = session.scan_file(&path).expect("the file, scanned");
+        assert_eq!(by_its_path.verdict, Verdict::Clean);
+        assert_eq!(
+            by_its_path.trust,
+            Some(TrustAnswer::Trusted {
+                publisher: "Example".to_owned(),
+                route: "package".into(),
+                detail: "signed for Example, found in the signature of the file's package"
+                    .to_owned(),
+            })
+        );
+
+        let handed_over = session
+            .scan_open(
+                Path::new("what it is called"),
+                File::open(&path).expect("the file, open"),
+            )
+            .expect("the file, scanned");
+        assert_eq!(handed_over.verdict, Verdict::Malicious);
+        assert_eq!(
+            handed_over.trust,
+            Some(TrustAnswer::NotTrusted {
+                reason: "no_signature".into(),
+                detail: "the file is no Windows executable, and a package was not looked for, \
+                         because this scan goes by no name; signatures of other files are not \
+                         looked for"
+                    .to_owned(),
+            })
+        );
+        assert_eq!(answers.package_asked.load(Ordering::Relaxed), 1);
+    }
+
+    /// For a scan that was handed rights, the file is opened once more
+    /// with those rights on, and Windows is asked with the program's
+    /// own. If the rights cannot be taken on, the file is not opened
+    /// once more with the program's own instead.
+    #[test]
+    fn for_somebody_else_a_file_is_opened_once_more_with_their_rights() {
         let dir = tempfile::tempdir().expect("temporary folder");
         let path = write(&dir, "tool.exe", &signed_executable());
-        let (verifier, answers) = verifier_asked_as_itself(Answers {
+        let open = as_a_scan_has_it(&path);
+        let (verifier, answers, with_the_rights_on) = verifier_that_counts(Answers {
             embedded: valid(listed()),
             ..Answers::default()
         });
-        let rights = Counted::that_last(0);
 
-        // Not trusted, and not because of anything about the file: it
-        // was not looked at, with nobody's rights.
-        let trust = verifier.trust_as(&path, None, Some(&rights));
+        let rights = Counted::that_last(usize::MAX);
+        let trust = verifier
+            .examine_open(&open, None, false, ByName::As(&path, &rights))
+            .trust;
+        assert!(trust.is_trusted(), "{trust:?}");
+        assert_eq!(rights.taken(), 1);
+        assert_eq!(with_the_rights_on.load(Ordering::SeqCst), 1);
+        assert_eq!(answers.opened_once_more.load(Ordering::Relaxed), 1);
+
+        // With the program's own rights there are none to take on.
+        for by_name in [ByName::AsItself(&path), ByName::Never] {
+            let trust = verifier.examine_open(&open, None, false, by_name).trust;
+            assert!(trust.is_trusted(), "{trust:?}");
+        }
+        assert_eq!(with_the_rights_on.load(Ordering::SeqCst), 1);
+        assert_eq!(answers.opened_once_more.load(Ordering::Relaxed), 3);
+
+        // Not trusted then, and not because of anything about the
+        // file: it was not looked at, with nobody's rights.
+        let asked_so_far = answers.embedded_asked.load(Ordering::Relaxed);
+        let none = Counted::that_last(0);
+        let trust = verifier
+            .examine_open(&open, None, false, ByName::As(&path, &none))
+            .trust;
         assert_eq!(
             trust,
             Trust::NotTrusted {
                 reason: Reason::NotChecked,
-                detail: "the file was not opened: the rights that the scan reads with could not \
-                         be taken on: the stand-in refuses"
+                detail: "the file was not opened once more: the rights that the scan reads with \
+                         could not be taken on: the stand-in refuses"
                     .to_owned(),
             }
         );
-        assert_eq!(rights.taken(), 0);
-        assert_eq!(answers.embedded_asked.load(Ordering::Relaxed), 0);
+        assert_eq!(none.taken(), 0);
+        assert_eq!(answers.opened_once_more.load(Ordering::Relaxed), 3);
+        assert_eq!(answers.embedded_asked.load(Ordering::Relaxed), asked_so_far);
     }
 
     #[test]
@@ -1291,17 +1787,23 @@ machine = "a test"
         });
         let rights = Counted::that_last(usize::MAX);
 
-        // The file, the search for the package's folder, and the two
-        // files that describe the package: four things found or opened
-        // by name, each with the rights on.
-        let trust = verifier.trust_as(&file, None, Some(&rights));
+        // The file once more, the search for the package's folder, and
+        // the two files that describe the package: four things found or
+        // opened, each with the rights on.
+        let open = as_a_scan_has_it(&file);
+        let for_somebody = || {
+            verifier
+                .examine_open(&open, None, false, ByName::As(&file, &rights))
+                .trust
+        };
+        let trust = for_somebody();
         assert!(trust.is_trusted(), "{trust:?}");
         assert_eq!(rights.taken(), 4);
         assert_eq!(answers.package_asked.load(Ordering::Relaxed), 1);
 
         // The next check for somebody reads the package again: what one
         // caller's rights opened is not handed to the next caller.
-        let trust = verifier.trust_as(&file, None, Some(&rights));
+        let trust = for_somebody();
         assert!(trust.is_trusted(), "{trust:?}");
         assert_eq!(rights.taken(), 8);
         assert_eq!(answers.package_asked.load(Ordering::Relaxed), 2);
@@ -1334,8 +1836,9 @@ machine = "a test"
 
         // The rights last for the file and no further: the package's
         // folder is not looked for with the program's own instead.
+        let open = as_a_scan_has_it(&file);
         let rights = Counted::that_last(1);
-        let examination = verifier.examine_as(&file, None, false, Some(&rights));
+        let examination = verifier.examine_open(&open, None, false, ByName::As(&file, &rights));
         assert!(!examination.trust.is_trusted());
         assert_eq!(
             package_route(&examination),
@@ -1349,7 +1852,7 @@ machine = "a test"
         // They last for the file and the search, and not for the
         // package's own files: those are not read.
         let rights = Counted::that_last(2);
-        let examination = verifier.examine_as(&file, None, false, Some(&rights));
+        let examination = verifier.examine_open(&open, None, false, ByName::As(&file, &rights));
         assert!(!examination.trust.is_trusted());
         assert_eq!(
             package_route(&examination),
@@ -1673,10 +2176,13 @@ machine = "a test"
             fn available(&self) -> bool {
                 false
             }
-            fn embedded(&self, _: &Path, _: &File) -> Found {
+            fn once_more(&self, _: &File) -> io::Result<File> {
                 unreachable!("not asked")
             }
-            fn catalog(&self, _: &Path, _: &File) -> Found {
+            fn embedded(&self, _: &File) -> Found {
+                unreachable!("not asked")
+            }
+            fn catalog(&self, _: &File) -> Found {
                 unreachable!("not asked")
             }
             fn package_signature(&self, _: &[u8]) -> Found {

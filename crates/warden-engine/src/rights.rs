@@ -20,8 +20,10 @@
 //! - when it asks whether the paths to scan are there,
 //! - in the thread that lists the folders, which does nothing but list,
 //! - around the opening of each file, in the threads that read them, and
-//! - in a [`TrustCheck`](crate::TrustCheck), which is handed the rights
-//!   and has to open with them what it opens.
+//! - in a [`TrustCheck`](crate::TrustCheck), which is handed each file
+//!   open and the rights with it: whatever it opens for itself, the
+//!   same file once more or something beside the file, it has to open
+//!   with them.
 //!
 //! Everything else is done with the program's own rights: reading from a
 //! file that is open, running the detectors, unpacking an archive, asking
@@ -45,6 +47,51 @@
 
 use std::io;
 use std::marker::PhantomData;
+
+/// With whose rights a scan on what is open reads.
+///
+/// That is more than a question of what the scan can open. A scan that
+/// reads with the rights of whoever asked for it may go by a name
+/// where it has reason to: it reaches what they could reach themselves.
+/// A scan that reads with rights that are more than theirs must not:
+/// whoever can write where it scans could lead it, by a name, to what
+/// only the scan can read. See [`ByName`](crate::ByName) for what
+/// depends on it.
+#[derive(Clone, Copy)]
+pub enum Whose<'a> {
+    /// With rights that the scan is handed: those of whoever asked for
+    /// it. It lists and opens with them on, and what it does by a name
+    /// it does with them on.
+    Theirs(&'a dyn Rights),
+    /// With the program's own, and those are the rights of whoever
+    /// asked for the scan: a program that its user runs. It may go by
+    /// a name as its user could.
+    OwnAndTheirs,
+    /// With the program's own, which can be more than those of the
+    /// people who can write where it scans: a service that scans by
+    /// itself. Such a scan goes by no name.
+    Own,
+}
+
+impl<'a> Whose<'a> {
+    /// The rights to take on, if they are not the program's own.
+    #[must_use]
+    pub fn rights(self) -> Option<&'a dyn Rights> {
+        match self {
+            Self::Theirs(rights) => Some(rights),
+            Self::OwnAndTheirs | Self::Own => None,
+        }
+    }
+
+    /// Whether the scan may go by a name beside what it has open.
+    #[must_use]
+    pub fn goes_by_names(self) -> bool {
+        match self {
+            Self::Theirs(_) | Self::OwnAndTheirs => true,
+            Self::Own => false,
+        }
+    }
+}
 
 /// Rights that a scan lists folders and opens files with, where they are
 /// not those of the program that runs the engine.

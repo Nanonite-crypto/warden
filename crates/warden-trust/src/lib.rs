@@ -43,6 +43,18 @@
 //! engine asks only about a file with a finding that yields to a trusted
 //! signature, and what it does with the answer is described there.
 //!
+//! The engine hands over the file as it read it, still open, and the
+//! check is about that file: see [`Verifier::examine_open`]. Nothing is
+//! opened by the file's path. The system opens the same file once more
+//! from the open file, in a way that keeps it from changing while the
+//! check lasts, and Windows is asked through that and is told no path.
+//! One route goes by names all the same: a file's package is found by
+//! the folders above the file. Whether a check may look there is the
+//! scan's to say, with each question, as
+//! [`ByName`](warden_engine::ByName). A scan that reads with more
+//! rights than whoever can write where it scans says that it may not,
+//! and the answer then says that no package was looked for.
+//!
 //! # Before a quarantine
 //!
 //! The same check answers a second question: is this file part of the
@@ -95,11 +107,17 @@ fn system(_: Options) -> Box<dyn verify::Os> {
             false
         }
 
-        fn embedded(&self, _: &std::path::Path, _: &std::fs::File) -> Found {
+        fn once_more(&self, _: &std::fs::File) -> std::io::Result<std::fs::File> {
+            Err(std::io::Error::other(
+                "signatures can only be checked on Windows",
+            ))
+        }
+
+        fn embedded(&self, _: &std::fs::File) -> Found {
             not_here()
         }
 
-        fn catalog(&self, _: &std::path::Path, _: &std::fs::File) -> Found {
+        fn catalog(&self, _: &std::fs::File) -> Found {
             not_here()
         }
 

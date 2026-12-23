@@ -23,9 +23,9 @@ use std::thread::{self, ThreadId};
 
 use warden_engine::rights;
 use warden_engine::{
-    CancelToken, Confidence, Detector, DetectorError, FileView, Finding, NoObserver, Rights,
-    ScanError, ScanReport, Scanner, Session, Sha256, SkipReason, ThreatCategory, TrustAnswer,
-    TrustCheck, TrustCheckInfo, Verdict,
+    ByName, CancelToken, Confidence, Detector, DetectorError, FileView, Finding, NoObserver,
+    Rights, ScanError, ScanReport, Scanner, Session, Sha256, SkipReason, ThreatCategory,
+    TrustAnswer, TrustCheck, TrustCheckInfo, Verdict,
 };
 
 const MARKER: &[u8] = b"WARDEN-TEST-MATCHES-A-PUBLISHED-RULE";
@@ -172,14 +172,22 @@ impl TrustCheck for Asked {
         }
     }
 
-    fn check(&self, path: &Path, _sha256: &Sha256, rights: Option<&dyn Rights>) -> TrustAnswer {
+    fn check(&self, _open: &fs::File, _sha256: &Sha256, by_name: ByName<'_>) -> TrustAnswer {
         // Called with the program's own rights, and handed the scan's.
         assert!(!rights_are_on(), "the check was called with the rights on");
-        match rights {
-            Some(_) => self.with.fetch_add(1, Ordering::SeqCst),
-            None => self.without.fetch_add(1, Ordering::SeqCst),
+        // These scans go by paths, so the check is handed the path.
+        let (path, rights) = match by_name {
+            ByName::As(path, rights) => {
+                self.with.fetch_add(1, Ordering::SeqCst);
+                (path, Some(rights))
+            }
+            ByName::AsItself(path) => {
+                self.without.fetch_add(1, Ordering::SeqCst);
+                (path, None)
+            }
+            ByName::Never => panic!("a scan by paths handed its check no path"),
         };
-        // What it opens by name, it opens with them.
+        // What it opens, it opens with them.
         let opened = rights::with(rights, || {
             assert_eq!(rights_are_on(), rights.is_some());
             fs::File::open(path).is_ok()

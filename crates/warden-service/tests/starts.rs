@@ -25,10 +25,11 @@ use std::thread;
 use std::time::Duration;
 
 use common::{
-    Asked, Counted, Lends, caller, caller_lending, folder, scanner, scanner_that_checks_its_rights,
-    server, server_asking, text, threat, tree, user,
+    Asked, Counted, GivesWay, Lends, NotesWhatItIsHanded, PUBLISHED, caller, caller_lending,
+    folder, scanner, scanner_that_checks_its_rights, server, server_asking, text, threat, tree,
+    user,
 };
-use warden_engine::{Rights, ScanReport, SkipReason};
+use warden_engine::{Rights, ScanReport, Scanner, SkipReason};
 use warden_ipc::{Client, ClientError, ErrorCode, ScanEvent, memory};
 use warden_service::places::{DEEPEST, System};
 use warden_service::{Config, ScansAs};
@@ -430,6 +431,68 @@ fn the_service_opens_each_start_once_in_the_exact_form_and_with_the_rights_of_th
         [(exact(&games), false), (exact(&one), false)]
     );
     assert_eq!(rights.taken(), 0);
+    drop(ann);
+    service.join().unwrap();
+}
+
+/// What checks who signed a file is told whose scan it is, and may go
+/// by the file's path in every scan that a caller asks for. A service
+/// that scans with its callers' rights hands the check those rights
+/// with the path. A service that scans with its own is its user's own
+/// program, and its rights are its caller's: its check is handed the
+/// path too, to go by with the program's own. A scan with the
+/// program's own rights that goes by no name is another one, which
+/// nobody asks for through this door.
+#[test]
+fn what_checks_who_signed_a_file_may_go_by_the_path_in_a_scan_that_a_caller_asked_for() {
+    let (_keep, dir) = folder();
+    let found = dir.join("found.bin");
+    fs::write(&found, PUBLISHED).unwrap();
+    fs::write(dir.join("clean.bin"), "nothing that a detector finds").unwrap();
+    let scanner_with = |check: &NotesWhatItIsHanded| {
+        Scanner::builder()
+            .detector(GivesWay)
+            .trust(check.clone())
+            .build()
+    };
+
+    // As its callers.
+    let (_keep_state, state) = folder();
+    let check = NotesWhatItIsHanded::default();
+    let (server, _log) = server_asking(
+        scanner_with(&check),
+        for_its_callers(),
+        &state,
+        Asked::new() as Arc<dyn System>,
+    );
+    let rights = Counted::new();
+    let lends = Lends::These(Arc::clone(&rights) as Arc<dyn Rights>);
+    let (mut ann, service) = caller_lending(&server, user("ann"), lends);
+    let report = report_of(&mut ann, &[&dir]);
+    assert_eq!(
+        (report.stats.files_scanned, report.stats.detections),
+        (2, 1)
+    );
+    assert_eq!(check.by_name(), [format!("As({found:?})")]);
+    drop(ann);
+    service.join().unwrap();
+
+    // As itself.
+    let (_keep_other, other_state) = folder();
+    let check = NotesWhatItIsHanded::default();
+    let (server, _log) = server_asking(
+        scanner_with(&check),
+        Config::default(),
+        &other_state,
+        Asked::new() as Arc<dyn System>,
+    );
+    let (mut ann, service) = caller(&server);
+    let report = report_of(&mut ann, &[&dir]);
+    assert_eq!(
+        (report.stats.files_scanned, report.stats.detections),
+        (2, 1)
+    );
+    assert_eq!(check.by_name(), [format!("AsItself({found:?})")]);
     drop(ann);
     service.join().unwrap();
 }

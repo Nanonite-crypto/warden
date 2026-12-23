@@ -97,11 +97,11 @@ pub use report::{
     Detection, LeftOut, Partial, PartialReason, PartialScan, Recorded, ScanReport, ScanStats,
     SkipReason, Skipped,
 };
-pub use rights::Rights;
+pub use rights::{Rights, Whose};
 pub use scanner::{Scanner, ScannerBuilder, Start};
 pub use session::{FileResult, ScanSession};
 pub use tree::{Entry, Kind, Listing, Tree, Unopened};
-pub use trust::{TrustAnswer, TrustCheck, TrustCheckInfo};
+pub use trust::{ByName, TrustAnswer, TrustCheck, TrustCheckInfo};
 pub use verdict::VerdictPolicy;
 
 /// A SHA-256 digest.

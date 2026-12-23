@@ -60,7 +60,7 @@ use time::format_description::well_known::Rfc3339;
 use warden_engine::text::printable;
 use warden_engine::{
     CancelToken, Detection, ENGINE_VERSION, Finding, LeaveOut, LeftOut, PartialScan, Progress,
-    Recorded, Rights, ScanError, ScanObserver, ScanReport, Scanner, Skipped, Start,
+    Recorded, Rights, ScanError, ScanObserver, ScanReport, Scanner, Skipped, Start, Whose,
 };
 use warden_ipc::{
     Asked, By, Change, ClientMessage, Connection, Error, ErrorCode, Exclusions, Found, MAX_ENTRY,
@@ -2323,13 +2323,21 @@ impl Server {
                 events: &events,
                 queued: &queued,
             };
+            // A service that scans with its own rights is its user's
+            // own program, and its rights are its caller's: see
+            // [`ScansAs::Itself`]. So either way this scan reads with
+            // the rights of whoever asked for it.
+            let whose = match rights {
+                Some(rights) => Whose::Theirs(rights),
+                None => Whose::OwnAndTheirs,
+            };
             let outcome = scan_on_what_is_open(
                 &*self.system,
                 scanner,
                 &roots,
                 &mut forward,
                 job.cancel_token(),
-                rights,
+                whose,
                 &leave_out,
             );
             // The line about its end, while the scan still has its
@@ -2540,15 +2548,20 @@ fn left_out_in_words(report: &ScanReport) -> String {
 /// A path that cannot be opened is an error of the request, before
 /// anything is read: it is the path that the caller named, and a scan
 /// that left it out would be another scan than the one asked for.
+///
+/// `whose` says with whose rights the scan reads, and with that
+/// whether anything in it may go by a name: see [`Whose`]. Every scan
+/// that a caller asks for reads with the rights of that caller.
 pub(crate) fn scan_on_what_is_open(
     system: &dyn System,
     scanner: &Scanner,
     roots: &[PathBuf],
     observer: &mut dyn ScanObserver,
     cancel: &CancelToken,
-    rights: Option<&dyn Rights>,
+    whose: Whose<'_>,
     leave_out: &[Place],
 ) -> Result<ScanReport, ScanError> {
+    let rights = whose.rights();
     let mut starts = Vec::with_capacity(roots.len());
     for root in roots {
         // An opening can take long where another computer decides how
@@ -2590,7 +2603,7 @@ pub(crate) fn scan_on_what_is_open(
         tree,
         observer,
         cancel,
-        rights,
+        whose,
         (!leave_out.is_empty()).then_some(LeaveOut {
             folders: leave_out,
             places,
@@ -3549,7 +3562,7 @@ mod tests {
                 &[dir.path().to_path_buf(), file.clone()],
                 &mut warden_engine::NoObserver,
                 cancel,
-                None,
+                Whose::OwnAndTheirs,
                 &[],
             )
             .unwrap()

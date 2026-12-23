@@ -11,7 +11,7 @@
 pub mod second;
 
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -19,7 +19,8 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use warden_engine::{
-    Detector, DetectorError, FileView, Finding, HashDetector, Rights, ScanOptions, Scanner, Session,
+    ByName, Confidence, Detector, DetectorError, FileView, Finding, HashDetector, Rights,
+    ScanOptions, Scanner, Session, Sha256, ThreatCategory, TrustAnswer, TrustCheck, TrustCheckInfo,
 };
 use warden_ipc::{Client, Identity, Timeouts, memory};
 use warden_service::places::{
@@ -675,6 +676,109 @@ pub fn caller_from(
 ) -> (Client<memory::Stream>, JoinHandle<()>) {
     let (near, service) = connection_from(server, who);
     (Client::connect(near, "test").unwrap(), service)
+}
+
+/// What a file holds that the detector below finds, and what makes that
+/// detector fail as a detector with a fault in it does.
+pub const PUBLISHED: &[u8] = b"WARDEN-TEST-MATCHES-A-PUBLISHED-RULE";
+pub const FAULT: &[u8] = b"WARDEN-TEST-MAKES-THE-DETECTOR-FAIL";
+
+/// A detector whose finding gives way to who signed the file, as the
+/// match of a published rule does.
+pub struct GivesWay;
+
+impl Detector for GivesWay {
+    fn id(&self) -> &'static str {
+        "gives-way"
+    }
+
+    fn needs_content(&self) -> bool {
+        true
+    }
+
+    fn session(&self) -> Box<dyn Session + '_> {
+        Box::new(self)
+    }
+}
+
+impl Session for &GivesWay {
+    fn inspect(&mut self, file: &FileView<'_>) -> Result<Vec<Finding>, DetectorError> {
+        let holds = |marker: &[u8]| {
+            file.content()
+                .is_some_and(|content| content.windows(marker.len()).any(|part| part == marker))
+        };
+        assert!(!holds(FAULT), "a fault in a detector, made on purpose");
+        if !holds(PUBLISHED) {
+            return Ok(Vec::new());
+        }
+        Ok(vec![
+            Finding::new(
+                "gives-way",
+                "Test.Published",
+                ThreatCategory::Malware,
+                Confidence::High,
+                vec!["contains a marker".to_owned()],
+            )
+            .yielding_to_trust(),
+        ])
+    }
+}
+
+/// What checks who signed a file, as a stand-in that vouches for
+/// nothing and notes what it was handed: the file, which it reads, and
+/// what it may do by a name.
+#[derive(Default, Clone)]
+pub struct NotesWhatItIsHanded {
+    pub handed: Arc<std::sync::Mutex<Vec<Handed>>>,
+}
+
+impl NotesWhatItIsHanded {
+    /// What it was told about names, each time that it was asked, in
+    /// the order in which it was asked.
+    pub fn by_name(&self) -> Vec<String> {
+        self.handed
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|handed| handed.by_name.clone())
+            .collect()
+    }
+}
+
+/// One time that the check was asked: what it was told about names, in
+/// the words that [`ByName`] has for a developer, and what it read
+/// through the file that it was handed.
+pub struct Handed {
+    pub by_name: String,
+    pub content: Vec<u8>,
+}
+
+impl TrustCheck for NotesWhatItIsHanded {
+    fn describe(&self) -> TrustCheckInfo {
+        TrustCheckInfo {
+            available: true,
+            trust_list: "00".repeat(32),
+            publishers: 0,
+        }
+    }
+
+    fn check(&self, mut open: &fs::File, sha256: &Sha256, by_name: ByName<'_>) -> TrustAnswer {
+        // Called with the program's own rights, and handed the scan's.
+        assert!(!rights_are_on(), "the check was called with the rights on");
+        // The file is the one that was scanned, still open.
+        let mut content = Vec::new();
+        open.seek(io::SeekFrom::Start(0)).unwrap();
+        open.read_to_end(&mut content).unwrap();
+        assert_eq!(warden_engine::sha256(&content), *sha256);
+        self.handed.lock().unwrap().push(Handed {
+            by_name: format!("{by_name:?}"),
+            content,
+        });
+        TrustAnswer::NotTrusted {
+            reason: "no_signature".into(),
+            detail: "no signature was found".to_owned(),
+        }
+    }
 }
 
 /// The computer's own answers about folders, with some that a test

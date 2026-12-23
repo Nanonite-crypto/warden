@@ -3152,7 +3152,7 @@ mod tests {
             std::slice::from_ref(&root.to_path_buf()),
             &mut warden_engine::NoObserver,
             &warden_engine::CancelToken::new(),
-            Some(&NothingElse),
+            warden_engine::Whose::Theirs(&NothingElse),
             &[],
         );
         (outcome, began.elapsed())
