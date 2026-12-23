@@ -1563,6 +1563,12 @@ cannot be named again; a list that has one folder as what it was and
 as what it is, not read; and on Linux, every folder said to belong to
 one user. Each made a test fail.
 
+The whole list, of eighty-five by then, was run against the code as
+it was committed with the owner. Eighty-one made a test fail. Three
+did not apply, because the owner had changed the lines that they
+change, and made a test fail once they matched. And the one that
+changes nothing by itself made none fail.
+
 Nothing of Windows' answers is in either list. A mutation there
 cannot be run where the lists are run, which is Linux. What tests
 that code is CI's Windows: its own unit tests, the tests in memory
@@ -1961,8 +1967,21 @@ who else can write into the folder of Windows: []
 asked where \\localhost\C$\Windows is: Err(Custom { kind: Other, error: "it is on another computer, and only this computer is asked where its files are" })
 ```
 
-The last of these lines is the only test of a file that is not asked
-where it is. No second computer is at hand in a test, so the folder is
+An entry of the list keeps who owns its folder since `47fa07e`, and
+the run of that commit, with `f193b00`, printed that as well:
+
+```text
+and it belongs to S-1-5-32-544
+who else can write into the folder of Windows: []; it belongs to Ok("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")
+```
+
+The first is the folder that the test had just made: on this Windows
+it belongs to the administrators' group and not to the account that
+made it. The second is the installer of Windows itself. The run had
+912 tests on Linux and 977 on Windows.
+
+The last line of the block before this one is the only test of a file
+that is not asked where it is. No second computer is at hand in a test, so the folder is
 the one of Windows itself, reached through the share that Windows
 keeps of each drive for its administrators, by the computer's name: it
 comes the way a file on another computer comes. A file that really is

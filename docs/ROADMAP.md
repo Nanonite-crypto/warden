@@ -1700,7 +1700,7 @@ after the day it was named. And leaving a file out for its kind, or
 for the program that opens it: those belong to protection that
 watches files, as the plan says.
 
-**What CI ran.** Four runs, and the fourth was green. `d5adbcc`, the
+**What CI ran.** Five runs, and the last two were green. `d5adbcc`, the
 step: Linux passed, and on Windows every test that asks where a file
 is failed on the first question. `3e5b683`, with memory that Windows
 accepts: one test failed, the one of who else can write, on its own
@@ -1718,8 +1718,12 @@ Linux with and without a folder in the list, and the questions by
 themselves on CI's Windows, are
 [measured](BENCHMARKS.md#what-leaving-a-folder-out-costs-a-scan).
 
-After that run an entry began to keep who owns its folder, in
-`47fa07e`. What CI ran of that commit is added here when it has run.
+The fifth run is of `47fa07e`, with which an entry began to keep who
+owns its folder, and of `f193b00`, the documents, together: 912 tests
+on Linux and 977 on Windows, one more on each, with the rehearsal and
+the fuzz targets as before. On CI's Windows a folder that the test
+made belongs to the administrators' group, and that is what the
+installed service wrote into its list.
 
 **A review of the step as it was built** is still to come.
 
