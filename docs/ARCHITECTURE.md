@@ -373,9 +373,10 @@ its own. The service in a terminal has its callers' rights and no
 more, and scans with them as before.
 
 **The engine's part** is one more seam of the kind it has for
-signatures. A client hands a scan the rights to read with, as something
-that can be taken on and laid down again, and the engine has them on
-where it does something by a name, and nowhere else:
+signatures. A client hands a scan on what is open the rights to read
+with, as something that can be taken on and laid down again, and the
+engine has them on where it does something by a name, and nowhere
+else:
 
 | Where | For how long |
 |---|---|
@@ -1732,31 +1733,47 @@ Both queues are bounded, which gives back-pressure: the walker cannot run
 far ahead of the workers and fill memory with paths. A scan can be cancelled
 at any time and still returns a report of what it covered.
 
-**With other rights than the program's.** A scan can be handed rights to
-read with. The walker then has them on while it lists, and a worker
-while it opens a file, and steps 3 to 6 run without them. A program
-that scans for somebody with fewer rights than its own needs that:
-[with the caller's rights](#with-the-callers-rights).
+**Two scans.** The engine has two. The steps above hold for both, and
+they differ in how a file is come to. `Scanner::scan` finds its files
+by their paths, with the rights of the program, and is the scan of a
+program that its user runs: the command line. `Scanner::scan_open_folders_as` is handed open folders
+and files to start at and no path, and opens everything below by its
+one name from an open folder: [the walk on what is
+open](#the-walk-on-what-is-open), which is how the service scans. The
+two things below belong to the second alone. Both were built for the
+scan by paths first, and that scan could be handed them until the walk
+on what is open had taken everything over that the service does. Then
+they were taken out of it: what a path leads to can change between a
+listing and an opening, so a scan that goes by paths is no scan for
+somebody else's rights, and no scan to leave anything out for
+everybody.
 
-**Leaving folders out, by where they are.** A scan can be handed
-folders to leave out, as places and not as paths, with something that
-says where an open file is. A path says how a file was reached and not
-where it is: a link, a drive letter of a user's own or another
-spelling reaches the same file by another path. So the engine asks
-about what it has open, and goes by five rules.
+**With other rights than the program's.** A scan on what is open can
+be handed rights to read with. The walker then has them on while it
+lists and opens folders, and a worker while it opens a file, and steps
+3 to 6 run without them. A program that scans for somebody with fewer
+rights than its own needs that: [with the caller's
+rights](#with-the-callers-rights).
+
+**Leaving folders out, by where they are.** A scan on what is open can
+be handed folders to leave out, as places and not as paths, with
+something that says where an open file is. A path says how a file was
+reached and not where it is: a link, a drive letter of a user's own or
+another spelling reaches the same file by another path. So the engine
+asks about what it has open, and goes by five rules.
 
 1. Without folders to leave out, nothing is asked.
 2. Every file is asked after it is opened and before its first byte is
    read. It is left out if its place lies in a folder to leave out and
    it has exactly one name. No answer, a name that is not text, or a
    second name somewhere: it is scanned.
-3. A folder that the scan was given is opened and asked, and left out
-   whole if it lies in one. A file that the scan was given goes by
-   rule 2.
+3. A folder that the scan was given is asked, as it was handed over
+   open, and left out whole if it lies in one. A file that the scan
+   was given goes by rule 2.
 4. Below it, the walker keeps for every folder the place that the
    folder should have if nothing on the way there is a link. Only a
    folder whose place by that reckoning lies in a folder to leave out
-   is opened and asked, and it is passed over only if the answer
+   is asked once it is open, and it is passed over only if the answer
    agrees. So a scan that leaves out one folder asks about one folder
    and not about every folder that it walks.
 5. Links are not followed, as before.
@@ -1950,8 +1967,10 @@ that short, and how long it is in a real scan was not measured.
 
 **What the report says.** The reports of the two walks are the same
 for a tree that both can read, which a test asserts for a tree with
-links, a folder that may not be listed, a name that is no text, a long
-path and a folder that scans leave out. A folder below the bound has
+links, a folder that may not be listed, a name that is no text and a
+long path. With a folder to leave out, which only the walk on what is
+open is handed, the same test holds what that walk says against what
+is in the tree. A folder below the bound has
 a reason of its own, `too_deep`, in layout 8 of the report, and the
 last lines of a report say it next to the result. A file that was held
 back at both tries has the reason `held_back`, and a folder that

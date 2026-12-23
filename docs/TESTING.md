@@ -739,21 +739,24 @@ design. It is tested in four layers, from what every system can show to
 what takes a second user of the computer.
 
 *The engine's seam, on every system.* The rights here are a stand-in
-that changes nothing about what a thread may open and keeps count. A
-scan of thirteen files under two paths has them on sixteen times: twice
-on the thread that asked for the scan, once for each path, to ask
-whether it is there; once on the thread that lists; and once for the
+that changes nothing about what a thread may open and keeps count.
+Only a scan on what is open is handed rights, so these four tests walk
+on what is open, over a tree that is a stand-in as well
+([below](#one-scan-by-paths)), from starts that the test opens before
+the scan. A scan of thirteen files under two starts has them on
+fourteen times: never on the thread that asked for the scan, once on
+the thread that lists, for as long as it walks, and once for the
 opening of each file. Each time is followed by laying them down on the
 same thread, and never is one time inside another. No detector is set
 up or run with them on, which the stand-in detector checks itself.
-Rights that refuse from the first moment end the scan before it has
-started, and what comes back for a path that is not there is that
-refusal and not "no such path": the question was never asked. Rights
-that last for the path and no longer leave a report with nothing
+Rights that refuse from the first moment leave a report with nothing
 scanned and one entry that says no folder was listed. Rights that last
-for three files leave three scanned and nine in the report as not
-opened. The check of a signature is handed the rights of the scan, is
-not called with them on, and takes them on for its own opening.
+for the thread that lists and for three files leave three scanned and
+nine in the report as not opened. The check of a signature is handed
+the rights of the scan, is not called with them on, and takes them on
+for its own opening. What comes before the listing is the service's,
+which opens what a scan starts at: its test is in the next layer but
+one.
 
 *The signature check, on every system and on Windows.* With the same
 kind of stand-in: for somebody else the file is opened with their
@@ -781,7 +784,9 @@ nothing is refused its scan with `not_allowed`, also for a path that is
 not there, and still gets its status and may ask to stop a scan. If the
 system does not hand the rights over, the caller is told that and the
 log says why. Rights that cannot be taken on end the scan before it
-looks at anything, and its place is free again. And the service as it
+looks at anything, and its place is free again; for a path at which
+nothing is, what comes back is that refusal and not "no such path",
+because the question was never asked. And the service as it
 is started today, in a terminal, scans with its own rights whatever a
 connection would lend. Two more are about the moment a caller
 connects. A connection that does not say who made it is turned away
@@ -1508,7 +1513,7 @@ has the engine's five rules.
 
 | Where | What runs | What it shows |
 |---|---|---|
-| The engine, on every system: 15 tests in `tests/places.rs` | A scan over a tree in a temporary folder, with a stand-in for the system that knows each of the test's files by what it is and never by a path, says where the test says that file is, and writes down every question it is asked | A folder that lies in one to leave out is passed over, and nothing in it is opened. A folder that the scan was given is left out whole, and a file that the scan was given is asked like every file. A file is left out for where it is and not for the path that led to it. A file with a second name is scanned, whichever name the system answers with. A folder that should lie in one by its path, and does not, is walked, and what is below it is reckoned from where it is. Names are counted from the folder that is being listed. A folder whose place is not told is walked, and its files are asked one by one. A path of the scan without a place leaves nothing to count from. A file about which the system does not answer is scanned, and the report keeps the first reason that the system gave. What was left out is named up to a bound, and a path of the scan always. The observer hears of it, and the number of threads changes nothing. A file is asked with the program's own rights and a folder with those of the scan. Without folders to leave out, nothing is asked |
+| The engine, on every system: 15 tests in `tests/places.rs` | A scan on what is open, which is the scan that leaves folders out, over a tree in a temporary folder and a stand-in tree to open by names with ([below](#one-scan-by-paths)), with a stand-in for the system that knows each of the test's files by what it is and never by a path, says where the test says that file is, and writes down every question it is asked | A folder that lies in one to leave out is passed over, and nothing in it is opened. A folder that the scan was given is left out whole, and a file that the scan was given is asked like every file. A file is left out for where it is and not for the path that led to it. A file with a second name is scanned, whichever name the system answers with. A folder that should lie in one by its path, and does not, is walked, and what is below it is reckoned from where it is. Names are counted from the folder that is being listed. A folder whose place is not told is walked, and its files are asked one by one. A path of the scan without a place leaves nothing to count from. A file about which the system does not answer is scanned, and the report keeps the first reason that the system gave. What was left out is named up to a bound, and a path of the scan always. The observer hears of it, and the number of threads changes nothing. A file is asked with the program's own rights and a folder with those of the scan. Without folders to leave out, nothing is asked |
 | The engine, on Linux: 5 more in `tests/places.rs`, and 4 of the 6 unit tests in `src/places.rs` | The same scans with Linux's own answers, and those answers by themselves | A folder is left out by whatever path the scan comes to it: its own, a link to it, a link to a folder above it. A link that is put where the folder was leads to files that are scanned. A second name gets a file scanned. Names are compared as they are written, and the folder next to one whose name is not text is not taken for it. The system says where an open file is whatever it was opened by. A file has one name until it is given another. A file that is no longer where it was opened has no place, and neither has one that is called what Linux calls a removed file. A name that is not text is no answer |
 | The engine's report: 2 in `tests/scan.rs` | Reports that the test writes by hand | A report of layout 7 is read back as it was written. One of layout 6 is read as a scan that left nothing out. When "nothing was scanned" holds: no file read, and something left out |
 | The list: 11 unit tests in `src/exclusions.rs`, 2 in `src/state.rs` | The list as it is kept, and what is said about a place, with places that the test makes up | A folder gets a number that is not given out again. A folder is in the list once, by its own number, and the list has an end. The same folder is the same number, owner and mark: with another owner or another mark it is another entry, and a list with both is read back. A list that the service could not have written is not read: every one of an entry's ten fields has to be there, nothing may be there besides, and there are twelve ways for an entry to be wrong, the same folder twice, and more folders than the list takes. Only an entry that is still, field for field, the one that was looked at is taken out of the list: one that was taken back, or named anew under another number or the same, stays. What counted when a scan started is compared with what counts when it ends. A whole drive and the folders that have a name are said by what they are, and that comes before everything else that is said of an entry; with six sentences about who can write, a folder below that was open and three folders of the list that it lies in, a whole drive that can be taken out says all of it, and with more about who can write than is sent, the first are sent with a count of the rest and nothing else gives way. Folders of the list are named by their numbers in one sentence, however many. What was found below a folder is said as what was looked at, and folders that nobody looked at are not said to have had none among them. A file of the state that the next start would refuse to read for its size is not written |
@@ -2158,7 +2163,7 @@ went over as in every run before it.
 
 Every run since has had a machine of one kind or the other, and each
 answered as its kind had before. Run by run, up to the run of
-`920089b`: how the machine's disk says that it is connected, what
+`b4d34ac`: how the machine's disk says that it is connected, what
 became of the mark between the two volumes, and what the two questions
 about a file cost on that machine, in millionths of a second for a
 file ([BENCHMARKS.md](BENCHMARKS.md#what-leaving-a-folder-out-costs-a-scan)
@@ -2201,10 +2206,12 @@ says what is timed):
 | `1138c35` | 17 | stayed, three times of three | 23.8 | 5.5 |
 | `eca7a53` | 10 | went over, three times of three | 42.2 | 6.8 |
 | `920089b` | 17 | stayed, three times of three | 27.2 | 5.9 |
+| `8a61d38` | 10 | went over, three times of three | 36.4 | 5.9 |
+| `b4d34ac` | 10 | went over, three times of three | 26.0 | 5.4 |
 
-Within a volume the mark went over in every one of the thirty-five runs,
-three times of three: a hundred and five of a hundred and five. Between
-two volumes it went over on each of the eighteen machines whose disk
+Within a volume the mark went over in every one of the thirty-seven runs,
+three times of three: a hundred and eleven of a hundred and eleven. Between
+two volumes it went over on each of the twenty machines whose disk
 says 10, and on none of the seventeen whose disk says 17. What one of those printed, in
 the fourth run:
 
@@ -2231,7 +2238,7 @@ the machine of the sixth run, which carried the mark between its two
 volumes, both said NTFS with the same flags as well, and both disks
 the way numbered 10, which is what the first disk of the three
 machines before had said. So the way the disks are connected and the
-kind of name of the second volume go together in all thirty-five runs: these
+kind of name of the second volume go together in all thirty-seven runs: these
 runs cannot tell which of the two matters, or whether something else
 does that was not printed. One machine with the two mixed would. An entry of the list and a folder that is made to fit it are on
 one volume, so the answer within a volume is the one that matters
@@ -2724,11 +2731,15 @@ from the folder that it was listed in. No scan of the service walked
 so when this step was built, so what is tested here is the walk by
 itself, held against the walk by paths. Since [the second half of the
 third step](#where-a-scan-through-the-service-starts) every scan
-through the service walks so.
+through the service walks so. And since `b4d34ac`, after the fourth
+step, the walk by paths is the command line's scan and nothing else:
+it reads with the program's own rights and leaves no folder out by
+where it is. [One scan by paths](#one-scan-by-paths) has what that
+changed in these tests.
 
 | Where | Against what | What it shows |
 |---|---|---|
-| The service's tests: 10 of those in `tests/walks.rs` | Both walks over the same trees on the file system of each of the two systems, with the real answers about folders and with a stand-in for some of them | The same report from both walks, below. What is put in the way between a listing and an opening is not read. A tree deeper than the walk goes is walked to the bound and says so. Every answer that an opening by name has becomes a reason in the report, and a listing that breaks off is said. A scan with nothing to start at is refused, and so is one whose scanner has paths to leave out, which this scan has no paths to compare with; a scan that was cancelled before it began reads nothing |
+| The service's tests: 10 of those in `tests/walks.rs` | Both walks over the same trees on the file system of each of the two systems, with the real answers about folders and with a stand-in for some of them | The same report from both walks where both do the same, below. What is put in the way between a listing and an opening is not read. A tree deeper than the walk goes is walked to the bound and says so. Every answer that an opening by name has becomes a reason in the report, and a listing that breaks off is said. A scan with nothing to start at is refused, and so is one whose scanner has paths to leave out, which this scan has no paths to compare with; a scan that was cancelled before it began reads nothing |
 | The service's tests: 1 in `tests/open_at_once.rs`, on Linux only | The process's own count of what it has open | How many files such a scan has open at a time, below |
 | The engine: 2 unit tests in `src/scanner.rs` | The names that lead to a folder | They make the path that a report shows. A name is put behind them as it is written, so one that looks like a path of its own does not take the place of what is before it. A chain of 200,000 names comes down on a thread whose stack would not hold a call for each |
 | Linux: 1 unit test in `src/places/unix.rs` | The folder by its name and the listing, as Linux answers | A folder is opened by its name and listed through what was opened: every name once, with what it is, a link as a link whatever it leads to, and a pipe as neither file nor folder. Nothing of that name; a file; a pipe; a link to a file, to a folder and to nothing, under a folder's name: each is told apart and none is opened. What is not one name is not looked up. 3,000 names in one folder are each given once, while another folder is listed in between. A folder is moved away after it was opened and another put where it was: what is listed, and what is opened by a name, is in the folder that was opened, and a link where a folder was listed is a link |
@@ -2745,21 +2756,28 @@ folder that the scan is to leave out, with such files in it and below
 it; twelve clean files and five that the database names; and one thing
 that has a name and is not read, which is a socket on Linux and on
 Windows a file that is marked as one whose content is not on this
-disk. Both walks scan it, with the list of what scans leave out and
-the real answers about where a folder is. The two reports have to be
-the same as JSON once five fields are taken out of each: when the scan
-began and ended, how long it took, and the two speeds that follow from
-that. The engine sorts every list of a report by path, so nothing is
-sorted for the comparison. The counts are asserted too: two reports
-with nothing in them would be the same.
+disk. Both walks scan it with nothing left out. The two reports have
+to be the same as JSON once five fields are taken out of each: when
+the scan began and ended, how long it took, and the two speeds that
+follow from that. The engine sorts every list of a report by path, so
+nothing is sorted for the comparison. Then the walk on what is open
+scans it once more with the folder left out, with the real answers
+about where a folder is, and that report is held against the tree:
+one folder left out and named, no file left out one by one, two files
+fewer than the scan of all of it read, and one file that was not asked
+where it is, because the system has no place for a name that is no
+text. The counts are asserted too: two reports with nothing in them
+would be the same.
 
-Three more configurations are compared in the same way. A start that
-is itself the folder to leave out, and one that lies in it: both walks
-name it as asked for and not scanned, and read nothing. A stand-in
-that does not say where the folder to leave out is: both walks go into
-it and leave its two files out one by one. And a stand-in that does
-not say where the start is: the same, with the folder not known for
-what it is from above.
+Three more configurations were compared in the same way for as long
+as the walk by paths left folders out. They stand on the numbers that
+they expect of the walk on what is open, which they asserted before as
+well. A start that is itself the folder to leave out, and one that
+lies in it: it is named as asked for and not scanned, and nothing is
+read. A stand-in that does not say where the folder to leave out is:
+the walk goes into it and leaves its two files out one by one. And a
+stand-in that does not say where the start is: the same, with the
+folder not known for what it is from above.
 
 The folder that may not be listed is closed with the rights of the
 system, which do not hold whoever runs the tests everywhere: an
@@ -2775,7 +2793,10 @@ finding. If it did not, the test would show nothing, and fails. The
 walk on what is open reads the file that it listed: one file, no
 finding, no link. The same with a folder that is a link by the time
 the walk goes into it: it is counted as a link and not gone through.
-On Windows the link is a junction.
+On Windows the link is a junction. [One scan by
+paths](#one-scan-by-paths) has how the control hits its moment now
+that a scan by paths is handed no rights whose taking a test could
+count.
 
 **As deep as it goes.** Eight folders one in the other, with a file
 that the database names in each and in the start. With a bound of 5
@@ -3388,6 +3409,132 @@ comes with "not yet" is closed, are each asserted by a test on Windows
 and were not taken out to see it fail. And what a resident antivirus
 does to these tests on a computer that has one: where a test's own
 file has to be opened once more, it asks again for up to two seconds.
+
+### One scan by paths
+
+The step after the fourth, in
+[ROADMAP.md](ROADMAP.md#after-the-fourth-step-one-scan-by-paths). The
+engine's scan by paths could still read with rights that it was handed
+and leave folders out by where they are. Only tests used that, and it
+was taken out. No test was dropped for it: each tests a rule of the
+engine, and went to the walk that carries the rule out from then on.
+
+| Tests | Before | Now |
+|---|---|---|
+| The engine's `tests/rights.rs`: 5 before, 4 now | A scan by paths that was handed the stand-in for the rights | The same scans on what is open. How often the rights are on changed with the walk, and each count was worked out anew: "the engine's seam", under [the service](#the-service). The fifth test, that a scan ends before it starts if the rights cannot be taken on, is the service's now, because the service opens what a scan starts at: its `rights_that_cannot_be_taken_on_end_the_scan_before_it_looks_at_anything` had the first half and got the second, a path at which nothing is |
+| The engine's `tests/places.rs`: 20 | A scan by paths that left folders out | A scan on what is open, through one helper and two calls. Not one expectation changed: which folders are asked where they are and in which state of the rights, what is left out, and what is counted |
+| The service's `tests/walks.rs`: 8 of its 21 | Seven held the walk on what is open against a walk by paths that was handed the same folders to leave out; in the eighth a walk by paths with rights was the control | Four compare with `Scanner::scan` where nothing is left out, and assert what is left out by its numbers. Three stand on the numbers that they asserted before as well, and were renamed, since no second walk is in them. The control is below |
+| The engine's `tests/scan.rs`: 1 more | | A scan on what is open that is stopped while it reads a file, below |
+
+**A tree for the engine's tests.** A scan on what is open asks a tree
+for the folder or the file of one name in a folder that is open. The
+service's tree asks the system for exactly that, and is tested where
+it is. The engine's tests of its own rules need no more than a tree
+that gives the right file for a name, so `tests/common/mod.rs` has the
+plainest one that runs on every system: it remembers the path of every
+folder that it opened, by which folder that is, and opens by that path
+and the name. It says of itself that it is no tree to scan with. What
+it opens is what a path leads to at that moment, which is what a real
+tree is there to get away from.
+
+**How the control hits its moment.** What is put in the way between a
+listing and an opening is read by a scan by paths and not by a scan on
+what is open, and the first half of that sentence is the control:
+without it the test could not tell a walk that is not led away from a
+link that leads nowhere. The control used to be a walk by paths with
+rights, which a test could count the takings of, and the third taking
+was the moment. A scan by paths takes none now. Two things of every
+scan are a test's to hang something on, and together they are that
+moment:
+
+- *After the listing.* The folder has a thing in it that is not read:
+  a socket, or on Windows a file that is marked as one whose content
+  is not on this disk. The thread that lists says so itself, and the
+  scan's observer hears it. So the listing has come to the folder.
+- *Before the opening.* The scan has one reader, and a detector of
+  the test's is asked to set itself up before that reader takes its
+  first file. No file is open yet.
+
+There the test waits for the first, moves the folder away and puts a
+link where it was. Then the reader opens its first file: by its path,
+which now leads to the file behind the link, with a finding; or by its
+name from the folder that was listed, which is the file that was
+listed. The scan by paths reported one file and one finding, the scan
+on what is open one file and none, each with the one thing that is
+not read.
+
+A first version of the control stepped in when the first of two files
+in the folder had been read. A detector is shown a file while that
+file is open, and the control was changed before it ran on Windows, on
+the belief that Windows moves no folder with an open file below it.
+The reviewer then tried that on a Windows 11, on NTFS:
+
+| What was open | Whether the folder was given another name |
+|---|---|
+| A file in the folder: for reading and shared for reading, writing and removing; for its attributes only; for reading and shared for reading only. A file one folder deeper. A folder below | No, "access denied", in each of four ways to ask for the new name, two of them by the newer rules that Windows calls POSIX semantics, and on two disks. Yes as soon as the file was closed |
+| Nothing; or a file that was opened and closed again | Yes |
+| The folder itself, shared for all three | Yes. Without sharing for removing, no: "in use" |
+| A listing of the folder by its path that is under way | Yes |
+| A file in it that is only mapped, with no opening left | Yes |
+| A file in it that was opened by a second name outside the folder | Yes: what counts is the name that it was opened by |
+
+The last three rows were tried on one disk and in three of the four
+ways. So the first version would have failed. The control as built
+moves a folder with nothing open below it, and the tries that it makes
+for the new name are there for another program that has a file of the
+test's open for a moment, as a resident antivirus can. He tried as an
+administrator. Not tried by him: ReFS, FAT, a share, a user who is no
+administrator, and a Windows Server. CI's Windows is a Server, and it
+ran the control as built.
+
+On Linux the control held in 80 runs of 80, and the file's tests in 15
+of 15. The Windows half was written where it cannot run, and
+type-checked there: the engine's own test files for the first time,
+in a package beside the repository that has the same files without a
+crate that the engine's benchmarks need, which builds a piece of C for
+the system that it is built for. Its first run on Windows was the run
+of `b4d34ac` on CI: the control, the engine's tests that moved and run
+there, fifteen of what is left out and four of the rights, and the
+test of a scan that is stopped, below. All passed, with 981 tests on
+Linux and 1063 on Windows, as many as before on each: one test moved
+out of the engine, and one is new.
+
+**A scan on what is open that is stopped while it reads.** A reader of
+the walk on what is open was set up through the set-up of a reader of
+the walk by paths, and the flag that stops a scan came with it. The
+test of the walk by paths covered that for both: a gigabyte that was
+never written, one reader, and a scan that is stopped a tenth of a
+second in leaves the file, neither scanned nor skipped. Set up apart,
+the reader on what is open had no test of it, which a change to the
+code showed. It has the same test now, over the stand-in tree.
+
+**The changes to the code** that were made to see whether a test
+fails, twenty-one for this step. Each fails a test:
+
+| How many | Of what | What fails |
+|---|---|---|
+| 6 | The fourth step's changes of what a check is told about names, written anew: a reader kept two things for that, and keeps one | The tests that hold what a check is handed, in the engine's `tests/trust.rs` and `tests/rights.rs` and the service's `tests/walks.rs`. Not counted again |
+| 2 | The set-up of a reader on what is open, which this step wrote: it is not told the folders to leave out; it does not hear that the scan was stopped | Sixteen of the engine's `tests/places.rs` and four of the service's `tests/walks.rs`; and the new test in `tests/scan.rs`. The second went through every test before that one was added. New to the list |
+| 3 | The scan by paths where its code stands now: it does not ask whether a path is there; it runs with nothing to scan; its reader does not hear that the scan was stopped | Tests of the first phase, in the engine's `tests/scan.rs` and `tests/archives.rs`. Not counted |
+| 10 | The walk on what is open, a reader and the rights, run against the engine's own `tests/places.rs` and `tests/rights.rs` alone. A start in a folder to leave out is walked; every folder is asked where it is; a start, or a folder, whose place is not told is not counted; a file in a folder to leave out is read; a file with a second name is not counted; folders are listed, or a file is opened, with the program's own rights; rights that cannot be taken on are done without, at an opening and at the listing | Between one and nine of the tests that were moved, for each. Run to see that those tests have teeth by themselves, and not counted |
+
+And every earlier change of the walk on what is open and of where a
+scan of the service starts that still applies was run again, against
+the tests as they are now: 66 of them. 65 fail a test. The one that
+does not is the word that matters only if a terminal is put at a path
+at the right moment, [above](#where-a-scan-through-the-service-starts),
+which no test failed for before either. With the two that are new the
+list is at 272, and 268 of them make a test fail.
+
+**Not tested.** Windows' side of every change to the code above: they
+are run on Linux. What the stand-in tree of the engine's tests does on
+a file system other than those of the two systems of CI. And the
+control's link is made after the listing has named the thing that is
+not read, which says that the listing has come to the folder and not
+that it has left it: the test asserts what the scan read and what it
+found, and not how many links the scan counted, because a listing of
+the folder above can come upon the new link or not, by how its system
+lists a folder that changes.
 
 ### What of the service is not tested
 

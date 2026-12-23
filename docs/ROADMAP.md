@@ -2918,7 +2918,7 @@ what a scan starts at is opened by its path, once.
 | The layout asked for | What was built |
 |---|---|
 | Every scan through the service walks on what is open, and none goes by paths | One function of the service makes every scan. It opens each path that the caller named and hands what is open to the engine's walk, with the rights of the scan, the folders to leave out and the service's bound on how deep a scan goes. The engine keeps its walk by paths for the command line's own scan, and with rights and with folders to leave out for the tests, which hold the two walks against each other. Nothing in the service calls it |
-| The rights are on where the walk lists and opens, and for the opening of each file, as in the walk by paths | So, and what checks who signed a file is handed them too, since it opens the file by its path. The first build of the rights in this walk, `0769913`, had left that out: a worker's session was made without them, and in a scan for a caller the check would have opened with the service's own rights. No scan for a caller walked so then. It was found when the service's scans were switched over, and a test now has a check that notes what it is handed |
+| The rights are on where the walk lists and opens, and for the opening of each file, as in the walk by paths, which took rights until `b4d34ac` | So, and what checks who signed a file is handed them too, since it opens the file by its path. The first build of the rights in this walk, `0769913`, had left that out: a worker's session was made without them, and in a scan for a caller the check would have opened with the service's own rights. No scan for a caller walked so then. It was found when the service's scans were switched over, and a test now has a check that notes what it is handed |
 | A start is opened by its path, once, with the caller's rights on | The service asks the system for each path once, with the rights of the scan on, in the form in which every name is taken as it is written. A test has a stand-in note the form and the rights of each question |
 | On Windows: one call of the layer below, by the exact path under that layer's name for the drives of whoever the thread is; links gone through; no waiting; what was opened is asked what it is | So. What is there is opened to be read and to be asked, and shared with everybody. The call is neither told to open only a folder nor only a file, and it is told to come back at once. Upper and lower case in the names count as they do for the usual opening. Whatever a link leads to learns who asked and cannot act for the asker. Then what was opened is asked: it has to be of a disk, and its attributes say whether it is a folder or a file |
 | Only an exact path is opened so, and no name that ends in a colon | A path that is not in the exact form, or not on a drive with a letter and a stroke behind its colon, is refused before Windows is asked. So is every colon behind the drive's own, which is more than was laid out: at the end of a path a colon opens a whole volume, and inside a name it opens a stream of a file. The service's check of a request refuses a colon in a name already, so this is the second place that does |
@@ -3058,7 +3058,8 @@ request for a start that cannot be opened, the two codes, and every
 colon refused. Of the engine's walk by paths with rights he said: keep
 it through the fourth step, as the control that it now is, and take it
 out then; the command line keeps its own scan. It says of itself now
-that it is kept for the tests.
+that it is kept for the tests. It is gone since `b4d34ac`: [after the
+fourth step](#after-the-fourth-step-one-scan-by-paths).
 
 CI ran `2229543` green: 974 tests on Linux and 1051 on Windows, two
 and three more than before, with the fuzz targets and the rehearsal of
@@ -3351,6 +3352,101 @@ for which the reviewer has an idea that nobody has tried, to ask the
 open file where it is and open the folders above from there, name by
 name and through no link; or by saying it where a schedule is set.
 
+###### After the fourth step: one scan by paths
+
+Built on 2026-12-23. The engine had two walks, and for a time each
+could do everything: read with rights that it was handed, and leave
+folders out by where they are. Both were built for the walk by paths
+first. Since [the second half of the third
+step](#the-second-half-of-the-third-step-as-built) no scan of the
+service goes by paths, and its review had said what to do with a walk
+by paths that takes rights: keep it through the fourth step as the
+control that it had become, and take it out then. The fourth step is
+built, and it is out.
+
+**What is left.** `Scanner::scan` is the engine's one scan by paths:
+with the rights of the program, and with no folder left out by where
+it is. It is the scan of a program that its user runs, which is the
+command line's. Rights and folders to leave out are taken by the walk
+on what is open and by nothing else. `Scanner::scan_as` and
+`Scanner::scan_leaving_out` are gone, and with them the half of the
+walk by paths that asked a folder where it is, which was the third and
+the fourth rule written a second time.
+
+That is more than tidying. A scan by paths reads what a path leads to
+at the moment of each opening, and it waits where a program holds a
+file or a folder. Whoever can write where the scan goes decides both.
+A function that takes somebody's rights, or a list of folders that
+holds for everybody, and then goes by paths is that mistake ready to
+be called. The next part, the schedules, adds a scan that reads with
+the service's own rights and leaves the folders of the list out, and
+the only scan that leaves anything out is now the one that walks on
+what is open.
+
+| The review said | What was done |
+|---|---|
+| Move the tests of rules to the walk on what is open, and delete none | So. The engine's four tests of when the rights are on and its twenty of what is left out walk on what is open, over a tree that is a stand-in. The twenty pass with not one expectation changed. The fifth test of the rights, that a scan ends before it starts if they cannot be taken on, is the service's now, because the service opens what a scan starts at; its test had half of it and got the other half |
+| List which test went where | In the commit that moved them, and in [TESTING.md](TESTING.md#one-scan-by-paths) |
+| The control in the service's tests, a scan by paths that is led to what a link leads to, needs `Scanner::scan` with the same swap, if the moment can be hit without counting the takings of rights; else say so in the test | It can be hit, with two things that every scan gives a test. The folder has a thing in it that is not read, of which the thread that lists says so, and the scan's observer hears that: the listing has come to the folder. And a detector is asked to set itself up before the one reader takes its first file: no file is open yet. There the test waits for the first, and then moves the folder away and puts the link |
+| A reader then has rights only on what is open: make the two things that it keeps for that one, and drop the case that cannot come about | So. A reader is told whose scan it is, or nothing. Told nothing, it goes by a file's path only if it opened the file by that path itself, with the program's own rights, which is the scan by paths and a program that asks the engine about one file by its path |
+| The engine's own description names the two functions in five places | Rewritten: the engine says that it has two scans and which is for what, and that only a scan on what is open takes rights or folders to leave out |
+
+**What the removal showed.**
+
+- *A gap that it opened.* A reader of the walk on what is open was set
+  up through the set-up of the walk by paths, and with it came the
+  flag that stops a scan. The tests of the walk by paths covered that
+  for both. Set up apart, a change to the code that left a reader on
+  what is open deaf to the flag while it reads a file passed every
+  test. There is a test for it now: a gigabyte that was never written,
+  one reader, and a scan on what is open that is stopped a tenth of a
+  second in leaves the file, neither scanned nor skipped.
+- *A control that was changed before it ran on Windows.* The first
+  new control stepped in when the first of two files in the folder had
+  been read, and moved the folder then. A detector is shown a file
+  while that file is open, and the control was changed on the belief
+  that Windows moves no folder with an open file below it: it was
+  built as the table has it, with nothing open below the folder that
+  it moves. The reviewer then tried it on a Windows 11, on NTFS. A
+  folder is not given another name while a file below it is open,
+  however the file is shared and in whichever of four ways the new
+  name is asked for, and it is given one as soon as the file is
+  closed. The folder being open itself, or being listed, does not
+  stand in the way. So the first version would have failed there.
+
+**On CI's Windows**, in the run of `b4d34ac`, all of it ran on that
+system for the first time: the engine's tests that moved and run
+there, fifteen of what is left out and four of the rights, over the
+stand-in tree; the control; and the test of a scan on what is open
+that is stopped. They passed, with 981 tests on Linux and 1063 on
+Windows: as many as before on each, since one test moved out of the
+engine and one is new.
+
+**The review of the step as built.** The reviewer read both commits,
+the engine's source and every test file; he built nothing and ran no
+test. Nothing must change, and nothing should. Of the one thing that a
+reader keeps he said that every case of it is named where it is used,
+so a fourth kind of scan would not compile until somebody decides what
+it may do by a name, and that a file opened by its path with rights
+that were handed over is gone as a state and not only as a call. Of
+the control: the moment is right, and it does not depend on the order
+in which the folder is listed, because a file that is named after the
+thing that is not read is still opened by the old path, through the
+link. Of the three tests that lost their second walk: every number
+that they asserted is still there, and the engine's own tests hold the
+rules. Two small things came of it. A comment at the tries for the new
+name said that the listing may still hold the folder, which is not
+what holds a folder on Windows. And the listing of the stand-in tree
+is over after an error, where it would have said the same error to
+whoever asked again; no scan asks again.
+
+**Not shown.** Windows' side of the changes to the code that were made
+to see whether a test fails: those are run on Linux. What the reviewer
+tried about a folder's new name, on any file system but NTFS, over a
+share, as a user who is no administrator, or on a Windows Server: no
+test here asserts it, and CI's Windows, which is a Server, ran the
+control as built and not the first version.
+
 ## Decisions
 
 | Date | Decision |
@@ -3541,6 +3637,7 @@ name and through no link; or by saying it where a schedule is set.
 | 2026-12-23 | The check of who signed a file is handed the file that a scan read, still open, and has the system open that file once more from the open file, by no name, shared with readers only and told not to wait. A path is gone through anew at every opening and can lead to another file by then, and the usual second opening can be kept waiting by a program for as long as that program likes: the review found two ways, and CI's Windows showed both. A file that cannot be opened so is not checked another way, and its finding is reported. |
 | 2026-12-23 | Windows is told one name of the check's own beside the open file, `checked.exe`, and no path of the file. The ending of a name picks Windows' reader of signatures for kinds of files that it tells by their ending, so a name that a caller wrote would pick it. Asked for by the review, which had tried it; CI's Windows showed the same. |
 | 2026-12-23 | A scan on what is open is told whose it is: handed somebody's rights, the program's own where those are the rights of whoever asked, or the program's own with nobody to say that. Only the last goes by no name: it looks for no file's package, and the reason that is reported with a finding says so. Laid out as one rule without the second kind, at the price that the service in a terminal looks for no package; built with it, and the review of what was built agreed. The service says whose a caller's scan is in one place, by how it reads for that caller, and the installed service never says the second. |
+| 2026-12-23 | The engine has one scan by paths, with the rights of the program and with no folder left out by where it is: the scan of a program that its user runs. Rights that a scan is handed and folders to leave out are taken by the walk on what is open and by nothing else. A scan by paths reads what a path leads to at the moment of each opening and waits where a program holds a file, and whoever can write where it goes decides both: it is no scan for somebody else's rights, and none to leave anything out for everybody. The review had said to keep the walk by paths that takes rights through the fourth step, as a control, and to take it out then. |
 
 ## Open decisions
 
