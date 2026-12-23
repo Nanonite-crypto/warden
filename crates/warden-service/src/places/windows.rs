@@ -1814,6 +1814,17 @@ mod tests {
             "`compact /c /exe:xpress4k` on a file ended with {:?}",
             compacted.as_ref().map(|done| done.status.code())
         ));
+        // In its own words, which say how much it stored: the file
+        // itself shows a program no mark of that.
+        if let Ok(done) = &compacted {
+            for line in String::from_utf8_lossy(&done.stdout)
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+            {
+                say(format_args!("  it said: {line}"));
+            }
+        }
         let behind = dir.path().join("behind");
         fs::create_dir_all(behind.join("games")).unwrap();
         fs::write(behind.join("games").join("file.bin"), "x").unwrap();
