@@ -1150,8 +1150,8 @@ out to have a limit of its own.
   [Asked on CI's Windows](TESTING.md#what-windows-answered-about-folders)
   by a program that could write to both and had not switched on the
   right to restore files, the mark went from a file or a folder to
-  another within a volume every time, fifteen times in five runs, and
-  between two volumes on three machines of five. The
+  another within a volume every time, eighteen times in six runs, and
+  between two volumes on four machines of six. The
   reviewer asked as a user without an administrator's token, on one
   volume of a Windows 11: the mark went over where both were opened to
   read and to write, three times of three, and did not where they
@@ -1202,7 +1202,11 @@ fit.
   that it is asked: a folder's number begins with its volume's own
   serial number, and the top of the volume says which one is there. On
   another volume the entry rests like one whose drive is away, and the
-  list says so. A volume that was made anew under its old name is
+  list says so. The volume is asked after the look, so a medium that
+  was changed between the two would have its "yes" given to an answer
+  about another one: the place is therefore looked at once more after
+  the volume has said yes, and that look is the answer. What is left
+  is a medium that is changed twice by hand within that moment. A volume that was made anew under its old name is
   another volume too, so its entries stay until an administrator takes
   them back: nothing is left out for them, and nothing can be made to
   fit them, since no folder of the new volume has a number that begins
