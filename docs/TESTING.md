@@ -2158,7 +2158,7 @@ went over as in every run before it.
 
 Every run since has had a machine of one kind or the other, and each
 answered as its kind had before. Run by run, up to the run of
-`3260c66`: how the machine's disk says that it is connected, what
+`5f38706`: how the machine's disk says that it is connected, what
 became of the mark between the two volumes, and what the two questions
 about a file cost on that machine, in millionths of a second for a
 file ([BENCHMARKS.md](BENCHMARKS.md#what-leaving-a-folder-out-costs-a-scan)
@@ -2181,11 +2181,13 @@ says what is timed):
 | `7bf8868` | 17 | stayed, three times of three | 23.1 | 4.7 |
 | `db1049a` | 17 | stayed, three times of three | 20.5 | 4.6 |
 | `3260c66` | 10 | went over, three times of three | 33.7 | 6.2 |
+| `2d9026d` | 17 | stayed, three times of three | 18.4 | 3.9 |
+| `5f38706` | 10 | went over, three times of three | 44.1 | 5.9 |
 
-Within a volume the mark went over in every one of the fifteen runs,
-three times of three: forty-five of forty-five. Between two volumes it
-went over on each of the eight machines whose disk says 10, and on
-none of the seven whose disk says 17. What one of those printed, in
+Within a volume the mark went over in every one of the seventeen runs,
+three times of three: fifty-one of fifty-one. Between two volumes it
+went over on each of the nine machines whose disk says 10, and on
+none of the eight whose disk says 17. What one of those printed, in
 the fourth run:
 
 ```text
@@ -2211,7 +2213,7 @@ the machine of the sixth run, which carried the mark between its two
 volumes, both said NTFS with the same flags as well, and both disks
 the way numbered 10, which is what the first disk of the three
 machines before had said. So the way the disks are connected and the
-kind of name of the second volume go together in all fifteen runs: these
+kind of name of the second volume go together in all seventeen runs: these
 runs cannot tell which of the two matters, or whether something else
 does that was not printed. One machine with the two mixed would. An entry of the list and a folder that is made to fit it are on
 one volume, so the answer within a volume is the one that matters
@@ -2598,8 +2600,8 @@ scan of one file that is handed over open.
 | Where | Against what | What it shows |
 |---|---|---|
 | The engine: 2 tests in `tests/scan.rs`, 1 of them on Windows only | A file that is handed over open | It is scanned as the file at its path is: the same result for a file with a finding, for one above the limit for content and for a clean one. Shown under a path at which nothing is, what is read is what is open. A folder that is handed over is no file, and is not read. On Windows: a file that is marked as not on this disk when it is open is not read, with the reason that the walk gives for such a file. The mark is one that a program may set, and it is all that the test makes |
-| Linux: 1 unit test in `src/places/unix.rs` | The opening by name, as Linux answers | The file is opened and read. Nothing of that name; a link to a file, to a folder and to nothing; a folder; a pipe and a socket: each is told apart, none is opened, and nothing waits at the pipe. What is not one name is not looked up, so nothing that leads out of the folder or further down in it. A folder is moved away after it was opened, and another is put where it was, with a file of the same name: what is opened by the name is the file in the folder that was opened, and not the one that the path leads to now. A link where that file was is a link. A file that its owner may not read is refused, for whoever the system refuses |
-| Windows: 3 unit tests in `src/places/windows.rs`, 2 of them on CI only | The same, as Windows answers | The same stops, with a junction under the name, with names that have a second stream of a file in them, and with a file that another program keeps to itself, which is refused with Windows' word for a file in use. While a file is open so, another program writes to it, renames it and removes it. On CI only: a link where a file was listed, and a file that Windows keeps compressed, both below |
+| Linux: 1 unit test in `src/places/unix.rs` | The opening by name, as Linux answers | The file is opened and read. Nothing of that name; a link to a file, to a folder and to nothing; a folder; a pipe and a socket: each is told apart, none is opened, and nothing waits at the pipe. What is not one name is not looked up, so nothing that leads out of the folder or further down in it. A folder is moved away after it was opened, and another is put where it was, with a file of the same name: what is opened by the name is the file in the folder that was opened, and not the one that the path leads to now. A link where that file was is a link. A folder that is held is removed, and another is made at its path: a name in the new one is not found through the one that is held. A file that its owner may not read is refused, for whoever the system refuses |
+| Windows: 3 unit tests in `src/places/windows.rs`, 2 of them on CI only | The same, as Windows answers | The same stops, with a junction under the name, with a file that is being removed while another program has it open and a folder that is removed while it is held, which are gone and not refused, with names that have a second stream of a file in them, and with a file that another program keeps to itself, which is refused with Windows' word for a file in use. While a file is open so, another program writes to it, renames it and removes it. On CI only: a link where a file was listed, and a file that Windows keeps compressed, both below |
 
 **A link where a file was listed.** The third way of
 [the test of the contact](#what-windows-answered-about-folders). A file
@@ -2629,6 +2631,25 @@ junction is both. From the same run:
 ```text
 a junction where a file is to be opened by its name: there is a folder
 ```
+
+**A file that is being removed.** Windows keeps the name of a file
+that is being removed for as long as another program has the file
+open, and tells whoever asks for it that its removal is pending. The
+usual layer reads that as "access is denied", and so did the opening
+by name as it was first built: a report would have said of a file that
+is simply gone that it is closed to the scan. The reviewer found it by
+trying the call, and the same answer for every name in a folder that
+was removed while it is held. Both are "not there" since `5f38706`.
+From its run, where `Some(5)` is the usual layer's number for "access
+is denied":
+
+```text
+a file that is being removed while another program has it open: by its name, not there; by its path, Err(Some(5))
+a name in a folder that was removed while it is held: not there
+```
+
+On Linux a folder that is held is removed and made anew, and a name in
+the new one is not found through the one that is held.
 
 **A file that Windows keeps compressed.** `compact` compresses a file
 in the way that leaves a mark on it, which Windows keeps from a program

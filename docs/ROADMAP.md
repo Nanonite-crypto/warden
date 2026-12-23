@@ -2575,10 +2575,26 @@ because opening one can be an act already.
 the opening says "held" and reads nothing, on both systems, and no
 test holds a file back yet. That is the third step.
 
+**The review of the step.** The reviewer read the change and tried
+the call with a script of his own on a Windows 11. He found the step
+right, with one thing to change before the walk: a file that is being
+removed while another program still has it open, and every name in a
+folder that was removed while it is held, came back as refused, in
+the words "access is denied", where they are gone. A walk would have
+made a list of refusals out of one folder that went. They are "not
+there" now, and CI's Windows showed both. For the walk he answered
+four questions: what a listing is taken from, that a file whose
+content is not on the disk is known by the listing before it is
+opened and asked again when it is open, that the bound on the depth is
+a value which the walk is given, and that a file which waits to be
+read holds its own folder open and no other. They are with the second
+step.
+
 **What CI ran.** `3260c66`: 937 tests on Linux and 1012 on Windows,
 two and five more than before, and all of the new ones passed on
-their first run on a Windows. The fuzz targets and the rehearsal of
-the kit were green.
+their first run on a Windows. `5f38706`, with the review's change: 937
+and 1012 again. The fuzz targets and the rehearsal of the kit were
+green in both.
 [TESTING.md](TESTING.md#a-file-opened-by-its-name-from-an-open-folder)
 has what the tests printed and the changes to the code that were made
 to see whether a test fails.
