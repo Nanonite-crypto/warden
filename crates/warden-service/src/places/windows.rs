@@ -1237,6 +1237,25 @@ mod tests {
             each(for_places),
             each(for_names)
         ));
+        // The first question is three of Windows: what kind of device
+        // the file is on, by which protocol it is reached, and what it
+        // is called. Each by itself, over the same files.
+        let timed = |question: &dyn Fn(HANDLE) -> bool| {
+            let started = std::time::Instant::now();
+            let answered = files
+                .iter()
+                .filter(|open| question(open.as_raw_handle()))
+                .count();
+            (each(started.elapsed()), answered)
+        };
+        let device = timed(&|handle| on_a_device_of_another_computer(handle).is_ok());
+        let protocol = timed(&|handle| reached_over_a_network(handle).is_ok());
+        let name = timed(&|handle| name_of(handle).is_ok());
+        say(format_args!(
+            "of that: the device, {:.1} microseconds a file ({} answered); the protocol, {:.1} \
+             ({} answered); the name, {:.1} ({} answered)",
+            device.0, device.1, protocol.0, protocol.1, name.0, name.1
+        ));
         assert!(files.len() > 100, "{} files", files.len());
         assert_eq!(places, files.len());
         assert_eq!(counted, files.len());

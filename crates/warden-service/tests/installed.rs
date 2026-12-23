@@ -961,21 +961,26 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
     let mark = file["folders"][0]["mark"].as_str().unwrap().to_owned();
     assert_eq!(mark.len(), 32, "{file}");
     assert!(mark.bytes().all(|byte| byte.is_ascii_hexdigit()), "{file}");
-    // What Windows' own tool says of the folder, printed next to it.
-    match Command::new("fsutil")
+    // Windows' own tool shows the same mark on the folder: the one
+    // thing that the service wrote to it.
+    let asked = Command::new("fsutil")
         .args(["objectid", "query"])
         .arg(&games)
         .output()
-    {
-        Ok(asked) => println!(
-            "the mark in the list: {mark}; `fsutil objectid query` of the folder (exit code \
-             {:?}):\n{}{}",
-            asked.status.code(),
-            String::from_utf8_lossy(&asked.stdout),
-            String::from_utf8_lossy(&asked.stderr)
-        ),
-        Err(error) => println!("fsutil could not be started: {error}"),
-    }
+        .unwrap();
+    let said = String::from_utf8_lossy(&asked.stdout);
+    println!(
+        "the mark in the list: {mark}; `fsutil objectid query` of the folder (exit code {:?}):\n\
+         {said}{}",
+        asked.status.code(),
+        String::from_utf8_lossy(&asked.stderr)
+    );
+    assert!(asked.status.success());
+    assert!(
+        said.lines()
+            .any(|line| line.starts_with("Object ID") && line.trim_end().ends_with(&mark)),
+        "{said}"
+    );
     // How the list stands, as an administrator is told of it: its one
     // folder is left out, and whether others can write into it.
     let status = administrator.status().unwrap();

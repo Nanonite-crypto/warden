@@ -1129,10 +1129,21 @@ fn folders_that_scans_leave_out_are_named_shown_and_taken_back_through_the_comma
         assert_eq!(json["folders"][0]["id"], 1);
         assert_eq!(json["folders"][0]["stands"], "left_out");
         assert_eq!(json["folders"][0]["as"], nested.to_str().unwrap());
-        assert!(stdout_of(&mut ask(&["status"])).contains(
-            "Left out        1 folder in the list of what scans leave out: 1 left out of every \
-             scan through the service at this moment. `warden service exclusions` lists it.\n"
-        ));
+        // Whether somebody other than an administrator can write into
+        // the folder depends on who runs the tests, and is said between
+        // these two or not.
+        let status = stdout_of(&mut ask(&["status"]));
+        assert!(
+            status.contains(
+                "Left out        1 folder in the list of what scans leave out: 1 left out of \
+                 every scan through the service at this moment"
+            ),
+            "{status}"
+        );
+        assert!(
+            status.contains(". `warden service exclusions` lists it.\n"),
+            "{status}"
+        );
 
         // A scan of the folder above: the threat is not found, because
         // nobody looked, and the report says so in so many words.
@@ -1301,11 +1312,76 @@ fn folders_that_scans_leave_out_are_named_shown_and_taken_back_through_the_comma
         )),
         "{listed}"
     );
-    warden()
+    let scan = warden()
         .args(["service", "scan", "--endpoint", at])
         .arg(&fixture.tree)
         .assert()
-        .code(0);
+        .code(0)
+        .get_output()
+        .clone();
+    // Every folder of the list was left out, and nothing is said about
+    // one that was not.
+    let said = String::from_utf8(scan.stderr).unwrap();
+    assert!(!said.contains("note:"), "{said}");
+
+    // The folder goes. Its entry stays in the list and rests: the
+    // status says so, and a scan says that a folder of the list was
+    // not left out, next to its report and not in it.
+    std::fs::remove_dir_all(&nested).unwrap();
+    let status = stdout_of(warden().args(["service", "status", "--endpoint", at]));
+    assert!(
+        status.contains(
+            "Left out        1 folder in the list of what scans leave out: none left out of \
+             every scan through the service at this moment, 1 not (not there, or not the folder \
+             that was named). `warden service exclusions` lists it.\n"
+        ),
+        "{status}"
+    );
+    const NOTE: &str = "note: 1 folder of the list of what scans leave out was not left out by \
+                        this scan: it is not there, or is not the folder that was named. `warden \
+                        service exclusions` says which, to an administrator.\n";
+    let scan = warden()
+        .args(["service", "scan", "--no-progress", "--endpoint", at])
+        .arg(&fixture.tree)
+        .assert()
+        .code(0)
+        .get_output()
+        .clone();
+    assert_eq!(String::from_utf8(scan.stderr).unwrap(), NOTE);
+    assert!(
+        !String::from_utf8(scan.stdout).unwrap().contains("note:"),
+        "the note is no part of the report"
+    );
+    // The same with the report as JSON: the report is all that is
+    // written where the report goes.
+    let scan = warden()
+        .args([
+            "service",
+            "scan",
+            "--json",
+            "--no-progress",
+            "--endpoint",
+            at,
+        ])
+        .arg(&fixture.tree)
+        .assert()
+        .code(0)
+        .get_output()
+        .clone();
+    assert_eq!(String::from_utf8(scan.stderr).unwrap(), NOTE);
+    let json: Value = serde_json::from_slice(&scan.stdout).unwrap();
+    assert_eq!(json["stats"]["folders_left_out"], 0);
+    // And the history has it with the scan.
+    let history =
+        stdout_of(warden().args(["service", "history", "--limit", "1", "--endpoint", at]));
+    let of_the_scan = history
+        .lines()
+        .find(|line| line.contains("  finished  "))
+        .unwrap();
+    assert!(
+        of_the_scan.ends_with("; 1 folder of the list not left out"),
+        "{history}"
+    );
 }
 
 #[test]
