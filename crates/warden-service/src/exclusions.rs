@@ -62,14 +62,23 @@
 //! folder that is put there later is another folder, whatever it is
 //! made to look like, because no entry is left that it could count
 //! for. The looks are the one before every scan, the one when a scan
-//! has ended, and one when the service starts. Reading the list or
-//! the status takes nothing out: it says what the next scan will do.
+//! has ended, and one when the service has started: that one is taken
+//! beside the callers and not before them, so that a disk which is
+//! slow to answer does not hold up the start. Reading the list or the
+//! status takes nothing out: it says what the next scan will do.
 //!
 //! Only an answer ends an entry. A drive that is not there may have
 //! the folder on it still, and a folder that could not be opened or
 //! asked may be the one that was named: such an entry rests, nothing
 //! is left out for it, and it counts again when the folder is seen to
-//! be the same.
+//! be the same. And only the volume that the folder was named on can
+//! give the answer. The name of a volume can stand for a drive and not
+//! for what is in it, as that of a card reader, so an answer that
+//! would end an entry is held against the volume that is there: a
+//! folder's number begins with its volume's own. On another volume
+//! the entry rests like one whose drive is away. That holds for a
+//! volume that was made anew under its old name as well, whose
+//! entries then stay until somebody takes them back.
 //!
 //! What this costs: an entry does not outlive a folder that a program
 //! replaces with a new one, nor one that is moved away at the moment a
@@ -82,7 +91,7 @@
 //! This is the one change of the list that no administrator makes. It
 //! is made for whatever scan sees it, a user's too. It only ever leads
 //! to more being scanned, and nobody can bring it about without having
-//! changed the folder first.
+//! changed the folder, or one above it, first.
 //!
 //! A folder on a file system that gives its folders no such number, or
 //! that keeps no mark for them, cannot be left out at all, because it
@@ -631,6 +640,11 @@ enum Now {
     NotThere,
     /// The volume that its place is on is not there.
     NoVolume,
+    /// Another volume is there, under the name of the one that the
+    /// folder was named on: another card in a card reader, or a volume
+    /// that was made anew. What is or is not at the place on that one
+    /// says nothing about the folder.
+    OtherVolume,
     /// Something else is at its place: what, in a few words.
     Other(&'static str),
     /// The service could not find out, with why.
@@ -651,12 +665,38 @@ impl Now {
         match self {
             Self::NotThere => Some("no folder was at its place".to_owned()),
             Self::Other(what) => Some(format!("there was {what} at its place")),
-            Self::Same(..) | Self::NoVolume | Self::Unknown(_) => None,
+            Self::Same(..) | Self::NoVolume | Self::OtherVolume | Self::Unknown(_) => None,
         }
     }
 }
 
+/// How the folder of an entry is at this moment.
+///
+/// An answer that would end the entry is held against the volume
+/// first. The name of a volume can stand for a drive and not for what
+/// is in it, and then "nothing is at its place" and "another folder is
+/// at its place" are about whatever medium is in the drive now. Only
+/// the volume that the folder was named on can say that the folder is
+/// gone. Which volume that is, the entry knows: a folder's number
+/// begins with its volume's own.
 fn now(system: &dyn System, folder: &Folder) -> Now {
+    let seen = seen(system, folder);
+    if seen.over().is_none() {
+        return seen;
+    }
+    match system.is_the_volume_of(&folder.place(), &folder.number) {
+        Ok(true) => seen,
+        Ok(false) => Now::OtherVolume,
+        Err(error) => Now::Unknown(format!(
+            "the system does not say whether the volume at its place is the one that it was \
+             named on: {error}"
+        )),
+    }
+}
+
+/// What a look at the entry's place finds, before the volume is asked
+/// about: see [`now`].
+fn seen(system: &dyn System, folder: &Folder) -> Now {
     let open = match system.open(&folder.place()) {
         Ok(open) => open,
         Err(NotOpened::NotThere) => return Now::NotThere,
@@ -872,6 +912,16 @@ fn entry(
             notes.push(
                 "the drive that it is on is not there: nothing is left out for this entry \
                  while that is so, and the entry stays for when the drive is back"
+                    .to_owned(),
+            );
+            (Stands::NotThere, folder.place())
+        }
+        Now::OtherVolume => {
+            notes.push(
+                "another volume is where the one was that it is on: another card or disk in \
+                 the drive, or a volume that was made anew. Nothing is left out for this \
+                 entry while that is so, and the entry stays for when its volume is back. \
+                 Take it back if that volume will not be"
                     .to_owned(),
             );
             (Stands::NotThere, folder.place())
@@ -1451,6 +1501,10 @@ mod tests {
         }
 
         fn number_of(&self, _open: &File) -> std::io::Result<String> {
+            unreachable!("not asked here")
+        }
+
+        fn is_the_volume_of(&self, _place: &Place, _number: &str) -> std::io::Result<bool> {
             unreachable!("not asked here")
         }
 

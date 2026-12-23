@@ -703,6 +703,10 @@ pub struct Asked {
     made: std::sync::atomic::AtomicU64,
     without_marks: std::sync::Mutex<Vec<String>>,
     never_marked: std::sync::Mutex<Vec<String>>,
+    /// Folders whose drive has another medium in it, and those of
+    /// which the system does not say which volume is there.
+    other_media: std::sync::Mutex<Vec<String>>,
+    volumes_not_told: std::sync::Mutex<Vec<String>>,
     /// Folders, by their numbers, that lose their mark once they were
     /// asked for it so many more times.
     fading: std::sync::Mutex<Vec<(String, u64)>>,
@@ -713,6 +717,8 @@ pub struct Asked {
     elsewhere: std::sync::Mutex<Vec<(String, PathBuf)>>,
     named: std::sync::Mutex<Vec<(Named, Place)>>,
     taken_out: std::sync::atomic::AtomicBool,
+    /// How often a folder was opened by its place.
+    opened: std::sync::atomic::AtomicU64,
 }
 
 impl Asked {
@@ -728,6 +734,8 @@ impl Asked {
             made: std::sync::atomic::AtomicU64::new(0),
             without_marks: std::sync::Mutex::new(Vec::new()),
             never_marked: std::sync::Mutex::new(Vec::new()),
+            other_media: std::sync::Mutex::new(Vec::new()),
+            volumes_not_told: std::sync::Mutex::new(Vec::new()),
             fading: std::sync::Mutex::new(Vec::new()),
             volumes_gone: std::sync::Mutex::new(Vec::new()),
             writers_not_told: std::sync::Mutex::new(Vec::new()),
@@ -736,7 +744,14 @@ impl Asked {
             elsewhere: std::sync::Mutex::new(Vec::new()),
             named: std::sync::Mutex::new(Vec::new()),
             taken_out: std::sync::atomic::AtomicBool::new(false),
+            opened: std::sync::atomic::AtomicU64::new(0),
         })
+    }
+
+    /// How often the service has asked for the folder at a place, of
+    /// whatever folder and with whatever answer.
+    pub fn opened(&self) -> u64 {
+        self.opened.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// The computer's own answers, for a question that a test asks
@@ -858,6 +873,39 @@ impl Asked {
         self.volumes_gone.lock().unwrap().push(name.to_owned());
     }
 
+    /// Says that the drive of every folder called `name` has another
+    /// medium in it than the one that the folder is on, as a card
+    /// reader has with another card: the volume is there under its
+    /// name, and it is not the volume of the folder. What is at the
+    /// folder's place then is the test's to arrange.
+    pub fn has_another_medium_in_its_drive(&self, name: &str) {
+        self.other_media.lock().unwrap().push(name.to_owned());
+    }
+
+    /// Says that the medium of every folder called `name` is in its
+    /// drive again.
+    pub fn its_medium_is_back(&self, name: &str) {
+        self.other_media
+            .lock()
+            .unwrap()
+            .retain(|other| other != name);
+    }
+
+    /// Says that the system does not tell which volume is at the place
+    /// of a folder called `name`.
+    pub fn does_not_say_which_volume_is_there(&self, name: &str) {
+        self.volumes_not_told.lock().unwrap().push(name.to_owned());
+    }
+
+    /// Says that the system tells again which volume is at the place of
+    /// a folder called `name`.
+    pub fn says_which_volume_is_there_again(&self, name: &str) {
+        self.volumes_not_told
+            .lock()
+            .unwrap()
+            .retain(|not_told| not_told != name);
+    }
+
     /// Says that the drive of every folder called `name` is back.
     pub fn its_drive_is_back(&self, name: &str) {
         self.volumes_gone
@@ -928,6 +976,8 @@ impl Places for Asked {
 
 impl System for Asked {
     fn open(&self, place: &Place) -> Result<fs::File, NotOpened> {
+        self.opened
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let name = place.names.last().cloned().unwrap_or_default();
         if self.volumes_gone.lock().unwrap().contains(&name) {
             return Err(NotOpened::NoVolume);
@@ -944,6 +994,17 @@ impl System for Asked {
             return self.real.open(&self.place_at(path));
         }
         self.real.open(place)
+    }
+
+    fn is_the_volume_of(&self, place: &Place, number: &str) -> io::Result<bool> {
+        let name = place.names.last().cloned().unwrap_or_default();
+        if self.volumes_not_told.lock().unwrap().contains(&name) {
+            return Err(io::Error::other("the stand-in does not say"));
+        }
+        if self.other_media.lock().unwrap().contains(&name) {
+            return Ok(false);
+        }
+        self.real.is_the_volume_of(place, number)
     }
 
     fn number_of(&self, open: &fs::File) -> io::Result<String> {
@@ -1043,8 +1104,23 @@ impl System for Asked {
 
 /// A service with `scanner` that keeps its state in `folder` and asks
 /// `system` about folders, and writes what it does into the list that
-/// is returned with it.
+/// is returned with it. It has looked at its list once, as the
+/// programs do when they take callers: here before the first caller,
+/// so that a test knows where it stands.
 pub fn server_asking(
+    scanner: Scanner,
+    config: Config,
+    folder: &Path,
+    system: Arc<dyn System>,
+) -> (Arc<Server>, Arc<std::sync::Mutex<Vec<String>>>) {
+    let (server, lines) = server_that_has_not_looked(scanner, config, folder, system);
+    server.look_at_the_list();
+    (server, lines)
+}
+
+/// [`server_asking`] as it is before the look at its list: started,
+/// and nothing more.
+pub fn server_that_has_not_looked(
     scanner: Scanner,
     config: Config,
     folder: &Path,

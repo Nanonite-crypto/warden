@@ -68,6 +68,31 @@ pub enum NotOpened {
     Failed(io::Error),
 }
 
+/// Asks twice before "nothing is there" stands.
+///
+/// That answer is put together from two looks, one at the place and
+/// one at its volume, and a drive can arrive between the two: then the
+/// first look was at a moment without the drive and the second at one
+/// with it, and together they say that the folder is gone from a
+/// volume that is there, which neither of them saw. A service looks at
+/// its list when it starts, which is when drives arrive. So the whole
+/// question is asked once more, and what that says is the answer. Any
+/// other answer stands as it is.
+pub(crate) fn twice<T>(mut look: impl FnMut() -> Result<T, NotOpened>) -> Result<T, NotOpened> {
+    match look() {
+        Err(NotOpened::NotThere) => look(),
+        other => other,
+    }
+}
+
+/// The part of a folder's number that is its volume's own: what the
+/// numbers of all folders of one volume begin with, on every system
+/// that this crate has answers for. See [`System::number_of`].
+#[must_use]
+pub fn volume_part(number: &str) -> &str {
+    number.split_once('-').map_or(number, |(volume, _)| volume)
+}
+
 /// What a folder holds, as far as the look below a folder goes: the
 /// folders in it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -112,6 +137,22 @@ pub trait System: Places {
     /// no such number: such a folder cannot be told from another that
     /// is put in its place.
     fn number_of(&self, open: &File) -> io::Result<String>;
+
+    /// Whether the volume that is at the volume of `place` at this
+    /// moment is the one on which a folder has `number`: a number
+    /// begins with its volume's own, see [`volume_part`].
+    ///
+    /// The name of a volume can stand for a drive and not for what is
+    /// in it: by how Windows keeps such names, that of a card reader
+    /// does, though none was at hand to try. Another card in it is
+    /// then another volume under the same name, and what is or is not
+    /// at a place on that one says nothing about a folder on the
+    /// first.
+    ///
+    /// # Errors
+    ///
+    /// If the system does not say which volume is there.
+    fn is_the_volume_of(&self, place: &Place, number: &str) -> io::Result<bool>;
 
     /// Who owns the open folder, in the form that the system writes a
     /// user or group in.
@@ -213,5 +254,78 @@ pub fn of_this_computer() -> Arc<dyn System> {
     #[cfg(not(windows))]
     {
         Arc::new(unix::Unix)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nothing_is_there_has_to_be_said_twice() {
+        // A drive that arrives between the look at the place and the
+        // look at its volume: the first answer is put together from
+        // two moments, and the second look finds the folder.
+        let mut looks = 0;
+        let found = twice(|| {
+            looks += 1;
+            if looks == 1 {
+                Err(NotOpened::NotThere)
+            } else {
+                Ok("the folder")
+            }
+        });
+        assert!(matches!(found, Ok("the folder")), "{found:?}");
+        assert_eq!(looks, 2);
+
+        // Said twice, it stands.
+        let mut looks = 0;
+        let gone: Result<(), _> = twice(|| {
+            looks += 1;
+            Err(NotOpened::NotThere)
+        });
+        assert!(matches!(gone, Err(NotOpened::NotThere)), "{gone:?}");
+        assert_eq!(looks, 2);
+
+        // The second answer is the answer, whatever it is.
+        let mut looks = 0;
+        let away: Result<(), _> = twice(|| {
+            looks += 1;
+            Err(if looks == 1 {
+                NotOpened::NotThere
+            } else {
+                NotOpened::NoVolume
+            })
+        });
+        assert!(matches!(away, Err(NotOpened::NoVolume)), "{away:?}");
+
+        // Every other answer stands as it is, and nothing is asked a
+        // second time for it.
+        for first in [
+            || Err(NotOpened::NoVolume),
+            || Err(NotOpened::NoFolder("a link")),
+            || Err(NotOpened::Failed(io::Error::other("refused"))),
+            || Ok(()),
+        ] {
+            let mut looks = 0;
+            let answer = twice(|| {
+                looks += 1;
+                first()
+            });
+            assert_eq!(looks, 1, "{answer:?}");
+        }
+    }
+
+    #[test]
+    fn a_number_begins_with_its_volumes_own() {
+        assert_eq!(
+            volume_part("7e7092377091f5dd-b3b0150000009b00"),
+            "7e7092377091f5dd"
+        );
+        assert_eq!(volume_part("803-2a-17f0"), "803");
+        // What has no such part is all of it its own, so that two of
+        // them are the same volume only if they are the same.
+        assert_eq!(volume_part("nothing"), "nothing");
+        assert_eq!(volume_part(""), "");
     }
 }

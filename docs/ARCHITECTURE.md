@@ -1176,9 +1176,14 @@ was named again, which is exactly what a mark that somebody kept would
 fit.
 
 - *The looks* are the one before every scan, the one when a scan has
-  ended, and one when the service starts. Reading the list or the
-  status takes nothing out: the list says what is at the entry's place
-  and that the next scan takes the entry out.
+  ended, and one when the service has started. That one is taken
+  beside the callers, after Windows was told that the service runs,
+  and not before: it opens up to 64 folders, a disk that is asleep or
+  failing can take long over that, and a service should not fail to
+  start for a folder that it leaves out. Nothing is lost by it, since
+  every scan looks for itself. Reading the list or the status takes
+  nothing out: the list says what is at the entry's place and that the
+  next scan takes the entry out.
 - *Only an answer ends an entry.* A drive that is not there may have
   the folder on it still, and a folder that could not be opened or
   asked may be the one that was named. Such an entry rests: nothing is
@@ -1186,7 +1191,24 @@ fit.
   counts again once the folder is seen to be the same. "Nothing is
   there" is an answer only from a volume that answers: on Windows one
   whose top opens, and elsewhere one that the nearest folder above the
-  place is on.
+  place is on. It is put together from two looks, and a drive can
+  arrive between them, so it has to be said twice before it stands.
+- *Only the volume that the folder was named on can give that answer.*
+  By how Windows keeps the names of its volumes, which the review read
+  on a machine of its own, a name can stand for a drive and not for
+  what is in it: a card reader would keep its name whatever card is in
+  it. So an answer that would end an entry is first held against the
+  volume that is there, which costs one more question in the rare case
+  that it is asked: a folder's number begins with its volume's own
+  serial number, and the top of the volume says which one is there. On
+  another volume the entry rests like one whose drive is away, and the
+  list says so. A volume that was made anew under its old name is
+  another volume too, so its entries stay until an administrator takes
+  them back: nothing is left out for them, and nothing can be made to
+  fit them, since no folder of the new volume has a number that begins
+  as theirs do. Elsewhere a volume is known by the number of its
+  device, and another medium under the same number is not told apart.
+  No card reader was at hand: this was read and not tried.
 - *The look is done without the lock on the state*, because it opens
   folders. Under the lock an entry is taken out only if it is still,
   field for field, the one that was looked at: one that was taken back
@@ -1201,8 +1223,8 @@ fit.
 
 This is the one change of the list that no administrator makes. Any
 scan can cause it, a user's too. It only ever leads to more being
-scanned, and nobody brings it about without having changed the folder
-first.
+scanned, and nobody brings it about without having changed the folder,
+or one above it, first.
 
 What it costs: an entry does not outlive a folder that a program
 replaces with a new one, as an updater may, nor one that is moved away

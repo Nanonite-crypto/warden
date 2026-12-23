@@ -305,6 +305,10 @@ fn as_the_manager_runs_it(running: &control::Running) -> Result<(), u32> {
     });
     say(&format!("listening at {endpoint}"));
 
+    // Only now, when Windows has been told that the service runs and
+    // callers are taken: a disk that is slow to answer about a folder
+    // of the list must not make a service that does not start.
+    server.look_at_the_list_beside_the_callers();
     let served = serve(&server, &listener);
     match served {
         Ok(()) => {

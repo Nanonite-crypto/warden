@@ -697,12 +697,48 @@ impl Server {
     /// The same service, asking `system` where files are and about the
     /// folders that scans leave out, in place of the computer's own
     /// answers: for a test that has to say what no real folder says on
-    /// demand. To be said before the service is given its state: the
-    /// folders of the list are looked at once when that is read.
+    /// demand.
     #[must_use]
     pub fn asking(mut self, system: Arc<dyn System>) -> Self {
         self.system = system;
         self
+    }
+
+    /// Looks once at the folders that scans leave out, and takes out of
+    /// the list every entry whose folder is gone or was replaced since
+    /// the service last looked. For a service that has just started.
+    ///
+    /// It is to be called when the service takes its callers, and
+    /// beside them, not before. The look opens up to 64 folders, and a
+    /// disk that is asleep takes seconds over that, one that is failing
+    /// longer: a service must not keep Windows, or anybody who wants a
+    /// scan, waiting for a folder that it leaves out. Nothing is lost
+    /// by its coming a moment later, because every scan looks for
+    /// itself before it leaves anything out. And the first moments
+    /// after a computer starts are when its drives arrive: a drive that
+    /// is not there yet takes nothing out, and its entries rest until
+    /// it is.
+    pub fn look_at_the_list(&self) {
+        if self.kept().exclusions.get().folders().is_empty() {
+            return;
+        }
+        let (list, held) = self.left_out_now();
+        self.take_out(&list, &held.over, "the service started");
+    }
+
+    /// [`look_at_the_list`](Self::look_at_the_list) on a thread of its
+    /// own: what a program that serves callers does once it listens.
+    pub fn look_at_the_list_beside_the_callers(self: &Arc<Self>) {
+        let server = Arc::clone(self);
+        let begun = thread::Builder::new()
+            .name("warden-list".to_owned())
+            .spawn(move || server.look_at_the_list());
+        if let Err(error) = begun {
+            (self.log)(&format!(
+                "exclusions: the look at the list that a service takes when it starts could \
+                 not be begun ({error}). Every scan looks for itself"
+            ));
+        }
     }
 
     /// The same service, keeping its state in `folder`: what was set
@@ -867,15 +903,6 @@ impl Server {
             ));
         }
         self.kept = Mutex::new(kept);
-        // The folders of the list are looked at once now, and an entry
-        // whose folder is gone or was replaced since the service last
-        // looked is taken out before anybody asks for a scan. A drive
-        // that is not there yet at this moment takes nothing out: its
-        // entries rest until it is.
-        if left_out > 0 {
-            let (list, held) = self.left_out_now();
-            self.take_out(&list, &held.over, "the service started");
-        }
 
         // The history of scans, in two files of its own.
         let (history, said) = History::open(

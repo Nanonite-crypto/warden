@@ -206,6 +206,8 @@ fn run(args: &RunArgs) -> anyhow::Result<()> {
         "Warden's service runs in this terminal, with the rights of the user who started it. Ctrl-C stops it.",
     );
 
+    // Beside the callers, and not before them.
+    server.look_at_the_list_beside_the_callers();
     serve(&server, &listener).context("the service stopped taking callers")?;
     say("Stopped.");
     Ok(())

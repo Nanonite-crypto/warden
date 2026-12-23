@@ -30,7 +30,7 @@ use warden_service::{Config, Server, kept_files};
 
 use common::{
     Asked, Counted, Lends, administrator, caller_from, caller_lending, folder, scanner,
-    server_asking, text, threat, tree, user,
+    server_asking, server_that_has_not_looked, text, threat, tree, user,
 };
 
 /// The file of the list in the folder of the state.
@@ -1517,6 +1517,144 @@ fn a_folder_on_a_drive_that_is_gone_rests_and_its_entry_stays_for_when_the_drive
     let report: ScanReport = serde_json::from_value(result.report).unwrap();
     assert!(report.detections.is_empty());
     assert_eq!(report.stats.folders_left_out, 1);
+}
+
+#[test]
+fn another_medium_in_the_drive_ends_no_entry() {
+    let mut service = Service::new();
+    let (_keep, dir) = folder();
+    let games = dir.join("games");
+    with_a_threat(&games, 1);
+    let (mut admin, mut user_) = (service.administrator(), service.user());
+    assert_eq!(admin.exclude(text(&games)).unwrap().added, Some(1));
+
+    // Another card is put into the card reader. Its volume is there,
+    // under the name that the first one had, and nothing is at the
+    // folder's place on it. The folder is where it was, on the card
+    // that was taken out: here it is moved out of the way for that.
+    let taken_out = dir.join("on the card that was taken out");
+    fs::rename(&games, &taken_out).unwrap();
+    service.system.has_another_medium_in_its_drive("games");
+    let another_volume = "another volume is where the one was that it is on: another card or disk \
+                          in the drive, or a volume that was made anew. Nothing is left out for \
+                          this entry while that is so, and the entry stays for when its volume is \
+                          back. Take it back if that volume will not be";
+    let entry = admin.exclusions().unwrap().folders.remove(0);
+    assert_eq!(entry.stands, Stands::NotThere);
+    assert_eq!(entry.notes, [another_volume]);
+    // A scan takes nothing out of the list for it: that nothing is at
+    // the place on this volume says nothing about the folder.
+    let result = user_.scan(vec![text(&dir)], &mut |_| {}).unwrap();
+    assert_eq!((result.list_resting, result.list_taken_out), (1, 0));
+
+    // The other card has a folder of that name. It is another folder,
+    // and on another volume it is no answer either.
+    with_a_threat(&games, 2);
+    let entry = admin.exclusions().unwrap().folders.remove(0);
+    assert_eq!(entry.stands, Stands::NotThere);
+    assert_eq!(entry.notes, [another_volume]);
+    let result = user_.scan(vec![text(&dir)], &mut |_| {}).unwrap();
+    assert_eq!((result.list_resting, result.list_taken_out), (1, 0));
+    let report: ScanReport = serde_json::from_value(result.report).unwrap();
+    assert_eq!(report.stats.detections, 2);
+    // Nor does a start of the service take it out.
+    drop((admin, user_));
+    service.started_again();
+    let (mut admin, mut user_) = (service.administrator(), service.user());
+    assert_eq!(admin.exclusions().unwrap().folders.len(), 1);
+
+    // If the system does not say which volume is there, nobody knows
+    // what the answer is about: the entry rests, and stays.
+    service.system.its_medium_is_back("games");
+    service.system.does_not_say_which_volume_is_there("games");
+    let entry = admin.exclusions().unwrap().folders.remove(0);
+    assert_eq!(entry.stands, Stands::NotLookedAt);
+    assert_eq!(
+        entry.notes,
+        [
+            "the service could not look at the folder (the system does not say whether the \
+             volume at its place is the one that it was named on: the stand-in does not say): \
+             nothing is left out for this entry while that is so, and the entry stays"
+        ]
+    );
+    let result = user_.scan(vec![text(&dir)], &mut |_| {}).unwrap();
+    assert_eq!((result.list_resting, result.list_taken_out), (1, 0));
+    assert!(
+        admin
+            .changes(0)
+            .unwrap()
+            .changes
+            .iter()
+            .all(|change| change.what != "exclusions.ended")
+    );
+
+    // The first card is back, with the folder on it: left out as
+    // before, under the number that it had.
+    service.system.says_which_volume_is_there_again("games");
+    fs::remove_dir_all(&games).unwrap();
+    fs::rename(&taken_out, &games).unwrap();
+    let entry = admin.exclusions().unwrap().folders.remove(0);
+    assert_eq!((entry.id, entry.stands), (1, Stands::LeftOut));
+    let result = user_.scan(vec![text(&dir)], &mut |_| {}).unwrap();
+    assert_eq!((result.list_resting, result.list_taken_out), (0, 0));
+    let report: ScanReport = serde_json::from_value(result.report).unwrap();
+    assert!(report.detections.is_empty());
+    assert_eq!(report.stats.folders_left_out, 1);
+
+    // And on its own volume, a folder that is gone ends its entry, as
+    // it did before any of this.
+    fs::remove_dir_all(&games).unwrap();
+    let result = user_.scan(vec![text(&dir)], &mut |_| {}).unwrap();
+    assert_eq!((result.list_resting, result.list_taken_out), (1, 1));
+    assert_eq!(admin.exclusions().unwrap().folders, []);
+}
+
+#[test]
+fn a_service_that_starts_looks_at_its_list_when_it_is_told_to_and_not_before() {
+    let service = Service::new();
+    let (_keep, dir) = folder();
+    let games = dir.join("games");
+    with_a_threat(&games, 1);
+    let mut admin = service.administrator();
+    assert_eq!(admin.exclude(text(&games)).unwrap().added, Some(1));
+    drop(admin);
+    // The folder goes while no service runs.
+    fs::remove_dir_all(&games).unwrap();
+
+    // A service that starts reads its list from the file and opens no
+    // folder for it: a disk that is slow to answer about a folder of
+    // the list does not hold up the start.
+    let opened = service.system.opened();
+    let (server, log) = server_that_has_not_looked(
+        scanner(),
+        Config::installed(),
+        &service.state,
+        service.system.clone(),
+    );
+    assert_eq!(service.system.opened(), opened);
+    let said = |what: &str| log.lock().unwrap().iter().any(|line| line.contains(what));
+    assert!(said("exclusions: the list has 1 folder"), "{log:?}");
+    assert!(!said("taken out of the list"), "{log:?}");
+    // The entry is in the list, and says what a look will do with it.
+    let mut admin = caller_from(&server, administrator(ADMINISTRATOR)).0;
+    let entry = admin.exclusions().unwrap().folders.remove(0);
+    assert_eq!(entry.stands, Stands::NotThere);
+
+    // The look, which the programs take beside their callers once they
+    // listen.
+    server.look_at_the_list();
+    assert!(
+        said("exclusions: number 1 taken out of the list by the service: ")
+            && said(": when the service started, no folder was at its place"),
+        "{log:?}"
+    );
+    assert_eq!(admin.exclusions().unwrap().folders, []);
+    let record = admin.changes(0).unwrap().changes;
+    assert_eq!(record.last().unwrap().what, "exclusions.ended");
+    // With nothing in the list there is nothing to open.
+    let opened = service.system.opened();
+    server.look_at_the_list();
+    assert_eq!(service.system.opened(), opened);
 }
 
 #[test]

@@ -768,19 +768,21 @@ fn who_else_can_write(open: &File, named: fn(PSID) -> String) -> io::Result<Vec<
     Ok(others)
 }
 
-impl System for Windows {
-    fn open(&self, place: &Place) -> Result<File, NotOpened> {
+/// Opens what is at `path` as what it is: a link at the end is not
+/// followed, and a folder can be opened at all only when that is asked
+/// for. With the right to read who may do what with it, which the look
+/// at its access rights takes.
+fn as_it_is(path: &std::path::Path) -> io::Result<File> {
+    OpenOptions::new()
+        .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+}
+
+impl Windows {
+    /// One look at what is at `place`: see [`System::open`].
+    fn open_once(&self, place: &Place) -> Result<File, NotOpened> {
         let path = path_of(place).map_err(NotOpened::Failed)?;
-        // Opened as what it is: a link at the end is not followed, and
-        // a folder can be opened at all only when that is asked for.
-        // With the right to read who may do what with it, which the
-        // look at its access rights takes.
-        let as_it_is = |path: &std::path::Path| {
-            OpenOptions::new()
-                .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES)
-                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-                .open(path)
-        };
         let open = as_it_is(&path).map_err(|error| {
             // A drive that was taken out is another thing than a
             // folder that is gone: the folder may be on it still.
@@ -816,6 +818,26 @@ impl System for Windows {
             return Err(NotOpened::NoFolder("a file"));
         }
         Ok(open)
+    }
+}
+
+impl System for Windows {
+    fn open(&self, place: &Place) -> Result<File, NotOpened> {
+        super::twice(|| self.open_once(place))
+    }
+
+    fn is_the_volume_of(&self, place: &Place, number: &str) -> io::Result<bool> {
+        // The top of the volume that is there now has a number like
+        // every folder, and that number begins with the volume's own.
+        let top = as_it_is(std::path::Path::new(&place.volume))?;
+        // A volume whose file system gives its folders no such number
+        // is the volume of no number: another medium, of another kind.
+        let (flags, _) = volume_of(top.as_raw_handle())?;
+        if flags & FILE_SUPPORTS_OPEN_BY_FILE_ID == 0 {
+            return Ok(false);
+        }
+        let of_the_top = self.number_of(&top)?;
+        Ok(super::volume_part(&of_the_top) == super::volume_part(number))
     }
 
     fn number_of(&self, open: &File) -> io::Result<String> {
@@ -1544,6 +1566,37 @@ mod tests {
             fs::create_dir_all(&from).unwrap();
             tried(what, &from, source_is_a_folder, target_is_a_folder);
         }
+    }
+
+    #[test]
+    fn the_volume_at_a_place_is_the_one_that_a_folders_number_begins_with() {
+        let windows = Windows::new();
+        let dir = folder();
+        let games = dir.path().join("games");
+        fs::create_dir(&games).unwrap();
+        let place = asked(&games);
+        let number = windows.number_of(&windows.open(&place).unwrap()).unwrap();
+        assert!(windows.is_the_volume_of(&place, &number).unwrap());
+        // Also when the folder is gone: the question is about the
+        // volume, and what the top of it says.
+        fs::remove_dir(&games).unwrap();
+        assert!(windows.is_the_volume_of(&place, &number).unwrap());
+        // A number that a folder of another volume would have, with
+        // the rest as it was: what the card in a card reader's drive
+        // says after another card was put into it.
+        let (volume, rest) = number.split_once('-').unwrap();
+        assert_ne!(volume, "0123456789abcdef");
+        assert!(
+            !windows
+                .is_the_volume_of(&place, &format!("0123456789abcdef-{rest}"))
+                .unwrap()
+        );
+        // And of a volume that is not there, nothing is said.
+        let away = Place {
+            volume: r"\\?\Volume{00000000-0000-4000-8000-0123456789ab}\".to_owned(),
+            names: place.names.clone(),
+        };
+        assert!(windows.is_the_volume_of(&away, &number).is_err());
     }
 
     #[test]
