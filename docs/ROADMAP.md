@@ -330,7 +330,7 @@ follows is about that.
 |---|---|---|
 | 1. A scan through the pipe | The service runs in a terminal, as whoever started it. `warden service scan <folder>` in a second terminal shows the scan's progress as it happens, and Ctrl+C cancels it in the service. On every system; nothing is installed | [Built](#the-first-piece-as-built) on 2026-12-17 |
 | 2. Installed, for a user without administrator rights | `warden service install` registers it with Windows. It runs as the system, and a terminal without administrator rights drives a scan. That scan sees what its user may see and nothing more | [Planned](#the-second-piece-as-planned) on 2026-12-22, in four steps. The first three are built: the service knows who is calling, it scans with the caller's rights, and `warden service install` has Windows run it as the system. The fourth is the criterion, clause by clause: [shown on CI](#the-fourth-step-so-far) but for one clause that waits for later pieces, and not yet run in the virtual machine |
-| 3. What outlasts a restart | History, settings, exclusions and schedules. A scan runs at its time with nobody logged on, and all of it is still there after a restart | [Planned](#the-third-piece-as-planned) on 2026-12-22, in five steps. [The first is built](#the-third-pieces-first-step-as-built): the service keeps its settings, with a record of who changed them, and the first setting is whether scans look inside archives. So is [the second](#the-third-pieces-second-step-as-built): every scan leaves two lines in a history, of which a user is shown that user's own scans and an administrator everybody's, and a scan that the end of the service cut off is there as one that did not finish. [The third](#the-third-pieces-third-step-as-built) is built but for the author's word on who may read its list: an administrator names folders that scans leave out, each for where it really is and for which folder it is, a scan says what it left out, and an entry ends when its folder is gone or replaced. [A review of it as built](#the-review-of-the-step-as-it-was-built) is worked in. [The fourth](#the-third-pieces-fourth-step-as-laid-out) is laid out, and a review has read it. [The first of its three parts](#the-first-part-of-it-as-built) is built, a mend of how the service opens a folder of the list; the schedules are not |
+| 3. What outlasts a restart | History, settings, exclusions and schedules. A scan runs at its time with nobody logged on, and all of it is still there after a restart | [Planned](#the-third-piece-as-planned) on 2026-12-22, in five steps. [The first is built](#the-third-pieces-first-step-as-built): the service keeps its settings, with a record of who changed them, and the first setting is whether scans look inside archives. So is [the second](#the-third-pieces-second-step-as-built): every scan leaves two lines in a history, of which a user is shown that user's own scans and an administrator everybody's, and a scan that the end of the service cut off is there as one that did not finish. [The third](#the-third-pieces-third-step-as-built) is built but for the author's word on who may read its list: an administrator names folders that scans leave out, each for where it really is and for which folder it is, a scan says what it left out, and an entry ends when its folder is gone or replaced. [A review of it as built](#the-review-of-the-step-as-it-was-built) is worked in. [The fourth](#the-third-pieces-fourth-step-as-laid-out) is laid out, and a review has read it. [The first of its three parts](#the-first-part-of-it-as-built) is built, a mend of how the service opens a folder of the list. Of [the second](#the-second-part-of-it-as-laid-out), which a scan with the service's own rights needs, the first of four steps is built. The schedules are not |
 | 4. A quarantine for the machine | The quarantine moves into the service, closed to ordinary users, with what starts a file as in phase 5. The file of a program that runs can be taken, because the service stops the program first | Not begun |
 
 **What it takes.**
@@ -1937,7 +1937,7 @@ something that runs:
 | Part | Ends with |
 |---|---|
 | 1. The service opens what a user can move without following a link, anywhere on the way. A mend of what is built, on its own, before the rest. [Built](#the-first-part-of-it-as-built) | The looks at the list and the look below a folder open the top of the volume, which no user can move, and go down from there, name by name, each opened from the folder before it and as what it is; a link on the way ends the look, and the entry rests. On CI's Windows a link further up leads to a pipe that the test holds, and the pipe sees nobody: that tests the contact, and not only the result |
-| 2. A scan that reads with the service's own rights lists and opens in the same way, and no scan waits for a file that another program holds back | The engine's part. [Laid out](#the-second-part-of-it-as-laid-out) when the first part had shown what Windows does, in four steps, and not built |
+| 2. A scan that reads with the service's own rights lists and opens in the same way, and no scan waits for a file that another program holds back | The engine's part. [Laid out](#the-second-part-of-it-as-laid-out) when the first part had shown what Windows does, in four steps. [The first of them is built](#the-first-step-of-it-as-built): the opening of a file by its name from an open folder |
 | 3. Scans on a schedule | The rest of this layout |
 
 **Two ways are known for the first two parts**, and what is not known
@@ -2548,6 +2548,40 @@ for six things to be written into it before any code:
    file that waits.
 6. What the tree for the two walks has in it, and that the reports are
    sorted before they are compared.
+
+###### The first step of it, as built
+
+Built on 2026-12-23: the opening of a file by its one name from an
+open folder, on both systems, and the scan of a file that is handed
+over open. No scan uses either yet: the walk is the second step.
+
+| The layout asked for | What was built |
+|---|---|
+| A file is opened by its one name, from the open folder that it was listed in, told to go through no link and to open nothing that is a folder, and not as what it is | The engine's fourth seam, with that one question so far, and the service's answers about folders answer it. On Windows one call of the layer below the usual one. On Linux what has the name is looked at without being opened, and then that very file is opened through the system's own link to it. What is not one name is refused before anything is looked up |
+| What was opened is asked whether its content is on this disk, before the first byte is read | The engine reads a file that is handed over open, and asks it first whether it is a file and whether its content is on this disk. The walk that is there still asks the listing: it is left as it is |
+| The test of the contact has this opening as a third way, with the link at the last name and a control of its own | So, on CI's Windows: without the word to go through no link the same call brought somebody to the test's pipe, by both links, and with it nobody came and the answer was "a link" |
+| A file that `compact` keeps compressed, and that the tests' database names, is opened so and scanned, and the finding is asserted | So, on CI's Windows. What was opened is also asked whether Windows keeps it in another form, and it says so: the file that the scan read all 65,536 bytes of, with the right hash, is the one that is kept compressed |
+
+**Three things that the layout did not say.** The name is given to
+Windows as it is written, in upper and lower case, where the way to a
+place takes the two for the same: it comes from a listing, and what is
+opened is what was listed. A junction under the name of a file is
+refused as a folder and not as a link, because it is both and Windows
+says "a folder" first; either word keeps it closed. And on Linux a
+pipe or a device is never opened, not even to be asked what it is,
+because opening one can be an act already.
+
+**Not in this step.** What a scan does with a file that is held back:
+the opening says "held" and reads nothing, on both systems, and no
+test holds a file back yet. That is the third step.
+
+**What CI ran.** `3260c66`: 937 tests on Linux and 1012 on Windows,
+two and five more than before, and all of the new ones passed on
+their first run on a Windows. The fuzz targets and the rehearsal of
+the kit were green.
+[TESTING.md](TESTING.md#a-file-opened-by-its-name-from-an-open-folder)
+has what the tests printed and the changes to the code that were made
+to see whether a test fails.
 
 ## Decisions
 

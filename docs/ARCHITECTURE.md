@@ -1202,8 +1202,9 @@ out to have a limit of its own.
   [Asked on CI's Windows](TESTING.md#what-windows-answered-about-folders)
   by a program that could write to both and had not switched on the
   right to restore files, the mark went from a file or a folder to
-  another within a volume every time, thirty-six times in twelve
-  runs, and between two volumes on seven machines of twelve. The
+  another within a volume every time, in each of fifteen runs, and
+  between two volumes on eight machines of the fifteen, always those
+  whose disk is connected in one of two ways. The
   reviewer asked as a user without an administrator's token, on one
   volume of a Windows 11: the mark went over where both were opened to
   read and to write, three times of three, and did not where they
@@ -1420,7 +1421,7 @@ two looks.
 **What it costs.** A scan through a service whose list is empty asks
 nothing. With a folder in the list, every file that a scan opens is
 asked where it is: between 20 and 41 millionths of a second for a file
-on CI's Windows, in fifteen runs, and half a second in a scan of sixteen
+on CI's Windows, by the machine that a run was given, and half a second in a scan of sixteen
 on Linux.
 [BENCHMARKS.md](BENCHMARKS.md#what-leaving-a-folder-out-costs-a-scan)
 has both.
@@ -1598,8 +1599,9 @@ crates/
   warden-sigdb/     signature database: format, builder, reader, importers
   warden-engine/    detector interface, verdict policy, the parallel scan
                     pipeline, zip unpacking, the hash detector, and the
-                    three things it asks a client for: who signed a
-                    file, rights to read with, and where an open file is
+                    four things it asks a client for: who signed a
+                    file, rights to read with, where an open file is,
+                    and a file by its name from an open folder
   warden-yara/      YARA layer: rule bundles and the detector that runs them
   warden-pe/        heuristic layer: a reader for Windows executables, the
                     indicators with their weights, the score, the detector,
@@ -1822,6 +1824,49 @@ can be named in more ways than can be compared.
 
 On other systems a name is what it says, and both forms are the path made
 full.
+
+### By its name, from an open folder
+
+A scan finds its files by their paths: it lists a folder by its path,
+and later opens each file by its path. A path is gone through anew at
+every opening, and whoever may write on the way can change what it
+leads to between the two. For a scan with its caller's rights that
+leads nowhere that the caller could not have gone. A scan that reads
+with the service's own rights, which is what a scan on a schedule will
+be, has to open what it listed and nothing else:
+[the plan for it](ROADMAP.md#the-second-part-of-it-as-laid-out).
+
+The first step of that is built, and no scan uses it yet. The engine
+has a fourth seam, `Tree`, with one question so far: the file called
+by one name in an open folder, to be read.
+
+| What holds for the opening | How, on Windows | How, on Linux |
+|---|---|---|
+| What is opened is in the folder that is open, whatever a path to that folder leads to by now | One call of the layer below the usual one, with the open folder and the one name | The name is looked up through the link that the system keeps to the open folder |
+| No link is gone through, and nothing that one leads to is spoken to | The call is told to go through no link, and Windows refuses one by itself | What has the name is looked at without being opened and without going through it |
+| Only a file is opened | The call is told to open nothing that is a folder | What was looked at has to be a file, so a pipe or a device is never opened |
+| It does not wait for a program that holds the file back | The call is told to come back at once, and what it opened then is closed unread | The opening is told not to wait |
+| Nobody is kept out by it | Opened with everything shared | Nothing on Linux keeps others out |
+
+Each of the five has a test but the fourth: no test holds a file back
+yet, on either system.
+
+The file is not opened "as what it is", which is how a folder on the
+way to a place is opened. That option opens a link as the link. It
+also tells the parts of Windows that put a file's content together to
+stay out of the way, and what is then read of a file that is kept in
+another form is not its content. On CI's Windows a file that `compact`
+keeps compressed was opened by its name, said of itself that it is
+kept in another form, and was read as its content, with the finding
+that the test had put there. And a link where a file had been listed,
+which led to a pipe, brought nobody to the pipe, where the same call
+without the word to go through no link brought somebody both times:
+[TESTING.md](TESTING.md#a-file-opened-by-its-name-from-an-open-folder).
+
+A file that is handed over open is asked what it is before its first
+byte is read: whether it is a file, and whether its content is on this
+disk. The walk asks a folder's listing that, and a listing can be
+older than the opening.
 
 ### Detection layers
 

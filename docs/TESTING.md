@@ -2154,18 +2154,39 @@ volume is named in another way than the three before it, and that
 machine answered otherwise between the two volumes: `0xc0000034`,
 which is Windows' word for a name that is not found, three times of
 three, and the mark stayed with its source. Within a volume the mark
-went over as in every run before it. The fifth run, of `7a6138f`, had
-a machine of that second kind again, and the same answers. The sixth,
-of `6ec06fa`, had one of the first kind, and its mark went over
-between the two volumes as well. The seventh, of `33ed8f1`, had one of
-the second kind, and it did not. The eighth, of `b62dac8`, and the
-ninth, of `33b35c6`, had machines of the first kind, and both did. The
-tenth, of `e13e80a`, had one of the second kind, and it did not; the
-eleventh, of `2ce2a1e`, one of the first, and it did; the twelfth, of
-`ae6959b`, one of the second, and it did not. That makes thirty-six
-times of thirty-six within a volume in twelve runs, and between two
-volumes twenty-one of twenty-one on seven machines and none of fifteen
-on five.
+went over as in every run before it.
+
+Every run since has had a machine of one kind or the other, and each
+answered as its kind had before. Run by run, up to the run of
+`3260c66`: how the machine's disk says that it is connected, what
+became of the mark between the two volumes, and what the two questions
+about a file cost on that machine, in millionths of a second for a
+file ([BENCHMARKS.md](BENCHMARKS.md#what-leaving-a-folder-out-costs-a-scan)
+says what is timed):
+
+| Run of | Disk | A mark, between two volumes | Where a file is | How many names it has |
+|---|---|---|---|---|
+| `5cb23c2` | 10 | went over, three times of three | 33.1 | 5.2 |
+| `f46dd40` | 10 | went over, three times of three | 41.4 | 6.1 |
+| `e4a92aa` | 10 | went over, three times of three | 27.0 | 5.2 |
+| `2566ca3` | 17 | stayed, three times of three | 22.1 | 5.2 |
+| `7a6138f` | 17 | stayed, three times of three | 27.4 | 6.4 |
+| `6ec06fa` | 10 | went over, three times of three | 39.7 | 6.0 |
+| `33ed8f1` | 17 | stayed, three times of three | 25.7 | 5.1 |
+| `b62dac8` | 10 | went over, three times of three | 39.1 | 6.0 |
+| `33b35c6` | 10 | went over, three times of three | 32.7 | 5.6 |
+| `e13e80a` | 17 | stayed, three times of three | 20.9 | 4.7 |
+| `2ce2a1e` | 10 | went over, three times of three | 29.5 | 5.5 |
+| `ae6959b` | 17 | stayed, three times of three | 19.8 | 4.7 |
+| `7bf8868` | 17 | stayed, three times of three | 23.1 | 4.7 |
+| `db1049a` | 17 | stayed, three times of three | 20.5 | 4.6 |
+| `3260c66` | 10 | went over, three times of three | 33.7 | 6.2 |
+
+Within a volume the mark went over in every one of the fifteen runs,
+three times of three: forty-five of forty-five. Between two volumes it
+went over on each of the eight machines whose disk says 10, and on
+none of the seven whose disk says 17. What one of those printed, in
+the fourth run:
 
 ```text
 between two volumes: from \\?\Volume{607550d6-f801-4d96-a16f-d6775f0213da}\ to \\?\Volume{6dac14b4-03cf-40bc-a178-4e89b2c5c4a0}\
@@ -2190,7 +2211,7 @@ the machine of the sixth run, which carried the mark between its two
 volumes, both said NTFS with the same flags as well, and both disks
 the way numbered 10, which is what the first disk of the three
 machines before had said. So the way the disks are connected and the
-kind of name of the second volume go together in all twelve runs: these
+kind of name of the second volume go together in all fifteen runs: these
 runs cannot tell which of the two matters, or whether something else
 does that was not printed. One machine with the two mixed would. An entry of the list and a folder that is made to fit it are on
 one volume, so the answer within a volume is the one that matters
@@ -2565,6 +2586,94 @@ both were written, and neither is marked read-only any more
   with its own account, and the test removed those that the service
   left.
 - The run had 808 tests on Linux and 881 on Windows.
+
+### A file opened by its name, from an open folder
+
+The first step of [the second part of the schedules'
+step](ROADMAP.md#the-second-part-of-it-as-laid-out): the opening that
+a scan with the service's own rights is to read its files through. No
+scan uses it yet. So what is tested is the opening by itself, and the
+scan of one file that is handed over open.
+
+| Where | Against what | What it shows |
+|---|---|---|
+| The engine: 2 tests in `tests/scan.rs`, 1 of them on Windows only | A file that is handed over open | It is scanned as the file at its path is: the same result for a file with a finding, for one above the limit for content and for a clean one. Shown under a path at which nothing is, what is read is what is open. A folder that is handed over is no file, and is not read. On Windows: a file that is marked as not on this disk when it is open is not read, with the reason that the walk gives for such a file. The mark is one that a program may set, and it is all that the test makes |
+| Linux: 1 unit test in `src/places/unix.rs` | The opening by name, as Linux answers | The file is opened and read. Nothing of that name; a link to a file, to a folder and to nothing; a folder; a pipe and a socket: each is told apart, none is opened, and nothing waits at the pipe. What is not one name is not looked up, so nothing that leads out of the folder or further down in it. A folder is moved away after it was opened, and another is put where it was, with a file of the same name: what is opened by the name is the file in the folder that was opened, and not the one that the path leads to now. A link where that file was is a link. A file that its owner may not read is refused, for whoever the system refuses |
+| Windows: 3 unit tests in `src/places/windows.rs`, 2 of them on CI only | The same, as Windows answers | The same stops, with a junction under the name, with names that have a second stream of a file in them, and with a file that another program keeps to itself, which is refused with Windows' word for a file in use. While a file is open so, another program writes to it, renames it and removes it. On CI only: a link where a file was listed, and a file that Windows keeps compressed, both below |
+
+**A link where a file was listed.** The third way of
+[the test of the contact](#what-windows-answered-about-folders). A file
+is in a folder that is open, and by the time it is opened a symbolic
+link has its name, which leads to a pipe that the test holds. The
+control is this opening's own, because the one that was there goes by
+a whole path and shows nothing about this call: the same call without
+the word to go through no link. The test fails if that reaches no pipe
+by either link. From the run of `3260c66`, the first of this code on
+any Windows:
+
+```text
+a link where a file was listed, which leads to this computer's own pipes, opened by its name without that word: opened; somebody came to the pipe: true
+a link where a file was listed, which leads to this computer's own pipes, opened by its name and told to go through no link: a link; somebody came to the pipe: false
+a link where a file was listed, which leads to the pipes of a computer by its name, opened by its name without that word: opened; somebody came to the pipe: true
+a link where a file was listed, which leads to the pipes of a computer by its name, opened by its name and told to go through no link: a link; somebody came to the pipe: false
+```
+
+So the word is what keeps the opening from the pipe: without it the
+call went through the link and somebody came, both times, and with it
+Windows said that there is a link, and nobody came.
+
+**A junction under the name** is refused in another word. Windows was
+told to open nothing that is a folder and to go through no link, and a
+junction is both. From the same run:
+
+```text
+a junction where a file is to be opened by its name: there is a folder
+```
+
+**A file that Windows keeps compressed.** `compact` compresses a file
+in the way that leaves a mark on it, which Windows keeps from a program
+that asks. An opening "as what it is" tells the part of Windows that
+unpacks such a file to stay out of the way, which is why a file is not
+opened so. The test writes 65,536 harmless bytes into two files, has
+`compact` compress one, and makes a throwaway signature database that
+names the content. Each is opened by its name, what was opened is
+asked whether Windows keeps it in another form, and it is scanned
+through that opening. From the same run:
+
+```text
+"kept small.bin", opened by its name: kept in another form by the provider and with the algorithm Ok(Some((2, 0)))
+"kept small.bin", scanned through that opening: 65536 bytes, 1 finding
+"as it is.bin", opened by its name: kept in another form by the provider and with the algorithm Ok(None)
+"as it is.bin", scanned through that opening: 65536 bytes, 1 finding
+```
+
+The first of the two numbers is whose form it is, and `2` is Windows'
+own for single files. The second is the algorithm, and `0` is the one
+that `compact` was asked for. So the file that was opened by its name
+is the one that is kept compressed, and the scan read its content: all
+of its bytes, with the hash that the database names. The bytes are
+tested, and not only the opening.
+
+**Changes to the code.** Seven were made on Linux to see whether a
+test fails: a link under the name that is gone through, one that is
+not told apart, a folder that is not told apart, what is no file
+opened to be read, what is not one name looked up in the folder, a
+pipe called a device, and an open file read whatever it is. Each made
+a test fail. The list is at 171 with them, and was run as a whole
+against the code of `3260c66`: 168 made a test fail, and the three
+that made none are
+[the three of the runs before](#the-folders-that-scans-leave-out-and-their-tests).
+
+**Not tested.** A file that another program holds back: the opening
+has an answer of its own for it on both systems, and no test holds a
+file back yet, which is the third step's. On Linux, that the file
+which is read is the very one that was looked at, if its name is given
+to another between the two: the opening goes through the system's own
+link to what was looked at, and no test changes the name in that
+moment. A file that a server keeps in pieces, and a file whose content
+a cloud service would really have to fetch: the mark that the test
+sets is one that a program can set. And nothing of Windows' side is
+among the changes to the code, which are run on Linux.
 
 ### What of the service is not tested
 
