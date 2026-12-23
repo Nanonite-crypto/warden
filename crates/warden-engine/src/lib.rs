@@ -147,9 +147,10 @@ pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// version before it has none of them and is read as one of a scan that
 /// left nothing out, which is what every scan before it was.
 ///
-/// Version 8 has one more reason for a folder that was not scanned,
-/// `too_deep`: it lies deeper below where the scan started than a scan
-/// that walks on what is open goes.
+/// Version 8 has two more reasons for what was not scanned, both of a
+/// scan that walks on what is open. `too_deep` is a folder that lies
+/// deeper below where the scan started than such a scan goes.
+/// `held_back` is a file that another program held back at two tries.
 pub const REPORT_SCHEMA: u32 = 8;
 
 /// Computes the SHA-256 of a byte slice.

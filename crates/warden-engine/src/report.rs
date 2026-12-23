@@ -33,6 +33,12 @@ pub enum SkipReason {
     /// scan that walks on what is open has such a bound: every level
     /// that it is in is an open folder.
     TooDeep,
+    /// Another program held the file back, at the first try and again
+    /// when everything else had been read, and the scan does not wait
+    /// for a program that holds a file: how long that would be is the
+    /// holder's to decide. Only a scan that walks on what is open says
+    /// so; a scan by paths waits for such a file where it opens it.
+    HeldBack,
     /// Not about the file: a bug in Warden, where a detector panicked
     /// on it, or rights that the scan was to open it with and could not
     /// take on.
@@ -52,6 +58,7 @@ impl SkipReason {
             Self::ReadError => "read_error",
             Self::WalkError => "walk_error",
             Self::TooDeep => "too_deep",
+            Self::HeldBack => "held_back",
             Self::InternalError => "internal_error",
         }
     }
@@ -232,6 +239,13 @@ pub struct ScanStats {
     /// scanned nor counted, so this is not a number of files: one folder
     /// can hide any number of them.
     pub folders_skipped: u64,
+    /// How many of those folders were not gone into because another
+    /// program held them: open so that nobody else may list them, or
+    /// with a word to be told first, which a scan does not wait for.
+    /// Their reason is `in_use`, as that of a file that is open so. A
+    /// folder is counted apart because it can hide any number of files.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub folders_held: u64,
     /// Both together, broken down by reason.
     pub skipped_by_reason: BTreeMap<SkipReason, u64>,
     /// Symbolic links and junctions that were not followed. Their targets

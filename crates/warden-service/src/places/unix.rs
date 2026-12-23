@@ -444,6 +444,154 @@ mod tests {
         Unix.place_of(&File::open(path).unwrap()).unwrap()
     }
 
+    /// A lease on a file: what a program on Linux takes that wants to
+    /// be told before another program opens its file, and then has
+    /// time to let go of it. An opening that waits is held up for that
+    /// time, which by default is three quarters of a minute and is the
+    /// holder's to use. Given up when it is dropped.
+    #[cfg(target_os = "linux")]
+    struct Lease(File);
+
+    #[cfg(target_os = "linux")]
+    #[allow(unsafe_code)]
+    impl Lease {
+        /// Takes a lease for writing on the file at `path`, which is
+        /// one of the caller's own: the system gives a lease to a
+        /// file's owner.
+        fn on(path: &std::path::Path) -> io::Result<Self> {
+            // The holder is told by a signal, and that signal ends a
+            // program which has not said what to do with it. These
+            // tests do not wait to be told, so it is ignored.
+            // SAFETY: sets how one signal is treated, to "ignored": no
+            // code of this program runs when it comes.
+            unsafe { libc::signal(libc::SIGIO, libc::SIG_IGN) };
+            let file = OpenOptions::new().read(true).write(true).open(path)?;
+            // SAFETY: the descriptor is open for as long as `file`
+            // lives, and what is asked for is given as a number.
+            let taken = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLEASE, libc::F_WRLCK) };
+            if taken == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self(file))
+        }
+
+        /// Lets go of the file, as a holder does that was told.
+        fn give_up(&self) {
+            // SAFETY: as above.
+            unsafe { libc::fcntl(self.0.as_raw_fd(), libc::F_SETLEASE, libc::F_UNLCK) };
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for Lease {
+        fn drop(&mut self) {
+            self.give_up();
+        }
+    }
+
+    /// The answers of this system about what is in an open folder, with
+    /// a holder that lets go of its file when it is told: when an
+    /// opening found the file held.
+    #[cfg(target_os = "linux")]
+    struct ToldToLetGo<'a>(&'a Lease);
+
+    #[cfg(target_os = "linux")]
+    impl Tree for ToldToLetGo<'_> {
+        fn folder(&self, folder: &File, name: &OsStr) -> Result<File, Unopened> {
+            Unix.folder(folder, name)
+        }
+
+        fn listing(&self) -> Box<dyn Listing> {
+            Unix.listing()
+        }
+
+        fn file(&self, folder: &File, name: &OsStr) -> Result<File, Unopened> {
+            let opened = Unix.file(folder, name);
+            if matches!(opened, Err(Unopened::Held)) {
+                self.0.give_up();
+            }
+            opened
+        }
+    }
+
+    /// What step 3 is about, as Linux does it. A program holds a lease
+    /// on a file. The opening by name does not wait for it and says
+    /// that the file is held; when the lease is gone, the file is
+    /// opened. And a scan that walks on what is open tries such a file
+    /// once more: it reads the file if the holder let go when it was
+    /// told, and names it if not.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_under_a_lease_is_not_waited_for_and_a_scan_tries_it_once_more() {
+        use std::io::Read;
+        use std::time::{Duration, Instant};
+
+        use warden_engine::{CancelToken, NoObserver, Scanner, SkipReason, Start};
+
+        let (_keep, dir) = folder();
+        let leased = dir.join("leased.bin");
+        fs::write(&leased, "what is in the file").unwrap();
+        let open = Unix.open_to_list(&place_at(&dir)).unwrap();
+        let by_its_name = || Unix.file(&open, OsStr::new("leased.bin"));
+        assert_eq!(by_name(by_its_name()), "opened");
+
+        // Held: the opening comes back at once and says so, twice, and
+        // nothing is read. An opening that waited would be here for
+        // three quarters of a minute.
+        let lease = Lease::on(&leased).unwrap();
+        let began = Instant::now();
+        assert_eq!(by_name(by_its_name()), "held");
+        assert_eq!(by_name(by_its_name()), "held");
+        assert!(began.elapsed() < Duration::from_secs(10), "it waited");
+        // Let go of: opened, and read.
+        lease.give_up();
+        let mut content = String::new();
+        by_its_name().unwrap().read_to_string(&mut content).unwrap();
+        assert_eq!(content, "what is in the file");
+        drop(lease);
+
+        // A scan, with a holder that never lets go: the file is tried
+        // twice, half a second apart, and named as held back.
+        let scan = |tree: &dyn Tree| {
+            Scanner::builder()
+                .build()
+                .scan_open_folders(
+                    vec![Start {
+                        folder: Unix.open_to_list(&place_at(&dir)).unwrap(),
+                        shown: dir.clone(),
+                    }],
+                    tree,
+                    &mut NoObserver,
+                    &CancelToken::new(),
+                    None,
+                    crate::places::DEEPEST,
+                )
+                .unwrap()
+        };
+        let lease = Lease::on(&leased).unwrap();
+        let began = Instant::now();
+        let report = scan(&Unix);
+        let lasted = began.elapsed();
+        assert_eq!(report.stats.files_scanned, 0);
+        assert_eq!(report.skipped.len(), 1, "{:?}", report.skipped);
+        assert_eq!(report.skipped[0].reason, SkipReason::HeldBack);
+        assert_eq!(report.skipped[0].path, leased);
+        assert!(lasted >= Duration::from_millis(500), "{lasted:?}");
+        assert!(
+            lasted < Duration::from_secs(10),
+            "the scan waited: {lasted:?}"
+        );
+        drop(lease);
+
+        // And with a holder that lets go when it is told: the file is
+        // read at the second try, and nothing is named.
+        let lease = Lease::on(&leased).unwrap();
+        let report = scan(&ToldToLetGo(&lease));
+        assert_eq!(report.stats.files_scanned, 1);
+        assert_eq!(report.stats.bytes_scanned, 19);
+        assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+    }
+
     /// How an opening by name went, in a word.
     fn by_name(opened: Result<File, Unopened>) -> String {
         match opened {

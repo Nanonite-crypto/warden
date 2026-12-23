@@ -927,6 +927,14 @@ fn is_one_name(name: &[u16]) -> Result<(), Unopened> {
 /// it is one. Nothing is read through this opening but the names in
 /// the folder. The name is taken as it is written, because it comes
 /// from a listing.
+///
+/// Unlike a folder on the way to a place, it is not opened with the
+/// word that lets a program which has switched on the right to back
+/// files up go into what is closed to it. The installed service does
+/// not keep that right, so nothing follows from it there. A service
+/// that an administrator starts in a terminal has the right switched
+/// off unless something switches it on, and if something did, a walk
+/// by paths would go into a closed folder that this one stays out of.
 fn a_folder_by_name(from: HANDLE, name: &[u16]) -> Result<File, Unopened> {
     is_one_name(name)?;
     let options = FILE_DIRECTORY_FILE
@@ -1682,7 +1690,8 @@ mod tests {
     };
     use windows_sys::Win32::System::IO::OVERLAPPED;
     use windows_sys::Win32::System::Ioctl::{
-        FSCTL_GET_EXTERNAL_BACKING, FSCTL_SET_OBJECT_ID, FSCTL_SET_REPARSE_POINT,
+        FSCTL_GET_EXTERNAL_BACKING, FSCTL_REQUEST_BATCH_OPLOCK, FSCTL_SET_OBJECT_ID,
+        FSCTL_SET_REPARSE_POINT,
     };
     use windows_sys::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, PIPE_TYPE_BYTE, PIPE_WAIT,
@@ -2534,6 +2543,275 @@ mod tests {
                 (1, 1, 0)
             );
         }
+    }
+
+    /// A hold on a file: the file is open, and Windows was asked to
+    /// tell whoever has it open before anybody else opens it. Windows
+    /// calls that a batch oplock. Whoever opens the file then is kept
+    /// waiting until the holder has let go, or until Windows gives up
+    /// on the holder, unless the opening says that it does not wait.
+    ///
+    /// Made, kept and let go of on one thread.
+    struct Hold {
+        /// Kept for what closing it does.
+        _file: File,
+        told: HANDLE,
+    }
+
+    impl Hold {
+        /// Takes hold of the file at `path`. Tried for a while: Windows
+        /// gives a hold only while nobody else has the file open, and
+        /// a file that was just written or just let go of can be open
+        /// elsewhere for a moment.
+        fn on(path: &Path) -> Self {
+            let mut said = String::new();
+            for _ in 0..200 {
+                match Self::once(path) {
+                    Ok(hold) => return hold,
+                    Err(why) => said = why,
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("Windows gave no hold on {}: {said}", path.display());
+        }
+
+        fn once(path: &Path) -> Result<Self, String> {
+            let file = OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+                .custom_flags(FILE_FLAG_OVERLAPPED)
+                .open(path)
+                .map_err(|error| format!("it was not opened: {error}"))?;
+            // SAFETY: an event without a name and with the default
+            // rights, which stays set once it is set.
+            let told = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
+            assert!(!told.is_null(), "{}", io::Error::last_os_error());
+            // Where Windows writes when it tells the holder. It is
+            // never given back: Windows may write there for as long as
+            // the file is open, and a little memory that a test keeps
+            // is the price of not having to know exactly how long.
+            let waiting: &'static mut OVERLAPPED = Box::leak(Box::new(OVERLAPPED {
+                hEvent: told,
+                ..Default::default()
+            }));
+            // SAFETY: the file is open for as long as `file` lives,
+            // nothing is handed over or asked back, so those pointers
+            // may be null with a length of zero, and `waiting` lives
+            // for the rest of the program.
+            let asked = unsafe {
+                DeviceIoControl(
+                    file.as_raw_handle(),
+                    FSCTL_REQUEST_BATCH_OPLOCK,
+                    ptr::null(),
+                    0,
+                    ptr::null_mut(),
+                    0,
+                    ptr::null_mut(),
+                    &raw mut *waiting,
+                )
+            };
+            let error = io::Error::last_os_error();
+            // Given, when Windows says that its answer is still to
+            // come: the answer is the telling.
+            if asked == 0 && error.raw_os_error().map(i32::cast_unsigned) == Some(ERROR_IO_PENDING)
+            {
+                return Ok(Self { _file: file, told });
+            }
+            // SAFETY: the event is open and this function's own.
+            unsafe { CloseHandle(told) };
+            drop(file);
+            Err(format!("the hold was not given: {asked}, {error}"))
+        }
+
+        /// Whether Windows has told the holder to let go, waiting for
+        /// that as long as `milliseconds`.
+        fn was_told(&self, milliseconds: u32) -> bool {
+            // SAFETY: the event is open for as long as `self` is.
+            unsafe { WaitForSingleObject(self.told, milliseconds) == WAIT_OBJECT_0 }
+        }
+    }
+
+    impl Drop for Hold {
+        fn drop(&mut self) {
+            // SAFETY: the event is open, is this value's own, and is
+            // closed once. The file is closed after it, with the
+            // value, which is what lets go of the file.
+            unsafe { CloseHandle(self.told) };
+        }
+    }
+
+    /// What a program that holds a file does when Windows tells it to
+    /// let go.
+    #[derive(Clone, Copy)]
+    enum WhenTold {
+        /// It lets go: what a program does that held its file for an
+        /// honest reason.
+        LetsGo,
+        /// Nothing, ever.
+        Keeps,
+        /// It lets go and takes hold of the file again at once.
+        TakesItAgain,
+    }
+
+    /// A program that holds a file back, as a thread of the test.
+    struct Holder {
+        done: Option<std::sync::mpsc::Sender<()>>,
+        thread: Option<std::thread::JoinHandle<u32>>,
+    }
+
+    impl Holder {
+        /// Holds the file at `path`. Comes back when the hold is there.
+        fn of(path: &Path, when_told: WhenTold) -> Self {
+            use std::sync::mpsc::{self, TryRecvError};
+
+            let (ready, is_ready) = mpsc::channel();
+            let (done, is_done) = mpsc::channel::<()>();
+            let path = path.to_path_buf();
+            let thread = std::thread::spawn(move || {
+                let mut hold = Some(Hold::on(&path));
+                ready.send(()).unwrap();
+                let mut told = 0;
+                loop {
+                    if !matches!(is_done.try_recv(), Err(TryRecvError::Empty)) {
+                        break;
+                    }
+                    let Some(held) = &hold else {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                        continue;
+                    };
+                    if !held.was_told(10) {
+                        continue;
+                    }
+                    told += 1;
+                    match when_told {
+                        WhenTold::LetsGo => hold = None,
+                        WhenTold::Keeps => {
+                            // As it is, until the test is over.
+                            let _ = is_done.recv();
+                            break;
+                        }
+                        WhenTold::TakesItAgain => {
+                            // The old hold has to be gone before a new
+                            // one is asked for.
+                            drop(hold.take());
+                            hold = Some(Hold::on(&path));
+                        }
+                    }
+                }
+                drop(hold);
+                told
+            });
+            is_ready.recv().unwrap();
+            Self {
+                done: Some(done),
+                thread: Some(thread),
+            }
+        }
+
+        /// Ends the program. How often Windows told it to let go.
+        fn ended(mut self) -> u32 {
+            drop(self.done.take());
+            self.thread.take().unwrap().join().unwrap()
+        }
+    }
+
+    /// What the third step is about, as Windows does it. Three
+    /// programs hold a file each, and a scan that walks on what is
+    /// open does not wait for any of them: the file whose holder lets
+    /// go when it is told is read at the second try, and the two whose
+    /// holders do not are named. And the opening by name says of a
+    /// file that is held that it is held, at once.
+    #[test]
+    fn a_file_that_another_program_holds_back_is_not_waited_for() {
+        use std::time::{Duration, Instant};
+
+        use warden_engine::{CancelToken, NoObserver, Scanner, SkipReason, Start};
+
+        let windows = Windows::new();
+        let dir = folder();
+        let tree = dir.path().join("tree");
+        fs::create_dir(&tree).unwrap();
+        for name in ["free.bin", "let go.bin", "kept.bin", "taken again.bin"] {
+            fs::write(tree.join(name), name).unwrap();
+        }
+        let open = windows.open_to_list(&asked(&tree)).unwrap();
+
+        // The opening by itself, of a file whose holder never lets go:
+        // it comes back at once, both times, and says that the file is
+        // held. An opening that waited would be here until Windows
+        // gives up on the holder.
+        let kept = Holder::of(&tree.join("kept.bin"), WhenTold::Keeps);
+        let began = Instant::now();
+        let first = by_name(&windows.file(&open, OsStr::new("kept.bin")));
+        let second = by_name(&windows.file(&open, OsStr::new("kept.bin")));
+        let took = began.elapsed();
+        say(format_args!(
+            "a file that a program holds and never lets go of, opened by its name twice: \
+             {first}, then {second}, in {took:?}"
+        ));
+        assert_eq!((first.as_str(), second.as_str()), ("held", "held"));
+        assert!(took < Duration::from_secs(10), "it waited: {took:?}");
+
+        // The scan, with two more holders.
+        let let_go = Holder::of(&tree.join("let go.bin"), WhenTold::LetsGo);
+        let taken_again = Holder::of(&tree.join("taken again.bin"), WhenTold::TakesItAgain);
+        let began = Instant::now();
+        let report = Scanner::builder()
+            .build()
+            .scan_open_folders(
+                vec![Start {
+                    folder: open,
+                    shown: tree.clone(),
+                }],
+                &windows,
+                &mut NoObserver,
+                &CancelToken::new(),
+                None,
+                crate::places::DEEPEST,
+            )
+            .unwrap();
+        let lasted = began.elapsed();
+        let not_read: Vec<(String, SkipReason)> = report
+            .skipped
+            .iter()
+            .map(|skipped| {
+                (
+                    skipped
+                        .path
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned(),
+                    skipped.reason,
+                )
+            })
+            .collect();
+        say(format_args!(
+            "a scan of four files, of which three are held by a program each: {} read, and not \
+             read {not_read:?}, in {lasted:?}",
+            report.stats.files_scanned
+        ));
+        let told = (let_go.ended(), kept.ended(), taken_again.ended());
+        say(format_args!(
+            "Windows told the holders to let go: the one that lets go {} times, the one that \
+             never does {} times, the one that takes the file again {} times",
+            told.0, told.1, told.2
+        ));
+        // The file that nobody held, and the one that was let go of.
+        assert_eq!(report.stats.files_scanned, 2);
+        assert_eq!(
+            not_read,
+            [
+                ("kept.bin".to_owned(), SkipReason::HeldBack),
+                ("taken again.bin".to_owned(), SkipReason::HeldBack),
+            ]
+        );
+        // Half a second for the second tries, and not what Windows
+        // gives a holder.
+        assert!(
+            lasted < Duration::from_secs(20),
+            "the scan waited: {lasted:?}"
+        );
     }
 
     /// The third way of the test of the contact: the opening of a file

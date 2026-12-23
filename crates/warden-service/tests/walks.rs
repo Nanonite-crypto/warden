@@ -15,13 +15,14 @@
 
 mod common;
 
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use common::{Asked, fixture, folder, scanner, threat};
 use warden_engine::{
@@ -108,7 +109,7 @@ fn when_nobody_holds_a_file_in(root: &Path, system: &dyn System) {
         let held = report
             .skipped
             .iter()
-            .filter(|skipped| skipped.reason == SkipReason::InUse)
+            .filter(|skipped| skipped.reason == SkipReason::HeldBack)
             .count();
         if held == 0 {
             return;
@@ -574,10 +575,57 @@ struct Answering<'a> {
     /// Nought for never.
     breaks_at: usize,
     listed: Arc<AtomicUsize>,
+    /// Files that another program holds back: what their names begin
+    /// with, and at how many tries they are held.
+    held: Vec<(&'static str, usize)>,
+    /// What is done when a file is found held for the first time.
+    at_the_first_hold: Option<Box<dyn Fn() + Send + Sync + 'a>>,
+    found_held: AtomicBool,
+    /// When each file was tried, by its name.
+    tries: Mutex<HashMap<OsString, Vec<Instant>>>,
+    /// Names of which a listing says that they are not on this disk.
+    elsewhere: Vec<&'static str>,
+    /// The folders that were opened by their names.
+    folders_opened: Mutex<Vec<OsString>>,
+}
+
+impl<'a> Answering<'a> {
+    /// A stand-in that hands everything on, until it is told otherwise.
+    fn of(real: &'a dyn System) -> Self {
+        Self {
+            real,
+            files: Vec::new(),
+            folders: Vec::new(),
+            breaks_at: 0,
+            listed: Arc::default(),
+            held: Vec::new(),
+            at_the_first_hold: None,
+            found_held: AtomicBool::new(false),
+            tries: Mutex::default(),
+            elsewhere: Vec::new(),
+            folders_opened: Mutex::default(),
+        }
+    }
+
+    /// When the file called `name` was tried.
+    fn tries_of(&self, name: &str) -> Vec<Instant> {
+        self.tries
+            .lock()
+            .unwrap()
+            .get(OsStr::new(name))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// How often a file was tried, over all files.
+    fn tries_in_all(&self) -> usize {
+        self.tries.lock().unwrap().values().map(Vec::len).sum()
+    }
 }
 
 impl Tree for Answering<'_> {
     fn folder(&self, folder: &File, name: &OsStr) -> Result<File, Unopened> {
+        self.folders_opened.lock().unwrap().push(name.to_owned());
         match self.folders.iter().find(|(said, _)| name == *said) {
             Some((_, answer)) => Err(answer()),
             None => self.real.folder(folder, name),
@@ -587,6 +635,7 @@ impl Tree for Answering<'_> {
     fn listing(&self) -> Box<dyn Listing> {
         Box::new(Breaking {
             real: self.real.listing(),
+            elsewhere: self.elsewhere.clone(),
             sorted: None,
             breaks_at: self.breaks_at,
             listed: Arc::clone(&self.listed),
@@ -595,6 +644,25 @@ impl Tree for Answering<'_> {
     }
 
     fn file(&self, folder: &File, name: &OsStr) -> Result<File, Unopened> {
+        let nth = {
+            let mut tries = self.tries.lock().unwrap();
+            let of_this = tries.entry(name.to_owned()).or_default();
+            of_this.push(Instant::now());
+            of_this.len()
+        };
+        let held = self
+            .held
+            .iter()
+            .any(|(begins, times)| name.to_string_lossy().starts_with(begins) && nth <= *times);
+        if held {
+            if let (false, Some(does)) = (
+                self.found_held.swap(true, Ordering::SeqCst),
+                &self.at_the_first_hold,
+            ) {
+                does();
+            }
+            return Err(Unopened::Held);
+        }
         match self.files.iter().find(|(said, _)| name == *said) {
             Some((_, answer)) => Err(answer()),
             None => self.real.file(folder, name),
@@ -607,6 +675,7 @@ impl Tree for Answering<'_> {
 /// breaks off when it is told to.
 struct Breaking {
     real: Box<dyn Listing>,
+    elsewhere: Vec<&'static str>,
     sorted: Option<std::vec::IntoIter<Entry>>,
     breaks_at: usize,
     listed: Arc<AtomicUsize>,
@@ -622,7 +691,12 @@ impl Listing for Breaking {
             let mut all = Vec::new();
             while let Some(entry) = self.real.next(folder) {
                 match entry {
-                    Ok(entry) => all.push(entry),
+                    Ok(mut entry) => {
+                        if self.elsewhere.iter().any(|name| entry.name == *name) {
+                            entry.not_on_this_disk = true;
+                        }
+                        all.push(entry);
+                    }
                     Err(error) => {
                         self.broken = true;
                         return Some(Err(error));
@@ -669,11 +743,9 @@ fn a_name_that_was_listed_and_not_opened_is_named_with_the_reason() {
         ("refused", refused),
     ];
     let answering = Answering {
-        real: &*system,
         files: answers.clone(),
         folders: answers,
-        breaks_at: 0,
-        listed: Arc::default(),
+        ..Answering::of(&*system)
     };
 
     let report = on_what_is_open(&scanner(), &root, &*system, &answering, &[], DEEPEST);
@@ -686,6 +758,8 @@ fn a_name_that_was_listed_and_not_opened_is_named_with_the_reason() {
     );
     // A link where a file was listed, and one where a folder was.
     assert_eq!(report.stats.links_not_followed, 2);
+    // The folder that another program holds is counted apart.
+    assert_eq!(report.stats.folders_held, 1);
     let said: Vec<(String, bool, SkipReason, &str)> = report
         .skipped
         .iter()
@@ -728,8 +802,9 @@ fn a_name_that_was_listed_and_not_opened_is_named_with_the_reason() {
             (
                 "files/held".to_owned(),
                 false,
-                SkipReason::InUse,
-                "another program holds it back, and the scan does not wait for that"
+                SkipReason::HeldBack,
+                "another program held it back, at the first try and at the one after \
+                 everything else was read; the scan does not wait for that"
             ),
             (
                 "files/refused".to_owned(),
@@ -773,6 +848,290 @@ fn a_name_that_was_listed_and_not_opened_is_named_with_the_reason() {
     );
 }
 
+/// A cloud service can show a folder that it has not fetched yet, and
+/// fills it in when somebody lists it. A scan that walks on what is
+/// open does not: a folder of which the listing says that it is not on
+/// this disk is named, and not gone into. The listing's word is made up
+/// here. No test has such a folder: the reviewer looked at a real
+/// folder of a cloud service, and all of its folders were filled in.
+#[test]
+fn a_folder_that_a_listing_says_is_not_on_this_disk_is_not_gone_into() {
+    let (_keep, dir) = folder();
+    let root = dir.join("tree");
+    fs::create_dir_all(root.join("fetched").join("deeper")).unwrap();
+    fs::create_dir_all(root.join("not fetched").join("deeper")).unwrap();
+    fs::write(root.join("fetched").join("in it.bin"), threat(1)).unwrap();
+    fs::write(root.join("not fetched").join("in it.bin"), threat(2)).unwrap();
+    fs::write(
+        root.join("not fetched").join("deeper").join("below.bin"),
+        threat(3),
+    )
+    .unwrap();
+    let system = of_this_computer();
+    when_nobody_holds_a_file_in(&root, &*system);
+    let saying = Answering {
+        elsewhere: vec!["not fetched"],
+        ..Answering::of(&*system)
+    };
+
+    let report = on_what_is_open(&scanner(), &root, &*system, &saying, &[], DEEPEST);
+    assert_eq!(
+        (report.stats.files_scanned, report.stats.detections),
+        (1, 1),
+        "{:?}",
+        report.detections
+    );
+    assert_eq!(report.skipped.len(), 1, "{:?}", report.skipped);
+    let named = &report.skipped[0];
+    assert_eq!(named.path, root.join("not fetched"));
+    assert!(named.folder);
+    assert_eq!(named.reason, SkipReason::CloudPlaceholder);
+    assert_eq!(named.detail, "what is in it is not stored on this disk");
+    assert_eq!(
+        (report.stats.folders_skipped, report.stats.files_skipped),
+        (1, 0)
+    );
+    // It was not even opened: that is what asks the service for it.
+    let opened = saying.folders_opened.lock().unwrap().clone();
+    assert!(
+        opened.contains(&OsString::from("fetched")) && opened.contains(&OsString::from("deeper")),
+        "{opened:?}"
+    );
+    assert!(
+        !opened.contains(&OsString::from("not fetched")),
+        "{opened:?}"
+    );
+    assert_eq!(opened.len(), 2, "{opened:?}");
+}
+
+/// A program can hold a folder so that nobody else may list it. On
+/// Windows that takes nothing but opening the folder without a word
+/// about sharing it, and it keeps a whole tree from a scan. Both walks
+/// say the same of such a folder: in use, as of a file that is open so,
+/// and counted apart from the files.
+#[cfg(windows)]
+#[test]
+fn both_walks_say_the_same_of_a_folder_that_another_program_holds() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    // What lets a folder be opened at all by the usual call.
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    let (_keep, dir) = folder();
+    let root = dir.join("tree");
+    fs::create_dir_all(root.join("held").join("deeper")).unwrap();
+    fs::write(
+        root.join("held").join("deeper").join("hidden.bin"),
+        threat(1),
+    )
+    .unwrap();
+    fs::write(root.join("beside.bin"), threat(2)).unwrap();
+    let system = of_this_computer();
+    let scanner = scanner();
+    when_nobody_holds_a_file_in(&root, &*system);
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(root.join("held"))
+        .unwrap();
+
+    let by_paths = by_its_paths(&scanner, &root, &*system, &[]);
+    let on_open = on_what_is_open(&scanner, &root, &*system, &*system, &[], DEEPEST);
+    drop(held);
+    println!(
+        "a folder that a program holds without sharing it: the walk by paths says {:?}; the \
+         walk on what is open, {:?}",
+        by_paths.skipped, on_open.skipped
+    );
+    assert_eq!(but_for_its_times(&on_open), but_for_its_times(&by_paths));
+    assert_eq!(
+        (on_open.stats.files_scanned, on_open.stats.detections),
+        (1, 1)
+    );
+    assert_eq!(on_open.skipped.len(), 1, "{:?}", on_open.skipped);
+    let named = &on_open.skipped[0];
+    assert_eq!(named.path, root.join("held"));
+    assert!(named.folder);
+    assert_eq!(named.reason, SkipReason::InUse);
+    assert_eq!(
+        (on_open.stats.folders_skipped, on_open.stats.folders_held),
+        (1, 1)
+    );
+}
+
+/// How long after its first try a scan tries a file again that was held
+/// back, at the earliest: the engine's `SECOND_TRY_AFTER`.
+const SECOND_TRY_AFTER: Duration = Duration::from_millis(500);
+/// How many names a scan puts aside for a second try: the engine's
+/// `PUT_ASIDE_AT_MOST`.
+const PUT_ASIDE_AT_MOST: usize = 64;
+
+/// A file that another program holds back is not waited for. Its name
+/// is put aside and tried once more when everything else is read: a
+/// file that was let go of by then is read, and one that is held again
+/// is named, with a reason of its own, and not tried a third time. The
+/// holds are made up here: what makes each system say that a file is
+/// held is tested where the system is asked.
+#[test]
+fn a_file_that_is_held_back_is_tried_once_more_and_then_named() {
+    let (_keep, dir) = folder();
+    let root = dir.join("tree");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("free.bin"), threat(1)).unwrap();
+    fs::write(root.join("let go.bin"), threat(2)).unwrap();
+    fs::write(root.join("kept.bin"), threat(3)).unwrap();
+    let system = of_this_computer();
+    when_nobody_holds_a_file_in(&root, &*system);
+    let holding = Answering {
+        // One holder lets go when it is told, and one never does.
+        held: vec![("let go", 1), ("kept", usize::MAX)],
+        ..Answering::of(&*system)
+    };
+
+    let report = on_what_is_open(&scanner(), &root, &*system, &holding, &[], DEEPEST);
+    // The file that nobody held, and the one that was let go of.
+    assert_eq!(
+        (report.stats.files_scanned, report.stats.detections),
+        (2, 2),
+        "{:?}",
+        report.skipped
+    );
+    assert!(
+        report
+            .detections
+            .iter()
+            .any(|detection| detection.path == root.join("let go.bin")),
+        "{:?}",
+        report.detections
+    );
+    assert_eq!(report.skipped.len(), 1, "{:?}", report.skipped);
+    let kept = &report.skipped[0];
+    assert_eq!(kept.path, root.join("kept.bin"));
+    assert!(!kept.folder);
+    assert_eq!(kept.reason, SkipReason::HeldBack);
+    assert_eq!(
+        kept.detail,
+        "another program held it back, at the first try and at the one after everything else \
+         was read; the scan does not wait for that"
+    );
+    assert_eq!(report.stats.skipped_by_reason[&SkipReason::HeldBack], 1);
+    assert_eq!(
+        (report.stats.files_skipped, report.stats.folders_skipped),
+        (1, 0)
+    );
+    // Once for the file that nobody held, and twice for each of the
+    // others: never a third time. The second try came no sooner than
+    // the time that a holder is given to let go.
+    assert_eq!(holding.tries_of("free.bin").len(), 1);
+    for name in ["let go.bin", "kept.bin"] {
+        let tries = holding.tries_of(name);
+        assert_eq!(tries.len(), 2, "{name}");
+        assert!(
+            tries[1].duration_since(tries[0]) >= SECOND_TRY_AFTER,
+            "{name}: tried again after {:?}",
+            tries[1].duration_since(tries[0])
+        );
+    }
+}
+
+/// Whoever can hold one file back can hold many, and a name that is put
+/// aside keeps its folder open. So a scan puts aside only so many: a
+/// file that is held back beyond them is named at once. And all that
+/// was put aside waits out the time for a second try together, not one
+/// after the other.
+#[test]
+fn more_files_that_are_held_back_than_a_scan_puts_aside_are_named_at_once() {
+    const MORE: usize = 6;
+    let (_keep, dir) = folder();
+    let root = dir.join("tree");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("free.bin"), threat(0)).unwrap();
+    for number in 0..PUT_ASIDE_AT_MOST + MORE {
+        fs::write(root.join(format!("kept {number:02}.bin")), fixture(7, 64)).unwrap();
+    }
+    let system = of_this_computer();
+    when_nobody_holds_a_file_in(&root, &*system);
+    let holding = Answering {
+        held: vec![("kept", usize::MAX)],
+        ..Answering::of(&*system)
+    };
+
+    let began = Instant::now();
+    let report = on_what_is_open(&scanner(), &root, &*system, &holding, &[], DEEPEST);
+    let lasted = began.elapsed();
+    assert_eq!(
+        (report.stats.files_scanned, report.stats.detections),
+        (1, 1)
+    );
+    // Every one of them is named, with the same reason.
+    assert_eq!(report.skipped.len(), PUT_ASIDE_AT_MOST + MORE);
+    assert!(
+        report
+            .skipped
+            .iter()
+            .all(|skipped| skipped.reason == SkipReason::HeldBack && !skipped.folder),
+        "{:?}",
+        report.skipped
+    );
+    assert_eq!(
+        report.stats.skipped_by_reason[&SkipReason::HeldBack],
+        (PUT_ASIDE_AT_MOST + MORE) as u64
+    );
+    // As many as are put aside were tried twice, and the others once.
+    let at_once = report
+        .skipped
+        .iter()
+        .filter(|skipped| {
+            skipped.detail
+                == format!(
+                    "another program held it back, and more files were held back than the scan \
+                     tries again, which is {PUT_ASIDE_AT_MOST}"
+                )
+        })
+        .count();
+    assert_eq!(at_once, MORE, "{:?}", report.skipped);
+    assert_eq!(holding.tries_in_all(), 1 + 2 * PUT_ASIDE_AT_MOST + MORE);
+    // One after the other, the waits would come to half a minute.
+    assert!(lasted >= SECOND_TRY_AFTER, "{lasted:?}");
+    assert!(lasted < Duration::from_secs(10), "{lasted:?}");
+}
+
+/// A scan that is cancelled while a name waits for its second try does
+/// not wait that time out, and does not try again: the file is left,
+/// like the files that were never reached.
+#[test]
+fn a_scan_that_is_cancelled_does_not_wait_for_a_second_try() {
+    let (_keep, dir) = folder();
+    let root = dir.join("tree");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("kept.bin"), threat(1)).unwrap();
+    let system = of_this_computer();
+    when_nobody_holds_a_file_in(&root, &*system);
+    let cancel = CancelToken::new();
+    let holding = Answering {
+        held: vec![("kept", usize::MAX)],
+        // Whoever asked for the scan stops it, at the moment at which
+        // the file is found held.
+        at_the_first_hold: Some(Box::new(|| cancel.cancel())),
+        ..Answering::of(&*system)
+    };
+
+    let report = scanner()
+        .scan_open_folders(
+            vec![start_at(&root, &*system)],
+            &holding,
+            &mut NoObserver,
+            &cancel,
+            None,
+            DEEPEST,
+        )
+        .unwrap();
+    assert!(report.cancelled);
+    assert_eq!(holding.tries_of("kept.bin").len(), 1);
+    assert_eq!(report.stats.files_scanned, 0);
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+}
+
 /// A listing that breaks off: the folder is named as one that was not
 /// listed to its end, what was listed of it before is read, and the
 /// walk goes on above it.
@@ -792,13 +1151,10 @@ fn a_listing_that_breaks_off_is_said_and_the_walk_goes_on() {
     let system = of_this_computer();
     when_nobody_holds_a_file_in(&root, &*system);
     let breaking = Answering {
-        real: &*system,
-        files: Vec::new(),
-        folders: Vec::new(),
         // The first name is the folder's, so the tenth is the ninth
         // name in it.
         breaks_at: 10,
-        listed: Arc::default(),
+        ..Answering::of(&*system)
     };
 
     let report = on_what_is_open(&scanner(), &root, &*system, &breaking, &[], DEEPEST);

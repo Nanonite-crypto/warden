@@ -1,10 +1,11 @@
 use std::any::Any;
+use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -50,6 +51,20 @@ const QUEUE_SLOTS_PER_THREAD: usize = 64;
 /// every name that waits, and one for every worker that has taken a
 /// name and not opened its file yet.
 const NAMES_WAITING_AT_MOST: usize = 128;
+/// How many names a scan that walks on what is open puts aside to try
+/// them once more, because another program held their files back. A
+/// name that is put aside keeps its folder open like one that waits,
+/// and whoever can hold one file back can hold many: above this a file
+/// that is held back is named at once, without a second try.
+const PUT_ASIDE_AT_MOST: usize = 64;
+/// How long after its first try a file that was held back is tried
+/// again at the earliest. The first try has told the program that holds
+/// the file to let go of it, and a program that held it for an honest
+/// reason does so when it is told, which takes it a moment. Everything
+/// that was put aside waits out this time together, so a scan with
+/// files that are held back lasts this much longer at the most, and not
+/// this much for each of them.
+const SECOND_TRY_AFTER: Duration = Duration::from_millis(500);
 
 /// Configures and creates a [`Scanner`].
 #[derive(Default)]
@@ -378,6 +393,13 @@ impl Scanner {
     /// not scanned, with a reason of its own:
     /// [`SkipReason::TooDeep`].
     ///
+    /// A file that another program holds back is not waited for, since
+    /// whoever holds it decides how long that would be. Its name is put
+    /// aside, and tried once more when everything else is read. If it
+    /// is held back then as well, the file is in the report as one that
+    /// was not scanned, with a reason of its own:
+    /// [`SkipReason::HeldBack`].
+    ///
     /// `leave_out` is as for [`scan_leaving_out`](Self::scan_leaving_out).
     ///
     /// # Errors
@@ -414,6 +436,8 @@ impl Scanner {
             folders.push((start.folder, exact.clone()));
             exact_roots.push(exact);
         }
+        let aside = Aside::default();
+        let aside = &aside;
         Ok(self.run(
             &exact_roots,
             observer,
@@ -424,7 +448,7 @@ impl Scanner {
                     folders, tree, leave_out, max_depth, &jobs, &outcomes, cancel,
                 );
             },
-            |jobs, outcomes| self.work_open(&jobs, &outcomes, cancel, tree, leave_out),
+            |jobs, outcomes| self.work_open(&jobs, &outcomes, cancel, tree, leave_out, aside),
         ))
     }
 
@@ -527,7 +551,8 @@ impl Scanner {
     }
 
     /// Worker thread body of a scan that walks on what is open: takes
-    /// names in open folders until the queue closes.
+    /// names in open folders until the queue closes, and then tries
+    /// once more what was put aside.
     fn work_open(
         &self,
         jobs: &Receiver<OpenJob>,
@@ -535,6 +560,7 @@ impl Scanner {
         cancel: &CancelToken,
         tree: &dyn Tree,
         leave_out: Option<LeaveOut<'_>>,
+        aside: &Aside,
     ) {
         let mut session = ScanSession::for_scan(self, cancel, None, leave_out);
         for job in jobs {
@@ -542,36 +568,193 @@ impl Scanner {
                 // Keep draining so the walker is never blocked on a full queue.
                 continue;
             }
-            // The path is put together here, for what is said of the
-            // file, and not carried through the queue.
-            let path = job.path();
-            let reading = &mut session;
-            let shown = &path;
-            let attempt = panic::catch_unwind(AssertUnwindSafe(move || {
-                let file = tree.file(&job.folder.open, &job.name)?;
+            match try_one(&mut session, tree, job, Some(aside), outcomes) {
+                After::GoOn => {}
+                After::Panicked => {
+                    session = ScanSession::for_scan(self, cancel, None, leave_out);
+                }
+                After::NobodyListens => return,
+            }
+        }
+        // Everything that was listed has been read, or is being read by
+        // another worker. Now the names that were put aside, each once
+        // more and no sooner than a moment after its first try. A
+        // worker that is still reading may put one more aside, and
+        // comes here itself when it is done.
+        while let Some((job, first_try)) = aside.take() {
+            if !waited_until(first_try + SECOND_TRY_AFTER, cancel) {
+                // Cancelled: left, like the files that were never
+                // reached.
+                continue;
+            }
+            match try_one(&mut session, tree, job, None, outcomes) {
+                After::GoOn => {}
+                After::Panicked => {
+                    session = ScanSession::for_scan(self, cancel, None, leave_out);
+                }
+                After::NobodyListens => return,
+            }
+        }
+    }
+}
+
+/// What a worker does after it has tried one name.
+enum After {
+    GoOn,
+    /// Checking the file panicked, which was reported: the worker
+    /// starts with a new session.
+    Panicked,
+    /// Nobody listens any more: the scan is being taken down.
+    NobodyListens,
+}
+
+/// What an opening by name came to.
+enum Tried {
+    /// The file was opened, and this came of reading it.
+    Looked(Result<Looked, (SkipReason, String)>),
+    /// Another program holds the file back. Nothing was read, and the
+    /// name is whoever's it was again.
+    Held(OpenJob),
+    /// Not opened, for another reason.
+    Not(Unopened),
+}
+
+/// Opens the file of one name by that name from its open folder, scans
+/// it, and reports what came of it.
+///
+/// With a place to put names `aside`, this is a first try: a file that
+/// another program holds back is put there, or named at once if the
+/// place is full. Without one it is the second try, and a file that is
+/// held back again is named.
+fn try_one(
+    session: &mut ScanSession<'_>,
+    tree: &dyn Tree,
+    job: OpenJob,
+    aside: Option<&Aside>,
+    outcomes: &Sender<Outcome>,
+) -> After {
+    // The path is put together here, for what is said of the file, and
+    // not carried through the queue.
+    let path = job.path();
+    let shown = &path;
+    let attempt = panic::catch_unwind(AssertUnwindSafe(move || {
+        match tree.file(&job.folder.open, &job.name) {
+            Ok(file) => {
                 // The folder is let go of before the file is read: it
                 // is held for as long as a name in it waits to be
                 // opened, and no longer.
                 drop(job);
-                Ok(reading.scan_open_unless_cancelled(shown, file))
-            }));
-            let attempt = match attempt {
-                Ok(Err(why)) => {
-                    if outcomes.send(not_opened(path, why)).is_err() {
-                        return;
-                    }
-                    continue;
-                }
-                Ok(Ok(looked)) => Ok(looked),
-                Err(payload) => {
-                    session = ScanSession::for_scan(self, cancel, None, leave_out);
-                    Err(payload)
-                }
-            };
-            if !came_of_it(path, attempt, outcomes) {
-                return;
+                Tried::Looked(session.scan_open_unless_cancelled(shown, file))
             }
+            Err(Unopened::Held) => Tried::Held(job),
+            Err(why) => Tried::Not(why),
         }
+    }));
+    let outcome = match attempt {
+        Ok(Tried::Looked(looked)) => {
+            return if came_of_it(path, Ok(looked), outcomes) {
+                After::GoOn
+            } else {
+                After::NobodyListens
+            };
+        }
+        Err(payload) => {
+            return if came_of_it(path, Err(payload), outcomes) {
+                After::Panicked
+            } else {
+                After::NobodyListens
+            };
+        }
+        Ok(Tried::Not(why)) => not_opened(path, why),
+        Ok(Tried::Held(job)) => match aside.map(|aside| aside.put(job)) {
+            Some(Ok(())) => return After::GoOn,
+            Some(Err(_more_than_are_kept)) => held_back(
+                path,
+                format!(
+                    "another program held it back, and more files were held back than the \
+                     scan tries again, which is {PUT_ASIDE_AT_MOST}"
+                ),
+            ),
+            None => held_back(
+                path,
+                "another program held it back, at the first try and at the one after \
+                 everything else was read; the scan does not wait for that"
+                    .to_owned(),
+            ),
+        },
+    };
+    if outcomes.send(outcome).is_ok() {
+        After::GoOn
+    } else {
+        After::NobodyListens
+    }
+}
+
+/// A file that was not scanned because another program held it back.
+fn held_back(path: PathBuf, detail: String) -> Outcome {
+    Outcome::Skipped(Skipped {
+        path,
+        folder: false,
+        reason: SkipReason::HeldBack,
+        detail,
+    })
+}
+
+/// The names whose files another program held back at their first try,
+/// kept to be tried once more when everything else is read.
+#[derive(Default)]
+struct Aside {
+    kept: Mutex<Kept>,
+}
+
+#[derive(Default)]
+struct Kept {
+    /// Each with the moment of its first try, the oldest first.
+    names: VecDeque<(OpenJob, Instant)>,
+    /// How many names were put here since the scan began, those that
+    /// have been taken again included.
+    put: usize,
+}
+
+impl Aside {
+    /// Keeps a name for its second try, with the moment of its first.
+    /// Gives the name back if the scan has put aside as many as a scan
+    /// puts aside. That counts over the whole scan and not what is here
+    /// at the moment: a worker that has taken a name to try it again
+    /// makes no room for another.
+    fn put(&self, job: OpenJob) -> Result<(), OpenJob> {
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        if kept.put >= PUT_ASIDE_AT_MOST {
+            return Err(job);
+        }
+        kept.put += 1;
+        kept.names.push_back((job, Instant::now()));
+        Ok(())
+    }
+
+    /// The name that was put aside before all others that are still
+    /// here, with the moment of its first try.
+    fn take(&self) -> Option<(OpenJob, Instant)> {
+        self.kept
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .names
+            .pop_front()
+    }
+}
+
+/// Waits until `until`, in short steps, unless the scan is cancelled
+/// first. Whether it waited to the end.
+fn waited_until(until: Instant, cancel: &CancelToken) -> bool {
+    loop {
+        if cancel.is_cancelled() {
+            return false;
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return true;
+        }
+        thread::sleep(left.min(Duration::from_millis(20)));
     }
 }
 
@@ -634,7 +817,7 @@ fn not_opened(path: PathBuf, why: Unopened) -> Outcome {
         Unopened::Link => return Outcome::LinkNotFollowed,
         Unopened::Other(_) => (SkipReason::SpecialFile, "not a regular file".to_owned()),
         Unopened::Held => (
-            SkipReason::InUse,
+            SkipReason::HeldBack,
             "another program holds it back, and the scan does not wait for that".to_owned(),
         ),
         Unopened::Failed(error) => (file::classify_io_error(&error), error.to_string()),
@@ -859,11 +1042,9 @@ fn walk(
                 None => break,
                 Some(Ok(entry)) => entry,
                 Some(Err(error)) => {
-                    let reason = match error.io_error().map(io::Error::kind) {
-                        Some(io::ErrorKind::PermissionDenied) => SkipReason::AccessDenied,
-                        Some(io::ErrorKind::NotFound) => SkipReason::NotFound,
-                        _ => SkipReason::WalkError,
-                    };
+                    let reason = error
+                        .io_error()
+                        .map_or(SkipReason::WalkError, why_not_listed);
                     let skipped = Skipped {
                         path: error.path().map(Path::to_path_buf).unwrap_or_default(),
                         folder: about_a_folder(&error),
@@ -1110,12 +1291,17 @@ fn walk_open_guarded(
 /// words of the walk that goes by paths, so that the reports of the two
 /// can be held against each other word for word.
 fn folder_not_listed(path: PathBuf, error: &io::Error) -> Outcome {
-    let reason = match error.kind() {
-        io::ErrorKind::PermissionDenied => SkipReason::AccessDenied,
-        io::ErrorKind::NotFound => SkipReason::NotFound,
+    folder_not_walked(path, why_not_listed(error), &error.to_string())
+}
+
+/// The reason that an error of the system gives for a folder that was
+/// not listed, for both walks: closed to the scan, gone, held by another
+/// program so that nobody else may list it, or something else.
+fn why_not_listed(error: &io::Error) -> SkipReason {
+    match file::classify_io_error(error) {
+        reason @ (SkipReason::AccessDenied | SkipReason::NotFound | SkipReason::InUse) => reason,
         _ => SkipReason::WalkError,
-    };
-    folder_not_walked(path, reason, &error.to_string())
+    }
 }
 
 /// A folder that the walk did not go into or did not list to its end,
@@ -1243,6 +1429,16 @@ fn walk_open(
                     }
                     continue;
                 }
+                // A folder of which the listing says that it is not on
+                // this disk is not gone into: listing it would have a
+                // service fetch what is in it, for as long as that
+                // service likes and in the name of whoever owns it.
+                Kind::Folder if entry.not_on_this_disk => Outcome::Skipped(Skipped {
+                    path: level.folder.names.path_of(&entry.name),
+                    folder: true,
+                    reason: SkipReason::CloudPlaceholder,
+                    detail: "what is in it is not stored on this disk".to_owned(),
+                }),
                 Kind::Folder => {
                     let depth = levels.len();
                     let level = &levels[depth - 1];
@@ -1493,6 +1689,9 @@ impl<'a> Tally<'a> {
                 skipped.path = warden_path::into_shown(skipped.path);
                 if skipped.folder {
                     self.stats.folders_skipped += 1;
+                    if skipped.reason == SkipReason::InUse {
+                        self.stats.folders_held += 1;
+                    }
                 } else {
                     self.stats.files_skipped += 1;
                 }
