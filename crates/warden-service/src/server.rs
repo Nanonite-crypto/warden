@@ -1939,9 +1939,13 @@ impl Server {
             let mut kept = self.kept();
             break match kept.exclusions.get().without(number) {
                 None => Err(None),
-                // The number is another folder's since the look a
-                // moment ago, as it can be after the list was begun
-                // anew: once more, for that one.
+                // The entry under the number is not the one that was
+                // looked up a moment ago. The list gives a number out
+                // once, so nothing brings this about as the service is
+                // written, and no test comes here. It is kept so that
+                // a later change which does bring it about leads to
+                // another look, and not to a line in the record with
+                // one folder's place and another folder's name.
                 Some((_, folder)) if folder != looked_up => continue,
                 Some((after, folder)) => {
                     let count = after.folders().len();

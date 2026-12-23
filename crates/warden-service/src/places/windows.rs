@@ -1196,7 +1196,8 @@ mod tests {
         let handle = open.as_raw_handle();
         let device = device_of(handle).unwrap();
         say(format_args!(
-            "its device: kind {:#x}, says of itself {:#x}; reached by a protocol for another              computer's files: {:?}",
+            "its device: kind {:#x}, says of itself {:#x}; reached by a protocol for another \
+             computer's files: {:?}",
             device.DeviceType,
             device.Characteristics,
             reached_over_a_network(handle)

@@ -702,6 +702,7 @@ pub struct Asked {
     marks: std::sync::Mutex<Vec<(String, Option<String>)>>,
     made: std::sync::atomic::AtomicU64,
     without_marks: std::sync::Mutex<Vec<String>>,
+    never_marked: std::sync::Mutex<Vec<String>>,
     /// Folders, by their numbers, that lose their mark once they were
     /// asked for it so many more times.
     fading: std::sync::Mutex<Vec<(String, u64)>>,
@@ -726,6 +727,7 @@ impl Asked {
             marks: std::sync::Mutex::new(Vec::new()),
             made: std::sync::atomic::AtomicU64::new(0),
             without_marks: std::sync::Mutex::new(Vec::new()),
+            never_marked: std::sync::Mutex::new(Vec::new()),
             fading: std::sync::Mutex::new(Vec::new()),
             volumes_gone: std::sync::Mutex::new(Vec::new()),
             writers_not_told: std::sync::Mutex::new(Vec::new()),
@@ -836,6 +838,12 @@ impl Asked {
     /// called `name`.
     pub fn does_not_say_who_can_write(&self, name: &str) {
         self.writers_not_told.lock().unwrap().push(name.to_owned());
+    }
+
+    /// Says that a folder called `name` is given no mark when one is
+    /// asked for, without a word about why.
+    pub fn is_given_no_mark(&self, name: &str) {
+        self.never_marked.lock().unwrap().push(name.to_owned());
     }
 
     /// Says that the file system of every folder called `name` keeps no
@@ -988,7 +996,7 @@ impl System for Asked {
             .rev()
             .find(|(of, _)| *of == number)
             .and_then(|(_, mark)| mark.clone());
-        if carried.is_some() || !make {
+        if carried.is_some() || !make || self.never_marked.lock().unwrap().contains(&name) {
             return Ok(carried);
         }
         let made = self.made.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;

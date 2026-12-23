@@ -447,12 +447,13 @@ fn what_cannot_be_left_out_is_refused_with_the_reason_and_nothing_is_changed() {
     let service = Service::new();
     let (_keep, dir) = folder();
     tree(&dir, 1, 1);
-    for name in ["fat", "nowhere", "unmarked", "elsewhere"] {
+    for name in ["fat", "nowhere", "unmarked", "markless", "elsewhere"] {
         fs::create_dir(dir.join(name)).unwrap();
     }
     service.system.has_no_number("fat");
     service.system.has_no_place("nowhere");
     service.system.keeps_no_mark("unmarked");
+    service.system.is_given_no_mark("markless");
     service.system.is_on_a_drive_that_is_gone("elsewhere");
     let mut admin = service.administrator();
     let refused = |admin: &mut Client<memory::Stream>, path: String| refusal(admin.exclude(path));
@@ -506,6 +507,14 @@ fn what_cannot_be_left_out_is_refused_with_the_reason_and_nothing_is_changed() {
             "cannot be left out: its file system (the stand-in's) keeps no mark for a folder, \
              and without a mark, a folder that is made to look like it could not be told from \
              it",
+        ),
+        // And one that has no mark after the system was asked to give
+        // it one, without a word of why.
+        (
+            text(&dir.join("markless")),
+            ErrorCode::BadRequest,
+            "cannot be left out: the system gave it no mark, and without a mark, a folder that \
+             is made to look like it could not be told from it",
         ),
         // A folder whose drive is gone by the time the service opens
         // it by its place.
@@ -564,6 +573,7 @@ fn what_cannot_be_left_out_is_refused_with_the_reason_and_nothing_is_changed() {
     for name in [
         "fat",
         "nowhere",
+        "markless",
         "elsewhere",
         "shut",
         "swapped",
