@@ -1647,9 +1647,11 @@ mod tests {
             name: OsString::from(separator),
             above: None,
         };
+        // As text: two paths that differ in nothing but a doubled
+        // stroke are the same path to a comparison of paths.
         assert_eq!(
-            top.path_of(OsStr::new("name")),
-            PathBuf::from(format!("{separator}name"))
+            top.path_of(OsStr::new("name")).as_os_str(),
+            OsStr::new(&format!("{separator}name"))
         );
     }
 

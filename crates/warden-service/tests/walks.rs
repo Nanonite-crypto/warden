@@ -324,6 +324,11 @@ fn both_walks_say_the_same_of_a_tree_with_everything_in_it() {
     // Before anything can fail: the folder of the test has to go away
     // again.
     open_again(&everything.closed);
+    println!(
+        "the tree with everything in it: the folder that may not be listed was closed to \
+         whoever runs this, {closed}; links in it, {}",
+        everything.links
+    );
 
     assert_eq!(but_for_its_times(&on_open), but_for_its_times(&by_paths));
 
@@ -411,6 +416,9 @@ fn both_walks_say_the_same_when_the_system_does_not_say_where_a_folder_is() {
     let scanner = scanner();
     let left_out = [system.place_at(&everything.left_out)];
     system.has_no_place("left out");
+    // Nor where another folder is, which no walk asks: only a folder
+    // that should lie in a folder to leave out is asked where it is.
+    system.has_no_place("plain");
     // Without the file whose name is no text: the system has no place
     // for that either, and a report names the first reason that it
     // came to, which would be one or the other.
