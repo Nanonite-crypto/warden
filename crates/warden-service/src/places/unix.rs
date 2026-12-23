@@ -556,8 +556,8 @@ mod tests {
             Scanner::builder()
                 .build()
                 .scan_open_folders(
-                    vec![Start {
-                        folder: Unix.open_to_list(&place_at(&dir)).unwrap(),
+                    vec![Start::Folder {
+                        open: Unix.open_to_list(&place_at(&dir)).unwrap(),
                         shown: dir.clone(),
                     }],
                     tree,

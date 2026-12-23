@@ -68,8 +68,8 @@ fn start_at(root: &Path, system: &dyn System) -> Start {
     let place = of_this_computer()
         .place_of(&open_to_ask(root).unwrap())
         .unwrap();
-    Start {
-        folder: system.open_to_list(&place).unwrap(),
+    Start::Folder {
+        open: system.open_to_list(&place).unwrap(),
         shown: root.to_path_buf(),
     }
 }
@@ -1774,6 +1774,89 @@ fn a_scan_that_is_handed_rights_lists_and_opens_with_them_and_reads_without() {
         report.skipped
     );
     assert_eq!(two.taken(), 2);
+}
+
+/// A scan can start at a file: it is handed over open, and is all that
+/// is read of that start. Both walks give the same report of a scan
+/// that starts at a file and at a folder, and both name a file that
+/// lies where scans leave out as asked for and not scanned.
+#[test]
+fn a_start_that_is_a_file_is_read_as_the_only_file_of_it() {
+    let (_keep, dir) = folder();
+    let everything = a_tree_with_everything(&dir);
+    let system = of_this_computer();
+    let scanner = scanner();
+    let left_out = [system
+        .place_of(&open_to_ask(&everything.left_out).unwrap())
+        .unwrap()];
+    when_nobody_holds_a_file_in(&everything.root, &*system);
+    let handed = |path: &Path| Start::File {
+        open: File::open(path).unwrap(),
+        shown: path.to_path_buf(),
+    };
+    let both = |paths: &[PathBuf], starts: Vec<Start>| {
+        let by_paths = scanner
+            .scan_leaving_out(
+                paths,
+                &mut NoObserver,
+                &CancelToken::new(),
+                None,
+                LeaveOut {
+                    folders: &left_out,
+                    places: &*system,
+                },
+            )
+            .unwrap();
+        let on_open = scanner
+            .scan_open_folders(
+                starts,
+                &*system,
+                &mut NoObserver,
+                &CancelToken::new(),
+                Some(LeaveOut {
+                    folders: &left_out,
+                    places: &*system,
+                }),
+                DEEPEST,
+            )
+            .unwrap();
+        assert_eq!(but_for_its_times(&on_open), but_for_its_times(&by_paths));
+        on_open
+    };
+
+    // One file, with a finding.
+    let found = everything
+        .root
+        .join("plain")
+        .join("found")
+        .join("00000.bin");
+    let report = both(std::slice::from_ref(&found), vec![handed(&found)]);
+    assert_eq!(
+        (report.stats.files_scanned, report.stats.detections),
+        (1, 1)
+    );
+    assert_eq!(report.detections[0].path, found);
+
+    // A file and a folder, in the order in which they were named.
+    let clean = everything.root.join("plain").join("clean");
+    let report = both(
+        &[found.clone(), clean.clone()],
+        vec![handed(&found), start_at(&clean, &*system)],
+    );
+    assert_eq!(
+        (report.stats.files_scanned, report.stats.detections),
+        (13, 1)
+    );
+    assert_eq!(report.roots, [found.clone(), clean]);
+
+    // A file that lies in a folder which scans leave out.
+    let inside = everything.left_out.join("in it.bin");
+    let report = both(std::slice::from_ref(&inside), vec![handed(&inside)]);
+    assert!(report.nothing_was_scanned());
+    assert_eq!(report.left_out.len(), 1);
+    let named = &report.left_out[0];
+    assert!(named.root && !named.folder, "{named:?}");
+    assert_eq!(named.path, inside);
 }
 
 /// What such a scan is not handed: nothing to start at, and paths to

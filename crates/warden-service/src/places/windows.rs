@@ -2514,8 +2514,8 @@ mod tests {
             .unwrap();
         let on_open = scanner
             .scan_open_folders(
-                vec![Start {
-                    folder: open,
+                vec![Start::Folder {
+                    open,
                     shown: tree.clone(),
                 }],
                 &windows,
@@ -2759,8 +2759,8 @@ mod tests {
         let report = Scanner::builder()
             .build()
             .scan_open_folders(
-                vec![Start {
-                    folder: open,
+                vec![Start::Folder {
+                    open,
                     shown: tree.clone(),
                 }],
                 &windows,

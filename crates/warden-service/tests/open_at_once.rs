@@ -146,8 +146,8 @@ fn scanned_with(
     };
     let before = open_now();
     let place = system.place_of(&open_to_ask(root).unwrap()).unwrap();
-    let start = Start {
-        folder: system.open_to_list(&place).unwrap(),
+    let start = Start::Folder {
+        open: system.open_to_list(&place).unwrap(),
         shown: root.to_path_buf(),
     };
     let report = with_four_readers()
@@ -277,8 +277,8 @@ fn a_scan_on_what_is_open_has_no_more_open_at_a_time_than_its_bounds_allow() {
         .build();
     let before = open_now();
     let place = system.place_of(&open_to_ask(&dir).unwrap()).unwrap();
-    let start = Start {
-        folder: system.open_to_list(&place).unwrap(),
+    let start = Start::Folder {
+        open: system.open_to_list(&place).unwrap(),
         shown: dir.clone(),
     };
     let report = looking

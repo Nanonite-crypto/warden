@@ -457,12 +457,17 @@ impl Scanner {
         // and shown in the form for people.
         let mut exact_roots = Vec::with_capacity(starts.len());
         let mut folders = Vec::with_capacity(starts.len());
+        let mut files = Vec::new();
         for start in starts {
-            let exact = paths::exact(&start.shown).map_err(|source| ScanError::Root {
-                path: start.shown.clone(),
+            let (open, shown, into) = match start {
+                Start::Folder { open, shown } => (open, shown, &mut folders),
+                Start::File { open, shown } => (open, shown, &mut files),
+            };
+            let exact = paths::exact(&shown).map_err(|source| ScanError::Root {
+                path: shown.clone(),
                 source,
             })?;
-            folders.push((start.folder, exact.clone()));
+            into.push((open, exact.clone()));
             exact_roots.push(exact);
         }
         let aside = Aside::default();
@@ -475,6 +480,7 @@ impl Scanner {
             move |jobs, outcomes| {
                 walk_open_guarded(
                     folders,
+                    files,
                     &OpenWalk {
                         tree,
                         rights,
@@ -682,9 +688,18 @@ fn try_one(
     let path = job.path();
     let shown = &path;
     let attempt = panic::catch_unwind(AssertUnwindSafe(move || {
+        let (folder, name) = match job {
+            // Open already: there is nothing to open, and nothing that
+            // could be held back.
+            OpenJob::Handed { file, .. } => {
+                return Tried::Looked(session.scan_open_unless_cancelled(shown, file));
+            }
+            OpenJob::Named { folder, name } => (folder, name),
+        };
         // The one moment at which the rights of the scan count for this
         // file: what is open is read from with no further question.
-        let opened = rights::with(rights, || tree.file(&job.folder.open, &job.name));
+        let opened = rights::with(rights, || tree.file(&folder.open, &name));
+        let job = OpenJob::Named { folder, name };
         match opened {
             Ok(Ok(file)) => {
                 // The folder is let go of before the file is read: it
@@ -1219,15 +1234,27 @@ fn walk(
     }
 }
 
-/// Where a scan that walks on what is open starts: a folder that is
+/// Where a scan that walks on what is open starts: something that is
 /// open, and the path to show for it. Nothing is opened by the path.
 #[derive(Debug)]
-pub struct Start {
-    /// The folder, open to be listed.
-    pub folder: File,
-    /// The path that the report shows for it, and for what is found
-    /// below it with the names that were listed.
-    pub shown: PathBuf,
+pub enum Start {
+    /// A folder, to be walked.
+    Folder {
+        /// The folder, open to be listed.
+        open: File,
+        /// The path that the report shows for it, and for what is
+        /// found below it with the names that were listed.
+        shown: PathBuf,
+    },
+    /// A file, to be read: all that is read of this start. Whoever
+    /// hands it over has opened it, and with whose rights is theirs to
+    /// see to.
+    File {
+        /// The file, open to be read from its beginning.
+        open: File,
+        /// The path that the report shows for it.
+        shown: PathBuf,
+    },
 }
 
 /// The names on the way from where a scan started down to a folder. The
@@ -1308,17 +1335,26 @@ struct OpenFolder {
     names: Arc<Names>,
 }
 
-/// A file that waits to be read: its one name, and the open folder
-/// that it was listed in, which stays open for as long as the name
-/// waits.
-struct OpenJob {
-    folder: Arc<OpenFolder>,
-    name: OsString,
+/// A file that waits to be read.
+enum OpenJob {
+    /// A file that a listing named: its one name, and the open folder
+    /// that it was listed in, which stays open for as long as the name
+    /// waits.
+    Named {
+        folder: Arc<OpenFolder>,
+        name: OsString,
+    },
+    /// A file that the scan was handed open: a start that is a file,
+    /// with its path in the form that the tally knows the starts by.
+    Handed { file: File, path: PathBuf },
 }
 
 impl OpenJob {
     fn path(&self) -> PathBuf {
-        self.folder.names.path_of(&self.name)
+        match self {
+            Self::Named { folder, name } => folder.names.path_of(name),
+            Self::Handed { path, .. } => path.clone(),
+        }
     }
 }
 
@@ -1347,7 +1383,11 @@ struct OpenWalk<'a> {
 
 /// Walker thread body of a scan that walks on what is open, with the
 /// same panic isolation as the workers.
-fn walk_open_guarded(starts: Vec<(File, PathBuf)>, walk: &OpenWalk<'_>) {
+fn walk_open_guarded(
+    starts: Vec<(File, PathBuf)>,
+    files: Vec<(File, PathBuf)>,
+    walk: &OpenWalk<'_>,
+) {
     let attempt = panic::catch_unwind(AssertUnwindSafe(|| {
         // Laid down when the walk is over, however it ends: the value
         // goes at the end of this block, also when a panic passes
@@ -1369,6 +1409,13 @@ fn walk_open_guarded(starts: Vec<(File, PathBuf)>, walk: &OpenWalk<'_>) {
                 return;
             }
         };
+        // The starts that are files first: they are open, and wait
+        // for a reader like any file that a listing named.
+        for (file, path) in files {
+            if walk.jobs.send(OpenJob::Handed { file, path }).is_err() {
+                return;
+            }
+        }
         walk_open(starts, walk);
     }));
     if let Err(payload) = attempt {
@@ -1592,7 +1639,7 @@ impl OpenWalk<'_> {
                     detail: "content is not stored on this disk".to_owned(),
                 }),
                 Kind::File => {
-                    let job = OpenJob {
+                    let job = OpenJob::Named {
                         folder: Arc::clone(&level.folder),
                         name: entry.name,
                     };
