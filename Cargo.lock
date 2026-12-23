@@ -2915,6 +2915,7 @@ dependencies = [
  "warden-layers",
  "warden-path",
  "warden-sigdb",
+ "warden-trust",
  "windows-sys",
  "zip",
 ]

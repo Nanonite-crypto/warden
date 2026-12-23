@@ -3123,6 +3123,177 @@ mod tests {
         assert!(took < Duration::from_secs(10), "it waited: {took:?}");
     }
 
+    /// The check of who signed a file, with Windows itself, in scans
+    /// as the service makes them. Such a scan opens a file by its one
+    /// name from an open folder, in the layer below, and the check has
+    /// Windows open that same file once more from what is open. That
+    /// the second opening comes about from the first, and that Windows
+    /// reads a signature through it, is shown here on a copy of a file
+    /// of Windows, in each of the three kinds of scan.
+    ///
+    /// Every file in the folder has a finding that gives way to a
+    /// trusted signature: the detector is a stand-in that finds
+    /// something in each. The copy is vouched for by its own signature.
+    /// A text file is vouched for by nobody, and what is said of it
+    /// differs with the kind of scan: one that goes by no name says
+    /// that it looked for no package.
+    ///
+    /// Whether the copy is trusted in the end also takes Windows'
+    /// answer about revocation, which it gets over the network. That is
+    /// asserted on a machine for tests, where the other tests of the
+    /// check count on it too. Everywhere, the check has to have got as
+    /// far as an answer of Windows'.
+    #[test]
+    fn a_scan_as_the_service_makes_them_checks_who_signed_a_file_through_what_is_open() {
+        use warden_engine::{
+            Confidence, Detector, DetectorError, FileView, Finding, ScanOptions, Scanner, Session,
+            ThreatCategory, TrustAnswer, Whose,
+        };
+
+        struct FindsSomething;
+
+        impl Detector for FindsSomething {
+            fn id(&self) -> &'static str {
+                "stand-in"
+            }
+
+            fn needs_content(&self) -> bool {
+                false
+            }
+
+            fn session(&self) -> Box<dyn Session + '_> {
+                Box::new(self)
+            }
+        }
+
+        impl Session for &FindsSomething {
+            fn inspect(&mut self, _: &FileView<'_>) -> Result<Vec<Finding>, DetectorError> {
+                Ok(vec![
+                    Finding::new(
+                        "stand-in",
+                        "Test.Published",
+                        ThreatCategory::Malware,
+                        Confidence::High,
+                        vec!["is a file".to_owned()],
+                    )
+                    .yielding_to_trust(),
+                ])
+            }
+        }
+
+        let windows = Windows::new();
+        let dir = folder();
+        let tree = dir.path().join("tree");
+        fs::create_dir_all(&tree).unwrap();
+        let system =
+            PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()))
+                .join("System32");
+        let library = tree.join("a library of Windows.bin");
+        fs::copy(system.join("ntdll.dll"), &library).unwrap();
+        let notes = tree.join("notes.txt");
+        fs::write(&notes, "what nobody signed").unwrap();
+        let scanner = Scanner::builder()
+            .detector(FindsSomething)
+            .trust(warden_trust::Verifier::new(
+                warden_trust::TrustList::builtin().unwrap(),
+                warden_trust::Options::default(),
+            ))
+            .options(ScanOptions {
+                threads: 1,
+                ..ScanOptions::default()
+            })
+            .build();
+
+        for (whose, kind, looks_for_a_package) in [
+            (
+                Whose::Own,
+                "with the program's own rights and by no name",
+                false,
+            ),
+            (
+                Whose::OwnAndTheirs,
+                "with the program's own rights, which are its user's",
+                true,
+            ),
+            (
+                Whose::Theirs(&NothingElse),
+                "with rights that it was handed",
+                true,
+            ),
+        ] {
+            let report = crate::server::scan_on_what_is_open(
+                &windows,
+                &scanner,
+                std::slice::from_ref(&tree),
+                &mut warden_engine::NoObserver,
+                &warden_engine::CancelToken::new(),
+                whose,
+                &[],
+            )
+            .unwrap();
+            assert_eq!(
+                (report.stats.files_scanned, report.stats.trust_checks),
+                (2, 2),
+                "{kind}: {:?}",
+                report.skipped
+            );
+            let said_of = |path: &Path| {
+                report
+                    .detections
+                    .iter()
+                    .map(|found| (&found.path, &found.trust))
+                    .chain(
+                        report
+                            .recorded
+                            .iter()
+                            .map(|found| (&found.path, &found.trust)),
+                    )
+                    .find(|(named, _)| named.as_path() == path)
+                    .and_then(|(_, trust)| trust.clone())
+                    .unwrap_or_else(|| panic!("{kind}: nothing is said of {}", path.display()))
+            };
+            let of_the_library = said_of(&library);
+            let of_the_notes = said_of(&notes);
+            say(format_args!(
+                "a scan as the service makes them, {kind}: a copy of a library of Windows: \
+                 {of_the_library:?}; a text file: {of_the_notes:?}"
+            ));
+
+            // The check got as far as an answer of Windows' about the
+            // copy: it was opened once more, and is what was scanned.
+            match &of_the_library {
+                // In the file itself on the Windows of CI; listed in a
+                // catalogue would do as well.
+                TrustAnswer::Trusted { route, .. } => assert!(
+                    route == "embedded" || route == "windows_catalog",
+                    "{kind}: {route}"
+                ),
+                TrustAnswer::NotTrusted { reason, detail } => {
+                    assert!(
+                        !on_a_machine_for_tests(),
+                        "{kind}: not trusted: {reason}: {detail}"
+                    );
+                    assert!(
+                        !["not_checked", "changed", "unavailable", "no_signature"]
+                            .contains(&reason.as_ref()),
+                        "{kind}: {reason}: {detail}"
+                    );
+                }
+            }
+            // Nobody vouches for the text file, and a scan that goes by
+            // no name says that it looked for no package.
+            let TrustAnswer::NotTrusted { reason, detail } = &of_the_notes else {
+                panic!("{kind}: {of_the_notes:?}");
+            };
+            assert_eq!(reason, "no_signature", "{kind}");
+            assert_eq!(
+                !detail.contains("a package was not looked for"),
+                looks_for_a_package,
+                "{kind}: {detail}"
+            );
+        }
+    }
+
     /// Rights that change nothing about what a thread may open. A scan
     /// that is handed them goes the way of a scan for a caller, which
     /// takes rights on for every listing and every opening.

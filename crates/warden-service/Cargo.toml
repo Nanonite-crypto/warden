@@ -80,6 +80,11 @@ tempfile.workspace = true
 # The tests of the one setting write an archive for a scan to unpack or
 # to leave closed. The engine has the crate already.
 zip.workspace = true
+# One test on Windows scans as the service does with the real check of
+# who signed a file, and a detector of its own. The scanner that the
+# programs put together comes with its detectors, so the test puts its
+# own together. Part of the build already, through `warden-layers`.
+warden-trust.workspace = true
 
 # Two tests need a second user of the computer: they make one, log it on,
 # let it call the service, start a program as that user, and remove it

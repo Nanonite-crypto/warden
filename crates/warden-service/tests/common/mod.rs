@@ -745,9 +745,10 @@ impl NotesWhatItIsHanded {
     }
 }
 
-/// One time that the check was asked: what it was told about names, in
-/// the words that [`ByName`] has for a developer, and what it read
-/// through the file that it was handed.
+/// One time that the check was asked: what it was told about names,
+/// which is one of the three kinds that [`ByName`] has, with the path
+/// where there is one; and what it read through the file that it was
+/// handed.
 pub struct Handed {
     pub by_name: String,
     pub content: Vec<u8>,
@@ -770,8 +771,16 @@ impl TrustCheck for NotesWhatItIsHanded {
         open.seek(io::SeekFrom::Start(0)).unwrap();
         open.read_to_end(&mut content).unwrap();
         assert_eq!(warden_engine::sha256(&content), *sha256);
+        // The path in the form for people. A scan works with the form in
+        // which every name is taken as it is written, which on Windows
+        // is another one.
+        let for_people = |path: &Path| warden_path::shown(path).into_owned();
         self.handed.lock().unwrap().push(Handed {
-            by_name: format!("{by_name:?}"),
+            by_name: match by_name {
+                ByName::AsItself(path) => format!("AsItself({:?})", for_people(path)),
+                ByName::As(path, _) => format!("As({:?})", for_people(path)),
+                ByName::Never => "Never".to_owned(),
+            },
             content,
         });
         TrustAnswer::NotTrusted {
