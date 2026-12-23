@@ -498,13 +498,28 @@ mod tests {
             // code of this program runs when it comes.
             unsafe { libc::signal(libc::SIGIO, libc::SIG_IGN) };
             let file = OpenOptions::new().read(true).write(true).open(path)?;
-            // SAFETY: the descriptor is open for as long as `file`
-            // lives, and what is asked for is given as a number.
-            let taken = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLEASE, libc::F_WRLCK) };
-            if taken == -1 {
-                return Err(io::Error::last_os_error());
+            // Tried for a while. The system gives a lease only while
+            // nobody else has the file open, and a file that this
+            // process has just closed can still be open for a moment:
+            // another test that starts a program at that moment makes
+            // a copy of this process, which holds everything that was
+            // open here until the program has taken its place.
+            let mut refused = io::Error::other("never asked");
+            for _ in 0..200 {
+                // SAFETY: the descriptor is open for as long as `file`
+                // lives, and what is asked for is given as a number.
+                let taken =
+                    unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLEASE, libc::F_WRLCK) };
+                if taken != -1 {
+                    return Ok(Self(file));
+                }
+                refused = io::Error::last_os_error();
+                if refused.kind() != io::ErrorKind::WouldBlock {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            Ok(Self(file))
+            Err(refused)
         }
 
         /// Lets go of the file, as a holder does that was told.
