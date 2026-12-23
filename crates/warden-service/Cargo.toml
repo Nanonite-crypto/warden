@@ -36,16 +36,24 @@ time.workspace = true
 # open a pipe that is there and cannot make one. And the installed
 # service: Windows' service manager ("Services"), and the two folders
 # that Windows has for programs and for their data ("Shell", and "Com"
-# for giving back the memory that the answer comes in). Microsoft's own
+# for giving back the memory that the answer comes in). And what the
+# list of folders that scans leave out asks about a folder: the mark
+# that the file system keeps for one, and what kind of drive a volume
+# is on ("Ioctl"); and whether a file is on another computer, which is
+# asked of the device it is on, by the one function here that is of
+# Windows' own layer below the usual one ("Wdk"). Microsoft's own
 # bindings, and already part of the build.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
+    "Wdk_Storage_FileSystem",
+    "Wdk_System_SystemServices",
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_IO",
+    "Win32_System_Ioctl",
     "Win32_System_Pipes",
     "Win32_System_Services",
     "Win32_System_Threading",

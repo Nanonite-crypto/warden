@@ -948,8 +948,9 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
             .unwrap(),
         "Games"
     );
-    // And who owns the folder: a folder is known by its number and by
-    // that.
+    // And who owns the folder, and the mark that the service gave it
+    // when it was named: a folder is known by its number, by its owner
+    // and by its mark.
     assert!(
         file["folders"][0]["owner"]
             .as_str()
@@ -957,6 +958,37 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
             .starts_with("S-1-"),
         "{file}"
     );
+    let mark = file["folders"][0]["mark"].as_str().unwrap().to_owned();
+    assert_eq!(mark.len(), 32, "{file}");
+    assert!(mark.bytes().all(|byte| byte.is_ascii_hexdigit()), "{file}");
+    // What Windows' own tool says of the folder, printed next to it.
+    match Command::new("fsutil")
+        .args(["objectid", "query"])
+        .arg(&games)
+        .output()
+    {
+        Ok(asked) => println!(
+            "the mark in the list: {mark}; `fsutil objectid query` of the folder (exit code \
+             {:?}):\n{}{}",
+            asked.status.code(),
+            String::from_utf8_lossy(&asked.stdout),
+            String::from_utf8_lossy(&asked.stderr)
+        ),
+        Err(error) => println!("fsutil could not be started: {error}"),
+    }
+    // How the list stands, as an administrator is told of it: its one
+    // folder is left out, and whether others can write into it.
+    let status = administrator.status().unwrap();
+    println!(
+        "the status says of the list, to an administrator: {:?} folders, {:?} resting, {:?} \
+         that others can write into",
+        status.exclusions, status.exclusions_resting, status.exclusions_open
+    );
+    assert_eq!(
+        (status.exclusions, status.exclusions_resting),
+        (Some(1), Some(0))
+    );
+    assert!(status.exclusions_open.is_some());
     // The command line of the installed service shows the list to the
     // test, which is an administrator.
     let shown = Command::new(&installed_command_line)
@@ -979,9 +1011,17 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
     if let Some((user, logged_on)) = &second {
         let stream = logged_on.act(|| endpoint.connect()).unwrap();
         let mut second_user = Client::connect(stream, "test").unwrap();
-        // The second user is told how many folders there are, and its
-        // scan leaves the folder out and says so.
-        assert_eq!(second_user.status().unwrap().exclusions, Some(1));
+        // The second user is told how many folders there are, and not
+        // how they stand. Its scan leaves the folder out and says so.
+        let status = second_user.status().unwrap();
+        assert_eq!(
+            (
+                status.exclusions,
+                status.exclusions_resting,
+                status.exclusions_open
+            ),
+            (Some(1), None, None)
+        );
         let report = report_of(&mut second_user, &left);
         println!(
             "the second user's scan of the folder above: {} files, {} detected; left out: {} \
@@ -1045,9 +1085,11 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
             .run(&installed_command_line, &["service", "status"], &printed)
             .unwrap();
         assert!(
-            status
-                .stdout
-                .contains("Left out        1 folder, in every scan through the service"),
+            status.stdout.contains(
+                "Left out        1 folder in the list of what scans through the service leave \
+                 out. Which, and whether each is left out at this moment, is told to \
+                 administrators."
+            ),
             "{}",
             status.stdout
         );
@@ -1185,6 +1227,37 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
         let report = report_of(&mut second_user, &left);
         assert_eq!(report.stats.detections, 4);
         assert!(report.left_out.is_empty());
+        // The list has its folder still, and nothing is left out for
+        // it: the status says so to an administrator, and the user's
+        // own scan says that a folder of the list was scanned after
+        // all.
+        let status = administrator.status().unwrap();
+        assert_eq!(
+            (status.exclusions, status.exclusions_resting),
+            (Some(1), Some(1))
+        );
+        let scan = user
+            .run(
+                &installed_command_line,
+                &["service", "scan", &text(&left), "--no-progress"],
+                &printed,
+            )
+            .unwrap();
+        println!(
+            "`warden service scan` of the folder above, started by the second user, with \
+             another folder where the one of the list was: exit code {}; {}",
+            scan.code,
+            scan.stderr.trim()
+        );
+        assert_eq!(scan.code, 1, "{}", scan.stderr);
+        assert!(
+            scan.stderr.contains(
+                "note: 1 folder of the list of what scans leave out was not left out by this \
+                 scan: it is not there, or is not the folder that was named."
+            ),
+            "{}",
+            scan.stderr
+        );
     }
 
     // A second folder, which stays in the list to the end. Its name is

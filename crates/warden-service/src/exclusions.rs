@@ -11,34 +11,50 @@
 //! # An entry means one folder
 //!
 //! An entry holds the place where the folder really was when it was
-//! named, which the system said of the open folder; the number that the
-//! folder has for as long as it is that folder; and who owns it. All
-//! three are needed.
+//! named, which the system said of the open folder, and three things
+//! by which that folder is known again: the number that it has for as
+//! long as it is that folder, who owns it, and a mark that the file
+//! system keeps with it. All of them are needed.
 //!
 //! The place is what a scan compares. But a place is only where
 //! something is: a folder that an administrator named a year ago can be
 //! gone, and whoever may make a folder at that place could make one
 //! there now and have it left out. So before every scan, each entry's
 //! place is opened once, and the entry counts only if the folder there
-//! has the entry's number and its owner. Then the scan leaves out the
-//! place that this very folder has at that moment, which also covers a
-//! folder whose name was written in other letters since. If nothing is
-//! there, or something else, the entry rests: nothing is left out for
-//! it, and the list says so. What is put there while a scan runs is,
-//! for that scan, what was there when it started.
+//! has the entry's number, its owner and its mark. Then the scan leaves
+//! out the place that this very folder has at that moment, which also
+//! covers a folder whose name was written in other letters since. If
+//! nothing is there, or something else, the entry rests: nothing is
+//! left out for it, and the list, the status and every scan say so.
+//! What is put there while a scan runs is, for that scan, what was
+//! there when it started. The folders are looked at once more when the
+//! scan has ended, and the log says if one of them is no longer the
+//! same.
 //!
 //! The number alone would not do. A file system may give the number of
-//! a folder that is gone to a new one, and somebody who makes folders
-//! and removes them often enough can wait for that. What such a user
-//! cannot make is a folder that belongs to somebody else: the folder
-//! with the right number then has the wrong owner. A folder that
-//! belongs to a user without an administrator's rights is no better
-//! for it, and needs no trick: that user can write into it as it is,
-//! and the entry says so.
+//! a folder that is gone to a new one: on NTFS, the number is where the
+//! folder's record lies and a count, 16 bits wide, of how often that
+//! place was given up, so it comes round. A review of this code
+//! steered which number a new folder gets, at some 900 folders made
+//! and removed in a second. Nor would the owner do with it. A folder
+//! that belongs to the administrators can lie where a user may move it
+//! and write into it, because a program with an administrator's rights
+//! made it there. And a folder that belongs to the very user who wants
+//! something left out needs no such trick: that user can write into it
+//! as it is, and the entry says so.
 //!
-//! A folder on a file system that gives its folders no such number
-//! cannot be left out at all, because it could not be told from another
-//! that is put in its place.
+//! So a folder that is named is given a mark if it has none, and the
+//! entry keeps it: see [`System::mark_of`]. The file system makes the
+//! mark up, and sets one that a caller chose only for a caller that
+//! holds the right to restore files, which the programs of an
+//! administrator can have. Giving a folder its mark is the one thing
+//! that the service ever writes to a folder of the list. Whoever may
+//! write to the folder can take the mark off again. Then the entry
+//! rests and the folder is scanned.
+//!
+//! A folder on a file system that gives its folders no such number, or
+//! that keeps no mark for them, cannot be left out at all, because it
+//! could not be told from another that is put in its place.
 //!
 //! # What an entry says about itself
 //!
@@ -63,7 +79,8 @@
 //!
 //! There is no look at the folders above it. Whoever can put another
 //! folder in its place, or in the place of one above it, gets a folder
-//! that is scanned: that is what the number is for.
+//! that is scanned: that is what the number, the owner and the mark are
+//! for.
 //!
 //! # The file
 //!
@@ -109,8 +126,21 @@ pub const SHOWN_BYTES: usize = 600;
 /// How many characters of a sentence about an entry are sent.
 const SAID_CHARS: usize = 400;
 
-/// How many sentences about one entry are sent.
-const MAX_NOTES: usize = 8;
+/// How many sentences about who can write into a folder are sent. The
+/// system gives fewer; what a stand-in for it gives beyond that is
+/// counted.
+const MAX_WRITERS: usize = 8;
+
+/// How many sentences about one entry are sent. More than there can
+/// be: what a folder is takes four at most, who can write into it one
+/// more than [`MAX_WRITERS`], and what was below it and what it lies
+/// in one each. So nothing is cut, and if a later sentence is added
+/// without a look at this, the ones about what the folder is are the
+/// first and stay.
+const MAX_NOTES: usize = 16;
+
+/// How many numbers of the list one sentence names.
+const NAMED_NUMBERS: usize = 5;
 
 /// What the folder of the system itself is called in a sentence.
 const SYSTEMS_FOLDER: &str = if cfg!(windows) {
@@ -139,6 +169,9 @@ pub struct Folder {
     /// Who owned the folder when it was named, in the form that the
     /// system writes a user or group in: see [`System::owner_of`].
     pub owner: String,
+    /// The mark that the folder carried when it was named, which it
+    /// was given then if it had none: see [`System::mark_of`].
+    pub mark: String,
     /// The path by which it was named.
     #[serde(rename = "as")]
     pub written: String,
@@ -158,6 +191,12 @@ impl Folder {
             volume: self.volume.clone(),
             names: self.names.clone(),
         }
+    }
+
+    /// Whether this entry and `other` are for the same folder: the
+    /// same number, the same owner and the same mark.
+    fn is_the_folder_of(&self, other: &Self) -> bool {
+        self.number == other.number && self.owner == other.owner && self.mark == other.mark
     }
 }
 
@@ -236,10 +275,10 @@ impl TryFrom<Unchecked> for List {
             if folder.id == 0 || folder.id >= read.next {
                 return wrong("has a number that the list has not given out");
             }
-            if read.folders[..index].iter().any(|before| {
-                before.id == folder.id
-                    || (before.number == folder.number && before.owner == folder.owner)
-            }) {
+            if read.folders[..index]
+                .iter()
+                .any(|before| before.id == folder.id || before.is_the_folder_of(folder))
+            {
                 return wrong("is in the list twice");
             }
             if folder.volume.is_empty() || folder.volume.contains('\0') {
@@ -256,6 +295,9 @@ impl TryFrom<Unchecked> for List {
             }
             if folder.owner.is_empty() || folder.owner.len() > 200 {
                 return wrong("names no owner");
+            }
+            if folder.mark.is_empty() || folder.mark.len() > 200 {
+                return wrong("has no mark");
             }
             if folder.written.len() > WRITTEN_BYTES || folder.at.len() > 64 || folder.by.len() > 512
             {
@@ -306,14 +348,15 @@ impl List {
         at: &str,
         by: &str,
     ) -> Result<(Self, u64), NotAdded> {
-        // The same folder is the same number and the same owner. A
-        // folder that changed hands since it was named can be named
-        // again, and its old entry rests until somebody takes it back.
-        if let Some(there) = self
-            .folders
-            .iter()
-            .find(|folder| folder.number == found.number && folder.owner == found.owner)
-        {
+        // The same folder is the same number, the same owner and the
+        // same mark. A folder that changed hands since it was named, or
+        // whose mark somebody took off, can be named again, and its old
+        // entry rests until somebody takes it back.
+        if let Some(there) = self.folders.iter().find(|folder| {
+            folder.number == found.number
+                && folder.owner == found.owner
+                && folder.mark == found.mark
+        }) {
             return Err(NotAdded::Twice(there.id));
         }
         if self.folders.len() >= MAX_FOLDERS {
@@ -327,6 +370,7 @@ impl List {
             names: found.place.names,
             number: found.number,
             owner: found.owner,
+            mark: found.mark,
             written: written.to_owned(),
             at: at.to_owned(),
             by: by.to_owned(),
@@ -366,6 +410,9 @@ pub struct Found {
     pub number: String,
     /// Who owns it.
     pub owner: String,
+    /// The mark that it carries, which it was given for this if it
+    /// had none.
+    pub mark: String,
     /// What the look below it found.
     pub below: Below,
 }
@@ -405,6 +452,7 @@ pub fn find(system: &dyn System, asked: &File, look_below: u64) -> Result<Found,
     // could never leave out.
     let open = system.open(&place).map_err(|not_opened| match not_opened {
         NotOpened::NotThere => "it is not there any more".to_owned(),
+        NotOpened::NoVolume => "the drive that it is on is not there any more".to_owned(),
         NotOpened::NoFolder(what) => format!("there is {what} at its place now"),
         NotOpened::Failed(error) => format!(
             "the service itself cannot open it ({error}), so it could not tell before a scan \
@@ -427,15 +475,28 @@ pub fn find(system: &dyn System, asked: &File, look_below: u64) -> Result<Found,
     }
     let owner = system.owner_of(&open).map_err(|error| {
         format!(
-            "the system does not say who owns it ({error}), and a folder is known by that \
-             and its number"
+            "the system does not say who owns it ({error}), and a folder is known by that, \
+             its number and its mark"
         )
     })?;
+    // The last thing that can refuse it, because it is the one thing
+    // that writes: a folder that has no mark is given one here, and
+    // only a folder that got this far. If the list turns out to be
+    // full a moment later, the mark stays on a folder that was not
+    // taken: a mark alone means nothing to a scan.
+    let without_one = "without a mark, a folder that is made to look like it could not be told \
+                       from it";
+    let mark = match system.mark_of(&open, true) {
+        Ok(Some(mark)) => mark,
+        Ok(None) => return Err(format!("the system gave it no mark, and {without_one}")),
+        Err(error) => return Err(format!("{error}, and {without_one}")),
+    };
     let below = look_below_it(system, &place, look_below, Instant::now() + LOOK_TIME);
     Ok(Found {
         place,
         number,
         owner,
+        mark,
         below,
     })
 }
@@ -507,7 +568,9 @@ enum Now {
     Same(Place, File),
     /// Nothing is at its place.
     NotThere,
-    /// Something else is at its place: what, in a word or two.
+    /// The volume that its place is on is not there.
+    NoVolume,
+    /// Something else is at its place: what, in a few words.
     Other(&'static str),
     /// The service could not find out, with why.
     Unknown(String),
@@ -517,6 +580,7 @@ fn now(system: &dyn System, folder: &Folder) -> Now {
     let open = match system.open(&folder.place()) {
         Ok(open) => open,
         Err(NotOpened::NotThere) => return Now::NotThere,
+        Err(NotOpened::NoVolume) => return Now::NoVolume,
         Err(NotOpened::NoFolder(what)) => return Now::Other(what),
         Err(NotOpened::Failed(error)) => return Now::Unknown(error.to_string()),
     };
@@ -535,6 +599,22 @@ fn now(system: &dyn System, folder: &Folder) -> Now {
             return Now::Unknown(format!("the system does not say who owns it: {error}"));
         }
     }
+    // The same number and the same owner, and not the mark: a folder
+    // that was made to have both, or the folder that was named after
+    // somebody who may write to it took its mark off. It is only asked
+    // for here, never given one: that is done when a folder is named.
+    match system.mark_of(&open, false) {
+        Ok(Some(mark)) if mark == folder.mark => {}
+        Ok(Some(_)) => return Now::Other("a folder with another mark than the one that was named"),
+        Ok(None) => {
+            return Now::Other("a folder without the mark that the one that was named carries");
+        }
+        Err(error) => {
+            return Now::Unknown(format!(
+                "the system does not say which mark it carries: {error}"
+            ));
+        }
+    }
     // Where this very folder is now. Its names can be written in other
     // letters than when it was named, and it is still the same folder.
     match system.place_of(&open) {
@@ -543,19 +623,61 @@ fn now(system: &dyn System, folder: &Folder) -> Now {
     }
 }
 
-/// The places that a scan which starts now leaves out: of every entry
-/// whose folder is there and is the one that was named, where that
-/// folder is at this moment. With it, how many entries rest.
+/// How the list stands at one moment: what a scan that starts then
+/// leaves out, and what is to be known about that.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Held {
+    /// The folders that count, each by its number in the list and with
+    /// where that folder is at this moment: of every entry whose folder
+    /// is there and is the one that was named.
+    pub folders: Vec<(u64, Place)>,
+    /// How many entries rest: their folder is not there, is not the
+    /// one that was named, or could not be looked at.
+    pub resting: usize,
+    /// Of the folders that count, into how many somebody other than an
+    /// administrator can write at this moment. One that could not be
+    /// looked at for that is counted with them.
+    pub open: usize,
+}
+
+impl Held {
+    /// The places that are left out.
+    #[must_use]
+    pub fn places(&self) -> Vec<Place> {
+        self.folders
+            .iter()
+            .map(|(_, place)| place.clone())
+            .collect()
+    }
+
+    /// The numbers of the folders that count here and not in `later`,
+    /// or that are at another place there.
+    #[must_use]
+    pub fn not_as_in(&self, later: &Self) -> Vec<u64> {
+        self.folders
+            .iter()
+            .filter(|folder| !later.folders.contains(folder))
+            .map(|(id, _)| *id)
+            .collect()
+    }
+}
+
+/// Looks at every folder of the list once: see [`Held`].
 #[must_use]
-pub fn held(system: &dyn System, folders: &[Folder]) -> (Vec<Place>, usize) {
-    let mut places = Vec::with_capacity(folders.len());
+pub fn held(system: &dyn System, folders: &[Folder]) -> Held {
+    let mut held = Held::default();
     for folder in folders {
-        if let Now::Same(place, _) = now(system, folder) {
-            places.push(place);
+        match now(system, folder) {
+            Now::Same(place, open) => {
+                if system.open_to_others(&open).unwrap_or(true) {
+                    held.open += 1;
+                }
+                held.folders.push((folder.id, place));
+            }
+            _ => held.resting += 1,
         }
     }
-    let resting = folders.len() - places.len();
-    (places, resting)
+    held
 }
 
 /// A path or a place as an answer shows it: safe to print, and without
@@ -622,25 +744,42 @@ fn entry(
     let mut notes = Vec::new();
     let (stands, place) = match at {
         Now::Same(place, open) => {
+            // What it is comes first. That a whole drive is left out,
+            // or the system itself, is the most that can be said about
+            // an entry, and must not be what a long answer loses.
+            notes.extend(what_it_is(system, place, named));
             match system.others_who_can_write(open) {
-                Ok(others) => notes.extend(others),
+                Ok(mut others) => {
+                    let more = others.len().saturating_sub(MAX_WRITERS);
+                    others.truncate(MAX_WRITERS);
+                    notes.extend(others);
+                    if more > 0 {
+                        notes.push(format!(
+                            "{more} more {} said about who can write into it, and not shown",
+                            if more == 1 { "thing is" } else { "things are" }
+                        ));
+                    }
+                }
                 Err(error) => notes.push(format!(
                     "who else can write into it could not be looked at: {error}"
                 )),
             }
             notes.push(what_was_below(&folder.below));
-            notes.extend(what_it_is(system, place, named));
-            for outer in inside_of {
-                notes.push(format!(
-                    "it lies in number {outer} of this list, which leaves it out already"
-                ));
-            }
+            notes.extend(lies_in(inside_of));
             (Stands::LeftOut, place.clone())
         }
         Now::NotThere => {
             notes.push(
                 "no folder is at its place: nothing is left out for this entry while that is \
                  so, and a folder that is made there is another folder"
+                    .to_owned(),
+            );
+            (Stands::NotThere, folder.place())
+        }
+        Now::NoVolume => {
+            notes.push(
+                "the drive that it is on is not there: nothing is left out for this entry \
+                 while that is so"
                     .to_owned(),
             );
             (Stands::NotThere, folder.place())
@@ -673,6 +812,48 @@ fn entry(
             .map(|note| printable(note, SAID_CHARS))
             .collect(),
     }
+}
+
+/// Folders of the list by their numbers, as a sentence names them:
+/// "number 3", "numbers 3 and 5", and no more than a few of many.
+/// Empty for none.
+#[must_use]
+pub fn numbered(numbers: &[u64]) -> String {
+    let written = |numbers: &[u64]| {
+        numbers
+            .iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    match numbers {
+        [] => String::new(),
+        [one] => format!("number {one}"),
+        [first @ .., last] if numbers.len() <= NAMED_NUMBERS => {
+            format!("numbers {} and {last}", written(first))
+        }
+        _ => format!(
+            "numbers {} and {} more",
+            written(&numbers[..NAMED_NUMBERS]),
+            numbers.len() - NAMED_NUMBERS
+        ),
+    }
+}
+
+/// That a folder lies in others of the list, as one sentence however
+/// many they are.
+fn lies_in(numbers: &[u64]) -> Option<String> {
+    (!numbers.is_empty()).then(|| {
+        format!(
+            "it lies in {} of this list, which {} it out already",
+            numbered(numbers),
+            if numbers.len() == 1 {
+                "leaves"
+            } else {
+                "leave"
+            }
+        )
+    })
 }
 
 /// What the look below a folder found, as a sentence. It never says
@@ -765,6 +946,7 @@ mod tests {
             names: names.iter().map(|&name| name.to_owned()).collect(),
             number: format!("number-{id}"),
             owner: "uid 0".to_owned(),
+            mark: format!("mark-{id}"),
             written: format!("/{}", names.join("/")),
             at: "2026-12-23T01:00:00Z".to_owned(),
             by: "uid 0".to_owned(),
@@ -784,6 +966,7 @@ mod tests {
             },
             number: number.to_owned(),
             owner: "uid 0".to_owned(),
+            mark: "a mark".to_owned(),
             below: Below::default(),
         }
     }
@@ -849,6 +1032,91 @@ mod tests {
     }
 
     #[test]
+    fn the_same_folder_is_the_same_number_owner_and_mark() {
+        let (list, _) = List::default()
+            .with(found(&["games"], "a"), "/games", "then", "uid 0")
+            .unwrap();
+        // A folder that has the number and belongs to somebody else, or
+        // that carries another mark, is not the one in the list: it is
+        // taken, and the entry that was there rests.
+        let changed_hands = Found {
+            owner: "uid 1000".to_owned(),
+            ..found(&["games"], "a")
+        };
+        let marked_anew = Found {
+            mark: "another mark".to_owned(),
+            ..found(&["games"], "a")
+        };
+        let same = found(&["elsewhere"], "a");
+        assert_eq!(
+            list.with(same, "/elsewhere", "then", "uid 0").unwrap_err(),
+            NotAdded::Twice(1)
+        );
+        let (list, second) = list
+            .with(changed_hands, "/games", "later", "uid 0")
+            .unwrap();
+        let (list, third) = list.with(marked_anew, "/games", "later", "uid 0").unwrap();
+        assert_eq!((second, third), (2, 3));
+        assert_eq!(list.folders()[2].mark, "another mark");
+        // And such a list is one that the service wrote: it is read
+        // back.
+        let written = serde_json::to_value(&list).unwrap();
+        assert_eq!(serde_json::from_value::<List>(written).unwrap(), list);
+    }
+
+    #[test]
+    fn folders_of_the_list_are_named_by_their_numbers_in_one_sentence() {
+        assert_eq!(numbered(&[]), "");
+        assert_eq!(numbered(&[3]), "number 3");
+        assert_eq!(numbered(&[3, 5]), "numbers 3 and 5");
+        assert_eq!(numbered(&[1, 2, 3, 4, 5]), "numbers 1, 2, 3, 4 and 5");
+        assert_eq!(
+            numbered(&[1, 2, 3, 4, 5, 6]),
+            "numbers 1, 2, 3, 4, 5 and 1 more"
+        );
+        assert_eq!(
+            numbered(&(1..=64).collect::<Vec<u64>>()),
+            "numbers 1, 2, 3, 4, 5 and 59 more"
+        );
+        assert_eq!(lies_in(&[]), None);
+        assert_eq!(
+            lies_in(&[7]).unwrap(),
+            "it lies in number 7 of this list, which leaves it out already"
+        );
+        assert_eq!(
+            lies_in(&[7, 9]).unwrap(),
+            "it lies in numbers 7 and 9 of this list, which leave it out already"
+        );
+    }
+
+    #[test]
+    fn what_counted_when_a_scan_started_is_compared_with_what_counts_when_it_ends() {
+        let at = |names: &[&str]| Place {
+            volume: "volume 1".to_owned(),
+            names: names.iter().map(|&name| name.to_owned()).collect(),
+        };
+        let before = Held {
+            folders: vec![(1, at(&["games"])), (2, at(&["mods"])), (5, at(&["maps"]))],
+            resting: 1,
+            open: 0,
+        };
+        assert_eq!(
+            before.places(),
+            [at(&["games"]), at(&["mods"]), at(&["maps"])]
+        );
+        assert_eq!(before.not_as_in(&before), [0_u64; 0]);
+        // One is gone, one is the same folder at another place, and one
+        // that rested counts now: the first two are what changed.
+        let after = Held {
+            folders: vec![(2, at(&["Mods"])), (5, at(&["maps"])), (7, at(&["new"]))],
+            resting: 1,
+            open: 0,
+        };
+        assert_eq!(before.not_as_in(&after), [1, 2]);
+        assert_eq!(before.not_as_in(&Held::default()), [1, 2, 5]);
+    }
+
+    #[test]
     fn the_list_is_written_with_every_field_and_read_back_as_it_was() {
         let list = List {
             next: 4,
@@ -873,13 +1141,15 @@ mod tests {
                 "folders": [
                     {
                         "id": 1, "volume": "volume 1", "names": ["games"],
-                        "number": "number-1", "owner": "uid 0", "as": "/games",
+                        "number": "number-1", "owner": "uid 0", "mark": "mark-1",
+                        "as": "/games",
                         "at": "2026-12-23T01:00:00Z", "by": "uid 0",
                         "below": {"looked_at": 3, "all": true}
                     },
                     {
                         "id": 3, "volume": "volume 1", "names": ["users", "a", "Mods"],
-                        "number": "number-3", "owner": "uid 0", "as": "/users/a/Mods",
+                        "number": "number-3", "owner": "uid 0", "mark": "mark-3",
+                        "as": "/users/a/Mods",
                         "at": "2026-12-23T01:00:00Z", "by": "uid 0",
                         "below": {
                             "looked_at": 12, "all": false,
@@ -899,7 +1169,8 @@ mod tests {
     fn a_list_that_the_service_could_not_have_written_is_not_read() {
         let good = json!({
             "id": 1, "volume": "volume 1", "names": ["games"], "number": "n", "owner": "uid 0",
-            "as": "/games", "at": "then", "by": "uid 0", "below": {"looked_at": 0, "all": true}
+            "mark": "m", "as": "/games", "at": "then", "by": "uid 0",
+            "below": {"looked_at": 0, "all": true}
         });
         let list = |folders: serde_json::Value, next: u64| {
             serde_json::from_value::<List>(json!({"next": next, "folders": folders}))
@@ -916,10 +1187,10 @@ mod tests {
             entry
         };
         // Every field has to be there: an entry without its names would
-        // be the whole volume, and one without its number or its owner
-        // would be whatever folder is at its place.
+        // be the whole volume, and one without its number, its owner or
+        // its mark would be more folders than the one that was named.
         for field in [
-            "id", "volume", "names", "number", "owner", "as", "at", "by", "below",
+            "id", "volume", "names", "number", "owner", "mark", "as", "at", "by", "below",
         ] {
             assert!(list(json!([without(field)]), 2).is_err(), "without {field}");
         }
@@ -950,6 +1221,7 @@ mod tests {
             ),
             (with("number", json!("")), "no number of its own"),
             (with("owner", json!("")), "names no owner"),
+            (with("mark", json!("")), "has no mark"),
             (
                 with("as", json!("x".repeat(WRITTEN_BYTES + 1))),
                 "longer than the list takes",
@@ -973,6 +1245,14 @@ mod tests {
                 .to_string()
                 .contains("twice")
         );
+        // The same number and owner with another mark is another
+        // folder to the list, as it is with another owner.
+        let mut marked_anew = with("id", json!(2));
+        marked_anew["mark"] = json!("m2");
+        assert_eq!(
+            list(json!([good, marked_anew]), 3).unwrap().folders().len(),
+            2
+        );
         // More folders than the list takes.
         let many: Vec<serde_json::Value> = (1..=MAX_FOLDERS as u64 + 1)
             .map(|id| {
@@ -990,9 +1270,11 @@ mod tests {
     }
 
     /// A system of which only what a sentence about a place needs is
-    /// asked.
+    /// asked, and who can write into a folder.
+    #[derive(Default)]
     struct OnlyDrives {
         taken_out: bool,
+        writers: Vec<String>,
     }
 
     impl crate::places::Places for OnlyDrives {
@@ -1018,8 +1300,12 @@ mod tests {
             unreachable!("not asked here")
         }
 
-        fn others_who_can_write(&self, _open: &File) -> std::io::Result<Vec<String>> {
+        fn mark_of(&self, _open: &File, _make: bool) -> std::io::Result<Option<String>> {
             unreachable!("not asked here")
+        }
+
+        fn others_who_can_write(&self, _open: &File) -> std::io::Result<Vec<String>> {
+            Ok(self.writers.clone())
         }
 
         fn folders_in(&self, _place: &Place) -> std::io::Result<crate::places::Listed> {
@@ -1045,7 +1331,7 @@ mod tests {
             volume: "volume 1".to_owned(),
             names: names.iter().map(|&name| name.to_owned()).collect(),
         };
-        let fixed = OnlyDrives { taken_out: false };
+        let fixed = OnlyDrives::default();
         let named = [
             (Named::System, place(&["Windows"])),
             (Named::Users, place(&["Users"])),
@@ -1098,7 +1384,10 @@ mod tests {
         };
         assert_eq!(said(&elsewhere), [""; 0]);
         // A drive that can be taken out is said of whatever is on it.
-        let taken_out = OnlyDrives { taken_out: true };
+        let taken_out = OnlyDrives {
+            taken_out: true,
+            ..OnlyDrives::default()
+        };
         assert_eq!(
             what_it_is(&taken_out, &place(&["Games"]), &named),
             [
@@ -1106,6 +1395,97 @@ mod tests {
               would be left out as well"
             ]
         );
+    }
+
+    #[test]
+    fn what_a_folder_is_is_said_first_and_nothing_that_is_said_of_it_is_cut() {
+        let place = |names: &[&str]| Place {
+            volume: "volume 1".to_owned(),
+            names: names.iter().map(|&name| name.to_owned()).collect(),
+        };
+        let named = [
+            (Named::System, place(&["Windows"])),
+            (Named::Users, place(&["Users"])),
+        ];
+        let can_write = |count: usize| -> Vec<String> {
+            (1..=count)
+                .map(|number| format!("user {number} can put files into it"))
+                .collect()
+        };
+        // The most that there is to say about one folder: a whole drive
+        // that can be taken out, with the system and the users' folders
+        // on it, into which six others can write, with a folder below
+        // it that was open, and inside three others of the list.
+        let mut kept = folder(4, &[]);
+        kept.below = Below {
+            looked_at: 2,
+            all: false,
+            open: Some(OpenBelow {
+                folder: "Users".to_owned(),
+                who: "every user of this computer can put files into it".to_owned(),
+            }),
+        };
+        let said = |writers: usize| {
+            let system = OnlyDrives {
+                taken_out: true,
+                writers: can_write(writers),
+            };
+            let at = Now::Same(place(&[]), tempfile::tempfile().unwrap());
+            entry(&system, &kept, &at, &named, &[1, 2, 3]).notes
+        };
+        let what_it_is = [
+            "it is a whole drive: nothing on that drive is scanned through the service".to_owned(),
+            format!(
+                "it holds {SYSTEMS_FOLDER}: nothing of the system is scanned through the service"
+            ),
+            "it holds the folders of this computer's users, and each of them can write into \
+             their own"
+                .to_owned(),
+            "it is on a drive that can be taken out: a drive that is made to look like it would \
+             be left out as well"
+                .to_owned(),
+        ];
+        let after = [
+            "when it was named, a folder below it was open to others: in Users, every user of \
+             this computer can put files into it"
+                .to_owned(),
+            "it lies in numbers 1, 2 and 3 of this list, which leave it out already".to_owned(),
+        ];
+        // All of it is said, and what the folder is comes first.
+        assert_eq!(
+            said(6),
+            [&what_it_is[..], &can_write(6), &after[..]].concat()
+        );
+        // As many sentences about who can write as are sent at most.
+        assert_eq!(
+            said(MAX_WRITERS),
+            [&what_it_is[..], &can_write(MAX_WRITERS), &after[..]].concat()
+        );
+        // A system that says more than that: the first of them, and how
+        // many more there were. Nothing else gives way for them.
+        for (more, counted) in [
+            (
+                1,
+                "1 more thing is said about who can write into it, and not shown",
+            ),
+            (
+                12,
+                "12 more things are said about who can write into it, and not shown",
+            ),
+        ] {
+            let all = said(MAX_WRITERS + more);
+            assert_eq!(
+                all,
+                [
+                    &what_it_is[..],
+                    &can_write(MAX_WRITERS),
+                    &[counted.to_owned()],
+                    &after[..]
+                ]
+                .concat()
+            );
+            assert!(all.len() <= MAX_NOTES);
+        }
     }
 
     #[test]

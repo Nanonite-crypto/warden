@@ -6,9 +6,11 @@
 //!
 //! - **Which folder it is.** A place is a volume and names, and another
 //!   folder can be put where one was. So the service keeps, with the
-//!   place, a number that the folder itself has for as long as it is
-//!   that folder: [`System::number_of`]. A folder is left out only
-//!   while the folder at its place has that number.
+//!   place, three things of the folder itself: the number that it has
+//!   for as long as it is that folder ([`System::number_of`]), who owns
+//!   it ([`System::owner_of`]), and a mark that the file system keeps
+//!   for it and makes up itself ([`System::mark_of`]). A folder is left
+//!   out only while the folder at its place has all three.
 //! - **Who else can write into it.** Whoever can put a file into a
 //!   folder that is not scanned can hide a file there. The service
 //!   takes such a folder all the same, and says so:
@@ -52,6 +54,9 @@ pub enum Named {
 pub enum NotOpened {
     /// Nothing is at that place.
     NotThere,
+    /// The volume that the place is on is not there: a drive that was
+    /// taken out, or one that this computer has not seen.
+    NoVolume,
     /// Something is there that is no folder: what, in a word or two
     /// that go after "there is".
     NoFolder(&'static str),
@@ -95,7 +100,7 @@ pub trait System: Places {
     /// It is not a number for all time. A file system may give the
     /// number of a folder that is gone to a new one, sooner or later,
     /// so the number says which folder it is only together with
-    /// [`owner_of`](Self::owner_of).
+    /// [`owner_of`](Self::owner_of) and [`mark_of`](Self::mark_of).
     ///
     /// # Errors
     ///
@@ -107,17 +112,46 @@ pub trait System: Places {
     /// Who owns the open folder, in the form that the system writes a
     /// user or group in.
     ///
-    /// A folder is known by its number and by this. A folder that
-    /// somebody makes is that somebody's, and nobody without the rights
-    /// of an administrator can make a folder that belongs to another.
-    /// So whoever makes folders and removes them until the number of
-    /// one that is gone comes round again has a folder with that number
-    /// and the wrong owner.
+    /// A folder is known by its number, by this and by its mark. A
+    /// folder that somebody makes is that somebody's, and nobody
+    /// without the rights of an administrator can make a folder that
+    /// belongs to another. So whoever makes folders and removes them
+    /// until the number of one that is gone comes round again has a
+    /// folder with that number and the wrong owner.
+    ///
+    /// That is true and is not enough. A user can have a folder that
+    /// belongs to the administrators without having made it: one that a
+    /// program with an administrator's rights made where the user may
+    /// move it and write into it. And where the folder that was named
+    /// belongs to the user, the owner tells nothing apart.
     ///
     /// # Errors
     ///
     /// If the system does not say who owns the folder.
     fn owner_of(&self, open: &File) -> io::Result<String>;
+
+    /// The mark that the open folder carries, which the file system
+    /// keeps with the folder and makes up itself: a caller chooses one
+    /// only with a right that the programs of an administrator can
+    /// have. `None` if the folder has none. With `make`, a folder that
+    /// has none is given one: that is done when a folder is named, and
+    /// at no other time.
+    ///
+    /// The number and the owner do not settle which folder it is. The
+    /// number comes round again when enough folders were made and
+    /// removed, and that can be steered. And a folder that belongs to
+    /// the administrators can lie where a user may move it and write
+    /// into it. The mark is what such a user does not choose: a new
+    /// folder has none, or gets one that the system makes up.
+    ///
+    /// Whoever may write into the folder can take its mark off. Then it
+    /// is not the folder that was named, and is scanned.
+    ///
+    /// # Errors
+    ///
+    /// If the system does not say, or the folder's file system keeps no
+    /// such mark, or one could not be made.
+    fn mark_of(&self, open: &File, make: bool) -> io::Result<Option<String>>;
 
     /// Who can put something into the open folder, or change who may,
     /// other than the system and those who administer the computer: a
@@ -129,6 +163,17 @@ pub trait System: Places {
     ///
     /// If the system does not say who may do what with the folder.
     fn others_who_can_write(&self, open: &File) -> io::Result<Vec<String>>;
+
+    /// Whether [`others_who_can_write`](Self::others_who_can_write)
+    /// would name anybody, without the sentences: asked of every folder
+    /// of the list before every scan, so it must not take long.
+    ///
+    /// # Errors
+    ///
+    /// As for that question.
+    fn open_to_others(&self, open: &File) -> io::Result<bool> {
+        Ok(!self.others_who_can_write(open)?.is_empty())
+    }
 
     /// The folders directly in the folder at `place`.
     ///

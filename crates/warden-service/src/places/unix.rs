@@ -24,6 +24,10 @@ use super::{Listed, Named, NotOpened, Place, Places, System};
 /// these systems: the number of the device follows.
 const DEVICE: &str = "device ";
 
+/// The mark of every folder on these systems: see
+/// [`System::mark_of`].
+const IN_THE_NUMBER: &str = "in its number";
+
 /// The system's own answers.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct Unix;
@@ -117,6 +121,13 @@ impl System for Unix {
 
     fn owner_of(&self, open: &File) -> io::Result<String> {
         Ok(format!("uid {}", open.metadata()?.uid()))
+    }
+
+    fn mark_of(&self, _open: &File, _make: bool) -> io::Result<Option<String>> {
+        // Here the number has what a mark is for: the moment at which
+        // the folder was made, which no user can set. So every folder
+        // has the same mark, and nothing is written to any of them.
+        Ok(Some(IN_THE_NUMBER.to_owned()))
     }
 
     fn others_who_can_write(&self, open: &File) -> io::Result<Vec<String>> {

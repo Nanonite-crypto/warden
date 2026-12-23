@@ -72,7 +72,7 @@ use crate::exclusions::{self, NotAdded};
 use crate::history::{self, History, How};
 use crate::jobs::{Jobs, Refusal};
 use crate::log::{CUT, Entered, FileLog, MAX_DATA_LINE, MAX_LINE};
-use crate::places::{self, Place, Places, System};
+use crate::places::{self, Places, System};
 use crate::request;
 use crate::state::{self, Cleared, Done, NotChanged, Part, Standing, Stored, Vetting};
 use crate::who::{BelowOrdinary, Identity, Known, Withheld};
@@ -1250,7 +1250,8 @@ impl Server {
             }
             Ok(ClientMessage::Exclusions { id }) => self.exclusions(caller, id, who),
             Ok(ClientMessage::Status { id }) => {
-                let (settings, left_out, mut notes) = {
+                let reads_the_list = self.may_read_exclusions(who);
+                let (settings, in_the_list, folders, mut notes) = {
                     let kept = self.kept();
                     let mut notes = self.notes_for_all(&kept);
                     // How the list of exclusions is kept is everybody's
@@ -1260,12 +1261,19 @@ impl Server {
                     if self.may_change(who) {
                         notes.extend(kept.record_notes());
                     }
+                    let folders = kept.exclusions.get().folders();
                     (
                         *kept.settings.get(),
-                        kept.exclusions.get().folders().len() as u64,
+                        folders.len() as u64,
+                        reads_the_list.then(|| folders.to_vec()),
                         notes,
                     )
                 };
+                // How the folders of the list stand at this moment is
+                // for whoever may read the list. Looking opens each of
+                // them: after the lock above is let go, and for nobody
+                // else.
+                let stands = folders.map(|folders| exclusions::held(&*self.system, &folders));
                 // After the lock above is let go: the history has its
                 // own.
                 notes.extend(self.history.notes(who));
@@ -1282,7 +1290,9 @@ impl Server {
                             "trust_check": self.scanner.trust_check(),
                         })),
                         settings: Some(settings),
-                        exclusions: Some(left_out),
+                        exclusions: Some(in_the_list),
+                        exclusions_resting: stands.as_ref().map(|held| held.resting as u64),
+                        exclusions_open: stands.as_ref().map(|held| held.open as u64),
                         notes,
                         caller: Some(who.clone()),
                     },
@@ -1624,9 +1634,16 @@ impl Server {
     /// list may read it, and nobody else: a list of what is not scanned
     /// is where a program goes that does not want to be found. The
     /// phase's table gives the list to every user, and which of the two
-    /// it is to be is the author's to say. Until that is said, this is
-    /// the side on which nothing is given away. How many folders there
-    /// are is told to everybody either way, by `status`.
+    /// it is to be is the author's to say.
+    ///
+    /// This keeps less back than it looks. A scan's report names every
+    /// folder that the scan passed over, because a report that did not
+    /// would call a scan clean that read nothing. So a user who scans a
+    /// whole drive is told which folders of the list that scan came to.
+    /// What only the list says is who named a folder and when, what was
+    /// found about it, the folders that such a scan does not come to,
+    /// and the entries that rest. How many folders there are is told to
+    /// everybody, by `status`.
     fn may_read_exclusions(&self, who: &Identity) -> bool {
         self.may_change(who)
     }
@@ -1719,13 +1736,36 @@ impl Server {
                  this caller has none; nothing was changed",
             );
         }
-        // A service that keeps nothing says so before it opens anything.
-        if matches!(self.kept().exclusions.standing(), Standing::NotKept) {
-            return caller.refuse(
-                id,
-                ErrorCode::Unavailable,
-                &NotChanged::NotKept(exclusions::List::CALLED).to_string(),
-            );
+        let cannot = |why: &str| {
+            format!(
+                "\"{}\" cannot be left out: {why}",
+                printable(path, LOGGED_CHARS)
+            )
+        };
+        let full = || {
+            cannot(&format!(
+                "the list has {} folders, which is as many as it takes: take one back first, \
+                 or name a folder that holds several of them",
+                exclusions::MAX_FOLDERS
+            ))
+        };
+        // A service that keeps nothing says so before it opens
+        // anything, and so does one whose list is full: a folder that
+        // is taken is given a mark, and one that is not should not be.
+        {
+            let kept = self.kept();
+            if matches!(kept.exclusions.standing(), Standing::NotKept) {
+                drop(kept);
+                return caller.refuse(
+                    id,
+                    ErrorCode::Unavailable,
+                    &NotChanged::NotKept(exclusions::List::CALLED).to_string(),
+                );
+            }
+            if kept.exclusions.get().folders().len() >= exclusions::MAX_FOLDERS {
+                drop(kept);
+                return caller.refuse(id, ErrorCode::BadRequest, &full());
+            }
         }
         // The path is the caller's, and is opened as the caller: a
         // drive letter means what it means to that user, and nothing is
@@ -1746,12 +1786,6 @@ impl Server {
         let folder = match request::folder(path) {
             Ok(folder) => folder,
             Err(why) => return caller.refuse(id, ErrorCode::BadRequest, &why),
-        };
-        let cannot = |why: &str| {
-            format!(
-                "\"{}\" cannot be left out: {why}",
-                printable(path, LOGGED_CHARS)
-            )
         };
         // In the form in which every name is taken as it is written, as
         // a scan opens what it is given.
@@ -1805,11 +1839,7 @@ impl Server {
                 Err(NotAdded::Twice(number)) => Err(Ok(cannot(&format!(
                     "it is left out already, as number {number}"
                 )))),
-                Err(NotAdded::Full) => Err(Ok(cannot(&format!(
-                    "the list has {} folders, which is as many as it takes: take one back \
-                     first, or name a folder that holds several of them",
-                    exclusions::MAX_FOLDERS
-                )))),
+                Err(NotAdded::Full) => Err(Ok(full())),
                 Ok((after, number)) => {
                     let count = after.folders().len();
                     match kept.exclusions.set(after) {
@@ -1880,10 +1910,29 @@ impl Server {
                  and this caller has none; nothing was changed",
             );
         }
-        let outcome = {
+        let outcome = loop {
+            // The folder that has the number now, and the lock let go:
+            // how its place is written is asked of the system, which is
+            // not done while everybody else waits for the state.
+            let looked_up = self
+                .kept()
+                .exclusions
+                .get()
+                .folders()
+                .iter()
+                .find(|folder| folder.id == number)
+                .cloned();
+            let Some(looked_up) = looked_up else {
+                break Err(None);
+            };
+            let place = exclusions::in_the_record(&self.system.written(&looked_up.place()));
             let mut kept = self.kept();
-            match kept.exclusions.get().without(number) {
+            break match kept.exclusions.get().without(number) {
                 None => Err(None),
+                // The number is another folder's since the look a
+                // moment ago, as it can be after the list was begun
+                // anew: once more, for that one.
+                Some((_, folder)) if folder != looked_up => continue,
                 Some((after, folder)) => {
                     let count = after.folders().len();
                     match kept.exclusions.set(after) {
@@ -1895,8 +1944,6 @@ impl Server {
                                 &EXCLUSIONS,
                                 json!(count),
                             );
-                            let place =
-                                exclusions::in_the_record(&self.system.written(&folder.place()));
                             let change = Change {
                                 at: now(),
                                 by: By::User,
@@ -1928,7 +1975,7 @@ impl Server {
                         Err(error) => Err(Some(error)),
                     }
                 }
-            }
+            };
         };
         match outcome {
             Ok((folder, folders, notes)) => {
@@ -1947,17 +1994,14 @@ impl Server {
         }
     }
 
-    /// The places that a scan which starts now leaves out, and how many
-    /// folders of the list are not among them because they are not
-    /// there, or are not the folders that were named.
-    fn left_out_now(&self) -> (Vec<Place>, usize) {
-        // The list as it is now, and the lock let go: looking at the
-        // folders opens each of them.
+    /// The list as it is now, and how its folders stand at this
+    /// moment: what a scan that starts now leaves out.
+    fn left_out_now(&self) -> (Vec<exclusions::Folder>, exclusions::Held) {
+        // The lock is let go before the folders are looked at, which
+        // opens each of them.
         let folders = self.kept().exclusions.get().folders().to_vec();
-        if folders.is_empty() {
-            return (Vec::new(), 0);
-        }
-        exclusions::held(&*self.system, &folders)
+        let held = exclusions::held(&*self.system, &folders);
+        (folders, held)
     }
 
     /// Runs one scan for a caller: the request is checked, the scan gets
@@ -2017,7 +2061,9 @@ impl Server {
         // is looked at once, and only one that is there and is the
         // folder that was named counts. One that is named or taken back
         // while this scan runs is for the next.
-        let (leave_out, resting) = self.left_out_now();
+        let (list, held) = self.left_out_now();
+        let leave_out = held.places();
+        let resting = held.resting as u64;
         // The line about its start is in the history, and on the disk,
         // before the scan begins: one that the end of the service cuts
         // off is then there as one that did not finish. If the line
@@ -2077,21 +2123,19 @@ impl Server {
             } else {
                 ", archives not unpacked"
             },
-            match leave_out.len() {
-                0 => String::new(),
-                1 => ", leaving out 1 folder".to_owned(),
-                more => format!(", leaving out {more} folders"),
+            // Into how many of them somebody other than an
+            // administrator can write is said with it: a folder that is
+            // not scanned and that others can write into is a place to
+            // hide.
+            match (leave_out.len(), held.open) {
+                (0, _) => String::new(),
+                (1, 0) => ", leaving out 1 folder".to_owned(),
+                (1, _) => ", leaving out 1 folder, into which others can write".to_owned(),
+                (more, 0) => format!(", leaving out {more} folders"),
+                (more, open) =>
+                    format!(", leaving out {more} folders, into {open} of which others can write"),
             },
-            match resting {
-                0 => String::new(),
-                1 => ", 1 folder of the list not: it is not there, or is not the folder \
-                      that was named"
-                    .to_owned(),
-                more => format!(
-                    ", {more} folders of the list not: they are not there, or are not the \
-                     folders that were named"
-                ),
-            }
+            resting_in_words(resting)
         ));
 
         let (events, queue) = mpsc::sync_channel::<(ServerMessage, usize)>(EVENT_QUEUE);
@@ -2149,7 +2193,7 @@ impl Server {
                     } else {
                         How::Finished
                     },
-                    as_an_end(report),
+                    as_an_end(report, resting),
                 ),
                 Err(error) => (How::Failed, nothing_ran(&chain(error))),
             };
@@ -2167,7 +2211,7 @@ impl Server {
         match outcome {
             Ok(report) => {
                 (self.log)(&format!(
-                    "scan {number}: {}, {} files, {} detected, {:.2} s{}{}",
+                    "scan {number}: {}, {} files, {} detected, {:.2} s{}{}{}",
                     if report.cancelled {
                         "stopped"
                     } else {
@@ -2177,12 +2221,37 @@ impl Server {
                     report.stats.detections,
                     report.duration.as_secs_f64(),
                     left_out_in_words(&report),
+                    resting_in_words(resting),
                     if caller_is_there {
                         ""
                     } else {
                         ", and its caller is gone"
                     }
                 ));
+                // What the scan left out was settled when it started.
+                // The folders are looked at once more now that it has
+                // ended: if one of them is no longer the folder that
+                // was named, at the place where it was, then what stood
+                // at that place while the scan ran was left out with
+                // it, and whoever set the list finds out here.
+                if !held.folders.is_empty() {
+                    let moved = held.not_as_in(&exclusions::held(&*self.system, &list));
+                    if !moved.is_empty() {
+                        (self.log)(&format!(
+                            "scan {number}: {} of the list {} left out when the scan started, \
+                             and when it ended {} no longer the folder that was named, at the \
+                             place where it was: what stood at that place in between was not \
+                             scanned",
+                            exclusions::numbered(&moved),
+                            if moved.len() == 1 { "was" } else { "were" },
+                            if moved.len() == 1 {
+                                "it was"
+                            } else {
+                                "they were"
+                            }
+                        ));
+                    }
+                }
                 // If the system did not say where files are, folders
                 // that were to be left out were scanned, and whoever
                 // set them finds out here: once for a scan, however
@@ -2209,7 +2278,7 @@ impl Server {
                 if !caller_is_there {
                     return Err(Gone);
                 }
-                caller.send_report(id, report)
+                caller.send_report(id, report, resting)
             }
             Err(error) => {
                 let why = chain(&error);
@@ -2304,9 +2373,24 @@ fn left_out_in_words(report: &ScanReport) -> String {
     )
 }
 
+/// What a line of the log says about the folders of the list that a
+/// scan did not leave out: nothing, if it left all of them out.
+fn resting_in_words(resting: u64) -> String {
+    match resting {
+        0 => String::new(),
+        1 => ", 1 folder of the list not: it is not there, or is not the folder that was named"
+            .to_owned(),
+        more => format!(
+            ", {more} folders of the list not: they are not there, or are not the folders \
+             that were named"
+        ),
+    }
+}
+
 /// What the history has about the end of a scan that came to a report:
-/// its counts, and a few of the files that it reported.
-fn as_an_end(report: &ScanReport) -> ScanEnd {
+/// its counts, a few of the files that it reported, and how many
+/// folders of the list it did not leave out.
+fn as_an_end(report: &ScanReport, list_resting: u64) -> ScanEnd {
     let (found, found_more) = named_in_the_history(&report.detections);
     ScanEnd {
         files: report.stats.files_scanned,
@@ -2316,6 +2400,7 @@ fn as_an_end(report: &ScanReport) -> ScanEnd {
         found_more,
         folders_left_out: report.stats.folders_left_out,
         files_left_out: report.stats.files_left_out,
+        list_resting,
         why: None,
     }
 }
@@ -2361,6 +2446,7 @@ fn nothing_ran(why: &str) -> ScanEnd {
         found_more: 0,
         folders_left_out: 0,
         files_left_out: 0,
+        list_resting: 0,
         why: Some(why.to_owned()),
     }
 }
@@ -2710,7 +2796,12 @@ impl<S: Read + Write + Timeouts> Line<S> {
     }
 
     /// Sends a report: its five lists in parts, then the rest.
-    fn send_report(&mut self, id: u64, mut report: ScanReport) -> Result<(), Gone> {
+    fn send_report(
+        &mut self,
+        id: u64,
+        mut report: ScanReport,
+        list_resting: u64,
+    ) -> Result<(), Gone> {
         let detections = std::mem::take(&mut report.detections);
         let recorded = std::mem::take(&mut report.recorded);
         let skipped = std::mem::take(&mut report.skipped);
@@ -2729,6 +2820,7 @@ impl<S: Read + Write + Timeouts> Line<S> {
                 id,
                 report,
                 omitted,
+                list_resting,
             }),
             Err(_) => self.refuse(id, ErrorCode::Internal, "the report could not be written"),
         }

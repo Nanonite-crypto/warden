@@ -684,6 +684,11 @@ pub fn caller_from(
 /// that there is no answer. Who else can write into a folder is always
 /// the test's to say, by the folder's name, and nobody unless it says
 /// so: the real answer depends on which user the tests run as.
+///
+/// The mark of a folder is the stand-in's own, kept by the folder's
+/// number: a folder has none until it is given one, as on Windows, and
+/// on every system that the tests run on. So the stand-in can say how
+/// many marks were made, and no test writes one to a real folder.
 pub struct Asked {
     real: Arc<dyn System>,
     writers: std::sync::Mutex<Vec<(String, String)>>,
@@ -691,6 +696,17 @@ pub struct Asked {
     without_a_place: std::sync::Mutex<Vec<String>>,
     not_opened: std::sync::Mutex<Vec<String>>,
     owners: std::sync::Mutex<Vec<(String, String)>>,
+    /// The marks that were made, by the number of the folder: the last
+    /// that was said of a folder holds, and `None` is a folder whose
+    /// mark was taken off.
+    marks: std::sync::Mutex<Vec<(String, Option<String>)>>,
+    made: std::sync::atomic::AtomicU64,
+    without_marks: std::sync::Mutex<Vec<String>>,
+    /// Folders, by their numbers, that lose their mark once they were
+    /// asked for it so many more times.
+    fading: std::sync::Mutex<Vec<(String, u64)>>,
+    volumes_gone: std::sync::Mutex<Vec<String>>,
+    writers_not_told: std::sync::Mutex<Vec<String>>,
     refused: std::sync::atomic::AtomicU64,
     not_listed: std::sync::Mutex<Vec<String>>,
     elsewhere: std::sync::Mutex<Vec<(String, PathBuf)>>,
@@ -707,6 +723,12 @@ impl Asked {
             without_a_place: std::sync::Mutex::new(Vec::new()),
             not_opened: std::sync::Mutex::new(Vec::new()),
             owners: std::sync::Mutex::new(Vec::new()),
+            marks: std::sync::Mutex::new(Vec::new()),
+            made: std::sync::atomic::AtomicU64::new(0),
+            without_marks: std::sync::Mutex::new(Vec::new()),
+            fading: std::sync::Mutex::new(Vec::new()),
+            volumes_gone: std::sync::Mutex::new(Vec::new()),
+            writers_not_told: std::sync::Mutex::new(Vec::new()),
             refused: std::sync::atomic::AtomicU64::new(0),
             not_listed: std::sync::Mutex::new(Vec::new()),
             elsewhere: std::sync::Mutex::new(Vec::new()),
@@ -764,6 +786,63 @@ impl Asked {
             .lock()
             .unwrap()
             .push((name.to_owned(), owner.unwrap_or_default().to_owned()));
+    }
+
+    /// Says that the folder at `path` carries `mark` from here on, and
+    /// `None` that it carries none: what somebody who may write to a
+    /// folder can do to it, and what a folder has that was made to
+    /// look like another.
+    pub fn is_marked(&self, path: &Path, mark: Option<&str>) {
+        let number = self
+            .real
+            .number_of(&warden_service::places::open_to_ask(path).unwrap())
+            .unwrap();
+        self.marks
+            .lock()
+            .unwrap()
+            .push((number, mark.map(str::to_owned)));
+    }
+
+    /// The mark that the folder at `path` carries, if it has one.
+    pub fn mark_at(&self, path: &Path) -> Option<String> {
+        self.mark_of(&warden_service::places::open_to_ask(path).unwrap(), false)
+            .unwrap()
+    }
+
+    /// How many marks the service had made: one for every folder that
+    /// had none when it was taken into the list.
+    pub fn marks_made(&self) -> u64 {
+        self.made.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Says that the folder at `path` still carries its mark the next
+    /// `looks` times that it is asked for it, and none from then on:
+    /// what it is to a scan when somebody takes the mark off, or swaps
+    /// the folder for another, while the scan runs.
+    pub fn loses_its_mark_after(&self, path: &Path, looks: u64) {
+        let number = self
+            .real
+            .number_of(&warden_service::places::open_to_ask(path).unwrap())
+            .unwrap();
+        self.fading.lock().unwrap().push((number, looks));
+    }
+
+    /// Says that the system does not tell who can write into a folder
+    /// called `name`.
+    pub fn does_not_say_who_can_write(&self, name: &str) {
+        self.writers_not_told.lock().unwrap().push(name.to_owned());
+    }
+
+    /// Says that the file system of every folder called `name` keeps no
+    /// mark for a folder.
+    pub fn keeps_no_mark(&self, name: &str) {
+        self.without_marks.lock().unwrap().push(name.to_owned());
+    }
+
+    /// Says that the drive of every folder called `name` is not there:
+    /// taken out.
+    pub fn is_on_a_drive_that_is_gone(&self, name: &str) {
+        self.volumes_gone.lock().unwrap().push(name.to_owned());
     }
 
     /// How often the service was refused a folder that it tried to
@@ -829,6 +908,9 @@ impl Places for Asked {
 impl System for Asked {
     fn open(&self, place: &Place) -> Result<fs::File, NotOpened> {
         let name = place.names.last().cloned().unwrap_or_default();
+        if self.volumes_gone.lock().unwrap().contains(&name) {
+            return Err(NotOpened::NoVolume);
+        }
         if self.not_opened.lock().unwrap().contains(&name) {
             self.refused
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -866,8 +948,47 @@ impl System for Asked {
         }
     }
 
+    fn mark_of(&self, open: &fs::File, make: bool) -> io::Result<Option<String>> {
+        let name = self.name_of(open)?;
+        if self.without_marks.lock().unwrap().contains(&name) {
+            return Err(io::Error::other(
+                "its file system (the stand-in's) keeps no mark for a folder",
+            ));
+        }
+        // By the folder's own number: a folder that was renamed keeps
+        // its mark, and a new one of its name has none.
+        let number = self.real.number_of(open)?;
+        let mut marks = self.marks.lock().unwrap();
+        if !make {
+            let mut fading = self.fading.lock().unwrap();
+            if let Some(at) = fading.iter().position(|(of, _)| *of == number) {
+                if fading[at].1 == 0 {
+                    fading.remove(at);
+                    marks.push((number.clone(), None));
+                } else {
+                    fading[at].1 -= 1;
+                }
+            }
+        }
+        let carried = marks
+            .iter()
+            .rev()
+            .find(|(of, _)| *of == number)
+            .and_then(|(_, mark)| mark.clone());
+        if carried.is_some() || !make {
+            return Ok(carried);
+        }
+        let made = self.made.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        let mark = format!("made {made}");
+        marks.push((number, Some(mark.clone())));
+        Ok(Some(mark))
+    }
+
     fn others_who_can_write(&self, open: &fs::File) -> io::Result<Vec<String>> {
         let name = self.name_of(open)?;
+        if self.writers_not_told.lock().unwrap().contains(&name) {
+            return Err(io::Error::other("the stand-in does not say who can write"));
+        }
         Ok(self
             .writers
             .lock()

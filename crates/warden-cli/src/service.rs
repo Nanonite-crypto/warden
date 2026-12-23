@@ -585,6 +585,12 @@ fn scan(args: &ScanArgs) -> anyhow::Result<ExitCode> {
             render::group_digits(result.omitted)
         );
     }
+    // The report is the engine's and knows nothing of the list. That a
+    // folder of the list was scanned after all is the service's to
+    // say, and whoever set the list wants to know.
+    if result.list_resting > 0 {
+        errln!("note: {}", resting_note(result.list_resting));
+    }
 
     if let Some(path) = &args.report {
         let json = serde_json::to_string_pretty(&report)?;
@@ -735,20 +741,88 @@ fn status(args: &StatusArgs) -> anyhow::Result<ExitCode> {
     if let Some(settings) = &status.settings {
         setting_lines(settings)?;
     }
-    // How many folders scans leave out, this user's own scans too. Which
-    // they are is for whoever may read the list.
-    match status.exclusions {
-        Some(0) => outln!("Left out        nothing: scans leave no folder out")?,
-        Some(count) => outln!(
-            "Left out        {}, in every scan through the service (`warden service \
-             exclusions` lists them)",
-            counted(count, "folder", "folders")
-        )?,
-        // A service older than this says nothing here.
-        None => {}
+    // A service older than this says nothing about the list.
+    if let Some(in_the_list) = status.exclusions {
+        outln!(
+            "Left out        {}",
+            left_out_line(
+                in_the_list,
+                status.exclusions_resting,
+                status.exclusions_open
+            )
+        )?;
     }
     notes(&status.notes)?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// What the status says about the list of folders that scans leave
+/// out. How many folders the list has is told to everybody, and it is
+/// the caller's own scans that leave them out too. How many of them
+/// are left out at this moment, and into how many of those others can
+/// write, is told to a caller that may read the list: `resting` and
+/// `open` are there for nobody else.
+fn left_out_line(in_the_list: u64, resting: Option<u64>, open: Option<u64>) -> String {
+    if in_the_list == 0 {
+        return "nothing: the list of folders that scans leave out is empty".to_owned();
+    }
+    let folders = counted(in_the_list, "folder", "folders");
+    let Some(resting) = resting else {
+        return format!(
+            "{folders} in the list of what scans through the service leave out. Which, and \
+             whether each is left out at this moment, is told to administrators."
+        );
+    };
+    // What a service says is not taken apart: no more rest than there
+    // are.
+    let resting = resting.min(in_the_list);
+    let left_out = in_the_list - resting;
+    let mut line = format!(
+        "{folders} in the list of what scans leave out: {} left out of every scan through the \
+         service at this moment",
+        if left_out == 0 {
+            "none".to_owned()
+        } else {
+            render::group_digits(left_out)
+        }
+    );
+    if resting > 0 {
+        line.push_str(&format!(
+            ", {} not (not there, or not the folder that was named)",
+            render::group_digits(resting)
+        ));
+    }
+    match open {
+        Some(open) if open > 0 && left_out > 0 => line.push_str(&format!(
+            "; others than administrators can write into {} of the {}",
+            render::group_digits(open.min(left_out)),
+            render::group_digits(left_out)
+        )),
+        _ => {}
+    }
+    line.push_str(&format!(
+        ". `warden service exclusions` lists {}.",
+        if in_the_list == 1 { "it" } else { "them" }
+    ));
+    line
+}
+
+/// That a scan did not leave out every folder of the list, as a
+/// sentence.
+fn resting_note(resting: u64) -> String {
+    if resting == 1 {
+        "1 folder of the list of what scans leave out was not left out by this scan: it is not \
+         there, or is not the folder that was named. `warden service exclusions` says which, \
+         to an administrator."
+            .to_owned()
+    } else {
+        format!(
+            "{} folders of the list of what scans leave out were not left out by this scan: \
+             they are not there, or are not the folders that were named. `warden service \
+             exclusions` says which, to an administrator.",
+            render::group_digits(resting)
+        )
+    }
 }
 
 /// What the service says it scans with, as a scan's report has it.
@@ -1129,6 +1203,13 @@ fn scan_lines(scan: &PastScan, of_everybody: bool) -> Vec<String> {
                 if end.nothing_was_scanned() {
                     first.push_str(": nothing was scanned");
                 }
+                // And what it did not leave out, of what the list has.
+                if end.list_resting > 0 {
+                    first.push_str(&format!(
+                        "; {} of the list not left out",
+                        counted(end.list_resting, "folder", "folders")
+                    ));
+                }
             }
         }
     }
@@ -1254,6 +1335,96 @@ fn uninstall(args: &UninstallArgs) -> anyhow::Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_status_says_how_long_the_list_is_and_to_some_how_it_stands() {
+        const LISTS_IT: &str = "`warden service exclusions` lists it.";
+        const LISTS_THEM: &str = "`warden service exclusions` lists them.";
+        assert_eq!(
+            left_out_line(0, None, None),
+            "nothing: the list of folders that scans leave out is empty"
+        );
+        assert_eq!(
+            left_out_line(0, Some(0), Some(0)),
+            left_out_line(0, None, None)
+        );
+        // A caller that may not read the list is told how long it is,
+        // and no more: not even that it could ask.
+        assert_eq!(
+            left_out_line(3, None, None),
+            "3 folders in the list of what scans through the service leave out. Which, and \
+             whether each is left out at this moment, is told to administrators."
+        );
+        assert_eq!(
+            left_out_line(1, None, Some(1)),
+            "1 folder in the list of what scans through the service leave out. Which, and \
+             whether each is left out at this moment, is told to administrators."
+        );
+        // One that may is told how many are left out now, how many are
+        // not, and into how many of the first others can write.
+        assert_eq!(
+            left_out_line(1, Some(0), Some(0)),
+            format!(
+                "1 folder in the list of what scans leave out: 1 left out of every scan through \
+                 the service at this moment. {LISTS_IT}"
+            )
+        );
+        assert_eq!(
+            left_out_line(3, Some(1), Some(1)),
+            format!(
+                "3 folders in the list of what scans leave out: 2 left out of every scan \
+                 through the service at this moment, 1 not (not there, or not the folder that \
+                 was named); others than administrators can write into 1 of the 2. {LISTS_THEM}"
+            )
+        );
+        assert_eq!(
+            left_out_line(2, Some(2), Some(0)),
+            format!(
+                "2 folders in the list of what scans leave out: none left out of every scan \
+                 through the service at this moment, 2 not (not there, or not the folder that \
+                 was named). {LISTS_THEM}"
+            )
+        );
+        assert_eq!(
+            left_out_line(2, Some(0), Some(2)),
+            format!(
+                "2 folders in the list of what scans leave out: 2 left out of every scan \
+                 through the service at this moment; others than administrators can write into \
+                 2 of the 2. {LISTS_THEM}"
+            )
+        );
+        // Numbers that no service gives are not taken apart: more that
+        // rest than there are, and more that are open than are left
+        // out.
+        assert_eq!(
+            left_out_line(2, Some(5), Some(9)),
+            left_out_line(2, Some(2), Some(0))
+        );
+        assert_eq!(
+            left_out_line(2, Some(1), Some(9)),
+            format!(
+                "2 folders in the list of what scans leave out: 1 left out of every scan \
+                 through the service at this moment, 1 not (not there, or not the folder that \
+                 was named); others than administrators can write into 1 of the 1. {LISTS_THEM}"
+            )
+        );
+    }
+
+    #[test]
+    fn a_scan_that_did_not_leave_out_every_folder_of_the_list_says_so() {
+        assert_eq!(
+            resting_note(1),
+            "1 folder of the list of what scans leave out was not left out by this scan: it is \
+             not there, or is not the folder that was named. `warden service exclusions` says \
+             which, to an administrator."
+        );
+        assert_eq!(
+            resting_note(2000),
+            "2,000 folders of the list of what scans leave out were not left out by this scan: \
+             they are not there, or are not the folders that were named. `warden service \
+             exclusions` says which, to an administrator."
+        );
+    }
 
     #[test]
     fn a_terminal_that_takes_nothing_does_not_stop_the_reading() {

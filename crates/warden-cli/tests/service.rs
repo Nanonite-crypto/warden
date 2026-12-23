@@ -542,7 +542,7 @@ fn a_setting_is_shown_changed_and_kept_through_the_command_line() {
         // The status has it too, before what it says about the folders
         // that scans leave out.
         assert!(stdout_of(&mut ask(&["status"])).ends_with(&format!(
-            "{off}Left out        nothing: scans leave no folder out\n"
+            "{off}Left out        nothing: the list of folders that scans leave out is empty\n"
         )));
 
         // The same scan finds nothing now, and its report says that
@@ -822,6 +822,7 @@ fn a_history_from_the_other_end_cannot_rewrite_the_terminal() {
                                 found_more: u64::MAX,
                                 folders_left_out: u64::MAX,
                                 files_left_out: u64::MAX,
+                                list_resting: u64::MAX,
                                 why: None,
                             }),
                         },
@@ -841,6 +842,7 @@ fn a_history_from_the_other_end_cannot_rewrite_the_terminal() {
                                 found_more: 0,
                                 folders_left_out: 0,
                                 files_left_out: 0,
+                                list_resting: 0,
                                 why: Some(format!("no such folder{ESCAPE}{}", "w".repeat(100_000))),
                             }),
                         },
@@ -1095,10 +1097,9 @@ fn folders_that_scans_leave_out_are_named_shown_and_taken_back_through_the_comma
         };
 
         assert_eq!(stdout_of(&mut ask(&["exclusions"])), none);
-        assert!(
-            stdout_of(&mut ask(&["status"]))
-                .ends_with("Left out        nothing: scans leave no folder out\n")
-        );
+        assert!(stdout_of(&mut ask(&["status"])).ends_with(
+            "Left out        nothing: the list of folders that scans leave out is empty\n"
+        ));
         ask(&["scan"]).arg(&fixture.tree).assert().code(1);
 
         // Named: the answer says which number it got, and shows the
@@ -1129,8 +1130,8 @@ fn folders_that_scans_leave_out_are_named_shown_and_taken_back_through_the_comma
         assert_eq!(json["folders"][0]["stands"], "left_out");
         assert_eq!(json["folders"][0]["as"], nested.to_str().unwrap());
         assert!(stdout_of(&mut ask(&["status"])).contains(
-            "Left out        1 folder, in every scan through the service (`warden service \
-             exclusions` lists them)\n"
+            "Left out        1 folder in the list of what scans leave out: 1 left out of every \
+             scan through the service at this moment. `warden service exclusions` lists it.\n"
         ));
 
         // A scan of the folder above: the threat is not found, because
@@ -1461,6 +1462,7 @@ fn text_from_the_other_end_cannot_rewrite_the_terminal() {
                 id,
                 report,
                 omitted: 3,
+                list_resting: 0,
             },
         ]
     };
@@ -1541,6 +1543,8 @@ fn an_error_from_the_other_end_cannot_rewrite_the_terminal_either() {
                     })),
                     settings: None,
                     exclusions: Some(u64::MAX),
+                    exclusions_resting: Some(u64::MAX),
+                    exclusions_open: Some(u64::MAX),
                     notes: vec![format!("the settings{ESCAPE} were put aside")],
                     caller: Some(warden_ipc::Identity {
                         user: format!("S-1-5-21{ESCAPE}"),
@@ -1568,6 +1572,7 @@ fn a_report_of_another_layout_is_not_read_as_if_it_were_this_one() {
             id,
             report: json!({"schema": 99, "detections": []}),
             omitted: 0,
+            list_resting: 0,
         }]
     });
     warden()

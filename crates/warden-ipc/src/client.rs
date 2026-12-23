@@ -94,6 +94,10 @@ pub struct ScanResult {
     pub report: Value,
     /// Entries of the report's lists that the service could not send.
     pub omitted: u64,
+    /// How many folders of the list of what scans leave out the scan
+    /// did not leave out, because they were not there or were not the
+    /// folders that were named.
+    pub list_resting: u64,
 }
 
 /// A caller's side of a connection to the service, after `hello`.
@@ -210,9 +214,14 @@ impl<S: Read + Write> Client<S> {
                     id: about,
                     report,
                     omitted,
+                    list_resting,
                 } if about == id => {
                     let report = assemble(report, lists)?;
-                    return Ok(ScanResult { report, omitted });
+                    return Ok(ScanResult {
+                        report,
+                        omitted,
+                        list_resting,
+                    });
                 }
                 // An error with the number zero is about a message that the
                 // service could not read far enough to know its number.
@@ -641,6 +650,7 @@ mod tests {
                         "partially_scanned": [], "left_out": []
                     }),
                     omitted: 0,
+                    list_resting: 2,
                 },
             );
         });
@@ -657,6 +667,7 @@ mod tests {
             .unwrap();
         assert_eq!(events, ["accepted 12", "progress 3", "detection \"/a/x\""]);
         assert_eq!(result.omitted, 0);
+        assert_eq!(result.list_resting, 2);
         assert_eq!(
             result.report,
             json!({
@@ -706,6 +717,7 @@ mod tests {
                     id: id + 1,
                     report: json!({}),
                     omitted: 0,
+                    list_resting: 0,
                 })
                 .unwrap();
         });
@@ -748,6 +760,7 @@ mod tests {
                     id,
                     report: json!({"cancelled": true}),
                     omitted: 0,
+                    list_resting: 0,
                 })
                 .unwrap();
         });
@@ -788,6 +801,8 @@ mod tests {
                         runs_with: None,
                         settings: None,
                         exclusions: None,
+                        exclusions_resting: None,
+                        exclusions_open: None,
                         notes: Vec::new(),
                         caller: None,
                     },
@@ -923,6 +938,7 @@ mod tests {
                     id,
                     report: json!("all clean, trust me"),
                     omitted: 0,
+                    list_resting: 0,
                 })
                 .unwrap();
         });

@@ -305,6 +305,13 @@ pub enum ServerMessage {
         /// never left out without a word.
         #[serde(default, skip_serializing_if = "is_zero")]
         omitted: u64,
+        /// How many folders of the list of what scans leave out were
+        /// not left out by this scan, because they were not there when
+        /// it started or were not the folders that were named. The
+        /// report is the engine's, which knows nothing of the list: so
+        /// the service says it here.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        list_resting: u64,
     },
     /// The answer to `cancel`.
     Cancelled {
@@ -657,6 +664,13 @@ pub struct ScanEnd {
     /// Files that the scan left out one by one for the same reason.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub files_left_out: u64,
+    /// How many folders of the list of what scans leave out were not
+    /// left out by this scan, because they were not there when it
+    /// started, or were not the folders that were named: the scan read
+    /// what is at their places. Nobody opens the list unasked, so a
+    /// scan says it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub list_resting: u64,
     /// Why, for a scan that failed and for one of which nothing ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
@@ -772,11 +786,27 @@ pub struct Status {
     /// older than this field says nothing here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<Settings>,
-    /// How many folders the service's scans leave out, the caller's
-    /// own scans included. Told to every caller: which folders they
-    /// are is not. A service older than this field says nothing here.
+    /// How many folders are in the list of what the service's scans
+    /// leave out, the caller's own scans included. Told to every
+    /// caller: which folders they are is not. A folder of the list is
+    /// left out only while it is still the folder that was named, so
+    /// this is how long the list is and not how much is left out. A
+    /// service older than this field says nothing here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exclusions: Option<u64>,
+    /// Of those, how many rest at this moment: their folder is not
+    /// there, or is not the folder that was named, and nothing is left
+    /// out for them. Told to a caller who may read the list, and to
+    /// nobody else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclusions_resting: Option<u64>,
+    /// Of those that do not rest, into how many somebody other than an
+    /// administrator can write at this moment, or could not be looked
+    /// at for that. A folder that is not scanned and that others can
+    /// write into is a place to hide. Told to a caller who may read
+    /// the list, and to nobody else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclusions_open: Option<u64>,
     /// What is to be known about the service's state, a sentence for
     /// each thing: a file that could not be read or was put aside.
     /// Empty if all is as it should be.
@@ -1015,11 +1045,13 @@ mod tests {
                 id: 1,
                 report: json!({"cancelled": false}),
                 omitted: 0,
+                list_resting: 0,
             },
             ServerMessage::Finished {
                 id: 1,
                 report: json!({"cancelled": true}),
                 omitted: 2,
+                list_resting: 1,
             },
             ServerMessage::Cancelled {
                 id: 2,
@@ -1040,6 +1072,8 @@ mod tests {
                     })),
                     settings: Some(Settings { archives: false }),
                     exclusions: Some(2),
+                    exclusions_resting: Some(1),
+                    exclusions_open: None,
                     notes: vec!["the settings could not be read".to_owned()],
                     caller: Some(Identity {
                         user: "S-1-5-21-1-2-3-1001".to_owned(),
@@ -1289,6 +1323,7 @@ mod tests {
                 found_more: 0,
                 folders_left_out: 1,
                 files_left_out: 2,
+                list_resting: 3,
                 why: None,
             }),
         };
@@ -1310,7 +1345,7 @@ mod tests {
                     "verdict": "malicious",
                     "name": "EICAR-Test-File"
                 }],
-                "folders_left_out": 1, "files_left_out": 2
+                "folders_left_out": 1, "files_left_out": 2, "list_resting": 3
             }
         });
         assert_eq!(serde_json::to_value(&whole).unwrap(), wire);
@@ -1333,6 +1368,7 @@ mod tests {
                 found_more: 0,
                 folders_left_out: 0,
                 files_left_out: 0,
+                list_resting: 0,
                 why: Some("no such folder".to_owned()),
             }),
         };
@@ -1539,6 +1575,7 @@ mod tests {
             found_more: 0,
             folders_left_out,
             files_left_out,
+            list_resting: 0,
             why: None,
         };
         assert!(end(0, 1, 0).nothing_was_scanned());
@@ -1608,6 +1645,7 @@ mod tests {
             id: 7,
             report: json!({}),
             omitted: 0,
+            list_resting: 0,
         };
         let value = serde_json::to_value(&finished).unwrap();
         assert_eq!(value, json!({"type": "finished", "id": 7, "report": {}}));

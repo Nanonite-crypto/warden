@@ -380,6 +380,7 @@ fn end_line(scan: &str, at: &str, who: &Identity, how: How, end: &ScanEnd) -> St
                 found_more: end.found_more + (end.found.len() - named) as u64,
                 folders_left_out: end.folders_left_out,
                 files_left_out: end.files_left_out,
+                list_resting: end.list_resting,
                 why: end.why.as_deref().map(|why| shortened(why, WHY_BYTES)),
             },
         }),
@@ -1675,6 +1676,7 @@ mod tests {
             found_more: 0,
             folders_left_out: 0,
             files_left_out: 0,
+            list_resting: 0,
             why: None,
         }
     }
