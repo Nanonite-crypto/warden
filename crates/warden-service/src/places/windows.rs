@@ -665,6 +665,8 @@ mod tests {
 
     use std::process::Command;
 
+    use windows_sys::Win32::Security::{PROTECTED_DACL_SECURITY_INFORMATION, SetFileSecurityW};
+
     use super::*;
 
     fn folder() -> tempfile::TempDir {
@@ -797,6 +799,106 @@ mod tests {
         assert!(!windows.can_be_taken_out(&place));
     }
 
+    /// A file that is reached over the network is not asked where it
+    /// is. No other computer is at hand in a test, so the file is on
+    /// this one and is reached through the share that Windows keeps of
+    /// each drive for the administrators: by the computer's name, it
+    /// comes the way a file on another computer comes.
+    #[test]
+    fn a_file_that_is_reached_over_the_network_has_no_place() {
+        if std::env::var("WARDEN_SERVICE_INSTALL_TESTS").as_deref()
+            != Ok("this-machine-may-be-changed")
+        {
+            println!("not run: it calls at this computer's own share, and does that only on CI");
+            return;
+        }
+        let windows = Windows::new();
+        let local = known_folder(&FOLDERID_Windows).unwrap();
+        let (drive, rest) = local.to_str().unwrap().split_once(r":\").unwrap();
+        let shared = PathBuf::from(format!(r"\\localhost\{drive}$\{rest}"));
+        let open = match warden_engine::places::open_to_ask(&shared) {
+            Ok(open) => open,
+            Err(error) => {
+                say(format_args!(
+                    "{} could not be opened ({error}): nothing was tried",
+                    shared.display()
+                ));
+                return;
+            }
+        };
+        let answer = windows.place_of(&open);
+        say(format_args!(
+            "asked where {} is: {answer:?}",
+            shared.display()
+        ));
+        let error = answer.unwrap_err();
+        assert!(
+            error.to_string().contains("it is on another computer"),
+            "{error}"
+        );
+        // The same folder by its own path has a place.
+        let place = windows
+            .place_of(&warden_engine::places::open_to_ask(&local).unwrap())
+            .unwrap();
+        assert_eq!(place.names.len(), 1, "{place:?}");
+    }
+
+    /// What the two questions about a file cost a scan that leaves a
+    /// folder out, which asks them of every file that it opens: timed
+    /// on files of Windows' own, opened as a scan opens them. Nothing
+    /// is asked of the times. They are printed, for the documents.
+    #[test]
+    fn what_the_two_questions_about_a_file_cost() {
+        if std::env::var("WARDEN_SERVICE_INSTALL_TESTS").as_deref()
+            != Ok("this-machine-may-be-changed")
+        {
+            println!("not run: the times are taken on CI, where the documents have them from");
+            return;
+        }
+        let windows = Windows::new();
+        let folder = known_folder(&FOLDERID_Windows).unwrap().join("System32");
+        let mut files = Vec::new();
+        for entry in fs::read_dir(&folder).unwrap().flatten() {
+            if files.len() == 2_000 {
+                break;
+            }
+            if entry.file_type().is_ok_and(|kind| kind.is_file())
+                && let Ok(open) = File::open(entry.path())
+            {
+                files.push(open);
+            }
+        }
+        // Once over all of them before the clock runs, so that what is
+        // timed is the questions and not the first touch of each file.
+        for open in &files {
+            let _ = (windows.place_of(open), windows.names_of(open));
+        }
+        let started = std::time::Instant::now();
+        let places = files
+            .iter()
+            .filter(|open| windows.place_of(open).is_ok())
+            .count();
+        let for_places = started.elapsed();
+        let started = std::time::Instant::now();
+        let counted = files
+            .iter()
+            .filter(|open| windows.names_of(open).is_ok())
+            .count();
+        let for_names = started.elapsed();
+        let each = |all: std::time::Duration| all.as_secs_f64() * 1e6 / files.len() as f64;
+        say(format_args!(
+            "{} open files of {}: where each is, {:.1} microseconds a file ({places} answered); \
+             how many names each has, {:.1} microseconds a file ({counted} answered)",
+            files.len(),
+            folder.display(),
+            each(for_places),
+            each(for_names)
+        ));
+        assert!(files.len() > 100, "{} files", files.len());
+        assert_eq!(places, files.len());
+        assert_eq!(counted, files.len());
+    }
+
     #[test]
     fn a_file_has_one_name_until_it_is_given_another() {
         let dir = folder();
@@ -889,27 +991,17 @@ mod tests {
     fn who_else_can_write_is_read_from_the_owner_and_the_access_rights() {
         let dir = folder();
         let windows = Windows::new();
-        let look = |path: &std::path::Path| {
+        // What is read of a folder, without what is said of its owner:
+        // who that is depends on who runs the tests.
+        let look = |path: &std::path::Path| -> Vec<String> {
             windows
                 .others_who_can_write(&windows.open(&asked(path)).unwrap())
                 .unwrap()
+                .into_iter()
+                .filter(|said| !said.starts_with("it belongs to"))
+                .collect()
         };
-        // A folder in a user's own folder for temporary files: that
-        // user can write into it, by one entry or another.
-        let own = dir.path().join("own");
-        fs::create_dir(&own).unwrap();
-        let others = look(&own);
-        say(format_args!("an ordinary folder of a user: {others:?}"));
-        // The access rights are set by `icacls`, and what it says of
-        // the folder afterwards is printed next to what is read here.
-        let set = |path: &std::path::Path, arguments: &[&str]| {
-            let done = Command::new("icacls")
-                .arg(path)
-                .args(arguments)
-                .output()
-                .unwrap();
-            assert!(done.status.success(), "{done:?}");
-        };
+        // What `icacls` says of a folder, to print next to that.
         let listed = |path: &std::path::Path| {
             let said = Command::new("icacls").arg(path).output().unwrap();
             String::from_utf8_lossy(&said.stdout)
@@ -919,109 +1011,165 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(" | ")
         };
-        // A folder that is closed to all but the system and the
-        // administrators, and to the users as `for_users` says. One
-        // call sets all of it, with what the folder would take over
-        // from the folder above it taken off.
-        let folder_with = |name: &str, for_users: Option<&str>| {
+        // A folder in a user's own folder for temporary files, as it is
+        // made: that user can write into it, by one entry or another.
+        let own = dir.path().join("own");
+        fs::create_dir(&own).unwrap();
+        say(format_args!(
+            "an ordinary folder of a user: {:?}; icacls: {}",
+            look(&own),
+            listed(&own)
+        ));
+
+        // A folder whose list of access rights is set as a whole, in
+        // the notation that Windows has for one, and that takes nothing
+        // over from the folder above it. `icacls` was tried first. On
+        // CI it was told to take off what the folder has from the one
+        // above and to grant the system and the administrators, and the
+        // folder still had its entry for the user whose folder for
+        // temporary files it is in.
+        //
+        // Every such folder is open to the system, to the
+        // administrators, and to whoever owns it, which is how the
+        // test, whose folder it is, can still list and remove it. The
+        // owner is no entry that names somebody: who that is, is said
+        // of a folder apart from its list.
+        let folder_with = |name: &str, refuses: &str, allows: &str| {
             let path = dir.path().join(name);
             fs::create_dir(&path).unwrap();
-            let mut arguments = vec![
-                "/inheritance:r".to_owned(),
-                "/grant".to_owned(),
-                "*S-1-5-32-544:(OI)(CI)F".to_owned(),
-                "/grant".to_owned(),
-                "*S-1-5-18:(OI)(CI)F".to_owned(),
-            ];
-            if let Some(rights) = for_users {
-                arguments.push("/grant".to_owned());
-                arguments.push(format!("*S-1-5-32-545:{rights}"));
-            }
-            let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
-            set(&path, &arguments);
+            let descriptor = crate::win::Descriptor::from_text(&format!(
+                "D:P{refuses}(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW){allows}"
+            ))
+            .unwrap();
+            let name = wide(path.to_str().unwrap());
+            // SAFETY: `name` ends in a zero and lives through the call.
+            // The descriptor is one that Windows made, and is there for
+            // as long as `descriptor` is. Only its list of access
+            // rights is asked to be set.
+            let set = unsafe {
+                SetFileSecurityW(
+                    name.as_ptr(),
+                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                    descriptor.as_ptr(),
+                )
+            };
+            assert_ne!(set, 0, "{}", io::Error::last_os_error());
             path
         };
+        let nobody: [&str; 0] = [];
+        // To put files in and change them, in the numbers that Windows
+        // has for the rights; and to read and run.
+        let (change, read) = ("0x1301bf", "0x1200a9");
 
         // Closed to all but the system and the administrators.
-        let closed = folder_with("closed", None);
-        let others = look(&closed);
+        let closed = folder_with("closed", "", "");
         say(format_args!(
-            "closed to all but the system and the administrators: {others:?}; icacls: {}",
+            "closed to all but the system and the administrators: {:?}; icacls: {}",
+            look(&closed),
             listed(&closed)
         ));
-        assert!(
-            others.iter().all(|said| said.starts_with("it belongs to")),
-            "{others:?}"
-        );
-        // Open to every user.
-        let open = folder_with("open", Some("(OI)(CI)M"));
-        let others = look(&open);
+        assert_eq!(look(&closed), nobody);
+        // Open to every user: to the group that all of them are in.
+        let open = folder_with("open", "", &format!("(A;OICI;{change};;;BU)"));
         say(format_args!(
-            "open to the users: {others:?}; icacls: {}",
+            "open to the users: {:?}; icacls: {}",
+            look(&open),
             listed(&open)
         ));
-        assert!(
-            others.contains(&"every user of this computer can put files into it".to_owned()),
-            "{others:?}"
-        );
         assert_eq!(
-            others
-                .iter()
-                .filter(|said| !said.starts_with("it belongs to"))
-                .count(),
-            1,
-            "{others:?}"
+            look(&open),
+            ["every user of this computer can put files into it"]
         );
         // Open to them only in what is made in it from here on.
-        let later = folder_with("later", Some("(OI)(CI)(IO)M"));
-        let others = look(&later);
+        let later = folder_with("later", "", &format!("(A;OICIIO;{change};;;BU)"));
         say(format_args!(
-            "open to the users only in what is made in it: {others:?}; icacls: {}",
+            "open to the users only in what is made in it: {:?}; icacls: {}",
+            look(&later),
             listed(&later)
         ));
-        assert!(
-            others.contains(
-                &"every user of this computer can write to what is made in it".to_owned()
-            ),
-            "{others:?}"
+        assert_eq!(
+            look(&later),
+            ["every user of this computer can write to what is made in it"]
         );
-        // And to read alone, which is no way in.
-        let read = folder_with("read", Some("(OI)(CI)RX"));
-        let others = look(&read);
+        // To read alone, which is no way in.
+        let for_reading = folder_with("read", "", &format!("(A;OICI;{read};;;BU)"));
+        assert_eq!(look(&for_reading), nobody);
+        // An entry that refuses is not worked out against one that
+        // allows: the users are named, although an entry before that
+        // one refuses them just what this is about, to put a file or a
+        // folder into it. (Those two rights alone, so that the folder
+        // can still be listed and removed when the test is over.)
+        let refused = folder_with(
+            "refused",
+            "(D;OICI;0x6;;;BU)",
+            &format!("(A;OICI;{change};;;BU)"),
+        );
         say(format_args!(
-            "for the users to read: {others:?}; icacls: {}",
-            listed(&read)
+            "refused to the users and then allowed: {:?}; icacls: {}",
+            look(&refused),
+            listed(&refused)
         ));
+        assert_eq!(
+            look(&refused),
+            ["every user of this computer can put files into it"]
+        );
+        // Somebody who is not everybody is named, by the form that
+        // Windows writes a user or group in and by the name that this
+        // computer has for it. Here: the account that services of
+        // Windows itself run as.
+        let named = folder_with("named", "", &format!("(A;OICI;{change};;;LS)"));
+        let others = look(&named);
+        say(format_args!("open to one account: {others:?}"));
+        assert_eq!(others.len(), 1, "{others:?}");
         assert!(
-            others.iter().all(|said| said.starts_with("it belongs to")),
+            others[0].ends_with("(S-1-5-19) can put files into it"),
             "{others:?}"
         );
+        // Four are named, and the rest are counted.
+        let many = folder_with(
+            "many",
+            "",
+            &["LS", "NS", "BG", "PU", "BO", "RD"]
+                .map(|who| format!("(A;OICI;{change};;;{who})"))
+                .concat(),
+        );
+        let others = look(&many);
+        say(format_args!("open to six accounts and groups: {others:?}"));
+        assert_eq!(others.len(), 5, "{others:?}");
+        assert_eq!(others[4], "2 more users or groups can write there");
 
-        // The same closing in three calls of `icacls`, one after the
-        // other, as this test first made it. Read after that, the
-        // folder still named the user whose folder for temporary files
-        // this is. Nothing is asked of it here: it is printed, for
-        // what `icacls` says the folder has then.
-        let apart = dir.path().join("apart");
-        fs::create_dir(&apart).unwrap();
-        set(&apart, &["/inheritance:r"]);
-        say(format_args!(
-            "taken off what comes from above, in a call of its own: {:?}; icacls: {}",
-            windows
-                .open(&asked(&apart))
-                .map_err(|error| format!("{error:?}"))
-                .and_then(|open| windows
-                    .others_who_can_write(&open)
-                    .map_err(|error| error.to_string())),
-            listed(&apart)
-        ));
-        set(&apart, &["/grant:r", "*S-1-5-18:(OI)(CI)F"]);
-        set(&apart, &["/grant:r", "*S-1-5-32-544:(OI)(CI)F"]);
-        say(format_args!(
-            "and then the two grants, each in a call of its own: {:?}; icacls: {}",
-            look(&apart),
-            listed(&apart)
-        ));
+        // What `icacls` leaves when it is told to take off what a
+        // folder has from the one above it: printed where the tests
+        // print, and nothing is asked of it. The folder is given back
+        // what it had, so that it can be removed with the others.
+        if std::env::var("WARDEN_SERVICE_INSTALL_TESTS").as_deref()
+            == Ok("this-machine-may-be-changed")
+        {
+            let apart = dir.path().join("apart");
+            fs::create_dir(&apart).unwrap();
+            let before = listed(&apart);
+            let taken_off = Command::new("icacls")
+                .arg(&apart)
+                .arg("/inheritance:r")
+                .output()
+                .unwrap();
+            say(format_args!(
+                "a new folder, as icacls has it: {before}; after `icacls /inheritance:r` \
+                 (which ended with {:?}): {}",
+                taken_off.status.code(),
+                listed(&apart)
+            ));
+            let given_back = Command::new("icacls")
+                .arg(&apart)
+                .arg("/reset")
+                .output()
+                .unwrap();
+            say(format_args!(
+                "and after `icacls /reset` (which ended with {:?}): {}",
+                given_back.status.code(),
+                listed(&apart)
+            ));
+        }
     }
 
     #[test]
