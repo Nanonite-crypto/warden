@@ -1937,7 +1937,7 @@ something that runs:
 | Part | Ends with |
 |---|---|
 | 1. The service opens what a user can move without following a link, anywhere on the way. A mend of what is built, on its own, before the rest. [Built](#the-first-part-of-it-as-built) | The looks at the list and the look below a folder open the top of the volume, which no user can move, and go down from there, name by name, each opened from the folder before it and as what it is; a link on the way ends the look, and the entry rests. On CI's Windows a link further up leads to a pipe that the test holds, and the pipe sees nobody: that tests the contact, and not only the result |
-| 2. A scan that reads with the service's own rights lists and opens in the same way, and no scan waits for a file that another program holds back | The engine's part. [Laid out](#the-second-part-of-it-as-laid-out) when the first part had shown what Windows does, in four steps. [The first of them is built](#the-first-step-of-it-as-built): the opening of a file by its name from an open folder |
+| 2. A scan that reads with the service's own rights lists and opens in the same way, and no scan waits for a file that another program holds back | The engine's part. [Laid out](#the-second-part-of-it-as-laid-out) when the first part had shown what Windows does, in four steps. [The first](#the-first-step-of-it-as-built) and [the second](#the-second-step-of-it-as-built) of them are built: the opening of a file by its name from an open folder, and the walk on what is open, which is held against the walk by paths and which no scan of the service uses yet |
 | 3. Scans on a schedule | The rest of this layout |
 
 **Two ways are known for the first two parts**, and what is not known
@@ -2599,6 +2599,102 @@ green in both.
 has what the tests printed and the changes to the code that were made
 to see whether a test fails.
 
+###### The second step of it, as built
+
+Built on 2026-12-23: the walk on what is open, and a scan that is
+handed open folders to start at and no path. It lists each folder
+through what is open, goes into a folder by its one name from the
+folder that it was listed in, and opens every file the same way. No
+scan of the service walks so yet: a scan as its caller keeps the walk
+that it has, and the scans that read with the service's own rights are
+the third part's.
+
+| The layout and the review asked for | What was built |
+|---|---|
+| One test scans the same tree by both walks, and the two reports are the same but for their times, each sorted first | The engine sorts every list of a report by path when it makes the report, so the two are compared as they are: as the report's JSON, with five fields taken out, which are when it began and ended, how long it took, and the two speeds that follow from that. The tree has a link to a folder, which is a junction on Windows, a link to a file, a folder with nothing in it, a folder that may not be listed, a name that is no text, a path longer than the 260 characters that Windows takes without being told, and a folder of the list. The counts are asserted besides, so that two empty reports are not taken for agreement |
+| A tree deeper than the bound is walked to the bound, and the report says so | A folder below the bound is named as a folder that was not scanned, with a reason of its own, `too_deep`, and nothing in it is read or counted. The reports are at layout 8 with that reason, which is the layout that the third step's reason goes into as well: no release has it yet. The last lines of a report say it next to the result, and a scan that found nothing then ends with "No threats found in what was scanned." |
+| The bound is a value that the walk is given | It is: the engine has no number of its own. For the service's scans the number is 1,024 folders below a start on Windows and 256 elsewhere, where a level costs two open files and a process may have about a thousand |
+| A listing is taken from the answer that has the mark of a link in it, and the mark is read only where the attributes say that there is one | On Windows the listing that the look below a folder of the list already read, which that look now shares. On Linux the system's own listing of its link to the open folder |
+| A file whose content is not on this disk is known by the listing before it is opened, and the open file is asked again | So. The listing's attributes decide before the opening, and the file that is handed over open is asked as in the first step |
+| A file that waits to be read holds its own folder open and one name, and no path | So. The path that a report shows is put together from the names on the way when something is to be said of the file. A name is put behind the names before it as it is written: joined the usual way, a name that looked like a path of its own would take the place of everything before it |
+| The walk goes into a folder when the listing names it, and keeps its own list of where it is | A loop, and no call inside a call for every level. The chain of names comes down in a loop as well, whatever its length |
+| An app's alias gets the same reason from both walks | Shown with a file that carries a mark which no part of Windows handles, as an alias does for every program but the one that starts apps: both walks said the same of it, in the same words, on CI's Windows |
+
+**What the layout did not say.**
+
+*How many folders are open at a time.* Every name that waits to be
+read keeps its folder open, so no more than 128 names wait in such a
+scan, however many readers it has; a scan by paths lets 64 paths wait
+for every reader. And a reader lets go of the folder before it reads
+the file: a folder is held for as long as a name in it waits to be
+opened, and not for as long as its files take to be read. With that a
+scan has at most this many folders open: one for every level that the
+walk is in, one for every name that waits, and one for every reader
+that has taken a name and not opened its file yet. On Linux, where a
+process can count what it has open, a test counts it: for 1,200
+folders with one file each and four readers, 137 or 138 more open
+files than before the scan, and for 256 folders one in the other 512
+or 513, in three runs in the development container and one on CI.
+Both are what the bounds come to. Two such scans at a time would not
+fit the usual limit of Linux, and one does; nothing runs two yet.
+
+*Three more trees for the two walks.* A start that is itself where
+scans leave out, or lies in such a folder: both walks name it as asked
+for and not scanned, and read nothing. A system that does not say
+where a folder is, and one that does not say where a start is: both
+walks go into it, as the rules have it, and ask every file in it for
+its own place.
+
+*What stands in the tree besides.* On Linux a socket, which both walks
+name as no regular file. On Windows a file that is marked as one whose
+content is not on this disk: the walk by paths learns that from the
+open file and the walk on what is open from the listing already, and
+both name it in the same words.
+
+*What every answer of an opening becomes in a report.* A name that a
+listing gave and that is gone, a link by now, something else by now,
+held back or refused when it is opened: each is named with a reason,
+for a file and for a folder, and a link is counted as a link. A
+listing that breaks off names its folder, what was listed before is
+read, and the walk goes on above. The opening is inside the guard that
+keeps one file's failure from ending a scan.
+
+**Not in this step.**
+
+- A file that another program holds back is named at once as in use,
+  where the walk by paths waits for it. That is the third step's. On a
+  computer with a resident antivirus a file that was just written can
+  be held for a moment, so the tests of the two walks first wait until
+  nothing in their tree is held: what they ask is what the walks do
+  with files that nobody holds. On CI no file was found held.
+- A scanner with a check of who signed a file still hands that check a
+  path, and the check opens by it. That is the fourth step's, and no
+  test of this step has such a check.
+- The history that the service keeps of a scan has no word for folders
+  that lay too deep. When a scan of the service walks so it has to:
+  nobody reads the report of a scan on a schedule.
+- Windows' side is not among the changes to the code that were made to
+  see whether a test fails. They are run on Linux.
+
+**Not shown on any system:** a file or a folder whose content a cloud
+service would really have to fetch, where the mark that the test sets
+is one that a program can set; a folder that another program holds
+back; and what a listing through an open folder says of a folder that
+a cloud service fills in when it is listed.
+
+**What CI ran.** `217e52b`: 952 tests on Linux and 1027 on Windows,
+fifteen more on each than before, and every one of the new ones
+passed on its first run on a Windows: the listing and the folder by
+its name, the same reports from both walks, the tree 1,024 folders
+deep, and the file with a mark that nobody handles. `d8f05a2`, with
+two tests made sharper: 952 and 1027 again, and its log says that the
+folder which may not be listed was closed to whoever ran the tests, on
+both systems. The fuzz targets and the rehearsal of the kit were green
+in both.
+[TESTING.md](TESTING.md#the-walk-on-what-is-open) has what the tests
+printed and the changes to the code that were made to see whether a
+test fails.
+
 ## Decisions
 
 | Date | Decision |
@@ -2779,6 +2875,8 @@ to see whether a test fails.
 | 2026-12-23 | A drive counts as one that can be taken out also by how its disk is connected: by USB, by FireWire or as a card. And whether a file is on another computer is asked in two ways, by the device that it is on and by the protocol that it is reached by, of which either saying so is enough. Asked for by the review. |
 | 2026-12-23 | The service opens a folder of its list one name at a time: the top of the volume first, and every name from the folder before it, as what it is. It goes through no link on the way, and a link there leaves the entry resting. A review had found that the opening of a whole path goes through a link in the middle of it, with the service's rights and before the service can ask where it is, and a test on CI's Windows showed that it did. A folder that was moved and is still reached by its old name, through a link above it, is no longer left out: it is scanned. |
 | 2026-12-23 | A folder on the way to a place is asked for no right to pass through, so that the way name by name stops at no folder that a whole path goes through. Asked for by the review of that part, which had tried it. CI's Windows showed it, in the test and with the installed service. |
+| 2026-12-23 | A scan that walks on what is open goes no deeper than a bound that its caller gives, because every level that it is in is an open folder. For the service's scans the bound is 1,024 folders below a start on Windows and 256 elsewhere. A folder below it is named with a reason of its own, `too_deep`, in layout 8 of a scan's report, and the last lines of a report say it next to the result: such a scan does not end with "No threats found" alone. |
+| 2026-12-23 | No more than 128 names wait to be read in a scan that walks on what is open, however many readers it has, and a reader lets go of a folder before it reads the file. Every name that waits keeps its folder open, an open folder is one of the files that a process may have open, and on Windows nobody can rename a folder above it for that long. |
 
 ## Open decisions
 

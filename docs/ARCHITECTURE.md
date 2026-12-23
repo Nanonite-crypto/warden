@@ -1420,7 +1420,7 @@ two looks.
 
 **What it costs.** A scan through a service whose list is empty asks
 nothing. With a folder in the list, every file that a scan opens is
-asked where it is: between 18 and 44 millionths of a second for a file
+asked where it is: between 18 and 47 millionths of a second for a file
 on CI's Windows, by the machine that a run was given, and half a second in a scan of sixteen
 on Linux.
 [BENCHMARKS.md](BENCHMARKS.md#what-leaving-a-folder-out-costs-a-scan)
@@ -1601,7 +1601,7 @@ crates/
                     pipeline, zip unpacking, the hash detector, and the
                     four things it asks a client for: who signed a
                     file, rights to read with, where an open file is,
-                    and a file by its name from an open folder
+                    and what is in an open folder, by its names
   warden-yara/      YARA layer: rule bundles and the detector that runs them
   warden-pe/        heuristic layer: a reader for Windows executables, the
                     indicators with their weights, the score, the detector,
@@ -1836,9 +1836,12 @@ with the service's own rights, which is what a scan on a schedule will
 be, has to open what it listed and nothing else:
 [the plan for it](ROADMAP.md#the-second-part-of-it-as-laid-out).
 
-The first step of that is built, and no scan uses it yet. The engine
-has a fourth seam, `Tree`, with one question so far: the file called
-by one name in an open folder, to be read.
+The first two steps of that are built, and no scan of the service
+uses them yet. The engine has a fourth seam, `Tree`, with three
+questions: the file called by one name in an open folder, to be read;
+the folder called by one name there, to be listed; and the listing of
+an open folder. [The walk on what is open](#the-walk-on-what-is-open)
+is made of the three. First the opening of a file:
 
 | What holds for the opening | How, on Windows | How, on Linux |
 |---|---|---|
@@ -1867,6 +1870,55 @@ A file that is handed over open is asked what it is before its first
 byte is read: whether it is a file, and whether its content is on this
 disk. The walk asks a folder's listing that, and a listing can be
 older than the opening.
+
+### The walk on what is open
+
+`Scanner::scan_open_folders` is handed open folders to start at, each
+with the path that a report is to show for it, and no path to open.
+From there it goes by three things only: the listing of a folder that
+is open, a folder by its one name from the folder that it was listed
+in, and a file by its one name in the same way. So what it reads is
+what it listed. The walk by paths, which every scan uses today, was
+shown to read what a path leads to by the time of the opening: in the
+test, a file with a finding that was put there in between.
+
+| What the walk does | Why |
+|---|---|
+| It is a loop with its own list of the folders that it is in, and goes into a folder when the listing names it | A tree can be made as deep as somebody likes, and a call inside a call for every level would end the program. Nothing is collected first, however many names a folder has |
+| It goes no deeper than its caller says, and names a folder below that as too deep | Every level that it is in is an open folder. For the service's scans the bound is 1,024 on Windows and 256 elsewhere, where a level is two open files |
+| A file that waits to be read is its one name and its open folder, and no path | A path for every waiting file would grow with the square of the depth. The path that a report shows is put together from the names on the way when something is said of the file, each name as it is written |
+| No more than 128 names wait, however many readers the scan has | Every name that waits keeps its folder open. A scan by paths lets 64 paths wait for every reader, and a path costs nothing but its length |
+| A reader lets go of the folder before it reads the file | A folder is held for as long as a name in it waits to be opened, not for as long as its files take to be read |
+| The listing is asked whether a file's content is on this disk, before the file is opened, and the open file is asked again | By Microsoft's description, opening such a file can fetch content already, and only a listing says so beforehand |
+
+With that a scan has at most this many folders open at a time: one for
+every level that the walk is in, one for every name that waits, and
+one for every reader that has taken a name and not opened its file
+yet. On Linux a test counts what the process has open, and it was what
+the bounds come to: 137 or 138 more than before the scan for 1,200
+folders with one file each and four readers, and 512 or 513 for 256
+folders one in the other.
+
+**What an open folder costs others.** On Windows nobody can rename or
+move a folder above one that is open; the open folder itself can be
+renamed, and a tree can be removed while a folder deep in it is open.
+The reviewer tried the three on a Windows 11, and the tests here
+rename and remove folders that the walk has open. So for as long as
+the walk is in a tree, and for as long as a name in a folder waits,
+the folders above cannot be renamed. The bounds above are what keeps
+that short, and how long it is in a real scan was not measured.
+
+**What the report says.** The reports of the two walks are the same
+for a tree that both can read, which a test asserts for a tree with
+links, a folder that may not be listed, a name that is no text, a long
+path and a folder that scans leave out. A folder below the bound has
+a reason of its own, `too_deep`, in layout 8 of the report, and the
+last lines of a report say it next to the result: such a scan does not
+end with "No threats found" alone. A file that another program holds
+back is named at once as in use by this walk, where the walk by paths
+waits for it. That is the next step.
+[TESTING.md](TESTING.md#the-walk-on-what-is-open) has what was run and
+what Windows said.
 
 ### Detection layers
 

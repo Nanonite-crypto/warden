@@ -2158,7 +2158,7 @@ went over as in every run before it.
 
 Every run since has had a machine of one kind or the other, and each
 answered as its kind had before. Run by run, up to the run of
-`5f38706`: how the machine's disk says that it is connected, what
+`d8f05a2`: how the machine's disk says that it is connected, what
 became of the mark between the two volumes, and what the two questions
 about a file cost on that machine, in millionths of a second for a
 file ([BENCHMARKS.md](BENCHMARKS.md#what-leaving-a-folder-out-costs-a-scan)
@@ -2183,11 +2183,14 @@ says what is timed):
 | `3260c66` | 10 | went over, three times of three | 33.7 | 6.2 |
 | `2d9026d` | 17 | stayed, three times of three | 18.4 | 3.9 |
 | `5f38706` | 10 | went over, three times of three | 44.1 | 5.9 |
+| `1c5a096` | 10 | went over, three times of three | 46.6 | 6.2 |
+| `217e52b` | 17 | stayed, three times of three | 21.3 | 5.1 |
+| `d8f05a2` | 10 | went over, three times of three | 39.9 | 6.2 |
 
-Within a volume the mark went over in every one of the seventeen runs,
-three times of three: fifty-one of fifty-one. Between two volumes it
-went over on each of the nine machines whose disk says 10, and on
-none of the eight whose disk says 17. What one of those printed, in
+Within a volume the mark went over in every one of the twenty runs,
+three times of three: sixty of sixty. Between two volumes it
+went over on each of the eleven machines whose disk says 10, and on
+none of the nine whose disk says 17. What one of those printed, in
 the fourth run:
 
 ```text
@@ -2213,7 +2216,7 @@ the machine of the sixth run, which carried the mark between its two
 volumes, both said NTFS with the same flags as well, and both disks
 the way numbered 10, which is what the first disk of the three
 machines before had said. So the way the disks are connected and the
-kind of name of the second volume go together in all seventeen runs: these
+kind of name of the second volume go together in all twenty runs: these
 runs cannot tell which of the two matters, or whether something else
 does that was not printed. One machine with the two mixed would. An entry of the list and a folder that is made to fit it are on
 one volume, so the answer within a volume is the one that matters
@@ -2695,6 +2698,167 @@ moment. A file that a server keeps in pieces, and a file whose content
 a cloud service would really have to fetch: the mark that the test
 sets is one that a program can set. And nothing of Windows' side is
 among the changes to the code, which are run on Linux.
+
+### The walk on what is open
+
+The second step of [the second part of the schedules'
+step](ROADMAP.md#the-second-step-of-it-as-built): a scan that is
+handed open folders to start at and no path, lists each folder through
+what is open, and opens every folder and every file by its one name
+from the folder that it was listed in. No scan of the service walks so
+yet. So what is tested is the walk by itself, held against the walk by
+paths that every scan uses.
+
+| Where | Against what | What it shows |
+|---|---|---|
+| The service's tests: 10 in `tests/walks.rs` | Both walks over the same trees on the file system of each of the two systems, with the real answers about folders and with a stand-in for some of them | The same report from both walks, below. What is put in the way between a listing and an opening is not read. A tree deeper than the walk goes is walked to the bound and says so. Every answer that an opening by name has becomes a reason in the report, and a listing that breaks off is said. A scan with nothing to start at is refused, and so is one whose scanner has paths to leave out, which this scan has no paths to compare with; a scan that was cancelled before it began reads nothing |
+| The service's tests: 1 in `tests/open_at_once.rs`, on Linux only | The process's own count of what it has open | How many files such a scan has open at a time, below |
+| The engine: 2 unit tests in `src/scanner.rs` | The names that lead to a folder | They make the path that a report shows. A name is put behind them as it is written, so one that looks like a path of its own does not take the place of what is before it. A chain of 200,000 names comes down on a thread whose stack would not hold a call for each |
+| Linux: 1 unit test in `src/places/unix.rs` | The folder by its name and the listing, as Linux answers | A folder is opened by its name and listed through what was opened: every name once, with what it is, a link as a link whatever it leads to, and a pipe as neither file nor folder. Nothing of that name; a file; a pipe; a link to a file, to a folder and to nothing, under a folder's name: each is told apart and none is opened. What is not one name is not looked up. 3,000 names in one folder are each given once, while another folder is listed in between. A folder is moved away after it was opened and another put where it was: what is listed, and what is opened by a name, is in the folder that was opened, and a link where a folder was listed is a link |
+| Windows: 2 unit tests in `src/places/windows.rs` | The same, as Windows answers | The same, with a junction for the link, a name that is half of a pair of units and so no text, which is listed as it is written and opened by it, a file that is marked as not on this disk, which the listing says, and 3,000 names in one folder, which is more than Windows hands over at a time, each given once while another folder is listed in between. A folder that is removed while it is held: nothing in it is found by a name, and what its listing said is below. And a file with a mark that nobody handles, below |
+| The command line: 1 unit test in `src/render.rs` | Reports that the test writes | With a folder that lay too deep, the line before the result says how many such folders there are, a scan that found nothing ends with "No threats found in what was scanned.", and such folders are listed under a heading of their own and not among those that could not be opened. A report without one reads as it did |
+
+**The same tree by both walks.** The tree has a link to a folder, which
+is a junction on Windows, and a link to a file, both to things outside
+the tree; a folder with nothing in it; a folder that may not be listed,
+with a file below it; a file whose name is no text and that the tests'
+signature database names; a path longer than the 260 characters that
+Windows takes without being told, with such a file at its end; a
+folder that the scan is to leave out, with such files in it and below
+it; twelve clean files and five that the database names; and one thing
+that has a name and is not read, which is a socket on Linux and on
+Windows a file that is marked as one whose content is not on this
+disk. Both walks scan it, with the list of what scans leave out and
+the real answers about where a folder is. The two reports have to be
+the same as JSON once five fields are taken out of each: when the scan
+began and ended, how long it took, and the two speeds that follow from
+that. The engine sorts every list of a report by path, so nothing is
+sorted for the comparison. The counts are asserted too: two reports
+with nothing in them would be the same.
+
+Three more configurations are compared in the same way. A start that
+is itself the folder to leave out, and one that lies in it: both walks
+name it as asked for and not scanned, and read nothing. A stand-in
+that does not say where the folder to leave out is: both walks go into
+it and leave its two files out one by one. And a stand-in that does
+not say where the start is: the same, with the folder not known for
+what it is from above.
+
+The folder that may not be listed is closed with the rights of the
+system, which do not hold whoever runs the tests everywhere: an
+administrator of Linux lists it all the same. The test expects one
+count or the other and prints which case it ran.
+
+**What is put in the way.** What this walk is for. A folder with one
+file is listed, and before the file is opened the test moves the
+folder away and puts a link where it was, to a folder with a file of
+the same name that the database names. The control is the walk by
+paths: it reads what the path leads to by then, and reports the
+finding. If it did not, the test would show nothing, and fails. The
+walk on what is open reads the file that it listed: one file, no
+finding, no link. The same with a folder that is a link by the time
+the walk goes into it: it is counted as a link and not gone through.
+On Windows the link is a junction.
+
+**As deep as it goes.** Eight folders one in the other, with a file
+that the database names in each and in the start. With a bound of 5
+the walk reads six of the nine and names the folder at the sixth level
+as too deep, once, with nothing below it counted; with a bound of 8 it
+reads all nine and gives the report of the walk by paths; with a bound
+of nought it reads the one file in the start. And at the bound that
+the service's scans have, which is 1,024 on Windows and 256 on Linux:
+a tree one level deeper than that is walked to its last level, with
+every level open at once, and the folder below is named. That ran on
+both systems.
+
+**A file with a mark that nobody handles.** The alias of an app in a
+user's folder is a file that stands for something else, with a mark
+that only the part of Windows which starts apps knows. Every user has
+some, and to a scan they are files that cannot be read. The two walks
+come to such a file by different openings, so the test asks whether
+they say the same of it. It makes a file with a mark of its own, of
+the kind that anybody may set on a file of theirs and that leads
+nowhere. From the run of `217e52b`, the first of this code on any
+Windows, where 1920 is Windows' number for a file that the system
+cannot access:
+
+```text
+a file with a mark that nobody handles: listed as Some((File, false)); opened by its path, Err(Os { code: 1920, kind: Uncategorized, message: "The file cannot be accessed by the system." }); by its name from its open folder, failed: The file cannot be accessed by the system. (os error 1920)
+```
+
+Both walks named it as no regular file, with that sentence of Windows
+as the detail, and read the plain file next to it. So the word to go
+through no link does not turn such a file into a link: it is refused
+as the usual opening refuses it. That is one mark, made by the test,
+and not an alias that Windows made.
+
+**A folder that is removed while it is held.** From the same run:
+
+```text
+a listing of a folder that was removed while it is held begins with: None
+```
+
+So its listing is empty, and no error: a folder that goes while the
+walk is in it ends there quietly, and what was not listed yet is not
+named.
+
+**How many files are open at a time.** Every level that the walk is in
+is an open folder, and every name that waits to be read keeps its
+folder open. So there are two bounds, on the depth and on how many
+names wait, which is 128 whatever the number of readers. On Linux a
+process can count what it has open, and a level costs two open files
+there, the folder and its listing. The test scans with four readers
+and looks at the count whenever something is opened by a name. Wide:
+1,200 folders with one file each, and readers that take a thousandth
+of a second over each file, so that the walk is ahead of them at once.
+Deep: 256 folders one in the other with a file in each. From the run
+of `217e52b` on CI's Linux:
+
+```text
+1200 folders with one file each, 4 readers: at the most 137 more open files than before the scan
+256 folders one in the other with a file in each, 4 readers: at the most 512 more open files than before the scan
+```
+
+The test fails above 128 and four and a few that are open for a
+moment, and above two for each of 257 levels and those few. It also
+fails below 128 and below 512, where it would have counted nothing.
+After each scan the count is what it was before. A third part has one
+file and a reader that looks at the count while it has the file, a
+fifth of a second after it was handed it: one file is open then, the
+file, and no folder. This counts on Linux. The walk and its queue are
+the same code on Windows, where a level is one handle, and nothing was
+counted there.
+
+**Changes to the code.** Thirty-six were made on Linux to see whether
+a test fails: to the walk, to what it says of each answer, to its
+bounds, to the rules about what a scan leaves out, to the names and
+their path, to Linux's folder by name and listing, and to the last
+lines of a report. Thirty-four made a test fail at once. Two did not,
+and the tests were changed until they did: a walk that asks every
+folder where it is and not only one that should lie in a folder to
+leave out, which gave the same report because the stand-in said where
+every folder is that it was asked about; and a second stroke behind a
+start that ends with one, which a comparison of paths does not see.
+
+The list of 171 from the steps before was run again as a whole against
+the code of `d8f05a2`. 165 made a test fail in that run. Three could
+not be made, because the lines that they change had been moved when
+Linux's opening of a file was given a part in common with the opening
+of a folder; with their text brought up to the code, each made a test
+fail. And the three that made none are
+[the three of the runs before](#the-folders-that-scans-leave-out-and-their-tests).
+The list is at 207 with this step's, of which 204 make a test fail.
+
+**Not tested.** A file or a folder that another program holds back:
+the walk names it at once as in use, and no test holds one back, which
+is the third step's. A file or a folder whose content a cloud service
+would really have to fetch, and what a listing through an open folder
+says of a folder that such a service fills in when it is listed: the
+mark that the tests set is one that a program can set. An alias that
+Windows made for an app, where the test's file carries a mark of its
+own. How many handles such a scan has open on Windows. And nothing of
+Windows' side is among the changes to the code, which are run on
+Linux.
 
 ### What of the service is not tested
 
