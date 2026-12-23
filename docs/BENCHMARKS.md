@@ -1138,8 +1138,8 @@ Raw results:
 Phase 6 puts a service between a scan and whoever asks for it. Its first
 piece is the service as a program in a terminal and the command line as
 its caller ([ARCHITECTURE.md](ARCHITECTURE.md#the-service-and-its-callers)).
-One question has a number so far: what does the way through the service
-cost?
+Two questions have a number so far: what does the way through the service
+cost, and what does it cost a scan that the service leaves folders out?
 
 ### A scan through the service
 
@@ -1204,6 +1204,75 @@ are 133 ms and 139 ms. Raw result:
 [2026-12-17-github-windows-runner-phase6-service.json](benchmarks/2026-12-17-github-windows-runner-phase6-service.json).
 It has not been run on the desktop yet, where the benchmark folder is all
 of System32.
+
+### What leaving a folder out costs a scan
+
+A scan through the service that leaves nothing out asks nothing about
+where a file is. Once a folder is in [the list](ARCHITECTURE.md#the-folders-that-scans-leave-out),
+every file that a scan opens is asked where it really is, before it is
+read. That is the price of going by where a file is and not by its
+path, and every scan through the service pays it, whoever asked and
+for whatever folder. A second question, how many names a file has, is
+asked only of a file that lies in a folder of the list, and a scan
+meets few of those: it passes such a folder over as a whole.
+
+**The questions by themselves, on Windows.** A unit test on CI opens
+2,000 files of `C:\Windows\System32` as a scan opens them, asks each
+of them both questions once before the clock runs, and then times
+each question over all of them.
+On a GitHub-hosted Windows runner (Windows Server 2025, the image
+`windows-2025-vs2026`, a scan there runs on 4 threads, the disk is
+NTFS), in the run of commit `9016b68` on 2026-12-23:
+
+| Question | Asked of | For each file |
+|---|---|---|
+| Where it is: whether it is on this computer, and its name by the volume's own name | Every file that the scan opens | 20.7 millionths of a second |
+| How many names it has | A file that lies in a folder of the list | 4.5 millionths of a second |
+
+So the price is about 21 millionths of a second for a file, on one
+thread, with the files' entries fresh in memory. For a scan of 300,000
+files that is six seconds of work, shared among the scan's threads. It
+is one run on a shared machine, so indicative, and it has not been
+measured on the desktop. The review of the layout had measured the
+same calls on another Windows before any of this was built, and found
+60 to 130 millionths of a second for the place and about 10 for the
+names.
+
+**A whole scan, on Linux.** In the development container (2 virtual
+CPUs, 7 GB RAM, a shared machine, so indicative), release build of
+commit `293e978`, the service in a terminal and `warden service scan
+/usr`: 128,474 files, 7.06 GB, every layer on, nothing found. The list
+was empty for one scan and had one folder for the next, in turns. That
+folder is an empty one outside of `/usr`, so the scan asks where every
+file is and leaves none out.
+
+| Run | List empty | One folder in the list, elsewhere |
+|---|---|---|
+| 1 | 15.44 s | 15.99 s |
+| 2 | 15.88 s | 16.46 s |
+| 3 | 15.79 s | 16.43 s |
+| 4 | 15.68 s | 16.41 s |
+| 5 | 16.97 s | 16.54 s |
+
+- **About half a second in sixteen.** In four of the five pairs the
+  scan that asks took 0.55 s to 0.73 s longer, which is 3.6 to 4.7
+  percent, or 4 to 6 millionths of a second of the scan's duration
+  for each file, on two threads. In the fifth pair it was the scan
+  with the empty list that took longer, by 0.43 s: that is the spread
+  of this machine, and it is as large as what is being measured. The
+  runs in the middle are 15.79 s and 16.43 s.
+- **On Linux the question is cheaper than on Windows.** It is one read
+  of the program's own link to the open file and one look at what
+  that link leads to. So this table is not a number for Windows. A
+  whole scan with and without a folder in the list has not been timed
+  there.
+- **What is left out is not paid for.** With `/usr/share` in the list
+  the scan passed that folder over as a folder, read 82,826 files and
+  5.90 GB, and took 12.18 s and 12.96 s in two runs.
+
+Raw results:
+[2026-12-23-dev-container-phase6-exclusions.txt](benchmarks/2026-12-23-dev-container-phase6-exclusions.txt).
+The line from CI is in [TESTING.md](TESTING.md#what-windows-answered-about-folders).
 
 ## False positives
 

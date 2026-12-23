@@ -14,7 +14,8 @@ hardware and reviews it before the next one starts:
 > **Status: phases 1 to 5 of 11 are done. Phase 6, a service and scans
 > that run on a schedule, has begun: the first of its four pieces is
 > built, the second but for its run in a virtual machine, and of the
-> third the first two of five steps.** The scan
+> third the first three of five steps, the third of them but for one
+> decision that is the author's.** The scan
 > engine has three detection layers: hash matching, YARA rules, and
 > heuristics that judge a Windows executable by its structure. It looks
 > inside zip archives, and it reads a path as it is written, so a file
@@ -28,9 +29,12 @@ hardware and reviews it before the next one starts:
 > Windows then starts it with the system's rights, and it scans for
 > each user with that user's own rights. It keeps its settings from one
 > run to the next, with a record of who changed them, and only an
-> administrator changes them. And it keeps a history of its scans, of
+> administrator changes them. It keeps a history of its scans, of
 > which a user is shown that user's own and an administrator
-> everybody's. That has run on the machines of the
+> everybody's. And an administrator can name folders that its scans
+> leave out: each is left out for where it really is and for which
+> folder it is, whatever path a scan comes by, and a scan says what it
+> left out. That has run on the machines of the
 > continuous integration and nowhere else yet.
 > Everything is driven from the command line: there is no GUI, no
 > installer, no scan on a schedule and no real-time protection yet.
@@ -207,9 +211,10 @@ routes to a signature, the list, and the limits.
 |---|---|
 | `warden scan <path>...` | Scans files and folders in parallel, including the files inside zip archives. Exit code 0 means clean, 1 means something was detected, 2 means an error. `--rules <bundle>` adds a rule bundle, `--json` prints the full report, `--no-trust` reports every rule match whoever signed the file. |
 | `warden-service run --console` | Runs Warden's service in this terminal, as the user who starts it and for that user, until Ctrl-C. It keeps the scan engine and scans for the programs that ask it. Nothing is installed. `--endpoint <name>` says where it listens, and `--state <folder>` where it keeps its settings and the history of its scans from one run to the next; without that it keeps nothing. |
-| `warden service scan <path>...` / `status` | Asks the service for a scan and prints the report that `warden scan` prints, with the scan's progress while it runs there. Ctrl-C cancels the scan in the service. `status` says how the service is doing, what it scans with and what it is set to. They talk to the installed service if there is one, and to one in a terminal otherwise. |
+| `warden service scan <path>...` / `status` | Asks the service for a scan and prints the report that `warden scan` prints, with the scan's progress while it runs there. Ctrl-C cancels the scan in the service. The exit codes are those of `warden scan`, and one more: 3 if nothing was scanned because all of it is in folders that scans leave out, which is not a clean result. `status` says how the service is doing, what it scans with, what it is set to and how many folders its scans leave out. They talk to the installed service if there is one, and to one in a terminal otherwise. |
 | `warden service settings` / `set <setting> on\|off` / `changes` | Shows what the service is set to; changes one setting; shows who changed what and when. The one setting so far is `archives`: whether scans look inside zip archives. A scan goes by the settings as they are when it starts. Every user may read them. At the installed service, changing one and reading who did take an administrator's rights. |
 | `warden service history` | Shows the scans that the service ran, the newest last: when each began, how it ended, what was scanned and the worst of the files that were reported. A user is shown the scans that the same user asked for without an administrator's rights, and a terminal with those rights everybody's, with who asked. A scan that was running when the service ended is there as one that did not finish. `--limit <n>` for more or fewer than twenty, `--json` for the answer as it came. |
+| `warden service exclusions` / `add <folder>` / `remove <number>` | Shows the folders that scans through the service leave out; names one; takes one back by its number. A folder is left out for where it really is and for which folder it is: a link to it, a drive letter that a user made up or another spelling leads to the same folder, and a folder that somebody puts in its place later is scanned. The list says of each folder who else can write into it, because whoever can write there can hide there. At the installed service all three take an administrator's rights, and every user is told how many folders there are. |
 | `warden service install` / `uninstall` | With an administrator's rights, on Windows: copies the programs into `C:\Program Files\Warden`, registers the service with Windows and starts it, or stops it and takes all of that off again. Installed, it runs as the system, starts with the computer, and scans for every user who is logged on, each with that user's own rights. `--rules <bundle>` and `--sigdb <file>` give it a rule bundle and a signature database of its own. |
 | `warden trust check <file>...` / `list` / `survey <folder>` | Says who signed a file, by which of three routes, and whether that publisher is on the trust list; prints the list; or checks every file of a folder and counts. Windows only. |
 | `warden quarantine add` / `list` / `info` / `restore` / `delete` | Moves files into the quarantine, shows what is in it, puts a file back with its content, timestamps and permissions, or removes an entry for good. `add` leaves a file that Windows itself signed where it is, unless `--even-if-signed-by-windows` is given, and a driver that Windows loads while it starts, unless `--even-if-loaded-at-boot` is given. On Windows, `add` also removes what starts the file, and `restore` puts it back. |
@@ -299,6 +304,42 @@ That is output from the Linux container in which the agent builds: a
 service in a terminal, asked by a user without administrator rights
 for a scan of a folder with the EICAR test file in it, and for one of
 a folder that is not there.
+
+A folder can be left out of every scan through the service, and a scan
+says so:
+
+```
+warden service exclusions add /tmp/try3/files/games
+```
+
+```
+Left out of every scan through the service from now on, as number 1.
+
+Scans through the service leave out what is in this folder:
+
+  1  /tmp/try3/files/games
+     named 2026-12-23T00:47:05Z by uid 0
+     scans leave it out
+     Note: when it was named, 1 folder below it was looked at, and none was found that others can write into
+```
+
+```
+warden service scan /tmp/try3/files/games
+```
+
+```
+Left out    /tmp/try3/files/games
+            Asked for, and not scanned: an administrator has set that scans through the service leave it out.
+
+Scanned     0 files, 0 B in 0.0 ms
+...
+Nothing was scanned: all that this scan came to is left out. That is not a clean result.
+```
+
+The same container, with the service started by its one user, who is
+the system's administrator there. The scan ended with the exit code
+3, and a scan of the folder above it read the one file next to
+`games`, said "Left out    1 folder", and ended with 0.
 
 On Windows the service can be installed instead, from a terminal that
 was started with "Run as administrator":
@@ -577,9 +618,11 @@ asks for requests that only the later pieces bring, and is not counted
 as met. The run in a virtual machine, through a restart, has not been
 made: its kit is written and has been rehearsed on CI.
 [The third piece](docs/ROADMAP.md#the-third-piece-as-planned) is
-planned in five steps, and the first two are built:
-[the settings](docs/ROADMAP.md#the-third-pieces-first-step-as-built) and
-[the history of scans](docs/ROADMAP.md#the-third-pieces-second-step-as-built).
+planned in five steps, and the first three are built:
+[the settings](docs/ROADMAP.md#the-third-pieces-first-step-as-built),
+[the history of scans](docs/ROADMAP.md#the-third-pieces-second-step-as-built)
+and [the folders that scans leave out](docs/ROADMAP.md#the-third-pieces-third-step-as-built),
+the last of them but for the author's word on who may read that list.
 The service keeps its settings in a small file that is replaced as a
 whole, and the first setting is whether scans look inside archives. An
 administrator changes it, a user reads it and is refused the change,
@@ -605,7 +648,24 @@ finish, and one user's many scans do not push another's few out of
 the file. On CI's Windows the installed service's process was ended
 from outside in the middle of a scan, and the next start had the scan
 as not finished; the second user was shown that user's own six scans
-of ten, and could not read the files.
+of ten, and could not read the files. With the third step, an
+administrator names folders that scans through the service leave
+out. A path says how a file was reached and not where it is, so a
+scan asks the system where each open file really is, and an entry of
+the list keeps which folder it means, by a number that the folder has
+for as long as it exists and by who owns it: a file system may give
+such a number to a new folder later, and a user cannot make a folder
+that belongs to somebody else. A file that has a second name outside
+of such a folder is read by that name. The service takes every folder that it is given and
+says what it sees: who else can write into it, what it found below
+it, and whether it is a whole drive or the folder of Windows itself.
+A scan names what it left out, and one that came to nothing else
+says "Nothing was scanned" and not "No threats found". On CI's
+Windows the second user's scan left the folder out by the folder
+above, by a drive letter of that user's own making and by the
+folder's own name; a link and then a new folder that the same user
+put where the folder had been were scanned; and the list was there
+after Windows had stopped the service and started it again.
 
 ## How this project is built
 

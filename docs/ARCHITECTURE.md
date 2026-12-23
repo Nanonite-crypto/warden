@@ -89,11 +89,11 @@ elevated caller.
 ## The service and its callers
 
 **What exists (phase 6: the first piece, the second but for its run in
-a virtual machine, and the first of the third piece's five steps):** the
-service as a program that runs in one of two ways, and the command line
-as its first caller: `warden service scan` and `status`, and for [what
-the service keeps](#what-the-service-keeps), `settings`, `set` and
-`changes`.
+a virtual machine, and the first three of the third piece's five
+steps):** the service as a program that runs in one of two ways, and
+the command line as its first caller: `warden service scan` and
+`status`, and for [what the service keeps](#what-the-service-keeps),
+`settings`, `set`, `changes`, `history` and `exclusions`.
 
 - **In a terminal**, `warden-service run --console`: with the rights of
   whoever started it, for callers that have those rights. Nothing is
@@ -104,9 +104,10 @@ the service keeps](#what-the-service-keeps), `settings`, `set` and
   the caller's rights](#with-the-callers-rights) and not with its own.
 
 The installed one keeps its settings from one run to the next, with a
-record of who changed them, a history of its scans, and a log. The one
-in a terminal keeps its settings and its history if it is given a
-folder for them, and nothing if it is not.
+record of who changed them, a history of its scans, the folders that
+its scans leave out, and a log. The one in a terminal keeps its
+settings, its history and those folders if it is given a folder for
+them, and nothing if it is not.
 
 ### The conversation
 
@@ -121,7 +122,7 @@ What goes over it is frames, and in each frame one message.
 - **A message** is one JSON object whose `type` says what it is. The
   caller's first message is `hello` with the version of the protocol it
   speaks. The service answers with its own `hello`, or with `refused` and
-  the versions it speaks. The version is 2. It counts up with every step
+  the versions it speaks. The version is 4. It counts up with every step
   of the work that adds requests, so that two builds never say one
   number and mean different things, and the two programs are installed
   together.
@@ -134,6 +135,10 @@ What goes over it is frames, and in each frame one message.
 | `settings` | `settings`: what the service is set to, and what there is to know about how that is kept |
 | `set`: one setting, and what it is to be | `settings`, as they are after it. From a caller who may not: `error` with the code `needs_administrator`, and nothing was changed |
 | `changes`: at most so many | `changes`: who changed what and when, the newest last, and how many older ones were left out. From a caller who may not: `needs_administrator` |
+| `history`: at most so many | `history`: the scans that the service ran, the newest last: the caller's own, or everybody's for a caller with an administrator's rights, and which of the two it is |
+| `exclusions` | `exclusions`: the folders that scans leave out, each with how it stands at this moment and what there is to know about it. From a caller who may not: `needs_administrator` |
+| `exclude`: this folder | `exclusions`, as the list is after it, with the number that the folder got. From a caller who may not: `needs_administrator`, and nothing was changed |
+| `include`: the folder with that number | `exclusions`, as the list is after it, with the entry that was taken back |
 | anything else | `error`, with a code for a program and a sentence for a person |
 
 A connection is always one side talking and the other listening. While a
@@ -142,12 +147,13 @@ why a scan is cancelled over a second one, by its job number. So neither
 side needs more than a read that waits and a write that waits, and the
 service needs no runtime for it: a thread for each caller.
 
-**A report comes in parts.** A report has four lists that grow with what a
+**A report comes in parts.** A report has five lists that grow with what a
 scan meets: the detections, the files with findings on record, what was
-skipped, and what was scanned in part. A scan of a whole disk by a user
-who may not read all of it fills them beyond what a frame holds. So the
-lists travel ahead of the report in `report_part` messages, and `finished`
-carries the rest. Every message fits a frame, whatever the scan met.
+skipped, what was scanned in part, and what was left out for where it
+is. A scan of a whole disk by a user who may not read all of it fills
+them beyond what a frame holds. So the lists travel ahead of the report
+in `report_part` messages, and `finished` carries the rest. Every
+message fits a frame, whatever the scan met.
 
 ### Every caller is a stranger, and so is the service
 
@@ -434,12 +440,16 @@ files of its own with a path that is not there, and with the path of
 another file, and gets the answers that the right path got: the path
 is a name to it.
 
-**Three things a scan as the caller does not do yet, or cannot.**
+**Folders that scans leave out** are compared with where an open file
+really is, and not with the text it was opened by: a caller's drive
+letter can stand for any folder. A file is asked once it is open, with
+the service's own rights, since the question goes by no name. A folder
+that the thread which lists asks about is asked while that thread has
+the caller's rights on, like everything that it does: [the folders
+that scans leave out](#the-folders-that-scans-leave-out).
 
-- *Exclusions.* The service has none so far. When it gets them, with
-  its settings, they have to be compared with where an open file really
-  is, and not with the text it was opened by: a caller's drive letter
-  can stand for any folder.
+**Two things a scan as the caller does not do yet, or cannot.**
+
 - *A file whose opening is held up.* A user can make the opening of a
   file of its own wait for as long as it likes. A thread of the scan
   then waits with it, where a request to stop does not reach it. With
@@ -722,6 +732,7 @@ and switching it off weakens what the service does for everybody.
 | `settings.json` | The settings, as JSON, with the number of the file's layout |
 | `changes.jsonl`, and `changes.jsonl.1` before it | Who changed what: one line of JSON for each change, at most 2,042 bytes long. 256 KiB, then the file is put aside in place of the one before it. If that cannot be done, nothing is dropped: the file grows on, and says so |
 | `scans-users.jsonl` and `scans-administrators.jsonl` | [The history of scans](#the-history-of-scans): two lines of JSON for each scan, at most 4,096 bytes each. 512 KiB for each file, then it is cut to its newer half |
+| `exclusions.json` | [The folders that scans leave out](#the-folders-that-scans-leave-out), as JSON, with the number of the file's layout. At most 64 folders |
 | `service.log`, and `service.log.1` | The installed service's log. A mebibyte each |
 | any of these with `.broken-1`, `-2`, ... | A file that the service could not use and put aside. With `.seen` after it, one that an administrator has seen to since |
 
@@ -1017,6 +1028,224 @@ The history is for knowing what the service did. It keeps the newest
 and not everything, and like the record it is no protection against
 an administrator, who can change its files.
 
+#### The folders that scans leave out
+
+The third thing that the service keeps is a list of folders that its
+scans leave out: a folder of games, a build folder, whatever is large
+and an administrator vouches for. `warden service exclusions` shows
+the list, `... add <folder>` names a folder, and `... remove <number>`
+takes one back.
+
+It is the most dangerous thing that the service keeps. A folder that
+is not scanned is where a program goes that does not want to be found,
+and the scans that it is left out of are everybody's: a user's own
+scans through the service too. So an entry is as narrow as it can be
+made, the service says what it sees about every folder that it is
+given, and nothing is ever left out in silence.
+
+**Who may ask for what.** Naming a folder and taking one back take an
+administrator's rights at the installed service, like changing a
+setting, and at a service in a terminal whoever may call it may do
+both. **Who may read the list is not decided.** [The phase's
+table](ROADMAP.md#phase-6-a-service-and-scans-on-a-schedule) gives the
+list to every user,
+like the settings. [The plan for this piece](ROADMAP.md#the-third-piece-as-planned)
+argues against that: a list of what is not scanned is a map for
+whatever wants to hide, and Microsoft took the same list out of the
+sight of users without administrator rights. Which of the two it is to
+be is the author's to say, and he has not said yet. As built, only a
+caller who may change the list is shown it, which is the side on which
+nothing is given away, and it is one function. Either way:
+
+- every caller is told how many folders there are, with `status`;
+- a scan's report names what that scan left out, by the path that the
+  scan came by, so nobody is told "no threats" about files that nobody
+  read;
+- which leaves a way to find out whether one given folder is left out:
+  ask for a scan of it.
+
+**An entry means one folder.** The path that an administrator writes
+is opened once, with that caller's rights, and what is open is asked
+where it really is. Everything after that is asked of the place, with
+the service's own rights: the folder there is opened, and asked which
+folder it is.
+
+- *Where it is* is a volume and the names from its top, as [the
+  engine](#the-scan-pipeline) compares them. On Windows the volume is
+  named without a drive letter (`\\?\Volume{...}\`), since a drive
+  letter is each user's own to define, and the names are as they are
+  written on the disk. A link in the path, a short name or another
+  spelling of upper and lower case all lead to the same answer.
+- *Which folder it is* is a number that the folder has for as long as
+  it exists, and who owns it. On Windows the number is the volume's
+  with the file's 128-bit one, on a file system that says of itself
+  that a file can be opened by its number, as NTFS does. On Linux it
+  is the device, the file's number and the moment it was made.
+
+All of it is kept. The place is what a scan compares. But a place is
+only where something is: the folder that was named can be gone a year
+later, and whoever may make a folder at that place could make one
+there and have it left out. So before every scan, each entry's place
+is opened once, with the service's own rights and without following a
+link at its end, and the entry counts only if what is there has the
+entry's number and its owner. The scan is then handed the place that
+this very folder has at that moment, which also covers a folder whose
+name was written in other letters since. If nothing is there, or a
+link, a file or another folder, the entry rests: nothing is left out
+for it, and the list says so, with what to do. What is put there
+while a scan runs is, for that scan, what was there when it started.
+
+The number alone would not do, and the first build had only that.
+[Microsoft's documentation](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/ns-fileapi-by_handle_file_information)
+says of such numbers that a file system is free to use one again once
+its file is gone. So somebody who may make folders where an entry's
+folder was could make them and remove them until its number comes
+round. What a user without administrator rights cannot make is a
+folder that belongs to somebody else: a folder is its maker's. The
+folder with the right number then has the wrong owner, and the entry
+rests. A folder that belongs to such a user in the first place is no
+better for this, and needs no trick: its owner can write into it as it
+is, and the entry says so. And a folder that changes hands rests until
+an administrator names it again, as what it is then.
+
+**What cannot be left out.**
+
+| What was named | Why not |
+|---|---|
+| A file | Only a folder can be left out |
+| A folder on a file system that does not say of itself that a file can be opened by its number. Microsoft documents of FAT that a file's number there can change; no such volume was tried | It could not be told from another folder that is put in its place. To go by the place alone for such a folder was considered and not built |
+| A folder on another computer | A path that names a share is turned down like a path to scan. One that only leads to another computer, through a link or a drive letter, has no place: Windows is not asked where such a file is, because it may have to open the folders above it one by one to answer, and the service would do that with the system's rights on a computer that a caller chose |
+| A folder that the service itself cannot open by its place, or of which the system does not say who owns it | It could not tell before a scan whether the folder is still the same |
+| A folder whose place takes more than 2,000 bytes to write, or a path longer than that | The list and its file have bounds |
+| A folder that is in the list, by its own number and its owner | It is told which number it has there |
+| A 65th folder | Whoever needs more names a folder that holds several, and is told what that means |
+
+**What an entry says about itself.** Leaving a folder out is safe only
+as far as nobody but an administrator can put a file into it. That is
+not the service's to decide, so it takes the folder and says what it
+sees, when the folder is named and every time the list is read:
+
+- *Who else can write into the folder itself*, read from its owner and
+  its access rights at that moment. On Windows what counts is who is
+  allowed to put something into the folder or to change who may, other
+  than the system, the administrators and the installer of Windows:
+  "every user of this computer can put files into it" for the groups
+  that every user is in, and other users and groups by name. An entry
+  of the access list that refuses something is not worked out against
+  the ones that allow, so the answer errs on the side of naming
+  somebody.
+- *What was found below it.* A folder like the one that holds the
+  users' own folders is closed itself and open one step further down.
+  So when a folder is named, the folders below it are looked at, the
+  nearest first, for the first one that somebody else can write into:
+  at most 2,000 of them, and for at most three seconds. What that
+  found is kept with the entry, with how many folders were opened and
+  asked and whether that was all of them. The look is not done again
+  when the list is read. An entry never says that nobody can write
+  below it.
+- *What it is*, if it is a whole drive, the folder of Windows itself
+  or one that holds it or lies in it, the folder that holds the users'
+  folders, or on a drive that can be taken out, where another drive
+  that is made to look like it would be left out as well.
+- *That another entry leaves it out already*, by that entry's number.
+
+There is no look at the folders above an entry. Whoever can put
+another folder in its place, or in the place of one above it, gets a
+folder that is scanned: that is what the folder's number and its owner
+are for.
+
+**In a scan.** The scan's line in the log says how many folders it
+leaves out and how many entries rest. The engine does the rest, by
+[its rules](#the-scan-pipeline): a folder that really lies in one of
+them is passed over whole, and a file that the scan opens is left out
+only if it is really in such a folder and has no second name
+anywhere. The report's fifth list has what was left out. The command line prints it, never
+with a number of files next to a folder that was passed over, and a
+scan that came to nothing but what is left out says "Nothing was
+scanned" where a clean scan says "No threats found", and ends with an
+exit code of its own, 3. The history has the two counts with each
+scan, and says it the same way. If the system did not say where some
+file or folder is, that file was scanned and that folder was walked,
+the report counts them, and the log says so once for the scan with
+the first reason.
+
+**The file** is `exclusions.json`, a part of the state like the
+settings: replaced as a whole, looked at before it is read, put aside
+if it cannot be used. What differs is what "cannot be used" leads to.
+It always means that no folder is left out, never that more is:
+
+- an entry that lacks its volume, its names, its number or its owner
+  makes the whole file one that is not what it should be, because an
+  entry without names would be a whole volume, and one without its
+  number or its owner would be whatever is at its place;
+- so does an entry that the service could not have written: a name
+  that is no name of a file, a number that the list has not given out,
+  the same folder twice, more folders than the list takes;
+- every caller is told with `status` that the list could not be used,
+  since every caller's scans read more than they did before, and the
+  record of changes has a line of the service's own about it.
+
+A number is not given out twice for as long as the file lasts, so a
+number in the record of changes names one entry. The record has a
+line for every folder that was named and every one that was taken
+back, with the path as it was written and the place.
+
+**What a real Windows showed.** [On CI's
+Windows](TESTING.md#the-folders-that-scans-leave-out-with-two-real-users),
+with the service installed and a second user without administrator
+rights: that user's scan left a folder of the list out by the folder
+above it, by a drive letter of the user's own making and by the
+folder's own name, and the last of these did not end like a clean
+scan. A file in the folder that the user gave a second name elsewhere
+was read. A link that the user put where the folder had been, and
+then a new folder under its name, were scanned, and the entry said
+that it rests. A folder whose name was written in other letters after
+it was named was still left out. The thread that lists was told where
+a folder is while it acted as the user. And a folder that is reached
+through the computer's own share [was not asked where it
+is](TESTING.md#what-windows-answered-about-folders).
+
+**What it costs.** A scan through a service whose list is empty asks
+nothing. With a folder in the list, every file that a scan opens is
+asked where it is: about 21 millionths of a second for a file on CI's
+Windows, and half a second in a scan of sixteen on Linux.
+[BENCHMARKS.md](BENCHMARKS.md#what-leaving-a-folder-out-costs-a-scan)
+has both.
+
+**What this does not do.**
+
+- *It does not make a folder that others can write into safe to leave
+  out.* It says so and takes it: the administrator decides. A file in
+  such a folder that others may write to is not looked for either,
+  only folders are.
+- *It does not follow a folder that changes hands.* An administrator
+  who takes a folder of the list over, or gives it to somebody, has
+  to name it again. Until then it is scanned, and the list says why.
+- *A file with a second name is not left out for the system's
+  answer.* The system may answer with any of a file's names, so a file
+  that has more than one is read wherever a scan opens it: by its
+  other name, and by its name in the folder too when a scan is given
+  that file. The report counts such files. A folder of the list is
+  still passed over as a whole, with whatever is in it.
+- *Deny entries, and entries that allow on a condition.* Neither is
+  worked out. The first can name somebody who is refused elsewhere,
+  the second counts as one that allows.
+- *A drive that can be taken out* is asked of Windows by its kind, and
+  a disk in a case with a cable is a fixed disk to Windows. Such a
+  folder gets no sentence.
+- *The name of a user or group of a domain* may be asked of the
+  domain's controller when the list is read, for the at most four that
+  a sentence names.
+- *A folder that a cloud service fills in on demand* can be left out.
+  What the look below it does there, which lists folders, was not
+  tried.
+- *The time bound of the look below* is checked between two folders. A
+  folder that takes long to open holds it up for that long.
+- *On Linux* all of this is there for the service in a terminal, and so
+  that most of what is decided from the answers is tested against a
+  real system. Who may write is read from the owner and the mode
+  alone.
+
 #### A file that is in the way
 
 A file in the folder whose access rights give the system nothing, or
@@ -1045,6 +1274,7 @@ service does this depends on what the file is:
 | `changes.jsonl` | Does not replace it, and keeps no record for this run. Changes are made and go to the log, and administrators are told to remove the file |
 | `changes.jsonl.1` | Leaves it where it is and keeps the record. Its lines are not read back, also where they could be, and whoever reads the record is told that they are missing. When the current record is full it is not put over this file: it grows on and says so, until the file is gone |
 | `scans-users.jsonl` or `scans-administrators.jsonl` | Does not replace it, and keeps no history in that file for this run. Scans run and are in the log, the other file is kept as before, and administrators are told to remove the file. The users whose scans would be in it are told that the history is not whole |
+| `exclusions.json` | As for the settings: nothing by itself. No folder is left out and every caller is told. The next change of the list by an administrator tries to put a new file in its place, and the record says who did that and how many folders the list has from then on. This is the code that the settings use, with the list's words; no test has a list that is in the way |
 
 The same goes for a file that the look finds open to other users and
 that cannot be moved. A file of the service's own making that is only
@@ -1073,16 +1303,21 @@ no settings and no record on its own, and says what it found.
   a thread of the test and as a program that Windows starts for the
   user. The run in the virtual machine, with a restart in it, is the
   rest of the last step: [the plan](ROADMAP.md#the-second-piece-as-planned).
-- **Most of what only an administrator may ask.** Changing a setting
-  and reading who changed it are there. To restore from the quarantine,
-  to set an exclusion or a schedule, come with the steps and pieces
-  that bring those things.
+- **Most of what only an administrator may ask.** Changing a setting,
+  reading who changed it, and naming a folder that scans leave out are
+  there. To restore from the quarantine and to set a schedule come
+  with the steps and pieces that bring those things.
+- **The author's word on who may read the list of folders that scans
+  leave out.** [As built](#the-folders-that-scans-leave-out), an
+  administrator.
 - **Starting again after a failure.** If the service stops with one of
   its numbers, or its program ends, it stays down until the computer
   starts again or an administrator starts it. Windows can be told to
   start a service again, and is not told so yet.
-- **Most of the state.** The settings and the history of scans are
-  kept. Exclusions and schedules are [the next steps](ROADMAP.md#the-third-piece-as-planned).
+- **Schedules.** The settings, the history of scans and the folders
+  that scans leave out are kept. Scans on a schedule are [the next
+  step](ROADMAP.md#the-third-piece-as-planned), after the second
+  piece's run in the virtual machine.
 
 ## Design rules
 
@@ -1135,8 +1370,8 @@ crates/
   warden-sigdb/     signature database: format, builder, reader, importers
   warden-engine/    detector interface, verdict policy, the parallel scan
                     pipeline, zip unpacking, the hash detector, and the
-                    two things it asks a client for: who signed a file,
-                    and rights to read with
+                    three things it asks a client for: who signed a
+                    file, rights to read with, and where an open file is
   warden-yara/      YARA layer: rule bundles and the detector that runs them
   warden-pe/        heuristic layer: a reader for Windows executables, the
                     indicators with their weights, the score, the detector,
@@ -1164,7 +1399,11 @@ crates/
                     one module that asks Windows for a pipe and for a
                     caller's token, and the installed service: what it
                     does under Windows' service manager, its folders, its
-                    log, and how it gets onto a computer and off again
+                    log, and how it gets onto a computer and off again;
+                    what it keeps: the settings, who changed what, the
+                    history of scans and the folders that scans leave
+                    out, with the one module that asks Windows about a
+                    folder
   warden-cli/       the `warden` command-line tool
   warden-calibrate/ development tool: measures the indicators on a public
                     dataset and fits their weights; not part of the scanner
@@ -1261,6 +1500,47 @@ read with. The walker then has them on while it lists, and a worker
 while it opens a file, and steps 3 to 6 run without them. A program
 that scans for somebody with fewer rights than its own needs that:
 [with the caller's rights](#with-the-callers-rights).
+
+**Leaving folders out, by where they are.** A scan can be handed
+folders to leave out, as places and not as paths, with something that
+says where an open file is. A path says how a file was reached and not
+where it is: a link, a drive letter of a user's own or another
+spelling reaches the same file by another path. So the engine asks
+about what it has open, and goes by five rules.
+
+1. Without folders to leave out, nothing is asked.
+2. Every file is asked after it is opened and before its first byte is
+   read. It is left out if its place lies in a folder to leave out and
+   it has exactly one name. No answer, a name that is not text, or a
+   second name somewhere: it is scanned.
+3. A folder that the scan was given is opened and asked, and left out
+   whole if it lies in one. A file that the scan was given goes by
+   rule 2.
+4. Below it, the walker keeps for every folder the place that the
+   folder should have if nothing on the way there is a link. Only a
+   folder whose place by that reckoning lies in a folder to leave out
+   is opened and asked, and it is passed over only if the answer
+   agrees. So a scan that leaves out one folder asks about one folder
+   and not about every folder that it walks.
+5. Links are not followed, as before.
+
+A place is a volume and the names from its top, and two places are
+compared name by name, exactly as each is written: a folder in which
+upper and lower case are different names is not taken for its
+neighbour, and what does not match is scanned. The report names what
+was left out by the path that led there, counts folders and files
+apart, and has no number of files for a folder that was passed over,
+because nobody counted them. A scan that read no file and left
+something out says that nothing was scanned, which is not a clean
+result. On Linux the engine asks the system itself. On Windows the
+answer takes calls that the engine does not make, and the service
+brings it: [the folders that scans leave
+out](#the-folders-that-scans-leave-out).
+
+This is not the engine's older way to leave something out, by a path
+that a client names, which goes by the text of paths. That one is for
+a program that scans with its own rights for its own user, where
+nobody else chooses a path.
 
 **What cancelling leaves.** A cancelled scan starts no further file, and it
 does not finish the ones it is reading either: a file of many gigabytes

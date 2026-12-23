@@ -1407,7 +1407,8 @@ happens to a file of its state that it cannot use:
 [ARCHITECTURE.md](ARCHITECTURE.md#what-the-service-keeps) describes it.
 It is tested in the same four places as the rest of the service. The
 history of scans has [a table of its own](#the-history-of-scans-and-its-tests)
-below.
+below, and so have [the folders that scans leave
+out](#the-folders-that-scans-leave-out-and-their-tests).
 
 | Where | What runs | What it shows |
 |---|---|---|
@@ -1496,6 +1497,77 @@ written after its place is given back. The test asks for the line at
 the moment the wait for the scans is over, and with the two in the
 wrong order the line is not there yet in that moment. It failed in
 both runs that were made with the mutation.
+
+#### The folders that scans leave out, and their tests
+
+Which folders scans through the service leave out, and how a scan
+leaves one out:
+[ARCHITECTURE.md](ARCHITECTURE.md#the-folders-that-scans-leave-out)
+describes the list, and [the scan pipeline](ARCHITECTURE.md#the-scan-pipeline)
+has the engine's five rules.
+
+| Where | What runs | What it shows |
+|---|---|---|
+| The engine, on every system: 15 tests in `tests/places.rs` | A scan over a tree in a temporary folder, with a stand-in for the system that knows each of the test's files by what it is and never by a path, says where the test says that file is, and writes down every question it is asked | A folder that lies in one to leave out is passed over, and nothing in it is opened. A folder that the scan was given is left out whole, and a file that the scan was given is asked like every file. A file is left out for where it is and not for the path that led to it. A file with a second name is scanned, whichever name the system answers with. A folder that should lie in one by its path, and does not, is walked, and what is below it is reckoned from where it is. Names are counted from the folder that is being listed. A folder whose place is not told is walked, and its files are asked one by one. A path of the scan without a place leaves nothing to count from. A file about which the system does not answer is scanned, and the report keeps the first reason that the system gave. What was left out is named up to a bound, and a path of the scan always. The observer hears of it, and the number of threads changes nothing. A file is asked with the program's own rights and a folder with those of the scan. Without folders to leave out, nothing is asked |
+| The engine, on Linux: 5 more in `tests/places.rs`, and 4 of the 6 unit tests in `src/places.rs` | The same scans with Linux's own answers, and those answers by themselves | A folder is left out by whatever path the scan comes to it: its own, a link to it, a link to a folder above it. A link that is put where the folder was leads to files that are scanned. A second name gets a file scanned. Names are compared as they are written, and the folder next to one whose name is not text is not taken for it. The system says where an open file is whatever it was opened by. A file has one name until it is given another. A file that is no longer where it was opened has no place, and neither has one that is called what Linux calls a removed file. A name that is not text is no answer |
+| The engine's report: 2 in `tests/scan.rs` | Reports that the test writes by hand | A report of layout 7 is read back as it was written. One of layout 6 is read as a scan that left nothing out. When "nothing was scanned" holds: no file read, and something left out |
+| The list: 6 unit tests in `src/exclusions.rs`, 2 in `src/state.rs` | The list as it is kept, and what is said about a place, with places that the test makes up | A folder gets a number that is not given out again. A folder is in the list once, by its own number, and the list has an end. A list that the service could not have written is not read: every one of an entry's nine fields has to be there, nothing may be there besides, and there are eleven ways for an entry to be wrong, the same folder twice, and more folders than the list takes. A whole drive and the folders that have a name are said by what they are. What was found below a folder is said as what was looked at, and folders that nobody looked at are not said to have had none among them. A file of the state that the next start would refuse to read for its size is not written |
+| Linux's answers about folders: 4 unit tests in `src/places/unix.rs` | The questions that the list asks, as Linux answers them | A folder is opened by its place, and nothing, a link or a file there is each told apart. A folder's number stays with it through another name and another place, and a new folder under its name has another. Who owns it, and who else can write, are read from the owner and the mode. The folders in a folder are listed without the links and the files |
+| In memory: `tests/exclusions.rs`, 18 tests. 4 run on Unix only, 1 on Windows only, and 1 everywhere but on Windows | The service's side with a folder for its state, callers that the test names, and the computer's own answers about folders. Some answers the test makes up in their place: who else can write into a folder, always, because the real answer depends on who runs the tests; and what a real folder cannot be made to say on demand, such as having no number, or another owner than a moment ago | An administrator names a folder: the answer has its number, where it really is and what the service sees about it; the file has every field; the user's scan and the administrator's own leave it out and say so, by the path that led there; a scan of the folder itself, and of a file in it, reads nothing and does not end like a scan that looked; every caller is told how many folders there are; the history has what each scan left out; the record says who named it, as what, and where it is; and the log has all of it. A user is refused the list and every change of it, and nothing changes. A folder is taken back by its number, is scanned again, and its number is not given to the next. What cannot be left out is refused with the reason: a file, nothing, a path that is not full or goes back up, a folder without a number of its own, one without a place, a path that is too long, a folder that the service itself cannot open, one that is swapped while it is looked at, the same folder twice, and a 65th; and with 64 in the list a scan still leaves each of them out. The list is there after a restart and holds. An entry that has lost its names makes the file one that cannot be used: no folder is left out, every caller is told, the log and the record say since when, and naming the folder again sees to it. A folder that is gone, a folder that somebody makes under its name, a file under its name and a folder that cannot be looked at: the entry rests in each case, the folder there is scanned, and the list and the log say so. An entry says who else can write into its folder, what was found below it and where, how far the look got, that it is the system's folder or holds it or lies in it, that it holds the users' folders, that another entry leaves it out already, and that its drive can be taken out. The look below goes level by level, stops at its bound, counts what it tried towards the bound and what it opened as looked at, and says when it did not get everywhere. An entry is known by its folder's number and by who owns the folder: a folder that has the number and another owner is not left out, and neither is one of which the system does not say whose it is, which cannot be named either; a folder that changed hands is named again as what it is now, its old entry rests next to the new one, and a list with both is read by the next start. The caller's rights are taken on once, for the one opening of the path that the caller wrote; reading the list and taking a folder back take none; a caller whose rights are not to be had, or cannot be taken on, gets nothing opened with the service's in their place. A scan in which the system did not say where two files are scans them, and the log says so once. A service without a folder for its state keeps no list and says so before it opens anything. On Unix: a folder that is named through a link, and one that was moved and is still reached by its old name through a link, are left out where they really are; a long path is shown without its middle, and a place that is too long is refused; a folder below whose name is not text is not looked at, and the entry says so. On Windows: a folder whose name is written in other letters after it was named is still left out. Elsewhere such a folder is not at its place, and is scanned |
+| As the programs: 2 tests in the command line's `tests/service.rs` | `warden service exclusions`, `add` and `remove`, `scan`, `status`, `history` and `changes` against a service in the test that keeps its state; and the same commands against a stand-in for the service that answers what the test tells it to | What the command line prints for an empty list, for a folder that was named and one that was taken back, and for a scan that left a folder out; that a scan of nothing but what is left out says "Nothing was scanned" and never "No threats found", and ends with the exit code 3, also as JSON and also for a file in the folder; that a path which was asked for and left out is the first thing the report says; `--show-skipped`; the history's words for each scan; the record's line; the errors of the service for a file and for a folder that is in the list; and that the list is there for a second service with the same folder. Against the stand-in: how each way for a folder to stand is printed, a place that is shown when it is not what was written, and that nothing the other end sends can rewrite the terminal, with the escape in every text of an answer and texts of twenty thousand characters |
+| The protocol: 3 unit tests in `warden-ipc` | The messages and the caller's half | The three requests and their answer travel under the names that the module's documentation gives, and a word for how a folder stands that this program does not know is read as "other". The end of a scan says whether anything was scanned, and one from before the counts is read as a scan that left nothing out. The caller's half takes the answer to each of the three requests |
+
+**Forty-two ways of breaking the engine's code** were tried against
+its tests, one at a time. Thirty-eight made a test fail as the tests
+were. Three did not apply, because the formatter had put the
+expression on one line, and made a test fail once their text matched.
+One was seen by no test: the name that Linux has for an open file,
+taken without a look at where it leads. The unit test for Linux's
+answers now makes a file that is called what Linux calls a removed
+one, and fails with that mutation.
+
+**Seventy-seven against the service's side**: the list's rules, the
+three requests, how a scan uses the list, the guard on the size of a
+file of the state, the check of a folder's path, Linux's answers about
+folders, the caller's half of the protocol, and what the command line
+prints and ends with. The first run had seventy-two. Sixty-eight made
+a test fail as the tests were. One did not compile as it was written,
+and made a test fail once it did. Three were seen by no test:
+
+- A folder below that could not be listed was passed over in silence.
+  No test had such a folder, and one has now.
+- A service that keeps nothing opened the folder before it said so.
+  The answer was the same either way, so the test now asks with a
+  path that is not there, which gets another answer if anything is
+  opened.
+- An entry without its number was read with an empty one. That one
+  changes nothing by itself: the check of the list refuses an empty
+  number as well. It is still in the list, next to two that were
+  added: the check taken away, and both taken away together. Each of
+  those makes a test fail.
+
+The code changed after that run, in what counts as looked at below a
+folder and in what bounds that look. Four mutations were written for
+what had changed, one of the old ones was the same as one of them and
+went, and the list of seventy-seven was run once more against the
+code as it was committed. Seventy-five made a test fail. One did not
+apply, because its text had moved, and made a test fail once it
+matched. And the one that changes nothing by itself made none fail.
+
+**Eight more** for what came after that, when the list began to keep
+who owns a folder: a folder with the number and another owner taken
+for the one that was named; a folder whose owner the system does not
+say, counted before a scan, and named; an entry with an empty owner,
+or with none, read from the file; a folder that changed hands that
+cannot be named again; a list that has one folder as what it was and
+as what it is, not read; and on Linux, every folder said to belong to
+one user. Each made a test fail.
+
+Nothing of Windows' answers is in either list. A mutation there
+cannot be run where the lists are run, which is Linux. What tests
+that code is CI's Windows: its own unit tests, the tests in memory
+and of the programs, which ask Windows itself there, and the
+installed service with two real users.
 
 #### The history, with two real users
 
@@ -1752,6 +1824,210 @@ and with what it kept: Removed { was_registered: false, layout: Layout { program
   folder is left after `warden service uninstall --remove-state`, now
   also says that the command removes the record of changes, which
   every start of the service makes.
+
+#### The folders that scans leave out, with two real users
+
+Part of the [installed service's test](#the-installed-service), on
+CI's Windows, in the run of commit `9016b68` on 2026-12-23. The user
+ending in `-500` is the test itself, an administrator. The second user
+has no administrator's rights. What follows is what the test printed.
+`Games`, `vault` and `scanned` are folders in a folder that the users
+of the computer may write into, as a second drive often is, each with
+one of the harmless files that the test's database calls a threat.
+
+The second user is refused the list and every change of it, as a
+thread of the test and as a program that Windows starts for that user:
+
+```text
+the second user asked which folders scans leave out: which folders scans leave out is told to callers with an administrator's rights, and this caller has none; `status` says how many there are; asked to have one left out: naming a folder that scans leave out takes an administrator's rights, and this caller has none; nothing was changed; asked to take one back: taking back a folder that scans leave out takes an administrator's rights, and this caller has none; nothing was changed
+`warden service exclusions add`, started by the second user (exit code 2): error: naming a folder that scans leave out takes administrator rights at the service that is installed on this computer, and this terminal has none. Open a terminal as administrator and run the command there. (The service: naming a folder that scans leave out takes an administrator's rights, and this caller has none; nothing was changed)
+```
+
+The test names `Games`. Its temporary folder is reached by a short
+name of Windows, `RUNNER~1`, and the answer shows where the folder
+really is next to what was written. It says who else can write there:
+every user, because the folder above gives them that, and the account
+in whose folder for temporary files all of this lies. The file has the
+place by the volume's own name, with no drive letter in it, and the
+folder's own number.
+
+```text
+the test asked to have a folder left out, and the service answered: {
+  "folders": [
+    {
+      "id": 1,
+      "as": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\.tmpwGnibp\\Games",
+      "place": "C:\\Users\\runneradmin\\AppData\\Local\\Temp\\.tmpwGnibp\\Games",
+      "at": "2026-12-23T00:46:03Z",
+      "by": "S-1-5-21-1326781838-1725453237-3268527573-500",
+      "stands": "left_out",
+      "notes": [
+        "every user of this computer can put files into it",
+        "runnervm8z2it\\runneradmin (S-1-5-21-1326781838-1725453237-3268527573-500) can put files into it",
+        "when it was named, there was no folder below it"
+      ]
+    }
+  ],
+  "added": 1
+}
+the file of the list: {"next":2,"folders":[{"id":1,"volume":"\\\\?\\Volume{6dac14b4-03cf-40bc-a178-4e89b2c5c4a0}\\","names":["Users","runneradmin","AppData","Local","Temp",".tmpwGnibp","Games"],"number":"7e7092377091f5dd-e3b0150000000f000000000000000000","as":"C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\.tmpwGnibp\\Games","at":"2026-12-23T00:46:03Z","by":"S-1-5-21-1326781838-1725453237-3268527573-500","below":{"looked_at":0,"all":true}}],"layout":1}
+`warden service exclusions`, started by the test (exit code Some(0)):
+Scans through the service leave out what is in this folder:
+
+  1  C:\Users\RUNNER~1\AppData\Local\Temp\.tmpwGnibp\Games
+     really at C:\Users\runneradmin\AppData\Local\Temp\.tmpwGnibp\Games
+     named 2026-12-23T00:46:03Z by S-1-5-21-1326781838-1725453237-3268527573-500
+     scans leave it out
+     Note: every user of this computer can put files into it
+     Note: runnervm8z2it\runneradmin (S-1-5-21-1326781838-1725453237-3268527573-500) can put files into it
+     Note: when it was named, there was no folder below it
+```
+
+The second user's scan of the folder above leaves `Games` out, as a
+folder: the thread that lists, which acts as the second user there,
+was told by Windows where the folder is. Asked for by its name, the
+scan reads nothing, says so, and ends with the exit code 3. (Archives
+were switched off at that point of the test, by its part about the
+settings.)
+
+```text
+the second user's scan of the folder above: 2 files, 2 detected; left out: 1 folders and 0 files: [LeftOut { path: "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\.tmpwGnibp\\Games", folder: true, root: false }]; the system did not say where 0 files or folders are
+`warden service scan` of the folder that is left out, started by the second user: exit code 3; 
+Warden 0.1.0
+
+Left out    C:\Users\RUNNER~1\AppData\Local\Temp\.tmpwGnibp\Games
+            Asked for, and not scanned: an administrator has set that scans through the service leave it out.
+
+Scanned     0 files, 0 B in 0.0 ms
+Speed       0 files/s, 0.0 MB/s on 4 threads
+Signatures  1 built-in, 4,000 from database (built 2023-11-14T22:13:20Z)
+Rules       1 built-in YARA rule
+Heuristics  13 scored indicators of a Windows executable's structure, suspicious from a score of 32, a second sign from 14
+Trust       2 publishers on the trust list; the match of a bundle's rule yields to a valid signature of one
+Archives    not unpacked: that was switched off for this scan
+Left out    1 folder, for where it is: an administrator has set that scans leave that out
+            What is in a folder that was left out was not scanned, and not counted.
+
+Nothing was scanned: all that this scan came to is left out. That is not a clean result.
+```
+
+A drive letter that the second user makes up for the folder above
+changes nothing. And a file in `Games` to which the same user gives a
+second name outside of it is read by that name, and by its name in
+the folder as well:
+
+```text
+the same through a drive letter of the second user's own, Z: 2 files, 2 detected; left out: [LeftOut { path: "Z:\\Games", folder: true, root: false }]
+with a second name for the file in it, outside it: a scan of the folder above detects 3; a scan of the file by its name in the folder: 1 files, 1 detected, 1 scanned for their second name
+```
+
+Then the folder goes, and the second user puts a link where it was,
+of the kind that every user may make, to a folder of that user's own
+with a threat in it. After that, a folder under the same name. Each
+time the entry rests, and what is there is scanned:
+
+```text
+the second user puts a link where the folder was (exit code 0): Junction created for C:\Users\RUNNER~1\AppData\Local\Temp\.tmpwGnibp\Games <<===>> C:\Users\RUNNER~1\AppData\Local\Temp\.tmpwGnibp\users-own
+the entry then: AnotherFolder: ["there is a link at its place now, which is scanned: name it again if it is what is meant"]
+a scan of the folder above: 3 detected, 1 links not followed, left out: []; a scan by the name that the folder had: 1 files, 1 detected, left out: []
+with a folder of the user's under its name: AnotherFolder: ["there is another folder at its place now, which is scanned: name it again if it is what is meant"]
+```
+
+A second folder, `vault`, is named, and then its name is written
+`VAULT`. It is the same folder and is left out where it is now. The
+record has both folders, and after Windows had stopped the service
+and started it again, the list was as before:
+
+```text
+a folder whose name was written in other letters after it was named: LeftOut, at C:\Users\runneradmin\AppData\Local\Temp\.tmpwGnibp\VAULT
+the record of changes has, about the list: ["exclusions.added null -> {\"id\":1,\"as\":\"C:\\\\Users\\\\RUNNER~1\\\\AppData\\\\Local\\\\Temp\\\\.tmpwGnibp\\\\Games\",\"place\":\"C:\\\\Users\\\\runneradmin\\\\AppData\\\\Local\\\\Temp\\\\.tmpwGnibp\\\\Games\"}", "exclusions.added null -> {\"id\":2,\"as\":\"C:\\\\Users\\\\RUNNER~1\\\\AppData\\\\Local\\\\Temp\\\\.tmpwGnibp\\\\vault\",\"place\":\"C:\\\\Users\\\\runneradmin\\\\AppData\\\\Local\\\\Temp\\\\.tmpwGnibp\\\\vault\"}"]
+after the stop and the start, the list of folders that scans leave out: [(1, AnotherFolder, "C:\\Users\\runneradmin\\AppData\\Local\\Temp\\.tmpwGnibp\\Games"), (2, LeftOut, "C:\\Users\\runneradmin\\AppData\\Local\\Temp\\.tmpwGnibp\\VAULT")]
+```
+
+#### What Windows answered about folders
+
+The unit tests of the one module that asks Windows about a folder
+print what they were told, on CI and nowhere else: on a developer's
+computer the same lines would name that computer's user. From the same
+run, of `9016b68`:
+
+```text
+a folder for temporary files is at Place { volume: "\\\\?\\Volume{6dac14b4-03cf-40bc-a178-4e89b2c5c4a0}\\", names: ["Users", "runneradmin", "AppData", "Local", "Temp", ".tmp7tkX98", "Games"] }
+which is written C:\Users\runneradmin\AppData\Local\Temp\.tmp7tkX98\Games
+a file with two names is at Some("file.bin") and at Some("second-name.bin")
+a folder's number is written 7e7092377091f5dd-b3b0150000009b000000000000000000, on a volume whose file system calls itself NTFS and says that a file on it can be opened by its number: true
+the folders that have a name here: [(System, Place { volume: "\\\\?\\Volume{6dac14b4-03cf-40bc-a178-4e89b2c5c4a0}\\", names: ["Windows"] }), (Users, Place { volume: "\\\\?\\Volume{6dac14b4-03cf-40bc-a178-4e89b2c5c4a0}\\", names: ["Users"] })]
+who else can write into the folder of Windows: []
+asked where \\localhost\C$\Windows is: Err(Custom { kind: Other, error: "it is on another computer, and only this computer is asked where its files are" })
+```
+
+The last of these lines is the only test of a file that is not asked
+where it is. No second computer is at hand in a test, so the folder is
+the one of Windows itself, reached through the share that Windows
+keeps of each drive for its administrators, by the computer's name: it
+comes the way a file on another computer comes. A file that really is
+on another computer has not been tried.
+
+Who else can write into a folder, next to what `icacls` says of the
+same folder. The first folder is as it was made. The lists of access
+rights of the six after it were each written as a whole by the test,
+through Windows' own function. The last two lines are a new folder
+before and after `icacls` was run on it:
+
+```text
+an ordinary folder of a user: ["runnervm8z2it\\runneradmin (S-1-5-21-1326781838-1725453237-3268527573-500) can put files into it"]; icacls: C:\Users\RUNNER~1\AppData\Local\Temp\.tmp3xOS03\own NT AUTHORITY\SYSTEM:(OI)(CI)(F) | BUILTIN\Administrators:(OI)(CI)(F) | runnervm8z2it\runneradmin:(OI)(CI)(F)
+closed to all but the system and the administrators: []; icacls: C:\Users\RUNNER~1\AppData\Local\Temp\.tmp3xOS03\closed NT AUTHORITY\SYSTEM:(OI)(CI)(F) | BUILTIN\Administrators:(OI)(CI)(F) | OWNER RIGHTS:(OI)(CI)(F)
+open to the users: ["every user of this computer can put files into it"]; icacls: C:\Users\RUNNER~1\AppData\Local\Temp\.tmp3xOS03\open NT AUTHORITY\SYSTEM:(OI)(CI)(F) | BUILTIN\Administrators:(OI)(CI)(F) | OWNER RIGHTS:(OI)(CI)(F) | BUILTIN\Users:(OI)(CI)(M)
+open to the users only in what is made in it: ["every user of this computer can write to what is made in it"]; icacls: C:\Users\RUNNER~1\AppData\Local\Temp\.tmp3xOS03\later NT AUTHORITY\SYSTEM:(OI)(CI)(F) | BUILTIN\Administrators:(OI)(CI)(F) | OWNER RIGHTS:(OI)(CI)(F) | BUILTIN\Users:(OI)(CI)(IO)(M)
+refused to the users and then allowed: ["every user of this computer can put files into it"]; icacls: C:\Users\RUNNER~1\AppData\Local\Temp\.tmp3xOS03\refused BUILTIN\Users:(OI)(CI)(DENY)(WD,AD) | NT AUTHORITY\SYSTEM:(OI)(CI)(F) | BUILTIN\Administrators:(OI)(CI)(F) | OWNER RIGHTS:(OI)(CI)(F) | BUILTIN\Users:(OI)(CI)(M)
+open to one account: ["NT AUTHORITY\\LOCAL SERVICE (S-1-5-19) can put files into it"]
+open to six accounts and groups: ["NT AUTHORITY\\LOCAL SERVICE (S-1-5-19) can put files into it", "NT AUTHORITY\\NETWORK SERVICE (S-1-5-20) can put files into it", "BUILTIN\\Guests (S-1-5-32-546) can put files into it", "BUILTIN\\Power Users (S-1-5-32-547) can put files into it", "2 more users or groups can write there"]
+a new folder, as icacls has it: C:\Users\RUNNER~1\AppData\Local\Temp\.tmp3xOS03\apart NT AUTHORITY\SYSTEM:(OI)(CI)(F) | BUILTIN\Administrators:(OI)(CI)(F) | runnervm8z2it\runneradmin:(OI)(CI)(F); after `icacls /inheritance:r` (which ended with Some(0)): C:\Users\RUNNER~1\AppData\Local\Temp\.tmp3xOS03\apart NT AUTHORITY\SYSTEM:(OI)(CI)(F) | BUILTIN\Administrators:(OI)(CI)(F) | runnervm8z2it\runneradmin:(OI)(CI)(F)
+and after `icacls /reset` (which ended with Some(0)): C:\Users\RUNNER~1\AppData\Local\Temp\.tmp3xOS03\apart NT AUTHORITY\SYSTEM:(I)(OI)(CI)(F) | BUILTIN\Administrators:(I)(OI)(CI)(F) | runnervm8z2it\runneradmin:(I)(OI)(CI)(F)
+```
+
+An entry for whoever owns the folder is not somebody who is named: who
+owns it is said apart from the list. And an entry that refuses is not
+worked out, so the fifth of these folders names the users although
+they are refused just what it is about.
+
+**Two things were learned from runs that failed.**
+
+- *Windows refused the first question, and the place of the answer in
+  memory is what made the difference.* The run of `d5adbcc`, the first
+  of this code on any Windows, failed in every test that asks where a
+  file is: "invalid access to memory location", error 998, to the
+  question whether the file is on another computer. In that same run
+  the release build, which the rehearsal of the kit uses, was
+  answered: the same code, with the structure that Windows fills in
+  at another place. The structure's own fields need four bytes of
+  alignment and no more. Given memory that begins on an eight-byte
+  boundary, in `3e5b683`, both builds were answered: a file on a disk
+  of the computer gets the error that the module takes for "not on
+  another computer", and a place. That eight bytes are what Windows
+  asks for is what these runs suggest. It was not found written down
+  anywhere.
+- *`icacls /inheritance:r` took nothing off the test's folders.* The
+  test of who else can write first closed a folder with `icacls`, and
+  the folder still named a user. The last two lines above say why. On
+  this machine a new folder in the user's folder for temporary files
+  has its three entries as its own, and not as entries that come from
+  the folder above, so there is nothing for that switch to take off.
+  The reading was right and the test was not. It now writes each
+  list as a whole. Why a new folder has its entries like that there
+  was not looked into. An earlier test of the installed service had
+  met the same with a file and had gone around it in its own way.
+
+The same run timed the two questions about a file. The first is
+asked of every file that a scan opens once a folder is in the list,
+the second only of a file that lies in such a folder:
+
+```text
+2000 open files of C:\Windows\System32: where each is, 20.7 microseconds a file (2000 answered); how many names each has, 4.5 microseconds a file (2000 answered)
+```
+
+[BENCHMARKS.md](BENCHMARKS.md#what-leaving-a-folder-out-costs-a-scan)
+has it with a whole scan on Linux.
 
 #### A file that the service itself is refused
 
@@ -2068,6 +2344,53 @@ both were written, and neither is marked read-only any more
   thread that opens it.
 - **A caller on another computer**, which the pipe is created to turn
   away.
+- **A file that really is on another computer.** That such a file is
+  not asked where it is, and so is never left out, is tried with a
+  folder of the computer's own that is reached through its own share.
+  A second computer was not there, and neither was a drive letter
+  that a user gave to a share.
+- **A number that comes round again.** An entry is known by its
+  folder's number and by who owns the folder, because a file system
+  may give the number of a folder that is gone to a new one. No test
+  makes that happen: how many folders it takes on NTFS, and whether
+  somebody can steer it, was not tried, and the design does not rest
+  on it being hard. What is tried is what the service does with a
+  folder that has the number and another owner, with a stand-in that
+  says so; and on CI's Windows, that the owner of a folder is read,
+  and that a folder which the second user makes where another was is
+  not the one that was named. That one has another number as well.
+- **A file system that gives its folders no lasting number, on a real
+  Windows.** That a folder on one is refused is tried with a stand-in
+  that says so. No volume with FAT or exFAT was attached to a machine
+  of the tests. The same goes for a drive that can be taken out: the
+  sentence about one is tried with a stand-in.
+- **A whole drive, the folder of Windows and the users' folders, named
+  for real.** What is said about each is tried with places that the
+  test gives those names. That Windows says where its own folder and
+  the users' folders are was seen on CI. Nobody named `C:\` or
+  `C:\Windows` at the installed service.
+- **Two volumes.** A place is compared by its volume first. Every
+  folder of the tests is on one volume, and the same names on another
+  are tried with places that the test makes up.
+- **A list of folders that is in the way, or cannot be written.** The
+  code is the one that the settings use, with the list's words. No
+  test has such a list.
+- **How long the look below a folder takes.** Its bound on folders is
+  tried, with small numbers. Its bound of three seconds is not, and
+  neither is a folder that takes long to open.
+- **A folder that is swapped while a scan runs, on a real system.**
+  That a folder which should lie in one to leave out, and does not, is
+  walked is tried with the engine's stand-in. Nobody raced a scan on
+  Windows.
+- **A folder that a cloud service fills in.** It can be left out,
+  because the listing of a scan goes into it. None was there.
+- **A folder in the list that the caller of a scan may not open.** The
+  thread that lists opens a folder with the caller's rights to ask
+  where it is. A folder that it cannot open is not left out. The
+  report counts it among what the system did not say the place of,
+  and as skipped for its access rights, like any folder that the
+  caller may not open; nothing in it is read. No test has that
+  folder.
 - **A caller that keeps asking the installed service.** The shares of
   the places and of the scans are tried in memory, with the installed
   service's own limits. Against the service as Windows runs it, with
