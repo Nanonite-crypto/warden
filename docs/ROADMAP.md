@@ -2097,7 +2097,7 @@ way.
 | What is at the place | What the scan does |
 |---|---|
 | The folder, or a new folder under its name | It is scanned. A schedule means what is in that place and not one folder for all time: unlike an entry of the list it keeps no number, no owner and no mark, because to scan too much is the safe side here |
-| Nothing, or a file | Nothing is scanned for it, and the history and `status` say that a schedule named something that was not there |
+| Nothing, or a file | Nothing is scanned for it, and the history and `status` say that a schedule named something that was not there. How loudly is below, where each place stands by itself |
 | A link, at the place or on the way to it | Nothing is scanned for it, and nothing is opened beyond the link. It is said in the same way, with that reason |
 | The folder, with its name written in other letters since | By this rule it is not at its place, and `status` says so with that reason, so that nobody has to search for it. A user who may write above the folder can keep it from being scanned in this way, as by giving it any other name. An administrator sets the schedule again |
 
@@ -2134,8 +2134,8 @@ and scans what it could open.
 |---|---|
 | It is opened | It is scanned |
 | Nothing is there, or a file, or a link at the place or on the way | It is not scanned, as above, and the others are |
-| Another program holds it | It is put aside and tried once more, when the other places are open and two seconds after the first try at the earliest. Held again, it is not scanned, and the others are |
-| None could be opened | Nothing was scanned, as above |
+| Another program holds it | It is put aside and tried once more, when the other places are open and two seconds after the first try at the earliest. Held again, it is not scanned, and the others are. The top of a drive of "everything" is a place like any other in this |
+| None could be opened | Nothing was scanned, as above. The moment counts as served all the same: by the rule for moments it was, and a second scan in the same night would be to the liking of whoever holds the places. Served, and not done |
 
 A place that was not scanned is said as loudly as a finding. To keep a
 folder from being scanned is what somebody with something to hide in
@@ -2149,9 +2149,31 @@ a folder can:
   read as that of a scan which found nothing.
 - `status` tells every caller that the last scheduled scan did not
   scan all that its schedule names, and how many places it did not.
-  Which places is for whoever may read the folders that a schedule
-  names.
+  Which places, and for which reason, is for whoever may read the
+  folders that a schedule names: "held" against "not there" would tell
+  more than the number does.
+- `status` tells every caller as well when a scheduled scan last
+  scanned all the places of its schedule: one date for a schedule,
+  kept with what the service remembers about it. The number alone is
+  gone after the next night that went well, and whoever holds a folder
+  every second night, or in the one night that matters, would be seen
+  by nobody who did not look that day. The date says since when, and
+  it shows a place that has been missing for months.
 - The log has a line for each.
+- And as a rule for every later piece: whatever tells of a finding
+  tells of a place that was not scanned. Today that is how the command
+  ends which shows the report of such a scan, and later a notice on
+  the screen.
+
+The review of these two blocks asked for the date and for the rule,
+and for the two sentences in the table about a drive's top and about a
+night in which nothing could be opened. Of the number for every caller
+it said: right. A user could learn from it whether a folder that he
+can hold is a place of a schedule, by holding it and looking at the
+number; he can learn that anyway by watching a file of his own there
+being opened in the night, and that a schedule left something out is
+what every user of the computer should know. That is thought, and not
+tried.
 
 Four smaller things that the steps of the second part left for this
 one:
@@ -2200,11 +2222,20 @@ anybody wrote:
 2. The folders on that way are opened from the top of the volume,
    name by name, each from the one before it and as what it is, with
    no link followed: as [the first part](#the-first-part-of-it-as-built)
-   opens a place.
-3. In such a folder the two files that describe a package are opened
-   by their names from the open folder, as files, without waiting for
-   a program that holds one, and not at all if their content is not on
-   this disk: as the walk opens a file.
+   opens a place, and with the right that it asks for on the way, which
+   is to be told about a folder and no more. With more, a program that
+   holds a folder above a package without sharing it would take the
+   package away from every file in it, and turn an app that nobody
+   doubts into a finding.
+3. The two files that describe a package are asked for by their names
+   from the file's own folder upwards, and the first folder that has
+   both is the package: the nearest above the file, and nothing above
+   it is asked, as the search by names has it today, with its bound of
+   32 levels. If what is found there vouches for nothing, the search
+   does not go on upwards, as it does not in a caller's scan, and the
+   finding is reported. The two files are opened as the walk opens a
+   file: as files, without waiting for a program that holds one, and
+   not at all if their content is not on this disk.
 4. What they say is held against the bytes that were scanned, as
    today. The signature has to hold and to lead to a publisher of the
    list, the list of the package's files has to be the one that was
@@ -2220,12 +2251,27 @@ chose by a name, and it does not: it opens the folders that are on the
 real way from the top of the volume to the open file, and in them two
 names of the check's own.
 
-Not known, and to be tried on CI's Windows before any of it is built:
+What the review of this block tried, on a Windows 11 with real
+packages of the Store, on NTFS, as an administrator and not as the
+installed service, and only reading. It looked at 124 folders of
+packages that have both files and opened 32,904 files in them by the
+paths under which a walk finds them, which was not every folder: it
+stopped after two minutes.
 
-- Whether an open file in a package's folder is told a place whose
-  names lead back to it. A file with a second name is told one of its
-  names, and if that is the one outside the package, no package is
-  found, which is the safe side.
+| What was asked | What came of it |
+|---|---|
+| Whether the place that Windows tells of an open file is the name that the file was found by | For 32,881 of the 32,904, exactly. About 2,600 of the files have between two and more than five names, and each was told the name that it was opened by and no other. So a file that a scan finds in a package's folder is not told a name outside it |
+| The other 23 | All of one package, whose folder in the apps' folder is a link to a folder elsewhere. A scan does not go through the link and comes to those files at their real place, where the two files are not beside them: no package is found, as by names from that place. The safe side, and a real case |
+| The way down, for 590 programs, at most 25 of a package | Each folder was opened by its name from the one before it, with no link followed and with the two names asked for in every folder. For 587 a folder with both files was found, and the last opening by name was the same file, by its number, as the open one. The other three are of the package behind the link. No folder on the way refused |
+| What it costs | 14 openings and one thousandth of a second for a file, on a computer that was busy; the place by itself about a tenth of that |
+| A folder above that a program holds without sharing it | Opened to be listed or to be passed through: refused, as in use. Opened to be told about it and no more: opened, and the folder below and a file in it were opened from there. That is the right of step 2 |
+
+One program could not be opened at all, by an administrator either.
+No signature and no list of a package's files was checked on this
+way: what was tried is that the folders and the two files are reached.
+
+Still not known, and CI's to show before any of it is built:
+
 - Whether the folders above such a file are opened one by one with
   the rights that the installed service has.
 - Whether CI's Windows has a package of the Store to try it on. A
@@ -2233,10 +2279,9 @@ Not known, and to be tried on CI's Windows before any of it is built:
   machine trusts, and to make the machine trust the test would be a
   change to its list of certificates. Without a package there, the way
   is tested with a stand-in for what Windows says of the signature, as
-  the route by names is today, and its first real package is on the
-  author's computer, in a run that is his to make.
-- What it costs for a file. The check is asked only about a file with
-  a finding that a signature could outweigh, which is few files.
+  the route by names is today; what the review tried is then what
+  there is about real packages, until a run on the author's computer
+  that is his to make.
 
 *By saying it.* If the first way does not hold, a scheduled scan looks
 for no package, and that is said where somebody decides and where
@@ -2386,10 +2431,12 @@ schedule, and the scan is in the administrators' file.
   held at both tries, of which the others are scanned and that one is
   named, counted before the result and kept in the history; a place
   that is held at the first try and let go of before the second, which
-  is scanned; and a file with a finding in a folder with the two files
-  of a package, with a stand-in for what Windows says of the
-  signature, which a scheduled scan clears by where the file is and
-  not by what it is called.
+  is scanned; a place that is held every second night, after which
+  every caller is still told the date of the last night in which all
+  places were scanned; and a file with a finding in a folder with the
+  two files of a package, with a stand-in for what Windows says of
+  the signature, which a scheduled scan clears by where the file is
+  and not by what it is called.
 - *As the programs*, with the real clock and a schedule for the next
   minute: the service's program is ended from outside in the middle of
   a scheduled scan, twice.
@@ -2438,13 +2485,18 @@ it, not built, and open to the author's word:
 10. Added on 2026-12-23: a scheduled scan opens each of its places by
     itself and scans what it could open. A place that is held gets a
     second try, and one that was not scanned is said as loudly as a
-    finding. A caller's scan still fails as a whole.
+    finding: whatever tells of a finding tells of it, and every caller
+    is told how many places the last scheduled scan did not scan and
+    when a scan last scanned them all. A caller's scan still fails as
+    a whole.
 11. Added the same day: a scheduled scan finds a file's package by
-    where the open file is, on what is open, if what is not known
-    about that holds on CI's Windows. If it does not, such a scan
-    looks for no package and says so wherever a schedule is set and a
-    scheduled scan is read. It goes by no name either way, and
-    schedules are given to nobody before one of the two is built.
+    where the open file is, on what is open: the nearest folder above
+    the file that has the two files of a package, and none above it.
+    That holds if what is not known about it holds on CI's Windows. If
+    it does not, such a scan looks for no package and says so wherever
+    a schedule is set and a scheduled scan is read. It goes by no name
+    either way, and schedules are given to nobody before one of the
+    two is built.
 
 ##### The first part of it, as built
 
