@@ -1150,8 +1150,8 @@ out to have a limit of its own.
   [Asked on CI's Windows](TESTING.md#what-windows-answered-about-folders)
   by a program that could write to both and had not switched on the
   right to restore files, the mark went from a file or a folder to
-  another within a volume every time, twelve times in four runs, and
-  between two volumes on three machines of four. The
+  another within a volume every time, fifteen times in five runs, and
+  between two volumes on three machines of five. The
   reviewer asked as a user without an administrator's token, on one
   volume of a Windows 11: the mark went over where both were opened to
   read and to write, three times of three, and did not where they
@@ -1364,7 +1364,7 @@ two looks.
 **What it costs.** A scan through a service whose list is empty asks
 nothing. With a folder in the list, every file that a scan opens is
 asked where it is: between 21 and 41 millionths of a second for a file
-on CI's Windows, in four runs, and half a second in a scan of sixteen
+on CI's Windows, in six runs, and half a second in a scan of sixteen
 on Linux.
 [BENCHMARKS.md](BENCHMARKS.md#what-leaving-a-folder-out-costs-a-scan)
 has both.

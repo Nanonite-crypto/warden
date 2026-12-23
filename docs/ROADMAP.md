@@ -1715,6 +1715,14 @@ built](#the-review-of-the-step-as-it-was-built):
 10. A scan tells its caller how many folders of the list it did not
     leave out, and the status tells a caller who may read the list how
     its folders stand at that moment.
+11. An answer that would end an entry is held against the volume
+    first: only the volume that the folder was named on can say that
+    the folder is gone. Under another volume of the same name the
+    entry rests. The price is that the entries of a volume which was
+    made anew under its old name stay in the list until an
+    administrator takes them back.
+12. The look at the list when the service starts is taken beside the
+    callers, and not before the service has said that it runs.
 
 **Not built, and written down.** A look for files in a folder of the
 list that others may write to: only folders are looked at. Working
@@ -1785,9 +1793,9 @@ that runs on CI only asked Windows what it does when a program says
 that of two things it can write to, without the right to restore
 files. In each of three runs the mark went from the one to the other
 six times of six: from a file or a folder to another, within a volume
-and between two. A fourth run, on a machine whose second volume is of
-another kind, had the same within a volume and a refusal between the
-two, which nothing that was printed explains. The reviewer then asked the same as a user without an
+and between two. A fourth and a fifth run, on machines of another
+kind, had the same within a volume and a refusal between the two,
+which what the test printed of the two volumes does not explain. The reviewer then asked the same as a user without an
 administrator's token, on one volume: the mark went over three times
 of three where both were opened to read and to write, and did not
 where they were opened for less.
@@ -1851,7 +1859,22 @@ a scan would shorten it, and is not built.
   once. A change to the code that no test noticed showed it, and the
   comment now says what the comparison is kept for.
 
-**What CI ran.** Four runs, and the last two were green in every job.
+**A third reading**, of the rule as it was built, found that it holds
+and that each of the conditions above is met, and three things to mend
+before the next step. They are done.
+
+| The review found | What was done |
+|---|---|
+| A drive that arrives between two looks ends its entries. "Nothing is there" is put together from a look at the place and one at its volume. If the drive is away at the first and there at the second, the folder reads as gone from a volume that is there. And the look at the service's start falls into the moment at which drives arrive | "Nothing is there" has to be said twice: the whole question is asked once more, and that answer stands. It is one rule in the seam to the system, with a test, and the looks of both systems go through it |
+| The look at the start ran before the service told Windows that it runs. It opens up to 64 folders, and a disk that is asleep or failing would have held up the start of a service for a folder that it leaves out | The look is a call of its own, which the two programs make on a thread of its own once they take callers. A service that starts opens no folder of its list, which a test counts. Nothing is lost, because every scan looks for itself |
+| Another medium under the same volume name. By how Windows keeps the names of volumes on the reviewer's machine, a card reader would keep its name whatever card is in it. Another card is then a volume that is there, the folder is not on it, and the entry would be over although the folder is where it was, on the first card. Read and not tried: no card reader was at hand | An answer that would end an entry is held against the volume first: decision 11. A folder's number begins with its volume's serial number, and the top of the volume says which one is there. If it is another, the entry rests, and the list says that another volume is there |
+| "Nobody brings it about without having changed the folder first": or a folder above it | Said so |
+| A scan on a schedule has no caller to tell that an entry was taken out | For the layout of the next step: the history is to keep it with the scan, as it keeps how many folders were not left out |
+
+The review had no explanation either for the mark that two machines of
+CI did not carry between two volumes.
+
+**What CI ran.** Five runs, and the last three were green in every job.
 `5cb23c2`, the mark and the smaller points: one test of the command
 line failed on Linux and on Windows, the one that depended on who runs
 it, and the other 922 tests on Linux and 991 on Windows passed.
@@ -1869,7 +1892,9 @@ service took the entry out, and the record has the service's line.
 these documents: 927 and 997 again, the fuzz targets and the
 rehearsal. In that run Windows refused to carry a mark between two
 volumes, which the three runs before it had not seen; within a volume
-it carried it as before.
+it carried it as before. `7a6138f`, in which the test prints what the
+two volumes say of themselves: 927 and 997, green, on a machine of
+that kind again.
 [TESTING.md](TESTING.md#the-folders-that-scans-leave-out-with-two-real-users)
 has what it printed, [what Windows answered about
 marks](TESTING.md#what-windows-answered-about-folders), and the
@@ -2051,6 +2076,8 @@ that were made to see whether a test fails.
 | 2026-12-23 | An entry of the list ends with its folder. A look that finds the folder gone from a volume that is there, or something else at its place, takes the entry out of the list and writes a line into the record of changes as the service's own, with what an administrator needs to name the folder again. The looks are when a scan starts, when it ends, and when the service starts. Any scan can cause it, a user's too, and it only ever leads to more being scanned. A drive that is away, or a folder that could not be looked at, leaves the entry resting. The reason is what CI's Windows showed: whoever may write into a folder can carry its mark to another one, so an entry that rests is one that a made-up folder could bring back. Proposed by the agent after that run; the review agreed, said that it is to be built before the next step, and set its bounds. Open to the author's word. |
 | 2026-12-23 | The folders of the list are not held open while a scan runs: a folder that scans leave out should not be one that cannot be removed or made anew because of the scanner. They are looked at once more when the scan has ended, and the log says if one is no longer the folder that was named. The review had asked that they be held open, and agreed to this. |
 | 2026-12-23 | A scan tells its caller how many folders of the list it did not leave out and how many the service took out of the list, and the history keeps the first with the scan. The status tells every caller how long the list is, and a caller who may read the list how many of its folders are left out at that moment, how many are not, and into how many of them others can write. The counts are fields of the protocol's version 4, which no release has carried, and are left out when they are zero. Asked for by the review. |
+| 2026-12-23 | Only the volume that a folder of the list was named on can say that the folder is gone. The name of a volume can stand for a drive and not for what is in it, so an answer that would end an entry is held against the volume that is there, by the serial number that the folder's number begins with; under another volume the entry rests. The entries of a volume that was made anew under its old name therefore stay until an administrator takes them back: nothing is left out for them, and no folder of the new volume can be made to fit them. Proposed by the review, which had read and not tried it; made by the agent, and open to the author's word. |
+| 2026-12-23 | The service looks at its list once when it has started, beside its callers and after it has told Windows that it runs, and "nothing is there" has to be said twice before it ends an entry. Asked for by the review. |
 | 2026-12-23 | A drive counts as one that can be taken out also by how its disk is connected: by USB, by FireWire or as a card. And whether a file is on another computer is asked in two ways, by the device that it is on and by the protocol that it is reached by, of which either saying so is enough. Asked for by the review. |
 
 ## Open decisions
