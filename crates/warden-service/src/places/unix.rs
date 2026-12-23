@@ -334,7 +334,10 @@ impl Unix {
             })?;
         // And what was opened is what decides: the path can lead
         // elsewhere between the look and the opening.
-        let kind = open.metadata().map_err(NotStarted::Failed)?.file_type();
+        let kind = open
+            .metadata()
+            .map_err(|error| NotStarted::does_not_say(&error))?
+            .file_type();
         if kind.is_dir() {
             Ok(Started::Folder(open))
         } else if kind.is_file() {

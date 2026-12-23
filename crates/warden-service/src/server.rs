@@ -2551,6 +2551,15 @@ pub(crate) fn scan_on_what_is_open(
 ) -> Result<ScanReport, ScanError> {
     let mut starts = Vec::with_capacity(roots.len());
     for root in roots {
+        // An opening can take long where another computer decides how
+        // long, and a request can name many paths. A scan that was
+        // told to stop opens no further start: it ends with what it
+        // has, as a scan that was cut short, and reads nothing. The
+        // first start is always opened, so that there is a scan to
+        // cut short.
+        if !starts.is_empty() && cancel.is_cancelled() {
+            break;
+        }
         let named = |source| ScanError::Root {
             path: root.clone(),
             source,
@@ -2868,16 +2877,21 @@ fn chain(error: &dyn std::error::Error) -> String {
 }
 
 /// What kind of failure a scan that could not start is, for the caller.
-fn code_of(error: &ScanError) -> ErrorCode {
+pub(crate) fn code_of(error: &ScanError) -> ErrorCode {
     match error {
         ScanError::NoRoots => ErrorCode::BadRequest,
         ScanError::Root { source, .. } => match source.kind() {
             // The path is written in a way that no scan starts at,
-            // whatever is on the disk.
-            io::ErrorKind::InvalidInput | io::ErrorKind::InvalidFilename => ErrorCode::BadRequest,
+            // whatever is on the disk: the service refused it itself,
+            // without asking the system, or the system says that a
+            // name is no name.
+            io::ErrorKind::InvalidInput if source.raw_os_error().is_none() => ErrorCode::BadRequest,
+            io::ErrorKind::InvalidFilename => ErrorCode::BadRequest,
             // What it names cannot be scanned: nothing is there, it is
             // closed to the caller, another program holds it, or it is
-            // neither a folder nor a file.
+            // neither a folder nor a file. Also where the system calls
+            // a question wrong that was asked of what is there: that
+            // is not about how the path is written.
             _ => ErrorCode::NotFound,
         },
         _ => ErrorCode::Internal,
@@ -3503,6 +3517,45 @@ mod tests {
         assert_eq!(code_of(&ScanError::NoRoots), ErrorCode::BadRequest);
     }
 
+    /// A scan that was told to stop before it has opened anything is
+    /// still a scan, which was cut short: it opens its first start and
+    /// no other, and reads nothing. Without a start there would be no
+    /// scan to cut short, and the caller would be told that it asked
+    /// for nothing.
+    #[test]
+    fn a_scan_that_is_told_to_stop_before_it_began_is_one_that_was_cut_short() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file.bin");
+        fs::write(&file, "what is in the file").unwrap();
+        let system = places::of_this_computer();
+        let scan = |cancel: &CancelToken| {
+            scan_on_what_is_open(
+                &*system,
+                &Scanner::builder().build(),
+                &[dir.path().to_path_buf(), file.clone()],
+                &mut warden_engine::NoObserver,
+                cancel,
+                None,
+                &[],
+            )
+            .unwrap()
+        };
+
+        let told_to_stop = CancelToken::new();
+        told_to_stop.cancel();
+        let report = scan(&told_to_stop);
+        assert!(report.cancelled);
+        assert_eq!(report.stats.files_scanned, 0);
+        assert_eq!(report.roots, [dir.path().to_path_buf()]);
+
+        // Not told to stop: both paths, and the file read once for
+        // each.
+        let report = scan(&CancelToken::new());
+        assert!(!report.cancelled);
+        assert_eq!(report.stats.files_scanned, 2);
+        assert_eq!(report.roots.len(), 2);
+    }
+
     #[test]
     fn a_path_that_cannot_be_scanned_and_a_path_that_is_written_wrongly_are_told_apart() {
         let with = |source: io::Error| {
@@ -3542,6 +3595,20 @@ mod tests {
                 "{kind:?}"
             );
         }
+        // The system's word for a question that it does not take is
+        // an error of the same kind, and is not about the path: it is
+        // what a whole volume answers when it is asked what it is.
+        let not_taken = || io::Error::from_raw_os_error(if cfg!(windows) { 87 } else { 22 });
+        assert_eq!(not_taken().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(with(not_taken()), ErrorCode::NotFound);
+        let unanswered = crate::places::NotStarted::does_not_say(&not_taken()).into_error();
+        assert!(
+            unanswered
+                .to_string()
+                .starts_with("what was opened does not say whether it is a folder or a file: "),
+            "{unanswered}"
+        );
+        assert_eq!(with(unanswered), ErrorCode::NotFound);
         // What a start that cannot be scanned is told in.
         assert_eq!(
             crate::places::NotStarted::Held.into_error().to_string(),

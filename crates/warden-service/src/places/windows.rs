@@ -1552,7 +1552,8 @@ impl System for Windows {
             return Err(NotStarted::Other("a pipe or a device"));
         }
         // A whole volume is of a disk too, and does not answer this.
-        let (attributes, _) = what_it_is(open.as_raw_handle()).map_err(NotStarted::Failed)?;
+        let (attributes, _) =
+            what_it_is(open.as_raw_handle()).map_err(|error| NotStarted::does_not_say(&error))?;
         if attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
             Ok(Started::Folder(open))
         } else {
@@ -3246,6 +3247,74 @@ mod tests {
             )
         );
         assert!(took < Duration::from_secs(10), "it waited: {took:?}");
+    }
+
+    /// A link can lead to a whole volume. By the reviewer's trial on a
+    /// Windows 11, what is opened then is of a disk and does not answer
+    /// whether it is a folder or a file, and Windows' own words for
+    /// that read as if the path were written wrongly. Such a start is
+    /// refused, nothing is read through what was opened, and the
+    /// caller is told that the path cannot be scanned and not that the
+    /// request was wrong.
+    #[test]
+    fn a_link_that_leads_to_a_whole_volume_is_no_start() {
+        if !on_a_machine_for_tests() {
+            println!(
+                "not run: it takes the right to make a symbolic link, which CI's runner has, \
+                 and it opens a whole volume, which is not for a developer's computer"
+            );
+            return;
+        }
+        let windows = Windows::new();
+        let dir = folder();
+        let link = dir.path().join("to a volume");
+        // The volume that the folder of the test is on.
+        let drive: String = exact(dir.path())
+            .to_string_lossy()
+            .chars()
+            .skip(4)
+            .take(2)
+            .collect();
+        let made = std::os::windows::fs::symlink_file(format!(r"\\.\{drive}"), &link);
+        assert!(made.is_ok(), "the link could not be made: {made:?}");
+
+        let alone = windows.start(&exact(&link));
+        let (through_the_scan, _) = as_the_service_scans(&windows, &link);
+        say(format_args!(
+            "a link that leads to the whole volume {drive}, as the start of a scan: {}; and the \
+             scan says: {}",
+            started(&alone),
+            match &through_the_scan {
+                Ok(_) => "a report".to_owned(),
+                Err(error) => in_one_line(error),
+            }
+        ));
+        // No start, whatever Windows made of the opening.
+        let Err(NotStarted::Failed(error)) = &alone else {
+            panic!("{}", started(&alone));
+        };
+        // If it was the question to what was opened that failed, the
+        // words say so, and they carry Windows' own behind them.
+        if error.raw_os_error().is_none() {
+            assert!(
+                error
+                    .to_string()
+                    .starts_with("what was opened does not say whether it is a folder or a file: "),
+                "{error}"
+            );
+        }
+        // And the scan did not begin, with the code of a path that
+        // cannot be scanned.
+        let error = through_the_scan.unwrap_err();
+        assert!(
+            matches!(error, warden_engine::ScanError::Root { .. }),
+            "{error:?}"
+        );
+        assert_eq!(
+            crate::server::code_of(&error),
+            warden_ipc::ErrorCode::NotFound,
+            "{error:?}"
+        );
     }
 
     /// A hold on a folder: the folder is open and shared with nobody,

@@ -102,6 +102,18 @@ pub enum NotStarted {
 }
 
 impl NotStarted {
+    /// What was opened did not answer the question whether it is a
+    /// folder or a file: a whole volume does not, by a link that leads
+    /// to one. Nothing is read through such an opening. The words say
+    /// that it was the question that failed, since the system's own
+    /// words for it read as if the path were written wrongly.
+    #[must_use]
+    pub fn does_not_say(why: &io::Error) -> Self {
+        Self::Failed(io::Error::other(format!(
+            "what was opened does not say whether it is a folder or a file: {why}"
+        )))
+    }
+
     /// The same as an error of the usual kind, for what tells a caller
     /// why its scan did not begin.
     #[must_use]

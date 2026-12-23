@@ -284,6 +284,13 @@ impl Scanner {
     /// [`rights`](crate::rights) for where exactly they are taken on, and
     /// for what happens when they cannot be.
     ///
+    /// It finds its files by their paths, as [`scan`](Self::scan) does.
+    /// So it waits where another program holds a folder or a file, and
+    /// it reads what a path leads to at the moment of each opening.
+    /// Warden's service does not scan so: it uses
+    /// [`scan_open_folders_as`](Self::scan_open_folders_as). This is
+    /// kept for the tests, which hold the two walks against each other.
+    ///
     /// # Errors
     ///
     /// As [`scan`](Self::scan), and [`ScanError::Rights`] if `rights`
@@ -312,6 +319,10 @@ impl Scanner {
     /// See [`places`](crate::places) for the rules. In short: a file is
     /// left out only on the system's own answer about the open file,
     /// and whatever the system does not answer is scanned.
+    ///
+    /// Like [`scan_as`](Self::scan_as), this goes by paths and is kept
+    /// for the tests: Warden's service hands its folders to leave out
+    /// to [`scan_open_folders_as`](Self::scan_open_folders_as).
     ///
     /// # Errors
     ///

@@ -732,7 +732,13 @@ pub struct Asked {
     /// Names at which a scan that starts there finds a program holding
     /// what is there.
     held_starts: std::sync::Mutex<Vec<String>>,
+    /// What a test does whenever the service asks for a start, with
+    /// how many it has asked for by then.
+    at_a_start: std::sync::Mutex<Option<AtAStart>>,
 }
+
+/// What a test does at a start: see [`Asked::at_each_start`].
+type AtAStart = Box<dyn Fn(usize) + Send + Sync>;
 
 impl Asked {
     pub fn new() -> Arc<Self> {
@@ -762,7 +768,14 @@ impl Asked {
             found_as: std::sync::Mutex::new(Vec::new()),
             starts: std::sync::Mutex::new(Vec::new()),
             held_starts: std::sync::Mutex::new(Vec::new()),
+            at_a_start: std::sync::Mutex::new(None),
         })
+    }
+
+    /// Has `does` done whenever the service asks for a start, before
+    /// the answer, with the number of that question: 1 for the first.
+    pub fn at_each_start(&self, does: impl Fn(usize) + Send + Sync + 'static) {
+        *self.at_a_start.lock().unwrap() = Some(Box::new(does));
     }
 
     /// The paths that the service opened for scans to start at, each
@@ -1091,10 +1104,14 @@ impl System for Asked {
     }
 
     fn start(&self, path: &Path) -> Result<Started, NotStarted> {
-        self.starts
-            .lock()
-            .unwrap()
-            .push((path.to_path_buf(), rights_are_on()));
+        let asked_so_far = {
+            let mut starts = self.starts.lock().unwrap();
+            starts.push((path.to_path_buf(), rights_are_on()));
+            starts.len()
+        };
+        if let Some(does) = &*self.at_a_start.lock().unwrap() {
+            does(asked_so_far);
+        }
         let name = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())

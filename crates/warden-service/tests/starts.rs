@@ -20,7 +20,9 @@ mod common;
 
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+use std::time::Duration;
 
 use common::{
     Asked, Counted, Lends, caller, caller_lending, folder, scanner, scanner_that_checks_its_rights,
@@ -430,4 +432,77 @@ fn the_service_opens_each_start_once_in_the_exact_form_and_with_the_rights_of_th
     assert_eq!(rights.taken(), 0);
     drop(ann);
     service.join().unwrap();
+}
+
+/// A request can name many paths, and the opening of one can take long
+/// where another computer decides how long. A scan that is told to
+/// stop while its first start is being opened opens no further one: it
+/// ends as a scan that was cut short, and has read nothing.
+#[test]
+fn a_scan_that_is_told_to_stop_opens_no_further_start() {
+    const SOON: Duration = Duration::from_secs(10);
+    let (_keep, dir) = folder();
+    let (_keep_state, state) = folder();
+    let names = ["one", "two", "three"];
+    for name in names {
+        tree(&dir.join(name), 2, 1);
+    }
+    // The first start takes until the test has told the scan to stop.
+    let asked = Asked::new();
+    let (at_the_first, is_at_the_first) = mpsc::channel();
+    let (go_on, may_go_on) = mpsc::channel::<()>();
+    let may_go_on = Mutex::new(may_go_on);
+    asked.at_each_start(move |nth| {
+        if nth == 1 {
+            at_the_first.send(()).unwrap();
+            let _ = may_go_on.lock().unwrap().recv_timeout(SOON);
+        }
+    });
+    let (server, _log) = server_asking(
+        scanner(),
+        Config::default(),
+        &state,
+        Arc::clone(&asked) as Arc<dyn System>,
+    );
+    let (mut scanning, first) = caller(&server);
+    let (mut other, second) = caller(&server);
+
+    let (job_known, job) = mpsc::channel();
+    let paths = names.map(|name| text(&dir.join(name))).to_vec();
+    let scan = thread::spawn(move || {
+        scanning.scan(paths, &mut |event| {
+            if let ScanEvent::Accepted { job } = event {
+                job_known.send(job).unwrap();
+            }
+        })
+    });
+    let job = job.recv_timeout(SOON).unwrap();
+    is_at_the_first.recv_timeout(SOON).unwrap();
+    assert!(other.cancel(job).unwrap());
+    go_on.send(()).unwrap();
+
+    let result = scan.join().unwrap().unwrap();
+    let report: ScanReport = serde_json::from_value(result.report).unwrap();
+    assert!(report.cancelled);
+    assert_eq!(report.stats.files_scanned, 0);
+    // The first was asked for, and neither of the other two.
+    assert_eq!(asked.starts().len(), 1);
+
+    // Without a word to stop, all three are opened and scanned.
+    asked.at_each_start(|_| {});
+    let report = report_of(
+        &mut other,
+        &names
+            .map(|name| dir.join(name))
+            .each_ref()
+            .map(|path| path.as_path()),
+    );
+    assert!(!report.cancelled);
+    assert_eq!(report.stats.detections, 3);
+    assert_eq!(asked.starts().len(), 1 + 3);
+
+    drop(other);
+    for service in [first, second] {
+        service.join().unwrap();
+    }
 }
