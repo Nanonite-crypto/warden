@@ -284,6 +284,38 @@ impl Places for Windows {
     }
 }
 
+/// What the volume of an open file says of itself: its flags, and
+/// what its file system is called.
+fn volume_of(handle: HANDLE) -> io::Result<(u32, String)> {
+    let mut flags = 0;
+    let mut file_system = [0_u16; 64];
+    // SAFETY: the handle is open for as long as the caller's file
+    // lives. The volume's name, its number and the longest name it
+    // takes are not asked for, so those pointers may be null. `flags`
+    // is a place for one number, and `file_system` is writable for the
+    // length that is given with it.
+    let asked = unsafe {
+        GetVolumeInformationByHandleW(
+            handle,
+            ptr::null_mut(),
+            0,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &raw mut flags,
+            file_system.as_mut_ptr(),
+            file_system.len() as u32,
+        )
+    };
+    if asked == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let length = file_system
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(file_system.len());
+    Ok((flags, String::from_utf16_lossy(&file_system[..length])))
+}
+
 /// A user or group as it is named in a sentence: by the form that
 /// Windows writes one in, with the name that this computer has for it
 /// where it has one. For a user of a domain, Windows may ask the
@@ -382,42 +414,16 @@ impl System for Windows {
 
     fn number_of(&self, open: &File) -> io::Result<String> {
         let handle = open.as_raw_handle();
-        let mut flags = 0;
-        let mut file_system = [0_u16; 64];
-        // SAFETY: the handle is open for as long as `open` lives. The
-        // volume's name, its number and the longest name it takes are
-        // not asked for, so those pointers may be null. `flags` is a
-        // place for one number, and `file_system` is writable for the
-        // length that is given with it.
-        let asked = unsafe {
-            GetVolumeInformationByHandleW(
-                handle,
-                ptr::null_mut(),
-                0,
-                ptr::null_mut(),
-                ptr::null_mut(),
-                &raw mut flags,
-                file_system.as_mut_ptr(),
-                file_system.len() as u32,
-            )
-        };
-        if asked == 0 {
-            return Err(io::Error::last_os_error());
-        }
+        let (flags, file_system) = volume_of(handle)?;
         if flags & FILE_SUPPORTS_OPEN_BY_FILE_ID == 0 {
-            let length = file_system
-                .iter()
-                .position(|&unit| unit == 0)
-                .unwrap_or(file_system.len());
             return Err(io::Error::other(format!(
-                "its file system ({}) gives a folder no number that stays with it",
-                String::from_utf16_lossy(&file_system[..length])
+                "its file system ({file_system}) gives a folder no number that stays with it"
             )));
         }
         let mut number = FILE_ID_INFO::default();
-        // SAFETY: as above for the handle. `number` is writable for the
-        // length that is given with it, and the function writes no
-        // further.
+        // SAFETY: the handle is open for as long as `open` lives.
+        // `number` is writable for the length that is given with it,
+        // and the function writes no further.
         let asked = unsafe {
             GetFileInformationByHandleEx(
                 handle,
@@ -847,7 +853,17 @@ mod tests {
         let games = dir.path().join("games");
         fs::create_dir(&games).unwrap();
         let first = number(&games);
-        say(format_args!("a folder's number is written {first}"));
+        let (flags, file_system) = volume_of(
+            warden_engine::places::open_to_ask(&games)
+                .unwrap()
+                .as_raw_handle(),
+        )
+        .unwrap();
+        say(format_args!(
+            "a folder's number is written {first}, on a volume whose file system calls itself \
+             {file_system} and says that a file on it can be opened by its number: {}",
+            flags & FILE_SUPPORTS_OPEN_BY_FILE_ID != 0
+        ));
         // Asked of what the place opens, which is opened another way.
         assert_eq!(
             windows
@@ -884,9 +900,8 @@ mod tests {
         fs::create_dir(&own).unwrap();
         let others = look(&own);
         say(format_args!("an ordinary folder of a user: {others:?}"));
-        // Closed to all but the system and the administrators.
-        let closed = dir.path().join("closed");
-        fs::create_dir(&closed).unwrap();
+        // The access rights are set by `icacls`, and what it says of
+        // the folder afterwards is printed next to what is read here.
         let set = |path: &std::path::Path, arguments: &[&str]| {
             let done = Command::new("icacls")
                 .arg(path)
@@ -895,31 +910,74 @@ mod tests {
                 .unwrap();
             assert!(done.status.success(), "{done:?}");
         };
-        set(&closed, &["/inheritance:r"]);
-        set(&closed, &["/grant:r", "*S-1-5-18:(OI)(CI)F"]);
-        set(&closed, &["/grant:r", "*S-1-5-32-544:(OI)(CI)F"]);
+        let listed = |path: &std::path::Path| {
+            let said = Command::new("icacls").arg(path).output().unwrap();
+            String::from_utf8_lossy(&said.stdout)
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty() && !line.starts_with("Successfully"))
+                .collect::<Vec<_>>()
+                .join(" | ")
+        };
+        // A folder that is closed to all but the system and the
+        // administrators, and to the users as `for_users` says. One
+        // call sets all of it, with what the folder would take over
+        // from the folder above it taken off.
+        let folder_with = |name: &str, for_users: Option<&str>| {
+            let path = dir.path().join(name);
+            fs::create_dir(&path).unwrap();
+            let mut arguments = vec![
+                "/inheritance:r".to_owned(),
+                "/grant".to_owned(),
+                "*S-1-5-32-544:(OI)(CI)F".to_owned(),
+                "/grant".to_owned(),
+                "*S-1-5-18:(OI)(CI)F".to_owned(),
+            ];
+            if let Some(rights) = for_users {
+                arguments.push("/grant".to_owned());
+                arguments.push(format!("*S-1-5-32-545:{rights}"));
+            }
+            let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+            set(&path, &arguments);
+            path
+        };
+
+        // Closed to all but the system and the administrators.
+        let closed = folder_with("closed", None);
         let others = look(&closed);
         say(format_args!(
-            "the same closed to all but the system and the administrators: {others:?}"
+            "closed to all but the system and the administrators: {others:?}; icacls: {}",
+            listed(&closed)
         ));
         assert!(
             others.iter().all(|said| said.starts_with("it belongs to")),
             "{others:?}"
         );
         // Open to every user.
-        set(&closed, &["/grant", "*S-1-5-32-545:(OI)(CI)M"]);
-        let others = look(&closed);
-        say(format_args!("and then opened to the users: {others:?}"));
+        let open = folder_with("open", Some("(OI)(CI)M"));
+        let others = look(&open);
+        say(format_args!(
+            "open to the users: {others:?}; icacls: {}",
+            listed(&open)
+        ));
         assert!(
             others.contains(&"every user of this computer can put files into it".to_owned()),
             "{others:?}"
         );
+        assert_eq!(
+            others
+                .iter()
+                .filter(|said| !said.starts_with("it belongs to"))
+                .count(),
+            1,
+            "{others:?}"
+        );
         // Open to them only in what is made in it from here on.
-        set(&closed, &["/remove:g", "*S-1-5-32-545"]);
-        set(&closed, &["/grant", "*S-1-5-32-545:(OI)(CI)(IO)M"]);
-        let others = look(&closed);
+        let later = folder_with("later", Some("(OI)(CI)(IO)M"));
+        let others = look(&later);
         say(format_args!(
-            "and then only for what is made in it: {others:?}"
+            "open to the users only in what is made in it: {others:?}; icacls: {}",
+            listed(&later)
         ));
         assert!(
             others.contains(
@@ -928,13 +986,42 @@ mod tests {
             "{others:?}"
         );
         // And to read alone, which is no way in.
-        set(&closed, &["/remove:g", "*S-1-5-32-545"]);
-        set(&closed, &["/grant", "*S-1-5-32-545:(OI)(CI)RX"]);
-        let others = look(&closed);
+        let read = folder_with("read", Some("(OI)(CI)RX"));
+        let others = look(&read);
+        say(format_args!(
+            "for the users to read: {others:?}; icacls: {}",
+            listed(&read)
+        ));
         assert!(
             others.iter().all(|said| said.starts_with("it belongs to")),
             "{others:?}"
         );
+
+        // The same closing in three calls of `icacls`, one after the
+        // other, as this test first made it. Read after that, the
+        // folder still named the user whose folder for temporary files
+        // this is. Nothing is asked of it here: it is printed, for
+        // what `icacls` says the folder has then.
+        let apart = dir.path().join("apart");
+        fs::create_dir(&apart).unwrap();
+        set(&apart, &["/inheritance:r"]);
+        say(format_args!(
+            "taken off what comes from above, in a call of its own: {:?}; icacls: {}",
+            windows
+                .open(&asked(&apart))
+                .map_err(|error| format!("{error:?}"))
+                .and_then(|open| windows
+                    .others_who_can_write(&open)
+                    .map_err(|error| error.to_string())),
+            listed(&apart)
+        ));
+        set(&apart, &["/grant:r", "*S-1-5-18:(OI)(CI)F"]);
+        set(&apart, &["/grant:r", "*S-1-5-32-544:(OI)(CI)F"]);
+        say(format_args!(
+            "and then the two grants, each in a call of its own: {:?}; icacls: {}",
+            look(&apart),
+            listed(&apart)
+        ));
     }
 
     #[test]
