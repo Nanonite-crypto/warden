@@ -663,6 +663,17 @@ fn a_caller_that_stops_reading_is_let_go_when_its_time_is_up() {
     let (connection, service) = a_caller_that_stops_reading(&server, &dir);
 
     // Nobody hangs up. The service ends the conversation by itself.
+    // That is waited for with a bound: if the scan were over before
+    // the caller's end is full, the service would have nothing to
+    // write and would wait for the caller's next word, and a test
+    // that joined it would not fail but never end.
+    while !service.is_finished() {
+        assert!(
+            started.elapsed() < SOON,
+            "the service did not let go of a caller that had stopped reading"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
     service.join().unwrap();
     let took = started.elapsed();
     println!("a caller that stopped reading was let go {took:?} after it connected");
