@@ -1256,12 +1256,14 @@ itself over the same files. In the run of commit `e4a92aa`:
 So the look that was added costs a third of a millionth of a second,
 and the name is nearly all of the price. Every run has a virtual
 machine of its own, and the numbers move from run to run more than
-with the code: the five runs since the look was added, with the same
-code for this question, had it at 33.1, 41.4, 27.0, 22.1 and 27.4
-millionths of a second, and the count of a file's names, in which
-nothing changed, at 5.2, 6.1, 5.2, 5.2 and 6.4 against 4.5 in the run
-above. Between 21 and 41 millionths of a second for a file is what six
-runs say.
+with the code: the ten runs since the look was added, with the same
+code for this question, had it at 33.1, 41.4, 27.0, 22.1, 27.4, 39.7,
+25.7, 39.1, 32.7 and 20.9 millionths of a second, and the count of a
+file's names, in which nothing changed, at 5.2, 6.1, 5.2, 5.2, 6.4,
+6.0, 5.1, 6.0, 5.6 and 4.7 against 4.5 in the run above. Two runs
+between the run above and those ten had 37.5 and 40.0 for the whole
+question. Between 21 and 41 millionths of a second for a file is what
+all thirteen runs say.
 
 **What the list itself costs a scan** is not in these numbers and is
 small by its bound: before a scan, and again when it has ended, each

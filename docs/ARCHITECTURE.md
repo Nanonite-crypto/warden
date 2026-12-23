@@ -1106,18 +1106,48 @@ there while a scan runs is, for that scan, what was there when it
 started; when the scan has ended the folders are looked at once more,
 and the log says if one of them is no longer the same.
 
-**A fault in this that is known and not mended yet.** "Without
-following a link at its end" is all that the opening does. A link
-further up in the place, which somebody who may write above the folder
-can put there, is followed by the opening itself, with the service's
-own rights, before the service has asked where it is. What it then
-finds is not the folder that was named, so the entry rests or ends,
-and nothing is left out wrongly. But the service has been where the
-link leads. A review found it while it read the layout of the next
-step, and [that layout](ROADMAP.md#the-third-pieces-fourth-step-as-laid-out)
-begins with the mend: the service is to open from the top of the
-volume, with no link followed on the way. It concerns the installed
-service, which has run nowhere but on CI.
+**How a place is opened: one name at a time.** The first builds
+opened an entry's place as one path. "Without following a link at its
+end" was then all that the opening did: Windows resolves a whole path
+in one go, through any link in the middle of it, and the option that
+opens a link as what it is holds for the last name only. A link
+further up, which somebody who may write above the folder can put
+there, was gone through by the opening itself, with the service's own
+rights, and what it led to had been spoken to before the service
+asked where the opened folder was. [A review found
+it](ROADMAP.md#the-third-pieces-fourth-step-as-laid-out). A test on
+CI's Windows then showed it: a symbolic link further up that leads to
+a pipe brought a caller to the pipe each time, by the computer's own
+pipes and by the computer's name on the network, which is the way to
+another computer.
+
+So the service opens the top of the volume, by the volume's own name
+among the names that hold for everybody, and every name below it from
+the folder before it, as what it is. What was opened is asked what it
+is, and a link ends the way:
+
+| What the way stops at | What it means for the entry |
+|---|---|
+| A name that is not there, or a file where a folder of the way was | Nothing is at its place: an answer, by which the entry ends |
+| A link at a name on the way | No answer. The folder may be where it was, behind a name that somebody changed, and the service does not go through the link to see. The entry rests, and says at which name the link is |
+| A link, or a file, at the last name | Something else is at its place: an answer |
+| Windows refuses the opening, or another program holds a folder back | No answer: the entry rests. Each opening is told not to wait for a program that holds a folder back, by the option that Windows has for it; no test has such a program |
+
+A link is told by the part of its mark that says that it stands for
+another name: junctions and symbolic links have it, whoever made
+them, and a folder that a cloud service fills in has not, by Windows'
+description of these marks, and is gone into. The folders below a folder are listed through the open folder
+and not by its path. On Windows this is the layer below the one that
+programs usually call, which takes one name and a folder to look it up
+in; on Linux the names are looked up through the link that the system
+keeps to an open file, with the option not to go through a link. In
+the same test the pipe now sees nobody.
+
+What it costs: an opening for each name of a place at each look. And
+one thing that the first builds did is gone: a folder that was moved,
+and was still reached by its old name through a link that somebody
+put where a folder above it had been, was left out where it then was.
+Its entry now rests, and the folder is scanned.
 
 **Why three things, and what they do not settle.** The first build
 kept the number alone, and the second the number and the owner. [A
@@ -1163,8 +1193,8 @@ out to have a limit of its own.
   [Asked on CI's Windows](TESTING.md#what-windows-answered-about-folders)
   by a program that could write to both and had not switched on the
   right to restore files, the mark went from a file or a folder to
-  another within a volume every time, twenty-one times in seven runs,
-  and between two volumes on four machines of seven. The
+  another within a volume every time, thirty times in ten runs, and
+  between two volumes on six machines of ten. The
   reviewer asked as a user without an administrator's token, on one
   volume of a Windows 11: the mark went over where both were opened to
   read and to write, three times of three, and did not where they
@@ -1381,7 +1411,7 @@ two looks.
 **What it costs.** A scan through a service whose list is empty asks
 nothing. With a folder in the list, every file that a scan opens is
 asked where it is: between 21 and 41 millionths of a second for a file
-on CI's Windows, in six runs, and half a second in a scan of sixteen
+on CI's Windows, in thirteen runs, and half a second in a scan of sixteen
 on Linux.
 [BENCHMARKS.md](BENCHMARKS.md#what-leaving-a-folder-out-costs-a-scan)
 has both.

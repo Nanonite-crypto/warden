@@ -330,7 +330,7 @@ follows is about that.
 |---|---|---|
 | 1. A scan through the pipe | The service runs in a terminal, as whoever started it. `warden service scan <folder>` in a second terminal shows the scan's progress as it happens, and Ctrl+C cancels it in the service. On every system; nothing is installed | [Built](#the-first-piece-as-built) on 2026-12-17 |
 | 2. Installed, for a user without administrator rights | `warden service install` registers it with Windows. It runs as the system, and a terminal without administrator rights drives a scan. That scan sees what its user may see and nothing more | [Planned](#the-second-piece-as-planned) on 2026-12-22, in four steps. The first three are built: the service knows who is calling, it scans with the caller's rights, and `warden service install` has Windows run it as the system. The fourth is the criterion, clause by clause: [shown on CI](#the-fourth-step-so-far) but for one clause that waits for later pieces, and not yet run in the virtual machine |
-| 3. What outlasts a restart | History, settings, exclusions and schedules. A scan runs at its time with nobody logged on, and all of it is still there after a restart | [Planned](#the-third-piece-as-planned) on 2026-12-22, in five steps. [The first is built](#the-third-pieces-first-step-as-built): the service keeps its settings, with a record of who changed them, and the first setting is whether scans look inside archives. So is [the second](#the-third-pieces-second-step-as-built): every scan leaves two lines in a history, of which a user is shown that user's own scans and an administrator everybody's, and a scan that the end of the service cut off is there as one that did not finish. [The third](#the-third-pieces-third-step-as-built) is built but for the author's word on who may read its list: an administrator names folders that scans leave out, each for where it really is and for which folder it is, a scan says what it left out, and an entry ends when its folder is gone or replaced. [A review of it as built](#the-review-of-the-step-as-it-was-built) is worked in. [The fourth](#the-third-pieces-fourth-step-as-laid-out) is laid out for a review to read, and not built |
+| 3. What outlasts a restart | History, settings, exclusions and schedules. A scan runs at its time with nobody logged on, and all of it is still there after a restart | [Planned](#the-third-piece-as-planned) on 2026-12-22, in five steps. [The first is built](#the-third-pieces-first-step-as-built): the service keeps its settings, with a record of who changed them, and the first setting is whether scans look inside archives. So is [the second](#the-third-pieces-second-step-as-built): every scan leaves two lines in a history, of which a user is shown that user's own scans and an administrator everybody's, and a scan that the end of the service cut off is there as one that did not finish. [The third](#the-third-pieces-third-step-as-built) is built but for the author's word on who may read its list: an administrator names folders that scans leave out, each for where it really is and for which folder it is, a scan says what it left out, and an entry ends when its folder is gone or replaced. [A review of it as built](#the-review-of-the-step-as-it-was-built) is worked in. [The fourth](#the-third-pieces-fourth-step-as-laid-out) is laid out, and a review has read it. [The first of its three parts](#the-first-part-of-it-as-built) is built, a mend of how the service opens a folder of the list; the schedules are not |
 | 4. A quarantine for the machine | The quarantine moves into the service, closed to ordinary users, with what starts a file as in phase 5. The file of a program that runs can be taken, because the service stops the program first | Not begun |
 
 **What it takes.**
@@ -1922,20 +1922,21 @@ service asks where it is, it has been wherever the link leads. By
 what the review knows of Windows, that can be another computer, which
 the service has then answered with the computer's own account, or,
 through a junction into the names that Windows keeps for its own
-objects, a pipe that a user holds. Neither was tried, and the test of
-the first part below is what tries it. The service opens paths in
-exactly that way today, with its own rights, at every look at a folder
-of the list and when it looks below a folder that is named. It takes
-somebody who may write above a folder of the list, and a service with
-more rights than that user: the installed one, which has run nowhere
-but on CI.
+objects, a pipe that a user holds. The service opened paths in exactly
+that way, with its own rights, at every look at a folder of the list
+and when it looked below a folder that was named. It took somebody who
+may write above a folder of the list, and a service with more rights
+than that user: the installed one, which has run nowhere but on CI.
+[The first part](#the-first-part-of-it-as-built) is built since, and
+its test showed that a link further up did bring the service to a
+pipe, and no longer does.
 
 So the step has three parts, in this order, and each ends with
 something that runs:
 
 | Part | Ends with |
 |---|---|
-| 1. The service opens what a user can move without following a link, anywhere on the way. A mend of what is built, on its own, before the rest | The looks at the list and the look below a folder open the top of the volume, which no user can move, and go down from there, name by name, each opened from the folder before it and as what it is; a link on the way ends the look, and the entry rests. On CI's Windows a link further up leads to a pipe that the test holds, and the pipe sees nobody: that tests the contact, and not only the result |
+| 1. The service opens what a user can move without following a link, anywhere on the way. A mend of what is built, on its own, before the rest. [Built](#the-first-part-of-it-as-built) | The looks at the list and the look below a folder open the top of the volume, which no user can move, and go down from there, name by name, each opened from the folder before it and as what it is; a link on the way ends the look, and the entry rests. On CI's Windows a link further up leads to a pipe that the test holds, and the pipe sees nobody: that tests the contact, and not only the result |
 | 2. A scan that reads with the service's own rights lists and opens in the same way, and no scan waits for a file that another program holds back | The engine's part. How it is done is laid out when the first part has shown what Windows does: see below |
 | 3. Scans on a schedule | The rest of this layout |
 
@@ -2286,6 +2287,66 @@ it, not built, and open to the author's word:
 8. No scan waits for a file that another program holds back, and a
    scheduled scan that does not move for 30 minutes is given up.
 9. The folders of the list are looked at once an hour without a scan.
+
+##### The first part of it, as built
+
+Built on 2026-12-23, as the layout has it, with the reviewer's answers
+to two questions about it: name by name before anything else, and a
+link told by the part of its mark that says that it stands for another
+name.
+
+| The layout asked for | What was built |
+|---|---|
+| The service opens the top of the volume, which no user can move, and goes down name by name, each opened from the folder before it and as what it is | On Windows one call of the layer below the usual one, which takes one name and a folder to look it up in. The top is opened by the volume's own name among the names that hold for everybody, with the service's own rights. On Linux each name is looked up through the link that the system keeps to an open file, with the option not to go through a link. On both, a name is checked to be one name before it is used |
+| A link on the way ends the look, and the entry rests | A link at a name on the way is no answer and says at which name it is, counted from the top. A link or a file at the last name is something else at the place, as before; a name that is not there, or a file where a folder of the way was, is nothing at the place, as before; a refusal, or a folder that another program holds back, is no answer |
+| The look below a folder in the same way | The folder is opened so, and listed through what was opened, not by its path |
+| On CI's Windows a link further up leads to a pipe that the test holds, and the pipe sees nobody | So, by the computer's own pipes and by the computer's name on the network. The old way of opening is kept in the test and tried first each time, and the test fails if that reaches no pipe |
+
+**What CI's Windows showed**, in the run of `33b35c6`, the first of
+this code on any Windows:
+
+- *The fault was real.* Opened as one path, a symbolic link further up
+  brought a caller to the test's pipe both times. Until then it was
+  what the review knew of Windows.
+- *Opened name by name, nobody came*, and the look said that there is
+  a link on the way, at which name.
+- *The one call that goes through no link*, which nothing in the
+  service uses, refuses a volume's own name, opens what is behind
+  plain folders from the top of the volume held open, and refuses what
+  is behind a junction. A file that `compact` was told to keep
+  compressed opened as well, and in the run after, of `e13e80a`,
+  showed no mark of that when it was asked: whether Windows keeps the
+  mark from a program or the file was not compressed, that run cannot
+  tell. That is for the second part, the engine's.
+
+**One thing that worked before does no longer.** A folder that was
+moved, and was still reached by its old name through a link that was
+put where a folder above it had been, was left out where it then was.
+Its entry now rests, and the folder is scanned. The test that asked
+for the old behaviour asks for this.
+
+**Not known.** Whether Windows needs the right to pass through on the
+handle of a folder from which the next name is opened: it is asked
+for, as the reviewer advised, and no run was made without it. What a
+folder on the way does that refuses that right to the system. What
+Windows answers when another program holds a folder of the way back.
+And a folder that a cloud service fills in was not at hand.
+
+**What CI ran.** `33b35c6`, the mend: 934 tests on Linux and 1006 on
+Windows, one and three more than before it, the fuzz targets, and the
+rehearsal of the kit, in which the installed service's test runs once
+more in the release build. There the service that Windows had started
+found a folder of the list by its place, name by name, left it out of
+the second user's scan, and called a folder and then a link at its
+place what they are. No link further up was put before the installed
+service: that is the unit test's, with the test's own rights.
+`e13e80a`, in which the test asks the compressed file and the junction
+what they are marked with: 934 and 1006 again, green in every job.
+[TESTING.md](TESTING.md#what-windows-answered-about-folders) has what
+the tests printed, and the
+[changes to the code](TESTING.md#the-folders-that-scans-leave-out-and-their-tests)
+that were made to see whether a test fails: one of them no longer made
+any test fail after the mend, and a test was written for it.
 
 ## Decisions
 
