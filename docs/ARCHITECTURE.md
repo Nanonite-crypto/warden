@@ -1898,9 +1898,10 @@ With that a scan has at most this many folders open at a time: one for
 every level that the walk is in, one for every name that waits, and
 one for every reader that has taken a name and not opened its file
 yet. On Linux a test counts what the process has open, and it was what
-the bounds come to: at most 138 more than before the scan for 1,200
-folders with one file each and four readers, and at most 515 for 256
-folders one in the other, in the runs so far.
+the bounds come to: at most 139 more than before the scan for 1,200
+folders with one file each and four readers, at most 515 for 256
+folders one in the other, and 64 or 65 at the second tries of 70 files
+that are held, each in a folder of its own, in the runs so far.
 
 **What an open folder costs others.** On Windows nobody can rename or
 move a folder above one that is open; the open folder itself can be
@@ -1925,8 +1926,14 @@ stands alone only over a scan that went into every folder that it came
 to, in which no file was held back and no part of which broke down:
 otherwise the result is "No threats found in what was scanned." The
 walk by paths still waits for a file that is held back, so the two do
-not say the same of such a file yet, and a folder that is held gets no
-second try yet.
+not say the same of such a file yet. A folder that is held is tried
+once more as a file is, out of the same 64, and what is in it is
+walked then if it was let go of. By what the reviewer tried, the first
+try does not tell the holder of a folder to let go, as it does the
+holder of a file: the second try helps where the holder lets go by
+itself. And the usual listing waits at a folder that is held so, which
+is why a scan as its caller is to list through what it opened as
+well.
 [TESTING.md](TESTING.md#the-walk-on-what-is-open) has what was run and
 what Windows said, and
 [here](TESTING.md#files-and-folders-that-another-program-holds) for

@@ -2632,7 +2632,7 @@ scan has at most this many folders open: one for every level that the
 walk is in, one for every name that waits, and one for every reader
 that has taken a name and not opened its file yet. On Linux, where a
 process can count what it has open, a test counts it: for 1,200
-folders with one file each and four readers, at most 138 more open
+folders with one file each and four readers, at most 139 more open
 files than before the scan, and for 256 folders one in the other at
 most 515, in the runs so far, in the development container and on CI.
 Both are what the bounds come to. Two such scans at a time would not
@@ -2736,10 +2736,10 @@ test fails.
 ###### The third step of it, so far
 
 Built on 2026-12-23: what the walk on what is open does with a file
-that another program holds back, and what the review of the second
-step asked for. Not built yet: a second try for a folder that is held,
-and a caller's scan that does not wait, which opens in the layer below
-by the caller's own names for drives.
+and with a folder that another program holds, and what the review of
+the second step asked for. Not built yet: a caller's scan that does not
+wait, which opens in the layer below by the caller's own names for
+drives.
 
 | The layout and the review asked for | What was built |
 |---|---|
@@ -2747,6 +2747,7 @@ by the caller's own names for drives.
 | How many files are put aside has a bound, and beyond it a held file is named at once | 64 names, counted over the whole scan and not what is put aside at one moment, so that a name which a reader has taken to try again makes no room for another. What was put aside waits out the half second together: a scan with held files lasts that much longer, and not that much for each |
 | The last lines of a report say it | A line before the result with the number of files that were held back, and the result then reads "No threats found in what was scanned." |
 | A folder that another program holds has one reason, whichever way it is held | `in_use`, in both walks, as for a file that is open so that nobody else may open it. Folders that were held are counted apart in a report, because one of them can hide any number of files, and the last lines say their number apart from the files |
+| A folder that is held is put aside like a file, as the open folder that it was listed in and its name; the bound counts it; and if the second try works its whole tree is walked then | So. The walk keeps such a folder, and tries it once more when it has walked everything else and half a second after the first try at the earliest, before the names of the files that were put aside: the queue for the readers stays open until then. A folder that was let go of is walked with everything in it, counted from how deep it lies. Folders and files are put aside out of the same 64. A folder that is held inside one that was let go of is named at once, so that folders which are held one inside the other cost a scan one wait and not one for each |
 | "No threats found." stands alone only when no folder was passed over and no file was held | So, and a part of a scan that broke down counts as well. A folder that is closed to the scan gets no line of its own: a report does not say yet whether it is of a scan with the service's own rights, where it should have one |
 | A folder of which a listing says that it is not on this disk is named and not gone into | So, with the reason that such a file has. The listing's word is made up in the test |
 
@@ -2754,16 +2755,56 @@ by the caller's own names for drives.
 wait for their second try does not wait that time out and does not try
 again: such a file is left, like the files that were never reached.
 
+**What the review of this half added.** The reviewer read the change
+and found that what is built is right and can stay. He tried on a
+Windows 11, with small programs of his own, what the second half
+rests on:
+
+- *A folder can make the usual listing wait.* A program that opens a
+  folder without sharing it, and asks Windows to tell it before others
+  use the folder, keeps the usual listing of that folder waiting until
+  it lets go, and the usual opening too. The opening that does not
+  wait comes back at once and says that the folder is in use; the
+  holder is not told. So a scan as its caller can be stopped at one
+  folder for as long as a program likes, and it has to list a folder
+  through what it opened, as the other walk does. And the second try
+  for a folder cannot count on the first having told the holder: it
+  helps when the holder lets go by itself. That is said here because
+  the layout said otherwise of files, where it holds: a file that is
+  held with a word to be told first is told by the first try. A file
+  that is open without sharing, with such a word besides, is not; it
+  is "in use" at both tries.
+- *On another computer the word not to wait does nothing.* An opening
+  of a held file through a share of the same computer waited for as
+  long as he held the file, with the word and without. So a scan of a
+  path on a share can wait, which the layout said, and nothing is
+  built against it.
+- *The caller's own names for drives* are found in the layer below
+  with the caller's rights on, and a letter that the caller made in
+  another session of the same user is not: as with the usual opening.
+  For the opening that the second half needs he named what it must
+  refuse: a path that is not in the exact form, a name that ends in a
+  colon, which opens a whole volume, and the option by which the
+  service's own letters would be used.
+- *Half a second* is fair for a holder on the same computer: one that
+  lets go as soon as it is told was through in four thousandths of a
+  second. For a scan on a schedule he would take two seconds, since
+  nobody waits for it. The engine has one number so far; the scan on a
+  schedule is to give its own.
+- *For the third part:* a scan with the service's own rights should
+  count the files that are in use in its last lines as well, because a
+  program can open its own file without sharing it.
+
 **Not in this step so far.**
 
-- A folder that is held is named at once, in both walks. A second try
-  for it, after which its whole tree would be walked, is not built.
 - A scan as its caller still waits for a file that is held back,
   because it opens with the call that programs usually use. So the two
   walks do not say the same of such a file yet, and the tests that hold
   the two against each other first wait until nothing in their tree is
   held.
 - A report does not say which of the two walks it is of.
+- A path on a share: there an opening waits for as long as the other
+  computer has it wait.
 
 **What CI ran.** `45b7960`: 957 tests on Linux and 1033 on Windows,
 five and six more than before. The Windows tests of this step were
@@ -2774,6 +2815,11 @@ back at once, twice, in 71 millionths of a second for the two; a scan
 of four files of which three were held read two, named two, and took
 502 thousandths of a second. The fuzz targets and the rehearsal of the
 kit were green.
+`88a151a`, with the second try for a folder: 959 and 1036, and its
+Windows test, with a real hold on a folder that is let go of when the
+scan first finds it held, passed on its first run too: the folder was
+found held once, and the three files in and below it and beside it
+were read, in 582 thousandths of a second.
 [TESTING.md](TESTING.md#files-and-folders-that-another-program-holds)
 has what the tests printed and the changes to the code that were made
 to see whether a test fails.
@@ -2961,7 +3007,7 @@ to see whether a test fails.
 | 2026-12-23 | A scan that walks on what is open goes no deeper than a bound that its caller gives, because every level that it is in is an open folder. For the service's scans the bound is 1,024 folders below a start on Windows and 256 elsewhere. A folder below it is named with a reason of its own, `too_deep`, in layout 8 of a scan's report, and the last lines of a report say it next to the result: such a scan does not end with "No threats found" alone. |
 | 2026-12-23 | No more than 128 names wait to be read in a scan that walks on what is open, however many readers it has, and a reader lets go of a folder before it reads the file. Every name that waits keeps its folder open, an open folder is one of the files that a process may have open, and on Windows nobody can rename a folder above it for that long. |
 | 2026-12-23 | A scan that walks on what is open does not wait for a program that holds a file back. It puts the name aside and tries once more, when everything else is read and half a second after the first try at the earliest; a file that is held again has the reason `held_back` and is not tried a third time. It puts aside 64 names in a scan at the most, and names a held file beyond them at once. |
-| 2026-12-23 | A folder that another program holds has one reason in both walks, `in_use`, whichever way it is held, and is counted apart from the files in a report. A folder of which a listing says that it is not on this disk is named and not gone into. |
+| 2026-12-23 | A folder that another program holds has one reason in both walks, `in_use`, whichever way it is held, and is counted apart from the files in a report. The walk on what is open tries it once more as it does a file, out of the same number of second tries, and walks what is in it then if it was let go of. A folder of which a listing says that it is not on this disk is named and not gone into. |
 | 2026-12-23 | A report ends with "No threats found." alone only when the scan went into every folder that it came to, no file was held back and no part of the scan broke down. Otherwise the result is "No threats found in what was scanned." Folders that lie too deep, files that were held back and folders that were held each have a line with their number before the result. A folder that is closed to the scan has none in a scan as its caller; in a scan with the service's own rights it is to have one, which waits for a report that says which kind of scan it is of. |
 
 ## Open decisions

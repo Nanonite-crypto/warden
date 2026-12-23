@@ -2158,7 +2158,7 @@ went over as in every run before it.
 
 Every run since has had a machine of one kind or the other, and each
 answered as its kind had before. Run by run, up to the run of
-`45b7960`: how the machine's disk says that it is connected, what
+`88a151a`: how the machine's disk says that it is connected, what
 became of the mark between the two volumes, and what the two questions
 about a file cost on that machine, in millionths of a second for a
 file ([BENCHMARKS.md](BENCHMARKS.md#what-leaving-a-folder-out-costs-a-scan)
@@ -2188,11 +2188,13 @@ says what is timed):
 | `d8f05a2` | 10 | went over, three times of three | 39.9 | 6.2 |
 | `cf04d7c` | 10 | went over, three times of three | 39.0 | 6.4 |
 | `45b7960` | 10 | went over, three times of three | 29.0 | 5.9 |
+| `eb1d93b` | 10 | went over, three times of three | 38.6 | 6.2 |
+| `88a151a` | 17 | stayed, three times of three | 25.7 | 5.1 |
 
-Within a volume the mark went over in every one of the twenty-two runs,
-three times of three: sixty-six of sixty-six. Between two volumes it
-went over on each of the thirteen machines whose disk says 10, and on
-none of the nine whose disk says 17. What one of those printed, in
+Within a volume the mark went over in every one of the twenty-four runs,
+three times of three: seventy-two of seventy-two. Between two volumes it
+went over on each of the fourteen machines whose disk says 10, and on
+none of the ten whose disk says 17. What one of those printed, in
 the fourth run:
 
 ```text
@@ -2218,7 +2220,7 @@ the machine of the sixth run, which carried the mark between its two
 volumes, both said NTFS with the same flags as well, and both disks
 the way numbered 10, which is what the first disk of the three
 machines before had said. So the way the disks are connected and the
-kind of name of the second volume go together in all twenty-two runs: these
+kind of name of the second volume go together in all twenty-four runs: these
 runs cannot tell which of the two matters, or whether something else
 does that was not printed. One machine with the two mixed would. An entry of the list and a folder that is made to fit it are on
 one volume, so the answer within a volume is the one that matters
@@ -2867,14 +2869,13 @@ Linux.
 
 The third step of [the second part of the schedules'
 step](ROADMAP.md#the-third-step-of-it-so-far), as far as it is built:
-what a scan that walks on what is open does with a file that another
-program holds back, and what both walks say of a folder that is held.
-A caller's scan still waits for a held file, and no second try for a
-folder is built.
+what a scan that walks on what is open does with a file and with a
+folder that another program holds, and what both walks say of a folder
+that is held. A caller's scan still waits for a held file.
 
 | Where | Against what | What it shows |
 |---|---|---|
-| The service's tests: 4 more in `tests/walks.rs`, and 1 on Windows only | A stand-in that says "held" for the files that a test names; on Windows a folder that the test has open without sharing it | A file that is held at its first try and not at its second is read, one that is held at both is named as `held_back`, and neither is tried a third time; the second try comes no sooner than half a second after the first. Of 70 files that are held for good, 64 are tried twice and six are named at once, all with the same reason, and the scan lasts at least half a second and under ten, where one wait after the other would come to half a minute. A scan that is cancelled at the first hold does not try again. A folder of which the listing says that it is not on this disk is named and never opened. On Windows: both walks give the same report of a tree with a folder that a program holds, below |
+| The service's tests: 6 more in `tests/walks.rs`, and 2 on Windows only | A stand-in that says "held" for the files that a test names; on Windows a folder that the test has open without sharing it | A file that is held at its first try and not at its second is read, one that is held at both is named as `held_back`, and neither is tried a third time; the second try comes no sooner than half a second after the first. Of 70 files that are held for good, 64 are tried twice and six are named at once, all with the same reason, and the scan lasts at least half a second and under ten, where one wait after the other would come to half a minute. A scan that is cancelled at the first hold does not try again. A folder of which the listing says that it is not on this disk is named and never opened. A folder that is held at its first try is walked at the second, half a second later, with everything in it, and a folder three levels below the start is still too deep at a bound of two; one that is held again is named; one that is held inside a folder which was let go of is tried once. Of 50 files and 30 folders that are held for good, 64 are tried twice. On Windows: both walks give the same report of a tree with a folder that a program holds, and a folder that is let go of is walked, both below |
 | Linux: 1 unit test in `src/places/unix.rs` | A real lease on a file | Below |
 | Windows: 1 unit test in `src/places/windows.rs` | Three programs that each hold a file by an oplock, as threads of the test | Below |
 | The command line: the test of the last lines in `src/render.rs` | Reports that the test writes | Files that were held back and folders that were held are said before the result, each with its number, and the folders apart. "No threats found." stands alone only when no folder was passed over, no file was held back and no part of the scan broke down; a file that is in use for an everyday reason changes nothing |
@@ -2922,15 +2923,36 @@ count it as a folder that was held:
 a folder that a program holds without sharing it: the walk by paths says [Skipped { path: "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\.tmphZkMvO\\tree\\held", folder: true, reason: InUse, detail: "IO error for operation on C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\.tmphZkMvO\\tree\\held: The process cannot access the file because it is being used by another process. (os error 32)" }]; the walk on what is open, [Skipped { path: "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\.tmphZkMvO\\tree\\held", folder: true, reason: InUse, detail: "IO error for operation on C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\.tmphZkMvO\\tree\\held: The process cannot access the file because it is being used by another process. (os error 32)" }]
 ```
 
-**Changes to the code.** Fourteen were made on Linux to see whether a
+**A folder that is let go of, on Windows.** The same hold, on a
+folder with a file in it and one below it, and a holder that lets go
+when the scan first finds the folder held. From the run of `88a151a`,
+the first of this code on any Windows:
+
+```text
+a folder that a program holds without sharing it, and lets go of when the scan found it held: found held 1 times, 3 files read, not read [], in 581.7899ms
+```
+
+**How many folders the names that are put aside keep open.** On Linux,
+in [the count of what a scan has open](#the-walk-on-what-is-open): 70
+folders with one file each that is held for good. A name that is put
+aside keeps its folder open until its second try, and a scan puts
+aside 64. The test looks at what is open whenever a file is tried a
+second time, and fails below 64 and above that and a few: in the
+development container it was 64 or 65 more than before the scan, and
+at the most 71 at any moment of the scan, with 70 folders.
+
+**Changes to the code.** Twenty were made on Linux to see whether a
 test fails: a held file named without a second try, a second try at
 once, a cancelled scan that waits and tries again, any number of names
 put aside, a file that is held twice called in use, the lines before
 the result left out, the bare sentence over a folder that was passed
 over and over a part of the scan that broke down, a held folder not
-counted apart, a folder that is not on this disk gone into, and on
-Linux an opening that waits and one that calls a held file a failure.
-Each made a test fail. The list is at 221 with them, of which 218 make
+counted apart, a folder that is not on this disk gone into, on Linux
+an opening that waits and one that calls a held file a failure, and
+for a folder that is held: no second try, a second try at once, its
+tree not walked, its tree walked as if it were a start, a folder
+inside it put aside too, and folders put aside without being counted.
+Each made a test fail. The list is at 227 with them, of which 224 make
 a test fail.
 
 One fault was found by running the tests together and not by a change
@@ -2941,7 +2963,13 @@ once in one run and six in the others. It counts over the whole scan
 now.
 
 **Not tested.** A folder that a program holds by an oplock: the walk
-has an answer for it, and no test holds a folder so. A folder that a
+has an answer for it, and no test holds a folder so. The reviewer
+tried it with a program of his own: such a hold keeps others out only
+together with an opening that shares nothing, the usual listing then
+waits for as long as the holder likes, and the opening that does not
+wait says "in use" at once. No test here has that hold yet, and a scan
+as its caller would wait at such a folder. A path on a share, where by
+the reviewer's trial the word not to wait does nothing. A folder that a
 cloud service has not filled in: the listing's word is made up in the
 test, and the reviewer's real folder had none. What a resident
 antivirus does to these tests on a computer that has one: on CI no
