@@ -307,17 +307,12 @@ impl Places for Unix {
     }
 }
 
-impl System for Unix {
-    fn open(&self, place: &Place) -> Result<File, NotOpened> {
-        super::twice(|| open_once(place))
-    }
-
-    fn open_to_list(&self, place: &Place) -> Result<File, NotOpened> {
-        // What is opened to be asked can be listed here as it is.
-        self.open(place)
-    }
-
-    fn start(&self, path: &Path) -> Result<Started, NotStarted> {
+impl Unix {
+    /// [`System::start`], with something done between the look at the
+    /// path and the opening. Nothing is done there by the service. A
+    /// test puts something else at the path at that moment, which is
+    /// what somebody who can write there can do.
+    fn start_with(path: &Path, between: impl FnOnce()) -> Result<Started, NotStarted> {
         // First what is there, without opening it: for a device or a
         // pipe, opening it can be an act already. A link is gone
         // through, here and below: it is the caller's path.
@@ -325,6 +320,7 @@ impl System for Unix {
         if !there.is_dir() && !there.is_file() {
             return Err(NotStarted::Other(what_else(there)));
         }
+        between();
         // Then the opening, without waiting if another program has
         // asked to be told first. If a terminal is put there between
         // the look and the opening, it does not become the service's.
@@ -346,6 +342,21 @@ impl System for Unix {
         } else {
             Err(NotStarted::Other(what_else(kind)))
         }
+    }
+}
+
+impl System for Unix {
+    fn open(&self, place: &Place) -> Result<File, NotOpened> {
+        super::twice(|| open_once(place))
+    }
+
+    fn open_to_list(&self, place: &Place) -> Result<File, NotOpened> {
+        // What is opened to be asked can be listed here as it is.
+        self.open(place)
+    }
+
+    fn start(&self, path: &Path) -> Result<Started, NotStarted> {
+        Self::start_with(path, || {})
     }
 
     fn is_the_volume_of(&self, place: &Place, number: &str) -> io::Result<bool> {
@@ -781,6 +792,46 @@ mod tests {
             // Whoever runs this is refused nothing by access rights.
             assert_eq!(said, "a folder");
         }
+    }
+
+    /// What was opened says what a start is, and not the look at the
+    /// path before the opening: the path can come to lead elsewhere
+    /// between the two. Here the test puts something else there at
+    /// that moment.
+    #[test]
+    fn what_a_start_is_is_asked_of_what_was_opened() {
+        let (_keep, dir) = folder();
+        let path = dir.join("it");
+
+        // A file at the look, and a folder at the opening.
+        fs::write(&path, "x").unwrap();
+        let start = Unix::start_with(&path, || {
+            fs::remove_file(&path).unwrap();
+            fs::create_dir(&path).unwrap();
+        });
+        assert_eq!(started(start), "a folder");
+        // A folder at the look, and a file at the opening.
+        let start = Unix::start_with(&path, || {
+            fs::remove_dir(&path).unwrap();
+            fs::write(&path, "x").unwrap();
+        });
+        assert_eq!(started(start), "a file");
+        // A file at the look, and a pipe at the opening: the look did
+        // not see it, so it is opened, and what was opened is refused.
+        let start = Unix::start_with(&path, || {
+            fs::remove_file(&path).unwrap();
+            let made = std::process::Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap();
+            assert!(made.success());
+        });
+        assert_eq!(started(start), "there is a pipe");
+        // A file at the look, and nothing at the opening.
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, "x").unwrap();
+        let start = Unix::start_with(&path, || fs::remove_file(&path).unwrap());
+        assert_eq!(started(start), "failed: NotFound");
     }
 
     /// A start that a program holds with a lease is not waited for:
