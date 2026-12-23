@@ -6,11 +6,14 @@
 
 #![allow(clippy::unwrap_used)]
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use common::{ByNames, DEEP_ENOUGH};
 use warden_engine::{
     CancelToken, Confidence, Detection, Detector, DetectorError, FileView, Finding, HashDetector,
     LeftOut, NoObserver, PartialReason, Progress, ScanError, ScanObserver, ScanOptions, ScanReport,
@@ -1288,13 +1291,11 @@ impl ScanObserver for CancelAtFirstProgress<'_> {
     }
 }
 
-#[test]
-fn a_file_that_is_being_read_when_the_scan_is_cancelled_is_left() {
-    // A gigabyte that was never written: a file made longer without
-    // writing to it reads as zeros, and takes seconds to hash. A tenth of
-    // a second in, the scan is in the middle of it.
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("large.bin");
+/// A gigabyte in `dir` that was never written: a file made longer
+/// without writing to it reads as zeros, and takes seconds to hash. A
+/// tenth of a second in, a scan is in the middle of it.
+fn a_gigabyte_that_was_never_written(dir: &Path) {
+    let path = dir.join("large.bin");
     let large = fs::File::create(&path).unwrap();
     // On Windows a file that is made longer has its room set aside unless
     // it is marked as sparse first. If that does not work the file takes
@@ -1309,7 +1310,12 @@ fn a_file_that_is_being_read_when_the_scan_is_cancelled_is_left() {
             .status();
     }
     large.set_len(1 << 30).unwrap();
-    drop(large);
+}
+
+#[test]
+fn a_file_that_is_being_read_when_the_scan_is_cancelled_is_left() {
+    let dir = tempfile::tempdir().unwrap();
+    a_gigabyte_that_was_never_written(dir.path());
 
     let scanner = hash_scanner(
         &[],
@@ -1330,6 +1336,43 @@ fn a_file_that_is_being_read_when_the_scan_is_cancelled_is_left() {
     // Read to its end, the file would count as scanned. It was left, and
     // it is not listed as a file that could not be read either: the report
     // of a cancelled scan says that the scan did not get to everything.
+    assert!(report.cancelled);
+    assert_eq!(report.stats.files_scanned, 0);
+    assert_eq!(report.stats.bytes_scanned, 0);
+    assert_eq!(report.stats.files_skipped, 0);
+    assert!(report.skipped.is_empty());
+}
+
+/// The same of a scan that walks on what is open. Its readers are
+/// handed their files open and set themselves up in a way of their
+/// own, and what they set up has to hear of the flag as well: such a
+/// scan is the one that a service makes, and a caller that stops a scan
+/// must not wait for the image of a disk to be read to its end.
+#[test]
+fn a_file_that_is_being_read_when_a_scan_on_what_is_open_is_cancelled_is_left() {
+    let dir = tempfile::tempdir().unwrap();
+    a_gigabyte_that_was_never_written(dir.path());
+
+    let scanner = hash_scanner(
+        &[],
+        ScanOptions {
+            threads: 1,
+            ..ScanOptions::default()
+        },
+    );
+    let tree = ByNames::new();
+    let cancel = CancelToken::new();
+    let report = scanner
+        .scan_open_folders(
+            vec![tree.start(dir.path())],
+            &tree,
+            &mut CancelAtFirstProgress(&cancel),
+            &cancel,
+            None,
+            DEEP_ENOUGH,
+        )
+        .unwrap();
+
     assert!(report.cancelled);
     assert_eq!(report.stats.files_scanned, 0);
     assert_eq!(report.stats.bytes_scanned, 0);

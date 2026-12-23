@@ -8,9 +8,18 @@
 //! open stays closed takes real rights of a second user, and is shown on
 //! Windows by the tests of the service.
 //!
+//! Only a scan on what is open is handed rights: it is the scan that a
+//! service makes for a caller. So these scans walk on what is open,
+//! over a tree that is a stand-in too, see `common`. What such a scan
+//! starts at is open when the scan is handed it. With whose rights that
+//! was opened is for whoever hands it over, and is tested with the
+//! service, which does.
+//!
 //! Nothing here is malware. The detector reacts to a marker string.
 
 #![allow(clippy::unwrap_used)]
+
+mod common;
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -21,11 +30,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, ThreadId};
 
+use common::{ByNames, DEEP_ENOUGH};
 use warden_engine::rights;
 use warden_engine::{
     ByName, CancelToken, Confidence, Detector, DetectorError, FileView, Finding, NoObserver,
     Rights, ScanError, ScanReport, Scanner, Session, Sha256, SkipReason, ThreatCategory,
-    TrustAnswer, TrustCheck, TrustCheckInfo, Verdict,
+    TrustAnswer, TrustCheck, TrustCheckInfo, Verdict, Whose,
 };
 
 const MARKER: &[u8] = b"WARDEN-TEST-MATCHES-A-PUBLISHED-RULE";
@@ -175,7 +185,9 @@ impl TrustCheck for Asked {
     fn check(&self, _open: &fs::File, _sha256: &Sha256, by_name: ByName<'_>) -> TrustAnswer {
         // Called with the program's own rights, and handed the scan's.
         assert!(!rights_are_on(), "the check was called with the rights on");
-        // These scans go by paths, so the check is handed the path.
+        // Both scans that this check is asked in may go by a file's
+        // path: the one on what is open, which reads with rights that
+        // it was handed, and the one by paths, with the program's own.
         let (path, rights) = match by_name {
             ByName::As(path, rights) => {
                 self.with.fetch_add(1, Ordering::SeqCst);
@@ -185,7 +197,7 @@ impl TrustCheck for Asked {
                 self.without.fetch_add(1, Ordering::SeqCst);
                 (path, None)
             }
-            ByName::Never => panic!("a scan by paths handed its check no path"),
+            ByName::Never => panic!("a scan that may go by a file's path handed its check none"),
         };
         // What it opens, it opens with them.
         let opened = rights::with(rights, || {
@@ -224,9 +236,21 @@ fn scanner_with(published: &Arc<Published>) -> Scanner {
         .build()
 }
 
+/// A scan of what is at `roots`, on what is open, that reads with
+/// `rights`. The starts are opened here, before the scan and without
+/// the rights.
 fn scan_as(scanner: &Scanner, roots: &[&Path], rights: &Counted) -> Result<ScanReport, ScanError> {
-    let roots: Vec<_> = roots.iter().map(|root| root.to_path_buf()).collect();
-    scanner.scan_as(&roots, &mut NoObserver, &CancelToken::new(), rights)
+    let tree = ByNames::new();
+    let starts = roots.iter().map(|root| tree.start(root)).collect();
+    scanner.scan_open_folders_as(
+        starts,
+        &tree,
+        &mut NoObserver,
+        &CancelToken::new(),
+        Whose::Theirs(rights),
+        None,
+        DEEP_ENOUGH,
+    )
 }
 
 #[test]
@@ -247,57 +271,41 @@ fn the_rights_are_on_where_the_scan_lists_and_opens_and_nowhere_else() {
     assert_eq!(report.stats.files_skipped, 0);
     assert_eq!(published.seen.load(Ordering::SeqCst), FILES + 1);
 
-    // On the thread that asked for the scan: once for each path, to ask
-    // whether it is there. On the others: once for the thread that
-    // lists, and once for every file that was opened.
-    assert_eq!(rights.taken(), (2, 1 + FILES + 1));
+    // On the thread that asked for the scan: never. What the scan
+    // starts at was handed to it open. On the others: once for the
+    // thread that lists, for as long as it walks, and once for every
+    // file that was opened.
+    assert_eq!(rights.taken(), (0, 1 + FILES + 1));
     // Every time they were taken on, they were laid down again. That it
     // was on the same thread, and never one time inside another, the
     // stand-in checks as it goes.
-    assert_eq!(rights.laid_down(), 2 + 1 + FILES + 1);
+    assert_eq!(rights.laid_down(), 1 + FILES + 1);
     assert!(!rights_are_on());
 }
 
-#[test]
-fn rights_that_cannot_be_taken_on_end_the_scan_before_it_starts() {
-    let dir = tempfile::tempdir().unwrap();
-    tree(dir.path());
-    let published = Arc::new(Published::new());
-    let scanner = scanner_with(&published);
-    let rights = Counted::that_last(0);
-
-    let error = scan_as(&scanner, &[dir.path()], &rights).unwrap_err();
-    assert!(matches!(error, ScanError::Rights(_)), "{error:?}");
-    assert_eq!(
-        error.to_string(),
-        "the rights that the scan was to read with could not be taken on"
-    );
-    // Nothing was looked at with the program's own rights instead.
-    assert_eq!(published.seen.load(Ordering::SeqCst), 0);
-    assert_eq!(rights.laid_down(), 0);
-
-    // The same for a path that is not there: the question was not asked
-    // at all, so the answer is not "no such path".
-    let missing = dir.path().join("not-there");
-    let error = scan_as(&scanner, &[&missing], &rights).unwrap_err();
-    assert!(matches!(error, ScanError::Rights(_)), "{error:?}");
-}
-
+/// With rights that cannot be taken on, the thread that lists does not
+/// list, and nothing is read: the scan does not go on with the
+/// program's own rights in their place. The report says so. A scan that
+/// found nothing because it looked at nothing must not read like a
+/// clean one.
+///
+/// What comes before the listing is not the engine's. A scan on what is
+/// open is handed its starts open. The service opens them, with the
+/// rights of the scan, and ends the scan before it starts if they
+/// cannot be taken on: see its test
+/// `rights_that_cannot_be_taken_on_end_the_scan_before_it_looks_at_anything`.
 #[test]
 fn a_thread_that_cannot_take_them_on_lists_nothing() {
     let dir = tempfile::tempdir().unwrap();
     tree(dir.path());
     let published = Arc::new(Published::new());
     let scanner = scanner_with(&published);
-    // Enough for the question whether the path is there, and no more.
-    let rights = Counted::that_last(1);
+    let rights = Counted::that_last(0);
 
     let report = scan_as(&scanner, &[dir.path()], &rights).unwrap();
 
     assert_eq!(report.stats.files_scanned, 0);
     assert_eq!(published.seen.load(Ordering::SeqCst), 0);
-    // And the report says so: a scan that found nothing because it
-    // looked at nothing must not read like a clean one.
     assert_eq!(report.stats.folders_skipped, 1);
     assert_eq!(report.skipped.len(), 1);
     let skipped = &report.skipped[0];
@@ -309,7 +317,7 @@ fn a_thread_that_cannot_take_them_on_lists_nothing() {
         "{}",
         skipped.detail
     );
-    assert_eq!(rights.laid_down(), 1);
+    assert_eq!(rights.laid_down(), 0);
 }
 
 #[test]
@@ -318,9 +326,8 @@ fn a_file_is_not_opened_without_them() {
     tree(dir.path());
     let published = Arc::new(Published::new());
     let scanner = scanner_with(&published);
-    // Enough for the path and for the thread that lists, and three
-    // files.
-    let rights = Counted::that_last(2 + 3);
+    // Enough for the thread that lists, and for three files.
+    let rights = Counted::that_last(1 + 3);
 
     let report = scan_as(&scanner, &[dir.path()], &rights).unwrap();
 
@@ -340,7 +347,7 @@ fn a_file_is_not_opened_without_them() {
             skipped.detail
         );
     }
-    assert_eq!(rights.laid_down(), 2 + 3);
+    assert_eq!(rights.laid_down(), 1 + 3);
 }
 
 #[test]
@@ -370,9 +377,10 @@ fn the_check_of_a_signature_is_handed_the_rights_of_the_scan() {
     assert_eq!(report.detections.len(), 1);
     assert_eq!(report.detections[0].verdict, Verdict::Malicious);
     // The check's own opening is one more time that they were on.
-    assert_eq!(rights.taken(), (1, 1 + FILES + 1));
+    assert_eq!(rights.taken(), (0, 1 + FILES + 1));
 
-    // A scan with the program's own rights has none to hand over.
+    // A scan with the program's own rights has none to hand over: here
+    // the one that goes by paths, which hands the check each path.
     let plain = scanner
         .scan(
             &[dir.path().to_path_buf()],

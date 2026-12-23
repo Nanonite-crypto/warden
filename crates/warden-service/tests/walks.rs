@@ -26,11 +26,12 @@ use std::time::{Duration, Instant};
 
 use common::{
     Asked, Counted, FAULT, GivesWay, NotesWhatItIsHanded, PUBLISHED, fixture, folder,
-    rights_are_on, scanner, scanner_that_checks_its_rights, threat,
+    rights_are_on, scanner, scanner_that_checks_its_rights,
+    scanner_that_steps_in_before_its_first_file, threat,
 };
 use warden_engine::{
-    CancelToken, LeaveOut, NoObserver, Rights, ScanError, ScanOptions, ScanReport, Scanner,
-    SkipReason, Start, Whose,
+    CancelToken, LeaveOut, NoObserver, ScanError, ScanObserver, ScanOptions, ScanReport, Scanner,
+    SkipReason, Skipped, Start, Whose,
 };
 use warden_service::places::{
     DEEPEST, Entry, Listing, Place, System, Tree, Unopened, of_this_computer, open_to_ask,
@@ -39,25 +40,14 @@ use warden_service::places::{
 /// How deep the walks go where a test is not about how deep they go.
 const DEEP_ENOUGH: usize = 64;
 
-/// A scan of `root` by its paths, which leaves out the folders at
-/// `left_out`.
-fn by_its_paths(
-    scanner: &Scanner,
-    root: &Path,
-    system: &dyn System,
-    left_out: &[Place],
-) -> ScanReport {
+/// A scan of `root` by its paths: the command line's own scan, and the
+/// control for what the two walks have in common. It reads with the
+/// program's own rights and leaves no folder out by where it is. Only
+/// the walk on what is open does those, so what it does there is held
+/// against what a test expects, and not against this.
+fn by_its_paths(scanner: &Scanner, root: &Path) -> ScanReport {
     scanner
-        .scan_leaving_out(
-            &[root.to_path_buf()],
-            &mut NoObserver,
-            &CancelToken::new(),
-            None,
-            LeaveOut {
-                folders: left_out,
-                places: system,
-            },
-        )
+        .scan(&[root.to_path_buf()], &mut NoObserver, &CancelToken::new())
         .unwrap()
 }
 
@@ -316,7 +306,15 @@ fn both_walks_say_the_same_of_a_tree_with_everything_in_it() {
     when_nobody_holds_a_file_in(&everything.root, &*system);
     let closed = close(&everything.closed);
 
-    let by_paths = by_its_paths(&scanner, &everything.root, &*system, &left_out);
+    let by_paths = by_its_paths(&scanner, &everything.root);
+    let whole = on_what_is_open(
+        &scanner,
+        &everything.root,
+        &*system,
+        &*system,
+        &[],
+        DEEP_ENOUGH,
+    );
     let on_open = on_what_is_open(
         &scanner,
         &everything.root,
@@ -334,10 +332,15 @@ fn both_walks_say_the_same_of_a_tree_with_everything_in_it() {
         everything.links
     );
 
-    assert_eq!(but_for_its_times(&on_open), but_for_its_times(&by_paths));
+    // With nothing to leave out, the two walks say the same of it.
+    assert_eq!(but_for_its_times(&whole), but_for_its_times(&by_paths));
+    // With the folder left out, which only the walk on what is open
+    // does, the two files in it are what is missing.
+    assert_eq!(whole.stats.files_scanned, on_open.stats.files_scanned + 2);
+    assert_eq!(whole.stats.folders_left_out, 0);
 
-    // And what that is, so that two empty reports are not taken for
-    // agreement.
+    // And what the reports are, so that two empty ones are not taken
+    // for agreement.
     let stats = &on_open.stats;
     assert_eq!(stats.links_not_followed, everything.links);
     // The system has no place for a name that is no text, so the file
@@ -409,11 +412,16 @@ fn both_walks_say_the_same_of_a_tree_with_everything_in_it() {
 }
 
 /// The same tree, with a system that does not say where the folder is
-/// that the scan is to leave out. Both walks then go into it, as the
-/// rules have it, ask every file in it where it is, and leave those
+/// that the scan is to leave out. The walk then goes into it, as the
+/// rules have it, asks every file in it where it is, and leaves those
 /// out one by one.
+///
+/// This and the two tests after it were held against the walk by paths
+/// for as long as that walk left folders out. It does not any more, so
+/// they stand on the numbers that they expect. The rules themselves
+/// are tested in the engine, with a stand-in for the system's answers.
 #[test]
-fn both_walks_say_the_same_when_the_system_does_not_say_where_a_folder_is() {
+fn a_folder_of_which_the_system_does_not_say_where_it_is_is_walked_and_its_files_left_out() {
     let (_keep, dir) = folder();
     let everything = a_tree_with_everything(&dir);
     let system = Asked::new();
@@ -429,7 +437,6 @@ fn both_walks_say_the_same_when_the_system_does_not_say_where_a_folder_is() {
     fs::remove_file(everything.root.join(no_text())).unwrap();
     when_nobody_holds_a_file_in(&everything.root, &*of_this_computer());
 
-    let by_paths = by_its_paths(&scanner, &everything.root, &*system, &left_out);
     let on_open = on_what_is_open(
         &scanner,
         &everything.root,
@@ -438,7 +445,6 @@ fn both_walks_say_the_same_when_the_system_does_not_say_where_a_folder_is() {
         &left_out,
         DEEP_ENOUGH,
     );
-    assert_eq!(but_for_its_times(&on_open), but_for_its_times(&by_paths));
 
     let stats = &on_open.stats;
     assert_eq!(stats.places_not_told, 1);
@@ -455,10 +461,10 @@ fn both_walks_say_the_same_when_the_system_does_not_say_where_a_folder_is() {
 }
 
 /// What a scan is started at can be what it is to leave out: the
-/// folder itself, or a folder in it. Both walks ask where a start is,
-/// name it as asked for and not scanned, and read nothing.
+/// folder itself, or a folder in it. The walk asks where a start is,
+/// names it as asked for and not scanned, and reads nothing.
 #[test]
-fn both_walks_leave_out_a_start_that_lies_where_scans_leave_out() {
+fn a_start_that_lies_where_scans_leave_out_is_named_and_nothing_is_read() {
     let (_keep, dir) = folder();
     let everything = a_tree_with_everything(&dir);
     let system = of_this_computer();
@@ -472,9 +478,7 @@ fn both_walks_leave_out_a_start_that_lies_where_scans_leave_out() {
         everything.left_out.clone(),
         everything.left_out.join("deeper"),
     ] {
-        let by_paths = by_its_paths(&scanner, &start, &*system, &left_out);
         let on_open = on_what_is_open(&scanner, &start, &*system, &*system, &left_out, DEEPEST);
-        assert_eq!(but_for_its_times(&on_open), but_for_its_times(&by_paths));
         assert!(on_open.nothing_was_scanned());
         assert_eq!(on_open.stats.folders_left_out, 1);
         assert_eq!(on_open.left_out.len(), 1);
@@ -484,11 +488,11 @@ fn both_walks_leave_out_a_start_that_lies_where_scans_leave_out() {
     }
 }
 
-/// And a start of which the system does not say where it is: both
-/// walks go into it, as the rules have it, and ask every file in it
-/// for its own place.
+/// And a start of which the system does not say where it is: the walk
+/// goes into it, as the rules have it, and asks every file in it for
+/// its own place.
 #[test]
-fn both_walks_say_the_same_when_the_system_does_not_say_where_a_start_is() {
+fn a_start_of_which_the_system_does_not_say_where_it_is_is_walked() {
     let (_keep, dir) = folder();
     let everything = a_tree_with_everything(&dir);
     let system = Asked::new();
@@ -498,7 +502,6 @@ fn both_walks_say_the_same_when_the_system_does_not_say_where_a_start_is() {
     fs::remove_file(everything.root.join(no_text())).unwrap();
     when_nobody_holds_a_file_in(&everything.root, &*of_this_computer());
 
-    let by_paths = by_its_paths(&scanner, &everything.root, &*system, &left_out);
     let on_open = on_what_is_open(
         &scanner,
         &everything.root,
@@ -507,7 +510,6 @@ fn both_walks_say_the_same_when_the_system_does_not_say_where_a_start_is() {
         &left_out,
         DEEPEST,
     );
-    assert_eq!(but_for_its_times(&on_open), but_for_its_times(&by_paths));
 
     let stats = &on_open.stats;
     assert_eq!(stats.places_not_told, 1);
@@ -945,7 +947,7 @@ fn both_walks_say_the_same_of_a_folder_that_another_program_holds() {
         .open(root.join("held"))
         .unwrap();
 
-    let by_paths = by_its_paths(&scanner, &root, &*system, &[]);
+    let by_paths = by_its_paths(&scanner, &root);
     let on_open = on_what_is_open(&scanner, &root, &*system, &*system, &[], DEEPEST);
     drop(held);
     println!(
@@ -1412,27 +1414,6 @@ fn a_listing_that_breaks_off_is_said_and_the_walk_goes_on() {
     );
 }
 
-/// Rights that are the program's own, and at whose third taking
-/// something of the test's is done. A scan by paths of a tree with one
-/// file takes them on three times: to ask whether its path is there, to
-/// walk, and to open the file. So the third is the moment between the
-/// listing of that file and its opening.
-struct AtTheThirdTaking<'a> {
-    taken: AtomicUsize,
-    does: Box<dyn Fn() + Send + Sync + 'a>,
-}
-
-impl Rights for AtTheThirdTaking<'_> {
-    fn take_on(&self) -> io::Result<()> {
-        if self.taken.fetch_add(1, Ordering::SeqCst) == 2 {
-            (self.does)();
-        }
-        Ok(())
-    }
-
-    fn lay_down(&self) {}
-}
-
 /// One worker, so that what happens at a moment of a walk happens at
 /// that moment and at no other.
 fn scanner_with_one_worker() -> Scanner {
@@ -1442,8 +1423,37 @@ fn scanner_with_one_worker() -> Scanner {
     })
 }
 
+/// Something at `path` that has a name and is not read, and of which
+/// the thread that lists says so itself: a socket, or on Windows a
+/// file that is marked as one whose content is not on this disk. The
+/// mark is one that a program may set, and it is all that is made
+/// here.
+fn something_that_is_not_read(path: &Path) {
+    #[cfg(unix)]
+    drop(std::os::unix::net::UnixListener::bind(path).unwrap());
+    #[cfg(windows)]
+    {
+        fs::write(path, fixture(7, 16)).unwrap();
+        let marked = std::process::Command::new("attrib")
+            .arg("+O")
+            .arg(path)
+            .output()
+            .unwrap();
+        assert!(marked.status.success(), "{marked:?}");
+    }
+}
+
+/// Counts what a scan says that it did not read.
+struct HearsWhatIsNotRead(Arc<AtomicUsize>);
+
+impl ScanObserver for HearsWhatIsNotRead {
+    fn on_skipped(&mut self, _skipped: &Skipped) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
 /// What the walk on what is open is for. A folder is listed, and before
-/// the file in it is opened, somebody moves the folder away and puts a
+/// a file in it is opened, somebody moves the folder away and puts a
 /// link where it was, to a folder with a file of the same name that
 /// has a finding in it. The path now leads there.
 ///
@@ -1451,6 +1461,20 @@ fn scanner_with_one_worker() -> Scanner {
 /// and without it this test could not tell a walk that is not led away
 /// from a link that leads nowhere. A scan on what is open reads the
 /// file that it listed.
+///
+/// How the control hits the moment. A scan by paths has no place of
+/// its own at which a test can step in between a listing and an
+/// opening, since it is handed no rights any more whose taking could
+/// be counted. Two things of a scan are a test's to hang something on,
+/// and together they are that moment. After the listing: the folder
+/// has a thing in it that is not read, of which the thread that lists
+/// says so, and the scan's observer hears it. Before the opening: the
+/// scan has one reader, and a detector of the test's is asked to set
+/// itself up before that reader takes its first file. There it waits
+/// until the observer has heard, and then moves the folder away and
+/// puts the link. No file is open at that moment, which Windows wants
+/// of a folder that is moved. The same is then done to the walk on
+/// what is open, with the same detector.
 #[test]
 fn what_is_put_in_the_way_between_a_listing_and_an_opening_is_not_read() {
     let system = of_this_computer();
@@ -1469,30 +1493,86 @@ fn what_is_put_in_the_way_between_a_listing_and_an_opening_is_not_read() {
     };
 
     // The control: by its paths, the scan reads what was put there.
-    let (_keep, dir) = folder();
-    let root = tree(&dir);
-    when_nobody_holds_a_file_in(&dir, &*system);
-    let at_the_opening = AtTheThirdTaking {
-        taken: AtomicUsize::new(0),
-        does: Box::new(|| put_in_the_way(&dir)),
+    let with_a_thing_that_is_not_read = |dir: &Path| {
+        let root = tree(dir);
+        something_that_is_not_read(&root.join("inner").join("not read"));
+        root
     };
-    let by_paths = scanner
-        .scan_as(
-            &[root],
-            &mut NoObserver,
+    let stepping_in = |dir: &Path, heard: &Arc<AtomicUsize>| {
+        let (dir, heard) = (dir.to_path_buf(), Arc::clone(heard));
+        scanner_that_steps_in_before_its_first_file(move || {
+            // Not before the listing has come to the folder. If it
+            // never does, nothing is put in the way, and what the test
+            // asserts below says what was not shown.
+            let until = Instant::now() + Duration::from_secs(10);
+            while heard.load(Ordering::SeqCst) == 0 {
+                if Instant::now() > until {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            // The thread that lists may not have let go of the folder
+            // yet. Tried for a while: the listing of two names is soon
+            // over.
+            let inner = dir.join("tree").join("inner");
+            let moved = (0..200).any(|_| {
+                fs::rename(&inner, dir.join("moved away")).is_ok() || {
+                    std::thread::sleep(Duration::from_millis(10));
+                    false
+                }
+            });
+            if moved {
+                link_to_a_folder(&dir.join("elsewhere"), &inner);
+            }
+        })
+    };
+    let (_keep, dir) = folder();
+    let root = with_a_thing_that_is_not_read(&dir);
+    when_nobody_holds_a_file_in(&dir, &*system);
+    let heard = Arc::new(AtomicUsize::new(0));
+    let by_paths = stepping_in(&dir, &heard)
+        .scan(
+            std::slice::from_ref(&root),
+            &mut HearsWhatIsNotRead(Arc::clone(&heard)),
             &CancelToken::new(),
-            &at_the_opening,
         )
         .unwrap();
-    assert_eq!(at_the_opening.taken.load(Ordering::SeqCst), 3);
+    assert!(dir.join("moved away").is_dir(), "the folder was not moved");
     assert_eq!(
         (by_paths.stats.files_scanned, by_paths.stats.detections),
         (1, 1),
         "the scan by paths was not led to what the link leads to, so this test shows nothing: \
          {by_paths:?}"
     );
+    assert_eq!(by_paths.stats.files_skipped, 1);
 
-    // On what is open, it reads the file that it listed.
+    // And the same done to the walk on what is open: the file that it
+    // reads is the one that was listed, wherever its folder is by now.
+    let (_keep, dir) = folder();
+    let root = with_a_thing_that_is_not_read(&dir);
+    when_nobody_holds_a_file_in(&dir, &*system);
+    let heard = Arc::new(AtomicUsize::new(0));
+    let on_open = stepping_in(&dir, &heard)
+        .scan_open_folders(
+            vec![start_at(&root, &*system)],
+            &*system,
+            &mut HearsWhatIsNotRead(Arc::clone(&heard)),
+            &CancelToken::new(),
+            None,
+            DEEP_ENOUGH,
+        )
+        .unwrap();
+    assert!(dir.join("moved away").is_dir(), "the folder was not moved");
+    assert_eq!(
+        (on_open.stats.files_scanned, on_open.stats.detections),
+        (1, 0),
+        "{on_open:?}"
+    );
+    assert_eq!(on_open.stats.files_skipped, 1);
+
+    // The moment itself, between the listing of a file and its opening
+    // by name, which the walk on what is open lets a test step into.
+
     let (_keep, dir) = folder();
     let root = tree(&dir);
     when_nobody_holds_a_file_in(&dir, &*system);
@@ -1580,7 +1660,7 @@ fn a_tree_that_is_deeper_than_the_walk_goes_is_scanned_to_the_bound_and_says_so(
     assert_eq!(whole.stats.folders_skipped, 0);
     assert_eq!(
         but_for_its_times(&whole),
-        but_for_its_times(&by_its_paths(&scanner, &root, &*system, &[]))
+        but_for_its_times(&by_its_paths(&scanner, &root))
     );
     // And a walk that goes no deeper than where it starts reads what
     // is there.
@@ -1859,8 +1939,9 @@ fn what_checks_who_signed_a_file_is_handed_the_open_file_and_a_path_only_for_som
 
 /// A scan can start at a file: it is handed over open, and is all that
 /// is read of that start. Both walks give the same report of a scan
-/// that starts at a file and at a folder, and both name a file that
-/// lies where scans leave out as asked for and not scanned.
+/// that starts at a file and at a folder. And a file that lies where
+/// scans leave out is named as asked for and not scanned, by the walk
+/// on what is open, which is the one that leaves anything out.
 #[test]
 fn a_start_that_is_a_file_is_read_as_the_only_file_of_it() {
     let (_keep, dir) = folder();
@@ -1875,32 +1956,26 @@ fn a_start_that_is_a_file_is_read_as_the_only_file_of_it() {
         open: File::open(path).unwrap(),
         shown: path.to_path_buf(),
     };
-    let both = |paths: &[PathBuf], starts: Vec<Start>| {
-        let by_paths = scanner
-            .scan_leaving_out(
-                paths,
-                &mut NoObserver,
-                &CancelToken::new(),
-                None,
-                LeaveOut {
-                    folders: &left_out,
-                    places: &*system,
-                },
-            )
-            .unwrap();
-        let on_open = scanner
+    let on_what_is_open = |starts: Vec<Start>, left_out: &[Place]| {
+        scanner
             .scan_open_folders(
                 starts,
                 &*system,
                 &mut NoObserver,
                 &CancelToken::new(),
-                Some(LeaveOut {
-                    folders: &left_out,
+                (!left_out.is_empty()).then_some(LeaveOut {
+                    folders: left_out,
                     places: &*system,
                 }),
                 DEEPEST,
             )
+            .unwrap()
+    };
+    let both = |paths: &[PathBuf], starts: Vec<Start>| {
+        let by_paths = scanner
+            .scan(paths, &mut NoObserver, &CancelToken::new())
             .unwrap();
+        let on_open = on_what_is_open(starts, &[]);
         assert_eq!(but_for_its_times(&on_open), but_for_its_times(&by_paths));
         on_open
     };
@@ -1928,11 +2003,16 @@ fn a_start_that_is_a_file_is_read_as_the_only_file_of_it() {
         (report.stats.files_scanned, report.stats.detections),
         (13, 1)
     );
-    assert_eq!(report.roots, [found.clone(), clean]);
+    assert_eq!(report.roots, [found.clone(), clean.clone()]);
+
+    // The same two starts with a folder to leave out that neither lies
+    // in: every file is asked where it is, and the report is the same.
+    let asked = on_what_is_open(vec![handed(&found), start_at(&clean, &*system)], &left_out);
+    assert_eq!(but_for_its_times(&asked), but_for_its_times(&report));
 
     // A file that lies in a folder which scans leave out.
     let inside = everything.left_out.join("in it.bin");
-    let report = both(std::slice::from_ref(&inside), vec![handed(&inside)]);
+    let report = on_what_is_open(vec![handed(&inside)], &left_out);
     assert!(report.nothing_was_scanned());
     assert_eq!(report.left_out.len(), 1);
     let named = &report.left_out[0];

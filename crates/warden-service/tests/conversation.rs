@@ -1436,6 +1436,22 @@ fn rights_that_cannot_be_taken_on_end_the_scan_before_it_looks_at_anything() {
     assert!(server.jobs().wait_until_idle(SOON));
     assert_eq!(server.jobs().finished(), 1);
 
+    // The same for a path at which nothing is. Whether it is there was
+    // not asked at all, so the answer is not that it is not: asked with
+    // the service's own rights, that would tell a caller about places
+    // that are closed to it.
+    let failed = ann
+        .scan(vec![text(&dir.join("not-there"))], &mut |_| {})
+        .unwrap_err();
+    assert_eq!(failed.code(), Some(ErrorCode::Internal));
+    assert!(
+        failed
+            .to_string()
+            .contains("the rights that the scan was to read with could not be taken on"),
+        "{failed}"
+    );
+    assert_eq!(rights.taken(), 0);
+
     drop(ann);
     service.join().unwrap();
 }

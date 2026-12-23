@@ -13,16 +13,19 @@
 
 #![allow(clippy::unwrap_used)]
 
+mod common;
+
 use std::cell::Cell;
 use std::fs::{self, File};
 use std::io::{self, Seek};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use common::{ByNames, DEEP_ENOUGH};
 use same_file::Handle;
 use warden_engine::{
     CancelToken, HashDetector, LeaveOut, LeftOut, NoObserver, Place, Places, Rights, ScanObserver,
-    ScanOptions, ScanReport, Scanner,
+    ScanOptions, ScanReport, Scanner, Whose,
 };
 use warden_sigdb::{Category, SigDb, SigDbBuilder};
 
@@ -333,19 +336,25 @@ impl Places for NeverAsked {
     }
 }
 
+/// A scan of what is at `roots`, on what is open, that leaves `folders`
+/// out. Only such a scan leaves folders out by where they are: it is
+/// the scan that a service makes. It walks over a tree that is a
+/// stand-in too, see `common`.
 fn scan_with(
     scanner: &Scanner,
     roots: &[PathBuf],
     folders: &[Place],
     places: &dyn Places,
 ) -> ScanReport {
+    let tree = ByNames::new();
     scanner
-        .scan_leaving_out(
-            roots,
+        .scan_open_folders(
+            tree.starts(roots),
+            &tree,
             &mut NoObserver,
             &CancelToken::new(),
-            None,
-            LeaveOut { folders, places },
+            Some(LeaveOut { folders, places }),
+            DEEP_ENOUGH,
         )
         .unwrap()
 }
@@ -800,19 +809,21 @@ fn the_observer_hears_of_what_is_left_out_and_the_number_of_threads_changes_noth
         // one by the threads that read.
         let told = Told::about(&tree).has_no_place("more");
         let mut heard = Heard::default();
+        let names = ByNames::new();
         let report = scanner_with(ScanOptions {
             threads,
             ..ScanOptions::default()
         })
-        .scan_leaving_out(
-            std::slice::from_ref(&tree.root),
+        .scan_open_folders(
+            names.starts(std::slice::from_ref(&tree.root)),
+            &names,
             &mut heard,
             &CancelToken::new(),
-            None,
-            LeaveOut {
+            Some(LeaveOut {
                 folders: &folders,
                 places: &told,
-            },
+            }),
+            DEEP_ENOUGH,
         )
         .unwrap();
         assert_eq!(report.threads, threads);
@@ -844,16 +855,19 @@ fn the_observer_hears_of_what_is_left_out_and_the_number_of_threads_changes_noth
 fn a_file_is_asked_with_the_programs_own_rights_and_a_folder_with_those_of_the_scan() {
     let tree = Tree::with(&["keep/a.bin", "games/b.bin", "more/c.bin"]);
     let told = Told::about(&tree).has_no_place("more");
+    let names = ByNames::new();
     let report = scanner()
-        .scan_leaving_out(
-            std::slice::from_ref(&tree.root),
+        .scan_open_folders_as(
+            names.starts(std::slice::from_ref(&tree.root)),
+            &names,
             &mut NoObserver,
             &CancelToken::new(),
-            Some(&Marked),
-            LeaveOut {
+            Whose::Theirs(&Marked),
+            Some(LeaveOut {
                 folders: &[place("games"), place("more")],
                 places: &told,
-            },
+            }),
+            DEEP_ENOUGH,
         )
         .unwrap();
     assert_eq!(tree.read(&report), ["keep/a.bin"]);

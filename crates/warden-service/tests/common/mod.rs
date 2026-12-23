@@ -98,6 +98,56 @@ impl Session for &Slow {
     }
 }
 
+/// A detector that finds nothing, and that does something of the
+/// test's when a reader of a scan sets itself up: once, and before
+/// that reader takes its first file. A scan by paths has no other
+/// place at which a test can step in before an opening. Not once a
+/// file is open: on Windows a folder with an open file in it is not
+/// moved, and moving a folder is what the test is there to do.
+pub struct BeforeItsFirstFile {
+    does: Box<dyn Fn() + Send + Sync>,
+    done: std::sync::atomic::AtomicBool,
+}
+
+impl Detector for BeforeItsFirstFile {
+    fn id(&self) -> &'static str {
+        "before-its-first-file"
+    }
+
+    fn session(&self) -> Box<dyn Session + '_> {
+        if !self.done.swap(true, Ordering::SeqCst) {
+            (self.does)();
+        }
+        Box::new(FindsNothing)
+    }
+}
+
+struct FindsNothing;
+
+impl Session for FindsNothing {
+    fn inspect(&mut self, _file: &FileView<'_>) -> Result<Vec<Finding>, DetectorError> {
+        Ok(Vec::new())
+    }
+}
+
+/// A scanner that knows the threats, with one reader, and with `does`
+/// done before that reader takes its first file.
+pub fn scanner_that_steps_in_before_its_first_file(
+    does: impl Fn() + Send + Sync + 'static,
+) -> Scanner {
+    Scanner::builder()
+        .detector(hash_detector())
+        .detector(BeforeItsFirstFile {
+            does: Box::new(does),
+            done: std::sync::atomic::AtomicBool::new(false),
+        })
+        .options(ScanOptions {
+            threads: 1,
+            ..ScanOptions::default()
+        })
+        .build()
+}
+
 /// A scanner with one worker that takes `per_file` over every file.
 pub fn slow_scanner(per_file: Duration) -> Scanner {
     Scanner::builder()
