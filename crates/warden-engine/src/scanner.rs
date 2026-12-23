@@ -420,6 +420,31 @@ impl Scanner {
         leave_out: Option<LeaveOut<'_>>,
         max_depth: usize,
     ) -> Result<ScanReport, ScanError> {
+        self.scan_open_folders_as(starts, tree, observer, cancel, None, leave_out, max_depth)
+    }
+
+    /// [`scan_open_folders`](Self::scan_open_folders) with rights that
+    /// the scan is handed: those of whoever asked for it. With them on
+    /// it lists and opens folders, and opens each file. They are laid
+    /// down before a file is asked where it is and read, as in
+    /// [`scan_as`](Self::scan_as): what is open is read from with no
+    /// further question, and the question where a file is, is the
+    /// program's own.
+    ///
+    /// # Errors
+    ///
+    /// As [`scan_open_folders`](Self::scan_open_folders).
+    #[allow(clippy::too_many_arguments)]
+    pub fn scan_open_folders_as(
+        &self,
+        starts: Vec<Start>,
+        tree: &dyn Tree,
+        observer: &mut dyn ScanObserver,
+        cancel: &CancelToken,
+        rights: Option<&dyn Rights>,
+        leave_out: Option<LeaveOut<'_>>,
+        max_depth: usize,
+    ) -> Result<ScanReport, ScanError> {
         if starts.is_empty() {
             return Err(ScanError::NoRoots);
         }
@@ -452,6 +477,7 @@ impl Scanner {
                     folders,
                     &OpenWalk {
                         tree,
+                        rights,
                         leave_out,
                         max_depth,
                         jobs: &jobs,
@@ -461,7 +487,9 @@ impl Scanner {
                     },
                 );
             },
-            |jobs, outcomes| self.work_open(&jobs, &outcomes, cancel, tree, leave_out, aside),
+            |jobs, outcomes| {
+                self.work_open(&jobs, &outcomes, cancel, tree, rights, leave_out, aside);
+            },
         ))
     }
 
@@ -566,12 +594,14 @@ impl Scanner {
     /// Worker thread body of a scan that walks on what is open: takes
     /// names in open folders until the queue closes, and then tries
     /// once more what was put aside.
+    #[allow(clippy::too_many_arguments)]
     fn work_open(
         &self,
         jobs: &Receiver<OpenJob>,
         outcomes: &Sender<Outcome>,
         cancel: &CancelToken,
         tree: &dyn Tree,
+        rights: Option<&dyn Rights>,
         leave_out: Option<LeaveOut<'_>>,
         aside: &Aside,
     ) {
@@ -581,7 +611,7 @@ impl Scanner {
                 // Keep draining so the walker is never blocked on a full queue.
                 continue;
             }
-            match try_one(&mut session, tree, job, Some(aside), outcomes) {
+            match try_one(&mut session, tree, rights, job, Some(aside), outcomes) {
                 After::GoOn => {}
                 After::Panicked => {
                     session = ScanSession::for_scan(self, cancel, None, leave_out);
@@ -600,7 +630,7 @@ impl Scanner {
                 // reached.
                 continue;
             }
-            match try_one(&mut session, tree, job, None, outcomes) {
+            match try_one(&mut session, tree, rights, job, None, outcomes) {
                 After::GoOn => {}
                 After::Panicked => {
                     session = ScanSession::for_scan(self, cancel, None, leave_out);
@@ -642,6 +672,7 @@ enum Tried {
 fn try_one(
     session: &mut ScanSession<'_>,
     tree: &dyn Tree,
+    rights: Option<&dyn Rights>,
     job: OpenJob,
     aside: Option<&Aside>,
     outcomes: &Sender<Outcome>,
@@ -651,16 +682,27 @@ fn try_one(
     let path = job.path();
     let shown = &path;
     let attempt = panic::catch_unwind(AssertUnwindSafe(move || {
-        match tree.file(&job.folder.open, &job.name) {
-            Ok(file) => {
+        // The one moment at which the rights of the scan count for this
+        // file: what is open is read from with no further question.
+        let opened = rights::with(rights, || tree.file(&job.folder.open, &job.name));
+        match opened {
+            Ok(Ok(file)) => {
                 // The folder is let go of before the file is read: it
                 // is held for as long as a name in it waits to be
                 // opened, and no longer.
                 drop(job);
+                // With the program's own rights again from here on.
                 Tried::Looked(session.scan_open_unless_cancelled(shown, file))
             }
-            Err(Unopened::Held) => Tried::Held(job),
-            Err(why) => Tried::Not(why),
+            Ok(Err(Unopened::Held)) => Tried::Held(job),
+            Ok(Err(why)) => Tried::Not(why),
+            Err(error) => Tried::Looked(Err((
+                SkipReason::InternalError,
+                format!(
+                    "not opened: the rights that the scan was to read with could not be taken \
+                     on: {error}"
+                ),
+            ))),
         }
     }));
     let outcome = match attempt {
@@ -1292,6 +1334,9 @@ struct Level {
 /// What a walk on what is open goes by, the same for every folder.
 struct OpenWalk<'a> {
     tree: &'a dyn Tree,
+    /// The rights that folders are listed and opened with, if they are
+    /// not the program's own.
+    rights: Option<&'a dyn Rights>,
     leave_out: Option<LeaveOut<'a>>,
     max_depth: usize,
     jobs: &'a Sender<OpenJob>,
@@ -1304,6 +1349,26 @@ struct OpenWalk<'a> {
 /// same panic isolation as the workers.
 fn walk_open_guarded(starts: Vec<(File, PathBuf)>, walk: &OpenWalk<'_>) {
     let attempt = panic::catch_unwind(AssertUnwindSafe(|| {
+        // Laid down when the walk is over, however it ends: the value
+        // goes at the end of this block, also when a panic passes
+        // through it.
+        let _taken = match walk.rights.map(Taken::on).transpose() {
+            Ok(taken) => taken,
+            Err(error) => {
+                // Nothing is listed with the program's own rights
+                // instead. The report says that nothing was listed.
+                let _ = walk.outcomes.send(Outcome::Skipped(Skipped {
+                    path: PathBuf::new(),
+                    folder: true,
+                    reason: SkipReason::InternalError,
+                    detail: format!(
+                        "no folder was listed: the rights that the scan was to read with could \
+                         not be taken on: {error}"
+                    ),
+                }));
+                return;
+            }
+        };
         walk_open(starts, walk);
     }));
     if let Err(payload) = attempt {

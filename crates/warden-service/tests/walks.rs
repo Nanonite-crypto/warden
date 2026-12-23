@@ -24,7 +24,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use common::{Asked, fixture, folder, scanner, threat};
+use common::{
+    Asked, Counted, fixture, folder, rights_are_on, scanner, scanner_that_checks_its_rights, threat,
+};
 use warden_engine::{
     CancelToken, LeaveOut, NoObserver, Rights, ScanError, ScanOptions, ScanReport, Scanner,
     SkipReason, Start,
@@ -1640,6 +1642,138 @@ fn a_tree_as_deep_as_a_scan_of_the_service_goes_is_walked_to_its_end() {
         root.components().count() + DEEPEST + 1,
         "the deepest file that was read"
     );
+}
+
+/// The answers of this computer, with a look at whose rights the thread
+/// has on whenever a scan lists or opens something.
+struct Watching<'a> {
+    real: &'a dyn System,
+    asked: Arc<AtomicUsize>,
+    without_the_rights: Arc<AtomicUsize>,
+}
+
+impl Watching<'_> {
+    fn look(asked: &AtomicUsize, without_the_rights: &AtomicUsize) {
+        asked.fetch_add(1, Ordering::SeqCst);
+        if !rights_are_on() {
+            without_the_rights.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Tree for Watching<'_> {
+    fn folder(&self, folder: &File, name: &OsStr) -> Result<File, Unopened> {
+        Self::look(&self.asked, &self.without_the_rights);
+        self.real.folder(folder, name)
+    }
+
+    fn listing(&self) -> Box<dyn Listing> {
+        Box::new(WatchedListing {
+            real: self.real.listing(),
+            asked: Arc::clone(&self.asked),
+            without_the_rights: Arc::clone(&self.without_the_rights),
+        })
+    }
+
+    fn file(&self, folder: &File, name: &OsStr) -> Result<File, Unopened> {
+        Self::look(&self.asked, &self.without_the_rights);
+        self.real.file(folder, name)
+    }
+}
+
+struct WatchedListing {
+    real: Box<dyn Listing>,
+    asked: Arc<AtomicUsize>,
+    without_the_rights: Arc<AtomicUsize>,
+}
+
+impl Listing for WatchedListing {
+    fn next(&mut self, folder: &File) -> Option<io::Result<Entry>> {
+        Watching::look(&self.asked, &self.without_the_rights);
+        self.real.next(folder)
+    }
+}
+
+/// A scan on what is open can be handed the rights of whoever asked
+/// for it. It lists and opens with them on, every folder and every
+/// file, and reads with the program's own: the detectors of this
+/// scanner fail a file if they are run with the rights on. Rights that
+/// cannot be taken on are not replaced by the program's own.
+#[test]
+fn a_scan_that_is_handed_rights_lists_and_opens_with_them_and_reads_without() {
+    let (_keep, dir) = folder();
+    common::tree(&dir, 3, 2);
+    let system = of_this_computer();
+    when_nobody_holds_a_file_in(&dir, &*system);
+    let scan = |rights: &Counted, tree: &dyn Tree| {
+        scanner_that_checks_its_rights()
+            .scan_open_folders_as(
+                vec![start_at(&dir, &*system)],
+                tree,
+                &mut NoObserver,
+                &CancelToken::new(),
+                Some(rights),
+                None,
+                DEEPEST,
+            )
+            .unwrap()
+    };
+
+    let rights = Counted::new();
+    let watching = Watching {
+        real: &*system,
+        asked: Arc::default(),
+        without_the_rights: Arc::default(),
+    };
+    let report = scan(&rights, &watching);
+    assert_eq!(
+        (report.stats.files_scanned, report.stats.detections),
+        (5, 2)
+    );
+    // A detector that was run with the rights on would be here.
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+    // Two folders and five files opened, and three listings read to
+    // their end: every one of those with the rights on.
+    assert!(watching.asked.load(Ordering::SeqCst) >= 2 + 5 + 3);
+    assert_eq!(watching.without_the_rights.load(Ordering::SeqCst), 0);
+    // Once for the walk, and once for the opening of each file.
+    assert_eq!(rights.taken(), 1 + 5);
+
+    // Rights that cannot be taken on at all: nothing is listed with the
+    // program's own instead, and the report says so.
+    let none = Counted::that_last(0);
+    let report = scan(&none, &*system);
+    assert_eq!(report.stats.files_scanned, 0);
+    assert_eq!(report.skipped.len(), 1, "{:?}", report.skipped);
+    assert_eq!(report.skipped[0].reason, SkipReason::InternalError);
+    assert!(
+        report.skipped[0].detail.starts_with(
+            "no folder was listed: the rights that the scan was to read with could not be \
+             taken on"
+        ),
+        "{:?}",
+        report.skipped[0]
+    );
+    assert_eq!(none.taken(), 0);
+
+    // Rights that last for the walk and for one file: the other four
+    // are not opened with the program's own.
+    let two = Counted::that_last(2);
+    let report = scan(&two, &*system);
+    assert_eq!(report.stats.files_scanned, 1);
+    assert_eq!(report.skipped.len(), 4, "{:?}", report.skipped);
+    assert!(
+        report.skipped.iter().all(|skipped| {
+            skipped.reason == SkipReason::InternalError
+                && !skipped.folder
+                && skipped.detail.starts_with(
+                    "not opened: the rights that the scan was to read with could not be taken on",
+                )
+        }),
+        "{:?}",
+        report.skipped
+    );
+    assert_eq!(two.taken(), 2);
 }
 
 /// What such a scan is not handed: nothing to start at, and paths to
