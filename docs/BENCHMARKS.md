@@ -1181,6 +1181,46 @@ machine, so indicative), release build of 2026-12-17:
 Raw results:
 [2026-12-17-dev-container-phase6-service.txt](benchmarks/2026-12-17-dev-container-phase6-service.txt).
 
+**Since the service walks on what is open.** The table above is of a
+service that found its files by their paths, as `warden scan` does.
+Since 2026-12-23 a scan through the service opens the path that it is
+asked for once and walks on what is open, which costs an opening by
+name for every folder and every file. In the development container (as
+above, but an Intel Xeon @ 2.30 GHz: the container is not the same
+machine), release build of commit `10552fa`, `/usr` with 128,474 files
+and 7.06 GB, every layer on, nothing found, five times each way in
+turns after one scan that read the files from the disk:
+
+| Run | By `warden scan` | Through the service |
+|---|---|---|
+| 1 | 13.47 s | 13.71 s |
+| 2 | 13.14 s | 13.41 s |
+| 3 | 12.98 s | 13.30 s |
+| 4 | 12.68 s | 13.03 s |
+| 5 | 12.70 s | 13.44 s |
+
+- **A quarter to three quarters of a second in thirteen.** In each of
+  the five pairs the scan through the service took longer, by 0.24 s
+  to 0.74 s, which is 1.8 to 5.9 percent, or 2 to 6 millionths of a
+  second of the scan's duration for each file, on two threads. The
+  runs in the middle are 12.98 s and 13.41 s. On 2026-12-17, with a
+  service that went by paths, the two ways could not be told apart.
+- **Both read the same.** 128,474 files and 7,063,185,309 bytes each
+  way in every run. A service that still went by paths read the same
+  numbers of `/usr` earlier that day:
+  [below](#what-leaving-a-folder-out-costs-a-scan).
+- **This is Linux.** By the code, an opening by name is there a look
+  at the name and then the opening, where an opening by a path is one
+  call. On CI's Windows, in the acceptance check of the same commit,
+  over the 611 files of `C:\Windows\System32\drivers`, three times
+  each way in turns: 88 ms, 103 ms and 87 ms from the start of
+  `warden scan` to its end, and 86 ms, 81 ms and 91 ms through the
+  service. A folder that small shows no difference, and a large one
+  has not been timed on Windows.
+
+Raw results:
+[2026-12-23-dev-container-phase6-walk-on-what-is-open.txt](benchmarks/2026-12-23-dev-container-phase6-walk-on-what-is-open.txt).
+
 **On Windows** the acceptance script has a step for this since the piece
 was built: `scripts\win\check.cmd` starts the service in its terminal,
 scans the benchmark folder three times each way in turns, and ends the
@@ -1256,20 +1296,20 @@ itself over the same files. In the run of commit `e4a92aa`:
 So the look that was added costs a third of a millionth of a second,
 and the name is nearly all of the price. Every run has a virtual
 machine of its own, and the numbers move from run to run more than
-with the code: the twenty-four runs since the look was added, up to the
-run of `88a151a` and with the same code for this question, had it
+with the code: the twenty-nine runs since the look was added, up to the
+run of `10552fa` and with the same code for this question, had it
 between 18.4 and 46.6 millionths of a second, and the count of a
-file's names, in which nothing changed, between 3.9 and 6.4 against
+file's names, in which nothing changed, between 3.5 and 6.4 against
 4.5 in the run above.
 [TESTING.md](TESTING.md#what-windows-answered-about-folders) has them
-run by run. Two runs between the run above and those twenty-four had
+run by run. Two runs between the run above and those twenty-nine had
 37.5 and 40.0 for the whole question. Between 18 and 47 millionths of
-a second for a file is what all twenty-seven runs say.
+a second for a file is what all thirty-two runs say.
 
-Much of that is which machine a run was given. Those twenty-four runs
-printed how the machine's disk is connected. The ten whose disk says
-the way that Windows numbers 17, which its headers call NVMe, had
-between 18.4 and 27.4 millionths of a second, and the fourteen whose
+Much of that is which machine a run was given. Those twenty-nine runs
+printed how the machine's disk is connected. The fourteen whose disk
+says the way that Windows numbers 17, which its headers call NVMe, had
+between 18.4 and 27.4 millionths of a second, and the fifteen whose
 disk says the way numbered 10 between 27.0 and 46.6.
 
 **What the list itself costs a scan** is not in these numbers and is

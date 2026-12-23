@@ -1937,7 +1937,7 @@ something that runs:
 | Part | Ends with |
 |---|---|
 | 1. The service opens what a user can move without following a link, anywhere on the way. A mend of what is built, on its own, before the rest. [Built](#the-first-part-of-it-as-built) | The looks at the list and the look below a folder open the top of the volume, which no user can move, and go down from there, name by name, each opened from the folder before it and as what it is; a link on the way ends the look, and the entry rests. On CI's Windows a link further up leads to a pipe that the test holds, and the pipe sees nobody: that tests the contact, and not only the result |
-| 2. A scan that reads with the service's own rights lists and opens in the same way, and no scan waits for a file that another program holds back | The engine's part. [Laid out](#the-second-part-of-it-as-laid-out) when the first part had shown what Windows does, in four steps. [The first](#the-first-step-of-it-as-built) and [the second](#the-second-step-of-it-as-built) of them are built: the opening of a file by its name from an open folder, and the walk on what is open, which is held against the walk by paths and which no scan of the service uses yet. [Of the third](#the-third-step-of-it-so-far), that walk does not wait for a file or a folder that another program holds; a caller's scan still does, and [what changes that](#the-second-half-of-the-third-step-as-laid-out) is laid out |
+| 2. A scan that reads with the service's own rights lists and opens in the same way, and no scan waits for a file that another program holds back | The engine's part. [Laid out](#the-second-part-of-it-as-laid-out) when the first part had shown what Windows does, in four steps. [The first](#the-first-step-of-it-as-built) and [the second](#the-second-step-of-it-as-built) of them are built: the opening of a file by its name from an open folder, and the walk on what is open, which is held against the walk by paths. [The third](#the-third-step-of-it-so-far) is built as well: that walk does not wait for a file or a folder that another program holds, and since [its second half](#the-second-half-of-the-third-step-as-built) every scan through the service walks so, a caller's with the caller's rights on. The fourth, that nothing else in such a scan goes by a path, is not built |
 | 3. Scans on a schedule | The rest of this layout |
 
 **Two ways are known for the first two parts**, and what is not known
@@ -2737,9 +2737,9 @@ test fails.
 
 Built on 2026-12-23: what the walk on what is open does with a file
 and with a folder that another program holds, and what the review of
-the second step asked for. Not built yet: a caller's scan that does not
-wait, which opens in the layer below by the caller's own names for
-drives.
+the second step asked for. A caller's scan that does not wait came
+after it: [laid out](#the-second-half-of-the-third-step-as-laid-out)
+and [built](#the-second-half-of-the-third-step-as-built) below.
 
 | The layout and the review asked for | What was built |
 |---|---|
@@ -2797,11 +2797,13 @@ rests on:
 
 **Not in this step so far.**
 
-- A scan as its caller still waits for a file that is held back,
-  because it opens with the call that programs usually use. So the two
-  walks do not say the same of such a file yet, and the tests that hold
-  the two against each other first wait until nothing in their tree is
-  held.
+- A scan as its caller still waited for a file that is held back
+  when this half was built, because it opened with the call that
+  programs usually use. The second half, below, changed that for every
+  scan through the service. The engine's walk by paths waits as
+  before, so the two walks do not say the same of such a file, and the
+  tests that hold the two against each other first wait until nothing
+  in their tree is held.
 - A report does not say which of the two walks it is of.
 - A path on a share: there an opening waits for as long as the other
   computer has it wait.
@@ -2848,9 +2850,14 @@ same report of a tree that both can read. Three things are new for a
 scan as its caller. A file that is held back is tried twice and then
 named, and a folder that is held is named, where the scan waited. A
 tree deeper than the bound, 1,024 folders on Windows, is walked to the
-bound and the report says so. And what somebody puts in the way
-between a listing and an opening is not read, which for a scan with
-its caller's rights protects nobody and costs nothing.
+bound and the report says so. And a link that somebody puts where a
+file or a folder was listed is not gone through, and a folder that is
+moved away keeps what was listed in it, which for a scan with its
+caller's rights protects nobody and costs nothing. An ordinary file
+that is put under the name of one that was listed, in the same folder,
+is read, as it would be by a listing a moment later. (This was
+corrected after the review of the layout: it first said that whatever
+is put in the way is not read.)
 
 **The rights.** The walk takes the caller's rights on for as long as
 it lists and opens folders, and a reader takes them on for the opening
@@ -2901,6 +2908,114 @@ is built against that.
 opening of a start on both systems, with their tests. Then the
 service's scans by that walk, and CI. The check of who signed a file
 still goes by a path, and is the fourth step's.
+
+###### The second half of the third step, as built
+
+Built on 2026-12-23, as laid out above. Every scan through the service
+now walks on what is open, a caller's with the caller's rights on, and
+what a scan starts at is opened by its path, once.
+
+| The layout asked for | What was built |
+|---|---|
+| Every scan through the service walks on what is open, and none goes by paths | One function of the service makes every scan. It opens each path that the caller named and hands what is open to the engine's walk, with the rights of the scan, the folders to leave out and the service's bound on how deep a scan goes. The engine keeps its walk by paths for the command line's own scan, and with rights and with folders to leave out for the tests, which hold the two walks against each other. Nothing in the service calls it |
+| The rights are on where the walk lists and opens, and for the opening of each file, as in the walk by paths | So, and what checks who signed a file is handed them too, since it opens the file by its path. The first build of the rights in this walk, `0769913`, had left that out: a worker's session was made without them, and in a scan for a caller the check would have opened with the service's own rights. No scan for a caller walked so then. It was found when the service's scans were switched over, and a test now has a check that notes what it is handed |
+| A start is opened by its path, once, with the caller's rights on | The service asks the system for each path once, with the rights of the scan on, in the form in which every name is taken as it is written. A test has a stand-in note the form and the rights of each question |
+| On Windows: one call of the layer below, by the exact path under that layer's name for the drives of whoever the thread is; links gone through; no waiting; what was opened is asked what it is | So. What is there is opened to be read and to be asked, and shared with everybody. The call is neither told to open only a folder nor only a file, and it is told to come back at once. Upper and lower case in the names count as they do for the usual opening. Whatever a link leads to learns who asked and cannot act for the asker. Then what was opened is asked: it has to be of a disk, and its attributes say whether it is a folder or a file |
+| Only an exact path is opened so, and no name that ends in a colon | A path that is not in the exact form, or not on a drive with a letter and a stroke behind its colon, is refused before Windows is asked. So is every colon behind the drive's own, which is more than was laid out: at the end of a path a colon opens a whole volume, and inside a name it opens a stream of a file. The service's check of a request refuses a colon in a name already, so this is the second place that does |
+| On Linux: opened by its path, told not to wait, links gone through, and asked what it is | A look at the path first, so that a pipe or a device is not opened to be asked what it is; then the opening; then the question to what was opened, and that answer decides |
+| A start that another program holds is an error of the request, at once, and nothing is put aside for it | "cannot scan *the path*: another program holds it back, and the service does not wait for that". A start that is in use, which on Windows is another thing, is told in Windows' own words for it, as the review asked |
+| A file is read through that opening as the only file of its start, and anything else is refused | A file that a caller names is handed to the walk open, and nothing opens it again. Of what is neither a folder nor a file the error says what is there: "there is a pipe, and a scan starts at a folder or a file" |
+
+**What the layout did not say.**
+
+- *Every start that cannot be opened is an error of the request, and
+  nothing is scanned.* The layout said so of a start that is held. It
+  holds whatever the reason: nothing is there, the path is closed to
+  the caller, in use, held, or neither a folder nor a file. That
+  changes one thing that a caller could see before. A folder that was
+  named as a path and is closed to the caller used to give a report
+  with one folder that was not opened, because the walk by paths asked
+  only whether something is there. It is an error now, as a path at
+  which nothing is always was, and so is a file that the caller may
+  not read. A request with several paths fails as a whole when one of
+  them cannot be opened: a scan that left a path out would be another
+  scan than the one that was asked for. For a schedule that names
+  several folders that is a question of its own, and the third part's
+  layout has to answer it.
+- *The error's code.* `not_found` is for everything that is about what
+  is at the path, and `bad_request` for a path that is written in a
+  way that no scan starts at. Until now `not_found` was for a path at
+  which nothing is and for one that is closed, and every other failure
+  of a path was `bad_request`, which a start that is held is not.
+- *What the engine says of itself.* Its description said that a
+  service scans by paths with rights that it is handed. It now says
+  what each of the two walks is for.
+
+**The review of the layout.** The reviewer read it before any code and
+found nothing that must change. What he confirmed, and what he asked
+for: no second try for a start; "held" and "in use" told apart in the
+error; one call that is neither told to open only a folder nor only a
+file, with the question to what was opened before anything is read;
+only paths on drives; and the right to read and to ask, without the
+right to pass through, which on a file is the right to run it. All of
+that is built so. He also pointed at a sentence of the layout that
+said too much, about what is put in the way between a listing and an
+opening. It is corrected above.
+
+**What CI ran.** `10552fa`: 972 tests on Linux and 1048 on Windows,
+eleven and ten more than before, with the fuzz targets and the
+rehearsal of the kit green. The tests of the service that scan through
+it pass as they were, on both systems: none was changed for this. The
+three tests for Windows that hold or refuse something were written
+without a Windows to run them on, and each passed on its first run.
+
+- *A folder that a program holds, shares with nobody and has asked to
+  be told about.* The control is the usual listing of that folder, in
+  a thread of the test: it was still waiting after five seconds, and
+  came back when the holder let go. A scan as the service makes them,
+  with rights that it was handed, read the file beside the folder,
+  named the folder as in use and ended in 501 thousandths of a second,
+  before the listing waited there and again while it did. Named as the
+  start of a scan, the folder was an error at once: the question to
+  the system and the scan that asks it took 89 millionths of a second
+  together. Windows had not told the holder when the scan had come and
+  gone, and had told it when the listing waited: as the reviewer saw
+  it on a Windows 11.
+- *A file that a program holds and never lets go of.* A scan with
+  rights that it was handed read the other file, named this one as
+  held back after two tries, and took 501 thousandths of a second.
+  Named as the start, the file was an error at once, in the words
+  above.
+- *What is refused.* Eleven paths were refused before Windows was
+  asked: ones that are not on a drive in the exact form, ones with a
+  colon behind the drive's own, and one with an end in the middle of
+  it. A file and a folder that a program has open without sharing them
+  were told as in use, and not as held.
+
+With the installed service and the second user, the scan by a drive
+letter of that user's own making gave what it gave before: two files,
+two found, and the folder of the list left out. So the caller's own
+name for a drive is found by the opening in the layer below, with that
+caller's rights on.
+[TESTING.md](TESTING.md#where-a-scan-through-the-service-starts) has
+what the tests printed and the changes to the code that were made to
+see whether a test fails.
+
+**Not shown, and not promised.**
+
+- *A path on another computer.* A letter of the caller's can lead to a
+  share. Whether the opening of a start opens anything there, with the
+  words by which the other end only learns who asks, was not tried.
+  And by the reviewer's trial the word not to wait does nothing there.
+- *A file that is slow to read.* The scan does not wait to open a
+  file. What is open is read as before, and a read that takes long
+  takes the scan as long.
+- *The fourth step.* What checks who signed a file still opens the
+  file a second time by its path, with the rights of the scan.
+- A report does not say which walk it is of. Every scan through the
+  service is of the one now, so that matters for the third part only,
+  where a scan with the service's own rights is to say more in its
+  last lines.
 
 ## Decisions
 
@@ -3087,6 +3202,8 @@ still goes by a path, and is the fourth step's.
 | 2026-12-23 | A scan that walks on what is open does not wait for a program that holds a file back. It puts the name aside and tries once more, when everything else is read and half a second after the first try at the earliest; a file that is held again has the reason `held_back` and is not tried a third time. It puts aside 64 names in a scan at the most, and names a held file beyond them at once. |
 | 2026-12-23 | A folder that another program holds has one reason in both walks, `in_use`, whichever way it is held, and is counted apart from the files in a report. The walk on what is open tries it once more as it does a file, out of the same number of second tries, and walks what is in it then if it was let go of. A folder of which a listing says that it is not on this disk is named and not gone into. |
 | 2026-12-23 | A report ends with "No threats found." alone only when the scan went into every folder that it came to, no file was held back and no part of the scan broke down. Otherwise the result is "No threats found in what was scanned." Folders that lie too deep, files that were held back and folders that were held each have a line with their number before the result. A folder that is closed to the scan has none in a scan as its caller; in a scan with the service's own rights it is to have one, which waits for a report that says which kind of scan it is of. |
+| 2026-12-23 | Every scan through the service walks on what is open, a caller's with the caller's rights on. A scan by paths waits where a program holds a folder or a file, for as long as that program likes, which the review showed for a folder and CI's Windows showed again. This takes back a sentence of the layout, that a caller's scan keeps the walk that it has. The command line's own scan, without the service, goes by paths and waits as any program does. The review of the layout found nothing that must change. |
+| 2026-12-23 | What a scan through the service starts at is opened by its path once, with the rights of the scan on, and a path that cannot be opened is an error of the request, with nothing scanned of the other paths either. A folder that is closed to the caller and was named as a path used to give a report with one folder that was not opened. The error's code is `not_found` for whatever is the matter with what is at the path, and `bad_request` for a path that is written in a way that no scan starts at. |
 
 ## Open decisions
 

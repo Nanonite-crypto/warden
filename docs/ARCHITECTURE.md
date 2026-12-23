@@ -379,9 +379,9 @@ where it does something by a name, and nowhere else:
 
 | Where | For how long |
 |---|---|
-| The question whether a path to scan is there | That one question |
-| The thread that lists the folders | For as long as it lists. It does nothing else |
-| The opening of each file | The opening. What is open is read without them: Windows asks who is asking when a file is opened, and not again when it is read |
+| The opening of each path that the caller named | That one opening. It is the only thing that a scan through the service opens by a path of the caller's, but for the check below |
+| The thread that lists the folders and opens them, each by its one name | For as long as it walks. It does nothing else |
+| The opening of each file, by its one name from its open folder | The opening. What is open is read without them: Windows asks who is asking when a file is opened, and not again when it is read |
 | The check of who signed a file | Each time that check finds or opens something by a name: the file once more, and for a file in a package's folder the search for that folder and the two files that describe the package |
 
 Everything else runs with the service's own rights: the detectors,
@@ -450,12 +450,19 @@ that scans leave out](#the-folders-that-scans-leave-out).
 
 **Two things a scan as the caller does not do yet, or cannot.**
 
-- *A file whose opening is held up.* A user can make the opening of a
-  file of its own wait for as long as it likes. A thread of the scan
-  then waits with it, where a request to stop does not reach it. With
-  a share of the scans for each user, that costs the user its own share
-  and nobody else's, and a service that is stopped waits ten seconds
-  for its scans and then ends.
+- *What is slow by somebody's doing.* A user can make the usual
+  opening of a file of its own wait for as long as it likes, and the
+  usual listing of a folder too. A scan through the service does not
+  wait at either any more: it opens what it starts at, and every
+  folder and file below, with a word not to wait, tries what was held
+  once more half a second later, and then names it and goes on:
+  [the walk on what is open](#the-walk-on-what-is-open). Two things
+  are left. A path on another computer, where that computer decides
+  how long an opening takes; and a file that is slow to read once it
+  is open. A thread of the scan then waits, where a request to stop
+  does not reach it. With a share of the scans for each user, that
+  costs the user its own share and nobody else's, and a service that
+  is stopped waits ten seconds for its scans and then ends.
 - *What Windows fetches.* To learn whether a certificate was revoked,
   Windows may ask a server that the certificate names, and for a
   service it does so as the computer. The address comes out of the file
@@ -1836,8 +1843,11 @@ with the service's own rights, which is what a scan on a schedule will
 be, has to open what it listed and nothing else:
 [the plan for it](ROADMAP.md#the-second-part-of-it-as-laid-out).
 
-The first two steps of that are built, and no scan of the service
-uses them yet. The engine has a fourth seam, `Tree`, with three
+Three of its four steps are built, and since the third every scan
+through the service goes so, a caller's as well: an opening by a path
+also waits where another program holds what is there, and an opening
+by name from an open folder can be told not to. The engine has a
+fourth seam, `Tree`, with three
 questions: the file called by one name in an open folder, to be read;
 the folder called by one name there, to be listed; and the listing of
 an open folder. [The walk on what is open](#the-walk-on-what-is-open)
@@ -1851,8 +1861,9 @@ is made of the three. First the opening of a file:
 | It does not wait for a program that holds the file back | The call is told to come back at once, and what it opened then is closed unread | The opening is told not to wait |
 | Nobody is kept out by it | Opened with everything shared | Nothing on Linux keeps others out |
 
-Each of the five has a test but the fourth: no test holds a file back
-yet, on either system.
+Each of the five has a test. The fourth got its own with the third
+step: a lease on Linux, and on Windows programs that hold a file, as
+threads of the test.
 
 The file is not opened "as what it is", which is how a folder on the
 way to a place is opened. That option opens a link as the link. It
@@ -1878,9 +1889,30 @@ with the path that a report is to show for it, and no path to open.
 From there it goes by three things only: the listing of a folder that
 is open, a folder by its one name from the folder that it was listed
 in, and a file by its one name in the same way. So what it reads is
-what it listed. The walk by paths, which every scan uses today, was
-shown to read what a path leads to by the time of the opening: in the
-test, a file with a finding that was put there in between.
+what it listed. The walk by paths, which the command line's own scan
+uses, was shown to read what a path leads to by the time of the
+opening: in the test, a file with a finding that was put there in
+between. Every scan through the service walks on what is open, with
+the rights of the scan, which are its caller's where the service has
+more than its callers.
+
+**Where it starts.** A caller names paths, and the walk needs
+something open. So the service opens each path once, with the rights
+of the scan on, and hands the walk what is open with the path to show
+for it: a folder to walk, or a file, which is then all that is read of
+that start.
+
+| What holds for the opening of a start | How, on Windows | How, on Linux |
+|---|---|---|
+| It is the caller's path, among the caller's own names for drives | One call of the layer below the usual one, by the exact path under the name that this layer has for the drives of whoever the thread is at that moment | The path as it is |
+| Links are gone through, on the way and at the end | The call is not told otherwise, and whatever a link leads to learns who asked and cannot act for the asker | As the system does by itself |
+| It does not wait for a program that holds what is there | The call is told to come back at once. What is held is an error that says so, and what is in use keeps Windows' own words | The opening is told not to wait |
+| What is opened is a folder or a file, and it says so itself | The call is neither told to open only a folder nor only a file, so nothing can be put there between two calls. What was opened is asked: it has to be of a disk, and its attributes say which of the two it is | A look first, so that a pipe or a device is not opened to be asked; then what was opened is asked, and that answer decides |
+| Nothing else is opened so | Only a path on a drive, in the exact form, and none with a colon behind the drive's own, which would open a whole volume or a stream of a file | |
+
+A path that cannot be opened is an error of the request, and nothing
+is scanned: a scan that left one of its paths out would be another
+scan than the one that was asked for.
 
 | What the walk does | Why |
 |---|---|
@@ -1932,8 +1964,10 @@ walked then if it was let go of. By what the reviewer tried, the first
 try does not tell the holder of a folder to let go, as it does the
 holder of a file: the second try helps where the holder lets go by
 itself. And the usual listing waits at a folder that is held so, which
-is why a scan as its caller is to list through what it opened as
-well.
+is why a scan as its caller lists through what it opened as well: on
+CI's Windows the usual listing of such a folder was still waiting
+after five seconds, and a scan had named the folder and ended in half
+a second.
 [TESTING.md](TESTING.md#the-walk-on-what-is-open) has what was run and
 what Windows said, and
 [here](TESTING.md#files-and-folders-that-another-program-holds) for

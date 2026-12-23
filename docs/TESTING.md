@@ -2158,7 +2158,7 @@ went over as in every run before it.
 
 Every run since has had a machine of one kind or the other, and each
 answered as its kind had before. Run by run, up to the run of
-`88a151a`: how the machine's disk says that it is connected, what
+`10552fa`: how the machine's disk says that it is connected, what
 became of the mark between the two volumes, and what the two questions
 about a file cost on that machine, in millionths of a second for a
 file ([BENCHMARKS.md](BENCHMARKS.md#what-leaving-a-folder-out-costs-a-scan)
@@ -2190,11 +2190,16 @@ says what is timed):
 | `45b7960` | 10 | went over, three times of three | 29.0 | 5.9 |
 | `eb1d93b` | 10 | went over, three times of three | 38.6 | 6.2 |
 | `88a151a` | 17 | stayed, three times of three | 25.7 | 5.1 |
+| `e3ac143` | 17 | stayed, three times of three | 23.3 | 4.8 |
+| `7787530` | 10 | went over, three times of three | 38.0 | 6.2 |
+| `0769913` | 17 | stayed, three times of three | 27.0 | 5.5 |
+| `bd6c2bf` | 17 | stayed, three times of three | 19.3 | 3.5 |
+| `10552fa` | 17 | stayed, three times of three | 19.2 | 4.2 |
 
-Within a volume the mark went over in every one of the twenty-four runs,
-three times of three: seventy-two of seventy-two. Between two volumes it
-went over on each of the fourteen machines whose disk says 10, and on
-none of the ten whose disk says 17. What one of those printed, in
+Within a volume the mark went over in every one of the twenty-nine runs,
+three times of three: eighty-seven of eighty-seven. Between two volumes it
+went over on each of the fifteen machines whose disk says 10, and on
+none of the fourteen whose disk says 17. What one of those printed, in
 the fourth run:
 
 ```text
@@ -2220,7 +2225,7 @@ the machine of the sixth run, which carried the mark between its two
 volumes, both said NTFS with the same flags as well, and both disks
 the way numbered 10, which is what the first disk of the three
 machines before had said. So the way the disks are connected and the
-kind of name of the second volume go together in all twenty-four runs: these
+kind of name of the second volume go together in all twenty-nine runs: these
 runs cannot tell which of the two matters, or whether something else
 does that was not printed. One machine with the two mixed would. An entry of the list and a folder that is made to fit it are on
 one volume, so the answer within a volume is the one that matters
@@ -2709,9 +2714,11 @@ The second step of [the second part of the schedules'
 step](ROADMAP.md#the-second-step-of-it-as-built): a scan that is
 handed open folders to start at and no path, lists each folder through
 what is open, and opens every folder and every file by its one name
-from the folder that it was listed in. No scan of the service walks so
-yet. So what is tested is the walk by itself, held against the walk by
-paths that every scan uses.
+from the folder that it was listed in. No scan of the service walked
+so when this step was built, so what is tested here is the walk by
+itself, held against the walk by paths. Since [the second half of the
+third step](#where-a-scan-through-the-service-starts) every scan
+through the service walks so.
 
 | Where | Against what | What it shows |
 |---|---|---|
@@ -2871,7 +2878,10 @@ The third step of [the second part of the schedules'
 step](ROADMAP.md#the-third-step-of-it-so-far), as far as it is built:
 what a scan that walks on what is open does with a file and with a
 folder that another program holds, and what both walks say of a folder
-that is held. A caller's scan still waits for a held file.
+that is held. A caller's scan still waited for a held file then:
+[where a scan through the service
+starts](#where-a-scan-through-the-service-starts) has what changed
+that.
 
 | Where | Against what | What it shows |
 |---|---|---|
@@ -2962,19 +2972,196 @@ again made room for one more, and of 70 held files five were named at
 once in one run and six in the others. It counts over the whole scan
 now.
 
-**Not tested.** A folder that a program holds by an oplock: the walk
-has an answer for it, and no test holds a folder so. The reviewer
-tried it with a program of his own: such a hold keeps others out only
-together with an opening that shares nothing, the usual listing then
-waits for as long as the holder likes, and the opening that does not
-wait says "in use" at once. No test here has that hold yet, and a scan
-as its caller would wait at such a folder. A path on a share, where by
+**Not tested** in this half. A folder that a program holds by an
+oplock: the reviewer tried it with a program of his own, and such a
+hold keeps others out only together with an opening that shares
+nothing; the usual listing then waits for as long as the holder likes,
+and the opening that does not wait says "in use" at once. [The second
+half](#where-a-scan-through-the-service-starts) has a test with that
+hold. A path on a share, where by
 the reviewer's trial the word not to wait does nothing. A folder that a
 cloud service has not filled in: the listing's word is made up in the
 test, and the reviewer's real folder had none. What a resident
 antivirus does to these tests on a computer that has one: on CI no
 file was found held. And nothing of Windows' side is among the changes to
 the code, which are run on Linux.
+
+### Where a scan through the service starts
+
+[The second half of the third
+step](ROADMAP.md#the-second-half-of-the-third-step-as-built): every
+scan through the service walks on what is open, a caller's with the
+caller's rights on, and what a scan starts at is opened by its path,
+once.
+
+| Where | Against what | What it shows |
+|---|---|---|
+| The service's tests of a scan through it, as they were | The service in memory, and on CI's Windows the installed service with the second user | None was changed for this, and all pass: a scan through the service gives the report that it gave. On CI's Windows that includes the scan that the second user asks for by a drive letter of that user's own making |
+| The service's tests: 6 in `tests/starts.rs`, one of them not on Windows | The service in memory; a stand-in for the system that notes each question about a start; on Linux a pipe | A scan starts at a folder, at a file, at a link to either and at a path that goes through a link, and names what it finds by the path that was asked for. A path that cannot be opened is an error with the code `not_found`, alone and together with a path that can be opened and has findings in it, of which the caller is told none. A pipe: "there is a pipe, and a scan starts at a folder or a file". A start that is held: the words of the error, and the system is asked once and not again. Each start is asked for once, in the exact form, with the caller's rights on in a service that scans as its callers and without them in one that scans as itself. And a tree that is one folder deeper than the service's bound is scanned down to the bound, and the folder below is named |
+| 1 more in `tests/walks.rs` | A check of who signed a file that notes what it is handed, and a detector that fails at one file | Below |
+| Linux: 3 unit tests in `src/places/unix.rs` | Real files, links, a pipe, a socket, a device, and a lease | Below |
+| Windows: 3 unit tests in `src/places/windows.rs` | Real files and folders, a junction, and programs that hold a file and a folder, as threads of the test | Below |
+| 1 unit test in `src/server.rs` | Errors that the test makes | Which code the error of a start has: `not_found` when nothing is there and when what is there is closed, held, in use or neither a folder nor a file, and `bad_request` for a path that is written wrongly |
+
+**The rights reach the check of who signed a file.** That check opens
+the file by its path, so in a scan for a caller it has to open with
+the caller's rights. The test has four files and one reader, so that
+the order is known: a file with a finding that gives way to a
+signature, a file at which the detector fails, another with such a
+finding, and one that is held at its first try. A reader starts anew
+after a fault in a detector, and a held file is read at its second
+try, so the three findings are checked in the three ways that a file
+can come to be read. In a scan with rights the check was handed them
+all three times, and in a scan without, never.
+
+**A start, on Linux.** A folder is opened to be listed and a file to
+be read, and a link is gone through at the end of the path and on the
+way. Nothing under the name, behind a link and below a file: not
+found, or no folder. A socket and a device are neither a folder nor a
+file, also behind a link. A pipe is not opened to be asked what it is:
+the test has a program that waits to write to the pipe, which it can
+from the moment that anybody opens the pipe to read, and the program
+is still waiting after the pipe was named as a start. A folder that is
+closed is refused for whoever the system refuses, which the run as a
+user without rights shows. And what was opened says what a start is,
+not the look before: the test puts something else at the path between
+the two. A file at the look and a folder at the opening is a folder; a
+folder and then a file is a file; a file and then a pipe is opened,
+since the look did not see it, and refused for what it is; a file and
+then nothing is not found. A file under a lease is held, at once and
+twice, and is opened when the lease is given up.
+
+**A start, on Windows.** From the run of `10552fa`, the first of this
+code on any Windows:
+
+```text
+a start at nothing of that name: failed: The system cannot find the file specified. (os error 2)
+a start at a folder on the way that is not there: failed: The system cannot find the path specified. (os error 3)
+a start at a name below a file: failed: The system cannot find the path specified. (os error 3)
+a start that a program has open and shares with nobody: a file, failed: The process cannot access the file because it is being used by another process. (os error 32); a folder, failed: The process cannot access the file because it is being used by another process. (os error 32); both in 86.7µs
+```
+
+The same test asserts, without printing it: a folder is listed through
+what was opened and a file is read; the names of a path in other
+letters, upper for lower, lead to the same folder, with the drive's
+letter too; the top of a drive is a folder; a junction is gone through
+at the end of the path and on the way; and eleven paths are refused
+before Windows is asked anything. Those are the usual form of a path
+and the form for devices, a share, a name of the layer below, a
+drive's letter and colon alone, which would be the whole volume, the
+same with a name right behind the colon, a path with the other stroke,
+three ways to name a stream of a file or of a folder, and a path with
+an end in the middle of it.
+
+**A file that a program holds back, in a scan with rights.** The
+holder of [the three holders](#files-and-folders-that-another-program-holds)
+that never lets go. The scan is made by the function that every scan
+of the service goes through, and is handed rights that change nothing
+about what the thread may open: what it shows is the way of a scan for
+a caller, which takes rights on for every listing and every opening.
+A real second user's rights are in the tests of the installed service,
+where nothing is held. From the same run:
+
+```text
+a scan with rights that it was handed, of a folder with a file that a program holds and never lets go of: 1 read, not read [("kept.bin", HeldBack)], in 501.3677ms; Windows told the holder 1 times
+the same file as the start of a scan: held; and the scan says: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\.tmpmwVxzH\tree\kept.bin: another program holds it back, and the service does not wait for that; both in 117.2µs
+```
+
+**A folder that a program holds, with a word to be told first.** The
+hold that the reviewer had described: a program opens a folder, shares
+it with nobody, and asks Windows to tell it before anybody else gets
+the folder, which Windows calls an oplock for reading and for the
+handle. The control is the usual listing of that folder, in a thread
+of the test. The program lets go when the test says so, and by itself
+after a minute, so that a test which went wrong ends. From the same
+run:
+
+```text
+a folder that a program holds, shares with nobody and has asked to be told about: a scan with rights that it was handed read 1 file, named [("held", true, InUse, "IO error for operation on C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\.tmppXiYTL\\tree\\held: The process cannot access the file because it is being used by another process. (os error 32)")], and ended in 501.3947ms; Windows had told the holder by then: false
+that folder as the start of a scan: failed: The process cannot access the file because it is being used by another process. (os error 32); and the scan says: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\.tmppXiYTL\tree\held: The process cannot access the file because it is being used by another process. (os error 32); both in 89.1µs
+the usual listing of that folder: still waiting after five seconds: true; Windows had told the holder by then: true; when the holder let go, the listing came back after 5.5156736s with Ok(1)
+the scan again, while the listing waited at the folder: read 1 file, named [("held", true, InUse, "IO error for operation on C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\.tmppXiYTL\\tree\\held: The process cannot access the file because it is being used by another process. (os error 32)")], and ended in 501.7229ms
+```
+
+So the usual listing waited for as long as the program held the
+folder: the test let it wait five seconds, scanned once more, and had
+the program let go, and the listing came back then, with the one name
+that is in the folder. A scan by paths lists in that way. The scan on
+what is open read the file beside the folder, named the folder as in
+use and was through in half a second, which is the time that it gives
+a holder before its second try, both before anything waited at the
+folder and while the listing did. Windows had not told the holder when
+the first scan had come and gone, and had told it when the listing
+waited. The reviewer had seen the same on a Windows 11.
+
+**The second user's own drive letter.** In the test of the installed
+service the second user gives a folder a drive letter in a session of
+its own and asks for a scan of that letter. With the new opening, from
+the same run:
+
+```text
+the same through a drive letter of the second user's own, Z: 2 files, 2 detected; left out: [LeftOut { path: "Z:\\Games", folder: true, root: false }]
+```
+
+That is what it printed before. The service runs as the system and
+has no such letter, so the path was found among the caller's own names
+for drives, by the one call of the layer below, with the caller's
+rights on.
+
+**Changes to the code.** Eighteen were made on Linux to see whether a
+test fails: the check of who signed a file made to open with the
+program's own rights; a start opened with the service's own rights; a
+path that cannot be opened passed over and the others scanned; a file
+that a caller named walked as a folder; the walk not handed the
+rights; nothing left out; a scan that stops four folders down, and one
+that goes a folder below the bound; a start that is held given the
+code of a request that is wrong, and a path that is written wrongly
+the code of one at which nothing is; a held start told in the words
+for what is neither a folder nor a file; and on Linux: a pipe opened
+to be asked what it is, a link at the end of a path not gone through,
+an opening that waits for a holder, one that calls a start which it
+would have to wait for a failure, a folder that was opened handed on
+as a file, the look before the opening deciding what a start is, and
+the opening without the word that keeps a terminal from becoming the
+service's own.
+
+Seventeen made a test fail. The eighteenth is that last word: it
+matters only if a terminal is put at the path between the look and
+the opening, and no test here has a terminal to put there. One of the
+seventeen made no test fail at first. With the look deciding what a
+start is, and not what was opened, everything passed, because nothing
+in the tests put something else at the path between the two. The
+opening got a place where a test can do that, and the test above.
+
+The list is at 249 with these and with four for the two pieces of the
+engine before them, which each made a test fail: three for the rights
+in the walk, and one for a start that is a file. 245 of the 249 make a
+test fail. One more change could be made on Windows only, and was not:
+that the service asks for a start by the path as its caller wrote it
+and not in the exact form. On Linux the two are the same path.
+
+One run of these changes showed a fault in a test, and not in the
+code. The lease test of the first half failed once, and not again in
+seventy runs of the same tests. Linux gives a lease for writing only
+while nobody else has
+the file open. A test that starts a program makes a copy of the test
+process first, and until the program has taken the copy's place, the
+copy holds everything that was open in the process at that moment,
+also a file that another test has just closed on another thread. A
+small program showed it: a lease asked for while such a copy lives is
+refused, and given once the copy is gone. The helper of the tests now
+asks again for up to two seconds.
+
+**Not tested.** A path on another computer, by a letter of the
+caller's: whether the opening of a start opens anything there was not
+tried. A hold in a scan with a real second user's rights: the tests of
+the installed service hold nothing, and the tests that hold something
+hand the scan rights that change nothing. A file that is slow to read
+once it is open. What a resident antivirus does to these tests on a
+computer that has one: on CI no file was found held, and the test of a
+start on Windows asks again for a while if a new file is. And nothing
+of Windows' side is among the changes to the code, which are run on
+Linux.
 
 ### What of the service is not tested
 
