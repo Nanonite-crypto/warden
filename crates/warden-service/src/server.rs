@@ -652,6 +652,27 @@ enum Reading {
     Refused(ErrorCode, String),
 }
 
+impl Reading {
+    /// Whose scan a scan for this caller is, or why the caller gets
+    /// none.
+    ///
+    /// This is the one place where the service says of a scan that it
+    /// reads with the program's own rights and that those are the
+    /// rights of whoever asked for it: where it scans as itself, which
+    /// is right for a service that has no more rights than its
+    /// callers. Whoever scans without a caller, as a scan on a schedule
+    /// will, does not come here, and has to say its own word. That no
+    /// rights were handed over does not say whose scan it is: such a
+    /// scan has none to be handed either.
+    fn whose(&self) -> Result<Whose<'_>, (ErrorCode, &str)> {
+        match self {
+            Self::AsItself => Ok(Whose::OwnAndTheirs),
+            Self::As(rights) => Ok(Whose::Theirs(&**rights)),
+            Self::Refused(code, why) => Err((*code, why)),
+        }
+    }
+}
+
 /// The caller is gone, or the connection is of no more use.
 struct Gone;
 
@@ -2176,11 +2197,11 @@ impl Server {
     ) -> Result<(), Gone> {
         // Before anything is done with what the caller named: without
         // the rights to scan with, not even the question whether a path
-        // is there is asked.
-        let rights: Option<&dyn Rights> = match reading {
-            Reading::AsItself => None,
-            Reading::As(rights) => Some(&**rights),
-            Reading::Refused(code, why) => return caller.refuse(id, *code, why),
+        // is there is asked. Whose scan it is, is said by how the
+        // service reads for this caller, and by nothing else.
+        let whose = match reading.whose() {
+            Ok(whose) => whose,
+            Err((code, why)) => return caller.refuse(id, code, why),
         };
         let asked = roots;
         let roots = match request::roots(roots) {
@@ -2233,7 +2254,7 @@ impl Server {
         // cannot be written, the scan runs all the same.
         let asked_for = ScanStart {
             asked: Asked::User,
-            read_as: if rights.is_some() {
+            read_as: if whose.rights().is_some() {
                 ReadAs::Caller
             } else {
                 ReadAs::Service
@@ -2276,7 +2297,7 @@ impl Server {
             "scan {number}: started, {} {}{}{}{}{}",
             roots.len(),
             if roots.len() == 1 { "path" } else { "paths" },
-            if rights.is_some() {
+            if whose.rights().is_some() {
                 ", with the caller's rights"
             } else {
                 ""
@@ -2322,14 +2343,6 @@ impl Server {
                 id,
                 events: &events,
                 queued: &queued,
-            };
-            // A service that scans with its own rights is its user's
-            // own program, and its rights are its caller's: see
-            // [`ScansAs::Itself`]. So either way this scan reads with
-            // the rights of whoever asked for it.
-            let whose = match rights {
-                Some(rights) => Whose::Theirs(rights),
-                None => Whose::OwnAndTheirs,
             };
             let outcome = scan_on_what_is_open(
                 &*self.system,
@@ -3100,6 +3113,61 @@ mod tests {
     use warden_ipc::{Ending, memory};
 
     use super::*;
+
+    /// A connection that answers the question for its caller's rights
+    /// in one of the three ways that there are.
+    enum Lends {
+        Rights,
+        NothingBecauseOfTheCaller,
+        NothingBecauseOfTheSystem,
+    }
+
+    impl Known for Lends {
+        fn who(&mut self) -> io::Result<Identity> {
+            Ok(crate::who::this_process())
+        }
+
+        fn rights(&mut self) -> Result<Arc<dyn Rights>, Withheld> {
+            match self {
+                Self::Rights => Ok(Arc::new(crate::Own)),
+                Self::NothingBecauseOfTheCaller => Err(Withheld::ByTheCaller),
+                Self::NothingBecauseOfTheSystem => {
+                    Err(Withheld::BySystem(io::Error::other("the stand-in refuses")))
+                }
+            }
+        }
+    }
+
+    /// Whose scan a scan is, is said by how the service reads for its
+    /// caller, and what it may do by a name follows from that. The
+    /// service that is installed for a computer reads with its callers'
+    /// rights or not at all. So it never says of a scan that it reads
+    /// with the program's own rights and that those are the caller's:
+    /// that word is for the service in a terminal, whose rights are its
+    /// user's. And no caller's scan is one that goes by no name.
+    #[test]
+    fn only_a_service_with_its_callers_rights_says_that_its_own_are_theirs() {
+        let whose = |config: Config, mut connection: Lends| {
+            let server = Server::new(Scanner::builder().build(), config, Box::new(|_| {}));
+            match server.reading(&mut connection).whose() {
+                Ok(Whose::Theirs(_)) => "theirs",
+                Ok(Whose::OwnAndTheirs) => "its own, which are theirs",
+                Ok(Whose::Own) => "its own",
+                Err(_) => "no scan",
+            }
+        };
+        let each = |config: fn() -> Config| {
+            [
+                Lends::Rights,
+                Lends::NothingBecauseOfTheCaller,
+                Lends::NothingBecauseOfTheSystem,
+            ]
+            .map(|connection| whose(config(), connection))
+        };
+
+        assert_eq!(each(Config::installed), ["theirs", "no scan", "no scan"]);
+        assert_eq!(each(Config::default), ["its own, which are theirs"; 3]);
+    }
 
     #[test]
     fn a_reason_that_is_too_long_for_a_line_of_the_record_is_shortened_with_a_mark() {
