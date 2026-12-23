@@ -46,7 +46,7 @@
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -59,8 +59,8 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use warden_engine::text::printable;
 use warden_engine::{
-    Detection, ENGINE_VERSION, Finding, LeaveOut, LeftOut, PartialScan, Progress, Recorded, Rights,
-    ScanError, ScanObserver, ScanReport, Scanner, Skipped,
+    CancelToken, Detection, ENGINE_VERSION, Finding, LeaveOut, LeftOut, PartialScan, Progress,
+    Recorded, Rights, ScanError, ScanObserver, ScanReport, Scanner, Skipped, Start,
 };
 use warden_ipc::{
     Asked, By, Change, ClientMessage, Connection, Error, ErrorCode, Exclusions, Found, MAX_ENTRY,
@@ -72,7 +72,7 @@ use crate::exclusions::{self, NotAdded};
 use crate::history::{self, History, How};
 use crate::jobs::{Jobs, Refusal};
 use crate::log::{CUT, Entered, FileLog, MAX_DATA_LINE, MAX_LINE};
-use crate::places::{self, Places, System};
+use crate::places::{self, DEEPEST, Place, Places, Started, System, Tree};
 use crate::request;
 use crate::state::{self, Cleared, Done, NotChanged, Part, Standing, Stored, Vetting};
 use crate::who::{BelowOrdinary, Identity, Known, Withheld};
@@ -2323,26 +2323,15 @@ impl Server {
                 events: &events,
                 queued: &queued,
             };
-            let outcome = if leave_out.is_empty() {
-                match rights {
-                    Some(rights) => {
-                        scanner.scan_as(&roots, &mut forward, job.cancel_token(), rights)
-                    }
-                    None => scanner.scan(&roots, &mut forward, job.cancel_token()),
-                }
-            } else {
-                let places: &dyn Places = &*self.system;
-                scanner.scan_leaving_out(
-                    &roots,
-                    &mut forward,
-                    job.cancel_token(),
-                    rights,
-                    LeaveOut {
-                        folders: &leave_out,
-                        places,
-                    },
-                )
-            };
+            let outcome = scan_on_what_is_open(
+                &*self.system,
+                scanner,
+                &roots,
+                &mut forward,
+                job.cancel_token(),
+                rights,
+                &leave_out,
+            );
             // The line about its end, while the scan still has its
             // place. A scan that the status counts as ended is then in
             // the history as ended, a caller that has its report and
@@ -2538,6 +2527,65 @@ fn left_out_in_words(report: &ScanReport) -> String {
         } else {
             ""
         }
+    )
+}
+
+/// A scan of `roots`, as every scan through the service is made: it
+/// walks on what is open. Each path that the caller named is opened
+/// once, with the rights of the scan on, and from there on the scan
+/// lists through what is open and opens every folder and every file by
+/// its one name. So it does not wait where a program holds a folder or
+/// a file, which a scan by paths does, and it reads what it listed.
+///
+/// A path that cannot be opened is an error of the request, before
+/// anything is read: it is the path that the caller named, and a scan
+/// that left it out would be another scan than the one asked for.
+pub(crate) fn scan_on_what_is_open(
+    system: &dyn System,
+    scanner: &Scanner,
+    roots: &[PathBuf],
+    observer: &mut dyn ScanObserver,
+    cancel: &CancelToken,
+    rights: Option<&dyn Rights>,
+    leave_out: &[Place],
+) -> Result<ScanReport, ScanError> {
+    let mut starts = Vec::with_capacity(roots.len());
+    for root in roots {
+        let named = |source| ScanError::Root {
+            path: root.clone(),
+            source,
+        };
+        let exact = warden_path::exact(root).map_err(named)?;
+        // With the rights of the scan: opened with the service's own,
+        // the answer would tell a caller about places that are closed
+        // to it, and the scan would start where its caller may not go.
+        let started = warden_engine::rights::with(rights, || system.start(&exact))
+            .map_err(ScanError::Rights)?
+            .map_err(|why| named(why.into_error()))?;
+        starts.push(match started {
+            Started::Folder(open) => Start::Folder {
+                open,
+                shown: root.clone(),
+            },
+            Started::File(open) => Start::File {
+                open,
+                shown: root.clone(),
+            },
+        });
+    }
+    let tree: &dyn Tree = system;
+    let places: &dyn Places = system;
+    scanner.scan_open_folders_as(
+        starts,
+        tree,
+        observer,
+        cancel,
+        rights,
+        (!leave_out.is_empty()).then_some(LeaveOut {
+            folders: leave_out,
+            places,
+        }),
+        DEEPEST,
     )
 }
 
@@ -2824,8 +2872,13 @@ fn code_of(error: &ScanError) -> ErrorCode {
     match error {
         ScanError::NoRoots => ErrorCode::BadRequest,
         ScanError::Root { source, .. } => match source.kind() {
-            io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied => ErrorCode::NotFound,
-            _ => ErrorCode::BadRequest,
+            // The path is written in a way that no scan starts at,
+            // whatever is on the disk.
+            io::ErrorKind::InvalidInput | io::ErrorKind::InvalidFilename => ErrorCode::BadRequest,
+            // What it names cannot be scanned: nothing is there, it is
+            // closed to the caller, another program holds it, or it is
+            // neither a folder nor a file.
+            _ => ErrorCode::NotFound,
         },
         _ => ErrorCode::Internal,
     }
@@ -3448,5 +3501,57 @@ mod tests {
         assert_eq!(chain(&error), "cannot scan /nowhere: no such folder");
         assert_eq!(code_of(&error), ErrorCode::NotFound);
         assert_eq!(code_of(&ScanError::NoRoots), ErrorCode::BadRequest);
+    }
+
+    #[test]
+    fn a_path_that_cannot_be_scanned_and_a_path_that_is_written_wrongly_are_told_apart() {
+        let with = |source: io::Error| {
+            code_of(&ScanError::Root {
+                path: PathBuf::from("/somewhere"),
+                source,
+            })
+        };
+        // What is at the path cannot be scanned, or nothing is there:
+        // closed to the caller, held or in use by another program,
+        // neither a folder nor a file, and whatever else the system
+        // says of it.
+        for kind in [
+            io::ErrorKind::NotFound,
+            io::ErrorKind::PermissionDenied,
+            io::ErrorKind::NotADirectory,
+            io::ErrorKind::Other,
+        ] {
+            assert_eq!(with(io::Error::from(kind)), ErrorCode::NotFound, "{kind:?}");
+        }
+        assert_eq!(
+            with(crate::places::NotStarted::Held.into_error()),
+            ErrorCode::NotFound
+        );
+        assert_eq!(
+            with(crate::places::NotStarted::Other("a pipe").into_error()),
+            ErrorCode::NotFound
+        );
+        // What Windows says of a file that a program has open and
+        // shares with nobody: an error that has no kind of its own.
+        assert_eq!(with(io::Error::from_raw_os_error(32)), ErrorCode::NotFound);
+        // The path itself is not one that a scan starts at.
+        for kind in [io::ErrorKind::InvalidInput, io::ErrorKind::InvalidFilename] {
+            assert_eq!(
+                with(io::Error::from(kind)),
+                ErrorCode::BadRequest,
+                "{kind:?}"
+            );
+        }
+        // What a start that cannot be scanned is told in.
+        assert_eq!(
+            crate::places::NotStarted::Held.into_error().to_string(),
+            "another program holds it back, and the service does not wait for that"
+        );
+        assert_eq!(
+            crate::places::NotStarted::Other("a pipe")
+                .into_error()
+                .to_string(),
+            "there is a pipe, and a scan starts at a folder or a file"
+        );
     }
 }

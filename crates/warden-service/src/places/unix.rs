@@ -16,13 +16,14 @@ use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use warden_engine::places::OfTheSystem;
 
 use super::{
-    Entry, Kind, Listed, Listing, Named, NotOpened, Place, Places, System, Tree, Unopened,
+    Entry, Kind, Listed, Listing, Named, NotOpened, NotStarted, Place, Places, Started, System,
+    Tree, Unopened,
 };
 
 /// What a place's volume begins with, as the engine writes one on
@@ -316,6 +317,37 @@ impl System for Unix {
         self.open(place)
     }
 
+    fn start(&self, path: &Path) -> Result<Started, NotStarted> {
+        // First what is there, without opening it: for a device or a
+        // pipe, opening it can be an act already. A link is gone
+        // through, here and below: it is the caller's path.
+        let there = fs::metadata(path).map_err(NotStarted::Failed)?.file_type();
+        if !there.is_dir() && !there.is_file() {
+            return Err(NotStarted::Other(what_else(there)));
+        }
+        // Then the opening, without waiting if another program has
+        // asked to be told first. If a terminal is put there between
+        // the look and the opening, it does not become the service's.
+        let open = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+            .open(path)
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::WouldBlock => NotStarted::Held,
+                _ => NotStarted::Failed(error),
+            })?;
+        // And what was opened is what decides: the path can lead
+        // elsewhere between the look and the opening.
+        let kind = open.metadata().map_err(NotStarted::Failed)?.file_type();
+        if kind.is_dir() {
+            Ok(Started::Folder(open))
+        } else if kind.is_file() {
+            Ok(Started::File(open))
+        } else {
+            Err(NotStarted::Other(what_else(kind)))
+        }
+    }
+
     fn is_the_volume_of(&self, place: &Place, number: &str) -> io::Result<bool> {
         // Here a volume is known by the number of its device, which a
         // place names and which every answer about the place is held
@@ -590,6 +622,171 @@ mod tests {
         assert_eq!(report.stats.files_scanned, 1);
         assert_eq!(report.stats.bytes_scanned, 19);
         assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+    }
+
+    /// How the opening of a start went, in a word.
+    fn started(start: Result<Started, NotStarted>) -> String {
+        match start {
+            Ok(Started::Folder(_)) => "a folder".to_owned(),
+            Ok(Started::File(_)) => "a file".to_owned(),
+            Err(NotStarted::Held) => "held".to_owned(),
+            Err(NotStarted::Other(what)) => format!("there is {what}"),
+            Err(NotStarted::Failed(error)) => format!("failed: {:?}", error.kind()),
+        }
+    }
+
+    /// What a scan starts at is opened by the path that its caller
+    /// named. A link is gone through, at the end of the path and on
+    /// the way: it is the caller's path. What comes of it is a folder
+    /// that can be listed or a file that can be read, and what is
+    /// neither is not opened at all.
+    #[test]
+    fn a_start_is_opened_by_its_path_as_a_folder_or_a_file_and_as_nothing_else() {
+        use std::io::Read;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let (_keep, dir) = folder();
+        let games = dir.join("games");
+        fs::create_dir(&games).unwrap();
+        fs::write(games.join("file.bin"), "what is in the file").unwrap();
+        symlink(&games, dir.join("to the folder")).unwrap();
+        symlink(games.join("file.bin"), dir.join("to the file")).unwrap();
+        symlink(dir.join("gone"), dir.join("to nothing")).unwrap();
+        let read = |start: Result<Started, NotStarted>| {
+            let Ok(Started::File(mut open)) = start else {
+                panic!("not a file: {}", started(start));
+            };
+            let mut content = String::new();
+            open.read_to_string(&mut content).unwrap();
+            content
+        };
+        let names_in = |start: Result<Started, NotStarted>| {
+            let Ok(Started::Folder(open)) = start else {
+                panic!("not a folder: {}", started(start));
+            };
+            listed(&open)
+        };
+        let the_one_file = [("file.bin".to_owned(), Kind::File)];
+
+        // A folder, open to be listed, and a file, open to be read.
+        assert_eq!(names_in(Unix.start(&games)), the_one_file);
+        assert_eq!(
+            read(Unix.start(&games.join("file.bin"))),
+            "what is in the file"
+        );
+        // Links are gone through: at the end of the path, and on the
+        // way.
+        assert_eq!(
+            names_in(Unix.start(&dir.join("to the folder"))),
+            the_one_file
+        );
+        assert_eq!(
+            read(Unix.start(&dir.join("to the file"))),
+            "what is in the file"
+        );
+        assert_eq!(
+            read(Unix.start(&dir.join("to the folder").join("file.bin"))),
+            "what is in the file"
+        );
+        // Nothing there: under the name, behind a link, and below a
+        // file.
+        assert_eq!(started(Unix.start(&dir.join("gone"))), "failed: NotFound");
+        assert_eq!(
+            started(Unix.start(&dir.join("to nothing"))),
+            "failed: NotFound"
+        );
+        assert_eq!(
+            started(Unix.start(&games.join("file.bin").join("below"))),
+            "failed: NotADirectory"
+        );
+
+        // A socket and a device are neither, and so is what a link to
+        // one leads to.
+        let _socket = std::os::unix::net::UnixListener::bind(dir.join("a socket")).unwrap();
+        assert_eq!(
+            started(Unix.start(&dir.join("a socket"))),
+            "there is a pipe"
+        );
+        assert_eq!(
+            started(Unix.start(std::path::Path::new("/dev/null"))),
+            "there is a device"
+        );
+        symlink("/dev/null", dir.join("to a device")).unwrap();
+        assert_eq!(
+            started(Unix.start(&dir.join("to a device"))),
+            "there is a device"
+        );
+
+        // A pipe is not opened to be asked what it is: for whatever
+        // waits at its other end, an opening is an act already. Here a
+        // program waits to write to the pipe, which it can from the
+        // moment that anybody opens the pipe to read. It is still
+        // waiting after the pipe was named as a start.
+        let pipe = dir.join("a pipe");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let (opened, was_opened) = mpsc::channel();
+        let writer = {
+            let pipe = pipe.clone();
+            std::thread::spawn(move || {
+                let open = OpenOptions::new().write(true).open(pipe);
+                let _ = opened.send(());
+                open.is_ok()
+            })
+        };
+        // Time for the program to get as far as waiting.
+        assert!(was_opened.recv_timeout(Duration::from_millis(200)).is_err());
+        assert_eq!(started(Unix.start(&pipe)), "there is a pipe");
+        assert!(
+            was_opened.recv_timeout(Duration::from_millis(300)).is_err(),
+            "the pipe was opened to be asked what it is"
+        );
+        // The test lets the program go: it opens the pipe itself.
+        let reader = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&pipe)
+            .unwrap();
+        assert!(writer.join().unwrap());
+        drop(reader);
+
+        // A folder that is closed to whoever asks is refused, for
+        // whoever the system refuses.
+        fs::set_permissions(&games, fs::Permissions::from_mode(0o000)).unwrap();
+        let refused = fs::read_dir(&games).is_err();
+        let said = started(Unix.start(&games));
+        fs::set_permissions(&games, fs::Permissions::from_mode(0o700)).unwrap();
+        if refused {
+            assert_eq!(said, "failed: PermissionDenied");
+        } else {
+            // Whoever runs this is refused nothing by access rights.
+            assert_eq!(said, "a folder");
+        }
+    }
+
+    /// A start that a program holds with a lease is not waited for:
+    /// the opening comes back at once and says that it is held, and
+    /// when the holder has let go, the file is opened. An opening that
+    /// waited would be here for three quarters of a minute.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_start_under_a_lease_is_not_waited_for() {
+        use std::time::{Duration, Instant};
+
+        let (_keep, dir) = folder();
+        let leased = dir.join("leased.bin");
+        fs::write(&leased, "what is in the file").unwrap();
+        let lease = Lease::on(&leased).unwrap();
+        let began = Instant::now();
+        assert_eq!(started(Unix.start(&leased)), "held");
+        assert_eq!(started(Unix.start(&leased)), "held");
+        assert!(began.elapsed() < Duration::from_secs(10), "it waited");
+        lease.give_up();
+        assert_eq!(started(Unix.start(&leased)), "a file");
     }
 
     /// How an opening by name went, in a word.

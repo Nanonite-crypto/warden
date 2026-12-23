@@ -23,7 +23,7 @@ use warden_engine::{
 };
 use warden_ipc::{Client, Identity, Timeouts, memory};
 use warden_service::places::{
-    Listed, Listing, Named, NotOpened, Place, Places, System, Tree, Unopened,
+    Listed, Listing, Named, NotOpened, NotStarted, Place, Places, Started, System, Tree, Unopened,
 };
 use warden_service::{Config, Known, Own, Server, Withheld};
 use warden_sigdb::{Category, SigDb, SigDbBuilder};
@@ -726,6 +726,12 @@ pub struct Asked {
     /// Names that are found under another spelling: as a place has
     /// them, and as they are written on the disk.
     found_as: std::sync::Mutex<Vec<(String, String)>>,
+    /// What a scan was to start at, as the service wrote the path, and
+    /// whether the thread had a caller's rights on when it asked.
+    starts: std::sync::Mutex<Vec<(PathBuf, bool)>>,
+    /// Names at which a scan that starts there finds a program holding
+    /// what is there.
+    held_starts: std::sync::Mutex<Vec<String>>,
 }
 
 impl Asked {
@@ -754,7 +760,22 @@ impl Asked {
             taken_out: std::sync::atomic::AtomicBool::new(false),
             opened: std::sync::atomic::AtomicU64::new(0),
             found_as: std::sync::Mutex::new(Vec::new()),
+            starts: std::sync::Mutex::new(Vec::new()),
+            held_starts: std::sync::Mutex::new(Vec::new()),
         })
+    }
+
+    /// The paths that the service opened for scans to start at, each
+    /// as the service wrote it and with whether the thread had the
+    /// stand-in rights of a caller on at that moment.
+    pub fn starts(&self) -> Vec<(PathBuf, bool)> {
+        self.starts.lock().unwrap().clone()
+    }
+
+    /// A scan that starts at a path whose last name is `name` finds
+    /// that another program holds what is there.
+    pub fn is_held_where_a_scan_starts(&self, name: &str) {
+        self.held_starts.lock().unwrap().push(name.to_owned());
     }
 
     /// How often the service has asked for the folder at a place, of
@@ -1067,6 +1088,21 @@ impl System for Asked {
 
     fn open_to_list(&self, place: &Place) -> Result<fs::File, NotOpened> {
         self.real.open_to_list(&self.on_the_disk(place))
+    }
+
+    fn start(&self, path: &Path) -> Result<Started, NotStarted> {
+        self.starts
+            .lock()
+            .unwrap()
+            .push((path.to_path_buf(), rights_are_on()));
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if self.held_starts.lock().unwrap().contains(&name) {
+            return Err(NotStarted::Held);
+        }
+        self.real.start(path)
     }
 
     fn is_the_volume_of(&self, place: &Place, number: &str) -> io::Result<bool> {

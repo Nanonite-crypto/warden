@@ -901,8 +901,9 @@ pub enum ErrorCode {
     /// The request itself is wrong: no paths, too many, a path that is
     /// not a full path.
     BadRequest,
-    /// What the request names cannot be scanned: a path that is not
-    /// there, or that the caller may not read.
+    /// What the request names cannot be scanned: nothing is at a path,
+    /// the caller may not read what is there, another program holds
+    /// it, or it is neither a folder nor a file.
     NotFound,
     /// The service has too much to do. Asking again later can work.
     Busy,

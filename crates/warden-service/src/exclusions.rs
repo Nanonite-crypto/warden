@@ -1530,6 +1530,13 @@ mod tests {
             unreachable!("not asked here")
         }
 
+        fn start(
+            &self,
+            _path: &std::path::Path,
+        ) -> Result<crate::places::Started, crate::places::NotStarted> {
+            unreachable!("not asked here")
+        }
+
         fn owner_of(&self, _open: &File) -> std::io::Result<String> {
             unreachable!("not asked here")
         }

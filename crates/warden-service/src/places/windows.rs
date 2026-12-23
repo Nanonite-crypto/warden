@@ -104,6 +104,7 @@ use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
+use std::path::Path;
 use std::ptr;
 
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
@@ -135,9 +136,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
     FILE_ATTRIBUTE_TAG_INFO, FILE_ID_BOTH_DIR_INFO, FILE_ID_INFO, FILE_LIST_DIRECTORY,
     FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_REMOTE_PROTOCOL_INFO,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileAttributeTagInfo,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK, FileAttributeTagInfo,
     FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FileIdInfo, FileRemoteProtocolInfo,
-    GetDriveTypeW, GetFileInformationByHandle, GetFileInformationByHandleEx,
+    GetDriveTypeW, GetFileInformationByHandle, GetFileInformationByHandleEx, GetFileType,
     GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, GetVolumePathNamesForVolumeNameW,
     READ_CONTROL, SYNCHRONIZE, VOLUME_NAME_GUID, WRITE_DAC, WRITE_OWNER,
 };
@@ -150,7 +151,8 @@ use windows_sys::Win32::System::Ioctl::{
 use windows_sys::Win32::UI::Shell::{FOLDERID_UserProfiles, FOLDERID_Windows};
 
 use super::{
-    Entry, Kind, Listed, Listing, Named, NotOpened, Place, Places, System, Tree, Unopened,
+    Entry, Kind, Listed, Listing, Named, NotOpened, NotStarted, Place, Places, Started, System,
+    Tree, Unopened,
 };
 use crate::win::{Local, is_well_known, known_folder, sid_text, wide};
 use warden_engine::tree::content_is_elsewhere;
@@ -1473,9 +1475,89 @@ fn folders_of(open: &File) -> io::Result<Listed> {
     Ok(listed)
 }
 
+/// The name, in the layer below, of a path that a scan is to start at:
+/// the path under the name that this layer has for the drives of
+/// whoever the thread is at that moment. A caller's own letters are
+/// found there with the caller's rights on.
+///
+/// Only a path on a drive, in the form in which every name is taken as
+/// it is written, gets such a name: the layer takes a name as it
+/// stands, so a path that the usual layer would still have to work out
+/// would name something else or nothing. The stroke behind the drive's
+/// colon has to be there: a drive's letter and colon alone are the
+/// whole volume in that layer and no folder. And there is no colon
+/// behind that one: in a name it begins the name of a stream of a
+/// file, and those are not what a scan starts at.
+fn for_a_start(path: &Path) -> io::Result<Vec<u16>> {
+    let refuse = |why: &str| Err(io::Error::new(io::ErrorKind::InvalidInput, why.to_owned()));
+    let written: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let exact: Vec<u16> = r"\\?\".encode_utf16().collect();
+    let Some(rest) = written.strip_prefix(exact.as_slice()) else {
+        return refuse("a scan starts at a path in the form in which every name is taken as it is");
+    };
+    let colon = u16::from(b':');
+    let [letter, after_it, stroke, behind @ ..] = rest else {
+        return refuse("a scan starts at a path on a drive");
+    };
+    let a_letter = u8::try_from(*letter).is_ok_and(|letter| letter.is_ascii_alphabetic());
+    if !a_letter || *after_it != colon || *stroke != u16::from(b'\\') {
+        return refuse("a scan starts at a path on a drive");
+    }
+    if behind.contains(&colon) || behind.contains(&0) {
+        return refuse("a scan does not start at a name with a colon in it");
+    }
+    let mut name: Vec<u16> = r"\??\".encode_utf16().collect();
+    name.extend_from_slice(rest);
+    Ok(name)
+}
+
+/// What a scan starts at is opened for: to be read if it is a file, to
+/// be listed if it is a folder, which is the same right under two
+/// names, and to be asked what it is. Not the right to pass through,
+/// which on a file is the right to run it: a file that its caller may
+/// read and not run would be refused.
+const TO_START: u32 = FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+
 impl System for Windows {
     fn open(&self, place: &Place) -> Result<File, NotOpened> {
         super::twice(|| Self::open_once(place, TO_ASK))
+    }
+
+    fn start(&self, path: &Path) -> Result<Started, NotStarted> {
+        let name = for_a_start(path).map_err(NotStarted::Failed)?;
+        // One call, and neither told to open only a folder nor only a
+        // file: with two calls something could be put there between
+        // them. Links are gone through, on the way and at the end: it
+        // is the caller's path. Told to come back at once. Not opened
+        // with the word for a program that may back files up, and the
+        // caller's own names for drives are the ones that count: the
+        // word that would have the service's used instead is not given.
+        let options = FILE_SYNCHRONOUS_IO_NONALERT | FILE_COMPLETE_IF_OPLOCKED;
+        let open = match in_the_layer_below(
+            ptr::null_mut(),
+            &name,
+            TO_START,
+            options,
+            OBJ_CASE_INSENSITIVE,
+        ) {
+            Ok((_, STATUS_OPLOCK_BREAK_IN_PROGRESS)) => return Err(NotStarted::Held),
+            Ok((open, _)) => open,
+            Err(status) => return Err(NotStarted::Failed(in_words(status))),
+        };
+        // What was opened is asked what it is before anything is read
+        // through it. A link at the end can lead to a pipe or a device,
+        // and those are no files of a disk.
+        // SAFETY: the handle is open for as long as `open` lives.
+        if unsafe { GetFileType(open.as_raw_handle()) } != FILE_TYPE_DISK {
+            return Err(NotStarted::Other("a pipe or a device"));
+        }
+        // A whole volume is of a disk too, and does not answer this.
+        let (attributes, _) = what_it_is(open.as_raw_handle()).map_err(NotStarted::Failed)?;
+        if attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+            Ok(Started::Folder(open))
+        } else {
+            Ok(Started::File(open))
+        }
     }
 
     fn open_to_list(&self, place: &Place) -> Result<File, NotOpened> {
@@ -1690,8 +1772,10 @@ mod tests {
     };
     use windows_sys::Win32::System::IO::OVERLAPPED;
     use windows_sys::Win32::System::Ioctl::{
-        FSCTL_GET_EXTERNAL_BACKING, FSCTL_REQUEST_BATCH_OPLOCK, FSCTL_SET_OBJECT_ID,
-        FSCTL_SET_REPARSE_POINT,
+        FSCTL_GET_EXTERNAL_BACKING, FSCTL_REQUEST_BATCH_OPLOCK, FSCTL_REQUEST_OPLOCK,
+        FSCTL_SET_OBJECT_ID, FSCTL_SET_REPARSE_POINT, OPLOCK_LEVEL_CACHE_HANDLE,
+        OPLOCK_LEVEL_CACHE_READ, REQUEST_OPLOCK_CURRENT_VERSION, REQUEST_OPLOCK_INPUT_BUFFER,
+        REQUEST_OPLOCK_INPUT_FLAG_REQUEST, REQUEST_OPLOCK_OUTPUT_BUFFER,
     };
     use windows_sys::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, PIPE_TYPE_BYTE, PIPE_WAIT,
@@ -2811,6 +2895,698 @@ mod tests {
         assert!(
             lasted < Duration::from_secs(20),
             "the scan waited: {lasted:?}"
+        );
+    }
+
+    /// How the opening of a start went, in a word.
+    fn started(start: &Result<Started, NotStarted>) -> String {
+        match start {
+            Ok(Started::Folder(_)) => "a folder".to_owned(),
+            Ok(Started::File(_)) => "a file".to_owned(),
+            Err(NotStarted::Held) => "held".to_owned(),
+            Err(NotStarted::Other(what)) => format!("there is {what}"),
+            Err(NotStarted::Failed(error)) => format!("failed: {error}"),
+        }
+    }
+
+    /// A path in the form in which every name is taken as it is
+    /// written: the form in which the service names a start.
+    fn exact(path: &Path) -> PathBuf {
+        warden_path::exact(path).unwrap()
+    }
+
+    /// What a scan starts at is opened by the path that its caller
+    /// named: a folder to be listed, or a file to be read. Links are
+    /// gone through, at the end of the path and on the way, because it
+    /// is the caller's path. What is not a path on a drive in the exact
+    /// form is refused before Windows is asked anything, and so is a
+    /// colon behind the drive's own.
+    #[test]
+    fn a_start_is_opened_by_its_exact_path_as_a_folder_or_a_file() {
+        use std::io::Read;
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        use std::time::{Duration, Instant};
+
+        let windows = Windows::new();
+        let dir = folder();
+        let games = dir.path().join("games");
+        fs::create_dir(&games).unwrap();
+        fs::write(games.join("file.bin"), "what is in the file").unwrap();
+        // Tried again for a while if another program holds what is
+        // there at that moment, as a resident antivirus can do with a
+        // new file: what is asked here is what the opening does where
+        // nobody holds anything.
+        let when_nobody_holds_it = |path: &Path| {
+            for _ in 0..50 {
+                match windows.start(path) {
+                    Err(NotStarted::Held) => {
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    other => return other,
+                }
+            }
+            windows.start(path)
+        };
+        let read = |path: &Path| {
+            let start = when_nobody_holds_it(path);
+            let Ok(Started::File(mut open)) = start else {
+                panic!("{}: not a file: {}", path.display(), started(&start));
+            };
+            let mut content = String::new();
+            open.read_to_string(&mut content).unwrap();
+            content
+        };
+        let names_in = |path: &Path| {
+            let start = when_nobody_holds_it(path);
+            let Ok(Started::Folder(open)) = start else {
+                panic!("{}: not a folder: {}", path.display(), started(&start));
+            };
+            listed(&windows, &open)
+        };
+        let the_one_file = [("file.bin".to_owned(), Kind::File, false)];
+
+        // A folder, open to be listed, and a file, open to be read.
+        assert_eq!(names_in(&exact(&games)), the_one_file);
+        assert_eq!(read(&exact(&games.join("file.bin"))), "what is in the file");
+        // The names in other letters than they are written in, and the
+        // drive's letter too: Windows takes them for the same, as it
+        // does for a caller that opens the path in the usual way.
+        let in_other_letters = |path: &Path| {
+            let written = exact(path).to_string_lossy().into_owned();
+            let (form, rest) = written.split_at(4);
+            let switched: String = rest
+                .chars()
+                .map(|letter| {
+                    if letter.is_ascii_uppercase() {
+                        letter.to_ascii_lowercase()
+                    } else {
+                        letter.to_ascii_uppercase()
+                    }
+                })
+                .collect();
+            PathBuf::from(format!("{form}{switched}"))
+        };
+        assert_eq!(names_in(&in_other_letters(&games)), the_one_file);
+        // The top of a drive is a folder.
+        let top: PathBuf = exact(&games)
+            .to_string_lossy()
+            .chars()
+            .take(7)
+            .collect::<String>()
+            .into();
+        assert_eq!(
+            started(&windows.start(&top)),
+            "a folder",
+            "{}",
+            top.display()
+        );
+
+        // A link is gone through: at the end of the path, and on the
+        // way.
+        let link = dir.path().join("to the folder");
+        let made = Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(&link)
+            .arg(&games)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        assert_eq!(names_in(&exact(&link)), the_one_file);
+        assert_eq!(read(&exact(&link.join("file.bin"))), "what is in the file");
+
+        // Nothing there: under the name, in a folder that is not
+        // there, and below a file.
+        for (what, path) in [
+            ("nothing of that name", games.join("gone")),
+            (
+                "a folder on the way that is not there",
+                games.join("gone").join("file.bin"),
+            ),
+            ("a name below a file", games.join("file.bin").join("below")),
+        ] {
+            let start = windows.start(&exact(&path));
+            say(format_args!("a start at {what}: {}", started(&start)));
+            let Err(NotStarted::Failed(error)) = start else {
+                panic!("{what}: {}", started(&start));
+            };
+            // Which of the ways that Windows has to say it, is printed
+            // above.
+            assert!(
+                matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound
+                        | io::ErrorKind::NotADirectory
+                        | io::ErrorKind::InvalidFilename
+                ),
+                "{what}: {error}"
+            );
+        }
+
+        // What is no path on a drive in the exact form, and what has a
+        // colon behind the drive's own: refused before Windows is
+        // asked, whatever is there.
+        let exact_file = exact(&games.join("file.bin"))
+            .to_string_lossy()
+            .into_owned();
+        let drive: String = exact_file.chars().skip(4).take(2).collect();
+        let mut with_a_nul: Vec<u16> = exact(&games).as_os_str().encode_wide().collect();
+        with_a_nul.push(0);
+        with_a_nul.extend("file.bin".encode_utf16());
+        for refused in [
+            // The usual form: Windows would still work that one out.
+            games.clone(),
+            PathBuf::from(format!(r"\\.\{drive}\Windows")),
+            // A share, and a name of the layer below.
+            PathBuf::from(r"\\?\UNC\localhost\c$\Windows"),
+            PathBuf::from(r"\\?\GLOBALROOT\Device\Null"),
+            // The whole volume, and a path from wherever the drive
+            // stands.
+            PathBuf::from(format!(r"\\?\{drive}")),
+            PathBuf::from(format!(r"\\?\{drive}Windows")),
+            PathBuf::from(format!(r"\\?\{drive}/Windows")),
+            // A stream of a file, by its name and by its kind.
+            PathBuf::from(format!("{exact_file}:stream")),
+            PathBuf::from(format!("{exact_file}::$DATA")),
+            PathBuf::from(format!(
+                r"{}:$I30:$INDEX_ALLOCATION",
+                exact(&games).display()
+            )),
+            // A name that ends before its end.
+            PathBuf::from(std::ffi::OsString::from_wide(&with_a_nul)),
+        ] {
+            let start = windows.start(&refused);
+            let Err(NotStarted::Failed(error)) = &start else {
+                panic!("{}: {}", refused.display(), started(&start));
+            };
+            assert_eq!(
+                error.kind(),
+                io::ErrorKind::InvalidInput,
+                "{}: {error}",
+                refused.display()
+            );
+            assert_eq!(error.raw_os_error(), None, "{}: {error}", refused.display());
+        }
+
+        // A file and a folder that a program has open and shares with
+        // nobody: in use, said at once, and not the word for what is
+        // held back.
+        let file_in_use = OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(games.join("file.bin"))
+            .unwrap();
+        let began = Instant::now();
+        let of_the_file = windows.start(&exact(&games.join("file.bin")));
+        drop(file_in_use);
+        let folder_in_use = OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&games)
+            .unwrap();
+        let of_the_folder = windows.start(&exact(&games));
+        drop(folder_in_use);
+        let took = began.elapsed();
+        say(format_args!(
+            "a start that a program has open and shares with nobody: a file, {}; a folder, {}; \
+             both in {took:?}",
+            started(&of_the_file),
+            started(&of_the_folder)
+        ));
+        for start in [of_the_file, of_the_folder] {
+            let Err(NotStarted::Failed(error)) = &start else {
+                panic!("{}", started(&start));
+            };
+            assert_eq!(error.raw_os_error(), Some(32), "{error}");
+        }
+        assert!(took < Duration::from_secs(10), "it waited: {took:?}");
+    }
+
+    /// Rights that change nothing about what a thread may open. A scan
+    /// that is handed them goes the way of a scan for a caller, which
+    /// takes rights on for every listing and every opening.
+    struct NothingElse;
+
+    impl warden_engine::Rights for NothingElse {
+        fn take_on(&self) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn lay_down(&self) {}
+    }
+
+    /// A scan of `root` as the service makes every scan, with rights
+    /// that it is handed, and how long it took.
+    fn as_the_service_scans(
+        windows: &Windows,
+        root: &Path,
+    ) -> (
+        Result<warden_engine::ScanReport, warden_engine::ScanError>,
+        std::time::Duration,
+    ) {
+        let began = std::time::Instant::now();
+        let outcome = crate::server::scan_on_what_is_open(
+            windows,
+            &warden_engine::Scanner::builder().build(),
+            std::slice::from_ref(&root.to_path_buf()),
+            &mut warden_engine::NoObserver,
+            &warden_engine::CancelToken::new(),
+            Some(&NothingElse),
+            &[],
+        );
+        (outcome, began.elapsed())
+    }
+
+    /// An error and what caused it, in one line.
+    fn in_one_line(error: &dyn std::error::Error) -> String {
+        let mut text = error.to_string();
+        let mut cause = error.source();
+        while let Some(inner) = cause {
+            text.push_str(": ");
+            text.push_str(&inner.to_string());
+            cause = inner.source();
+        }
+        text
+    }
+
+    /// The other half of the third step, for a file: a scan as the
+    /// service makes them for a caller does not wait for a file that a
+    /// program holds back. In a folder such a file is tried twice and
+    /// named. Named as the start of a scan, it is an error at once,
+    /// which says that the file is held.
+    #[test]
+    fn a_scan_as_the_service_makes_them_does_not_wait_for_a_file_that_is_held_back() {
+        use std::time::Duration;
+
+        use warden_engine::{ScanError, SkipReason};
+
+        let windows = Windows::new();
+        let dir = folder();
+        let tree = dir.path().join("tree");
+        fs::create_dir(&tree).unwrap();
+        fs::write(tree.join("free.bin"), "free").unwrap();
+        fs::write(tree.join("kept.bin"), "kept").unwrap();
+        let kept = Holder::of(&tree.join("kept.bin"), WhenTold::Keeps);
+
+        // In a folder that the scan starts at.
+        let (in_a_folder, lasted) = as_the_service_scans(&windows, &tree);
+        // As the start itself: asked of the system, and through the
+        // scan.
+        let began = std::time::Instant::now();
+        let alone = windows.start(&exact(&tree.join("kept.bin")));
+        let (as_the_start, _) = as_the_service_scans(&windows, &tree.join("kept.bin"));
+        let took = began.elapsed();
+        let told = kept.ended();
+
+        let report = in_a_folder.unwrap();
+        say(format_args!(
+            "a scan with rights that it was handed, of a folder with a file that a program holds \
+             and never lets go of: {} read, not read {:?}, in {lasted:?}; Windows told the holder \
+             {told} times",
+            report.stats.files_scanned,
+            report
+                .skipped
+                .iter()
+                .map(|skipped| (skipped.path.file_name().unwrap().to_owned(), skipped.reason))
+                .collect::<Vec<_>>()
+        ));
+        assert_eq!(report.stats.files_scanned, 1);
+        assert_eq!(report.skipped.len(), 1, "{:?}", report.skipped);
+        assert_eq!(report.skipped[0].reason, SkipReason::HeldBack);
+        assert_eq!(report.skipped[0].path, tree.join("kept.bin"));
+        // The second try comes half a second after the first, and the
+        // scan does not wait for what Windows gives a holder.
+        assert!(lasted >= Duration::from_millis(500), "{lasted:?}");
+        assert!(
+            lasted < Duration::from_secs(20),
+            "the scan waited: {lasted:?}"
+        );
+
+        say(format_args!(
+            "the same file as the start of a scan: {}; and the scan says: {}; both in {took:?}",
+            started(&alone),
+            match &as_the_start {
+                Ok(_) => "a report".to_owned(),
+                Err(error) => in_one_line(error),
+            }
+        ));
+        assert!(
+            matches!(alone, Err(NotStarted::Held)),
+            "{}",
+            started(&alone)
+        );
+        let error = as_the_start.unwrap_err();
+        assert!(matches!(error, ScanError::Root { .. }), "{error:?}");
+        assert_eq!(
+            in_one_line(&error),
+            format!(
+                "cannot scan {}: another program holds it back, and the service does not wait \
+                 for that",
+                tree.join("kept.bin").display()
+            )
+        );
+        assert!(took < Duration::from_secs(10), "it waited: {took:?}");
+    }
+
+    /// A hold on a folder: the folder is open and shared with nobody,
+    /// and Windows was asked to tell whoever has it open before
+    /// anybody else gets it. Windows calls that an oplock for reading
+    /// and for the handle. What the usual listing of such a folder
+    /// does is the control of the test below.
+    struct FolderHold {
+        /// Kept for what closing it does.
+        _folder: File,
+        told: HANDLE,
+    }
+
+    impl FolderHold {
+        /// Takes hold of the folder at `path`. Tried for a while, as
+        /// for a file: Windows gives a hold only while nothing that
+        /// has the folder open stands against it.
+        fn on(path: &Path) -> Self {
+            let mut said = String::new();
+            for _ in 0..200 {
+                match Self::once(path) {
+                    Ok(hold) => return hold,
+                    Err(why) => said = why,
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!(
+                "Windows gave no hold on the folder {}: {said}",
+                path.display()
+            );
+        }
+
+        fn once(path: &Path) -> Result<Self, String> {
+            let folder = OpenOptions::new()
+                .access_mode(GENERIC_READ)
+                .share_mode(0)
+                .custom_flags(FILE_FLAG_OVERLAPPED | FILE_FLAG_BACKUP_SEMANTICS)
+                .open(path)
+                .map_err(|error| format!("it was not opened: {error}"))?;
+            // SAFETY: an event without a name and with the default
+            // rights, which stays set once it is set.
+            let told = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
+            assert!(!told.is_null(), "{}", io::Error::last_os_error());
+            // What is asked for, where Windows answers, and where it
+            // writes when it tells the holder. None of the three is
+            // ever given back: Windows may read and write there for as
+            // long as the folder is open, and a little memory that a
+            // test keeps is the price of not having to know exactly
+            // how long.
+            let asked_for: &'static REQUEST_OPLOCK_INPUT_BUFFER =
+                Box::leak(Box::new(REQUEST_OPLOCK_INPUT_BUFFER {
+                    StructureVersion: REQUEST_OPLOCK_CURRENT_VERSION as u16,
+                    StructureLength: size_of::<REQUEST_OPLOCK_INPUT_BUFFER>() as u16,
+                    RequestedOplockLevel: OPLOCK_LEVEL_CACHE_READ | OPLOCK_LEVEL_CACHE_HANDLE,
+                    Flags: REQUEST_OPLOCK_INPUT_FLAG_REQUEST,
+                }));
+            let answer: &'static mut REQUEST_OPLOCK_OUTPUT_BUFFER =
+                Box::leak(Box::new(REQUEST_OPLOCK_OUTPUT_BUFFER::default()));
+            let waiting: &'static mut OVERLAPPED = Box::leak(Box::new(OVERLAPPED {
+                hEvent: told,
+                ..Default::default()
+            }));
+            // SAFETY: the folder is open for as long as `folder`
+            // lives. What is handed over is readable and what is asked
+            // back is writable for the lengths that are given with
+            // them, and all three live for the rest of the program.
+            let asked = unsafe {
+                DeviceIoControl(
+                    folder.as_raw_handle(),
+                    FSCTL_REQUEST_OPLOCK,
+                    ptr::from_ref(asked_for).cast(),
+                    size_of::<REQUEST_OPLOCK_INPUT_BUFFER>() as u32,
+                    ptr::from_mut(answer).cast(),
+                    size_of::<REQUEST_OPLOCK_OUTPUT_BUFFER>() as u32,
+                    ptr::null_mut(),
+                    &raw mut *waiting,
+                )
+            };
+            let error = io::Error::last_os_error();
+            // Given, when Windows says that its answer is still to
+            // come: the answer is the telling.
+            if asked == 0 && error.raw_os_error().map(i32::cast_unsigned) == Some(ERROR_IO_PENDING)
+            {
+                return Ok(Self {
+                    _folder: folder,
+                    told,
+                });
+            }
+            // SAFETY: the event is open and this function's own.
+            unsafe { CloseHandle(told) };
+            drop(folder);
+            Err(format!("the hold was not given: {asked}, {error}"))
+        }
+
+        /// Whether Windows has told the holder that somebody else
+        /// wants the folder.
+        fn was_told(&self) -> bool {
+            // SAFETY: the event is open for as long as `self` is.
+            unsafe { WaitForSingleObject(self.told, 0) == WAIT_OBJECT_0 }
+        }
+    }
+
+    impl Drop for FolderHold {
+        fn drop(&mut self) {
+            // SAFETY: the event is open, is this value's own, and is
+            // closed once. The folder is closed after it, with the
+            // value, which is what lets go of the folder.
+            unsafe { CloseHandle(self.told) };
+        }
+    }
+
+    /// A program that holds a folder so and never lets go when it is
+    /// told, as a thread of the test. It lets go when the test says
+    /// so, and by itself after a minute: whatever waits for the folder
+    /// then goes on, so that a test which went wrong ends instead of
+    /// waiting for good.
+    struct FolderHolder {
+        done: Option<std::sync::mpsc::Sender<()>>,
+        told: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl FolderHolder {
+        /// Holds the folder at `path`. Comes back when the hold is
+        /// there.
+        fn of(path: &Path) -> Self {
+            use std::sync::atomic::Ordering;
+            use std::sync::mpsc::{self, RecvTimeoutError};
+            use std::time::{Duration, Instant};
+
+            let (ready, is_ready) = mpsc::channel();
+            let (done, is_done) = mpsc::channel::<()>();
+            let told = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let path = path.to_path_buf();
+            let thread = {
+                let told = std::sync::Arc::clone(&told);
+                std::thread::spawn(move || {
+                    let hold = FolderHold::on(&path);
+                    ready.send(()).unwrap();
+                    let until = Instant::now() + Duration::from_secs(60);
+                    while Instant::now() < until {
+                        if hold.was_told() {
+                            told.store(true, Ordering::SeqCst);
+                        }
+                        match is_done.recv_timeout(Duration::from_millis(10)) {
+                            Err(RecvTimeoutError::Timeout) => {}
+                            _ => break,
+                        }
+                    }
+                    drop(hold);
+                })
+            };
+            // A hold that was not given ends the holder, and with it
+            // this wait and the test.
+            is_ready
+                .recv()
+                .expect("the folder could not be held: see what the holder said");
+            Self {
+                done: Some(done),
+                told,
+                thread: Some(thread),
+            }
+        }
+
+        /// Whether Windows has told the holder so far that somebody
+        /// else wants the folder.
+        fn was_told(&self) -> bool {
+            self.told.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        /// Ends the program, which lets go of the folder.
+        fn ended(mut self) {
+            drop(self.done.take());
+            self.thread.take().unwrap().join().unwrap();
+        }
+    }
+
+    /// The other half of the third step, for a folder. A program holds
+    /// a folder and shares it with nobody, and has asked to be told
+    /// before anybody else gets it. The usual listing of that folder
+    /// waits for the program for as long as the program likes: that is
+    /// the control, as a thread of this test, and it is still waiting
+    /// after a time in which the scan has come and gone many times. A
+    /// scan as the service makes them names the folder as in use and
+    /// ends, before anybody else waits there and while somebody does.
+    /// Named as the start of a scan, the folder is an error at once.
+    #[test]
+    fn a_scan_as_the_service_makes_them_does_not_wait_for_a_folder_that_is_held() {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        use warden_engine::{ScanError, SkipReason};
+
+        let windows = Windows::new();
+        let dir = folder();
+        let tree = dir.path().join("tree");
+        let held = tree.join("held");
+        fs::create_dir_all(held.join("deeper")).unwrap();
+        fs::write(held.join("deeper").join("hidden.bin"), "hidden").unwrap();
+        fs::write(tree.join("beside.bin"), "beside").unwrap();
+        let holder = FolderHolder::of(&held);
+
+        // The scan, while nobody else waits at the folder, and the
+        // folder as the start of a scan.
+        let (first, first_lasted) = as_the_service_scans(&windows, &tree);
+        let began = Instant::now();
+        let alone = windows.start(&exact(&held));
+        let (as_the_start, _) = as_the_service_scans(&windows, &held);
+        let start_took = began.elapsed();
+        let told_by_the_scan = holder.was_told();
+
+        // The control: the usual listing, which waits.
+        let (listed, was_listed) = mpsc::channel();
+        let control = {
+            let held = held.clone();
+            std::thread::spawn(move || {
+                let began = Instant::now();
+                let listing = fs::read_dir(&held).map(Iterator::count);
+                let _ = listed.send(());
+                (listing, began.elapsed())
+            })
+        };
+        let still_waiting = was_listed.recv_timeout(Duration::from_secs(5)).is_err();
+        let told_by_the_listing = holder.was_told();
+        // The scan again, while the listing waits there.
+        let (second, second_lasted) = if still_waiting {
+            let (report, lasted) = as_the_service_scans(&windows, &tree);
+            (Some(report), lasted)
+        } else {
+            (None, Duration::ZERO)
+        };
+        // The program lets go, and the listing comes back.
+        holder.ended();
+        let (listing, listing_lasted) = control.join().unwrap();
+
+        let not_read = |report: &warden_engine::ScanReport| {
+            report
+                .skipped
+                .iter()
+                .map(|skipped| {
+                    (
+                        skipped.path.file_name().unwrap().to_owned(),
+                        skipped.folder,
+                        skipped.reason,
+                        skipped.detail.clone(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let first = first.unwrap();
+        say(format_args!(
+            "a folder that a program holds, shares with nobody and has asked to be told about: a \
+             scan with rights that it was handed read {} file, named {:?}, and ended in \
+             {first_lasted:?}; Windows had told the holder by then: {told_by_the_scan}",
+            first.stats.files_scanned,
+            not_read(&first)
+        ));
+        say(format_args!(
+            "that folder as the start of a scan: {}; and the scan says: {}; both in \
+             {start_took:?}",
+            started(&alone),
+            match &as_the_start {
+                Ok(_) => "a report".to_owned(),
+                Err(error) => in_one_line(error),
+            }
+        ));
+        say(format_args!(
+            "the usual listing of that folder: still waiting after five seconds: \
+             {still_waiting}; Windows had told the holder by then: {told_by_the_listing}; when \
+             the holder let go, the listing came back after {listing_lasted:?} with {listing:?}"
+        ));
+        if let Some(Ok(second)) = &second {
+            say(format_args!(
+                "the scan again, while the listing waited at the folder: read {} file, named \
+                 {:?}, and ended in {second_lasted:?}",
+                second.stats.files_scanned,
+                not_read(second)
+            ));
+        }
+
+        // Nothing waited for the holder: not the scan, and not the
+        // opening of the folder as a start. A wait would have lasted
+        // until the holder ended by itself, after a minute.
+        assert!(
+            first_lasted < Duration::from_secs(20),
+            "the scan waited: {first_lasted:?}"
+        );
+        assert!(
+            start_took < Duration::from_secs(10),
+            "it waited: {start_took:?}"
+        );
+        // Without the control, the test could not tell a scan that
+        // does not wait from a hold that keeps nobody waiting.
+        assert!(
+            still_waiting,
+            "the usual listing did not wait for the holder: {listing:?} after {listing_lasted:?}"
+        );
+
+        // The scan: the file beside the folder is read, the folder is
+        // named as in use and counted as held, and it was tried a
+        // second time half a second after the first.
+        assert_eq!(first.stats.files_scanned, 1, "{:?}", first.skipped);
+        assert_eq!(first.skipped.len(), 1, "{:?}", first.skipped);
+        let named = &first.skipped[0];
+        assert_eq!(named.path, held);
+        assert!(named.folder);
+        assert_eq!(named.reason, SkipReason::InUse);
+        assert_eq!(
+            (first.stats.folders_skipped, first.stats.folders_held),
+            (1, 1)
+        );
+        assert!(
+            first_lasted >= Duration::from_millis(500),
+            "{first_lasted:?}"
+        );
+
+        // The start: in use, which is not the word for what is held
+        // back.
+        let Err(NotStarted::Failed(in_use)) = &alone else {
+            panic!("{}", started(&alone));
+        };
+        assert_eq!(in_use.raw_os_error(), Some(32), "{in_use}");
+        let error = as_the_start.unwrap_err();
+        let ScanError::Root { path, source } = &error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(path, &held);
+        assert_eq!(source.raw_os_error(), Some(32), "{source}");
+
+        // While the listing waited there: the scan ended all the same,
+        // and left the folder out. In which words, is printed above
+        // and is not this test's to say: Windows is in the middle of
+        // telling the holder then.
+        let second = second.unwrap().unwrap();
+        assert_eq!(second.stats.files_scanned, 1, "{:?}", second.skipped);
+        assert_eq!(second.skipped.len(), 1, "{:?}", second.skipped);
+        assert_eq!(second.skipped[0].path, held);
+        assert!(second.skipped[0].folder);
+        assert!(
+            second_lasted < Duration::from_secs(20),
+            "the scan waited: {second_lasted:?}"
         );
     }
 

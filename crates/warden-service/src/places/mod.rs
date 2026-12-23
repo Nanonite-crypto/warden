@@ -34,6 +34,7 @@
 
 use std::fs::File;
 use std::io;
+use std::path::Path;
 use std::sync::Arc;
 
 pub use warden_engine::places::{Place, Places, open_to_ask};
@@ -72,6 +73,49 @@ pub enum NotOpened {
     NoFolder(&'static str),
     /// It could not be opened, or not asked what it is.
     Failed(io::Error),
+}
+
+/// What a scan starts at, opened by the path that its caller named.
+#[derive(Debug)]
+pub enum Started {
+    /// A folder, open to be listed and to have what is in it opened by
+    /// name.
+    Folder(File),
+    /// A file, open to be read.
+    File(File),
+}
+
+/// Why a path that a scan was to start at was not opened.
+#[derive(Debug)]
+pub enum NotStarted {
+    /// Another program holds it back, and the opening would have to
+    /// wait for that program. It does not.
+    Held,
+    /// Something is there that is neither a folder nor a file with
+    /// content of its own: what, in a word or two that go after "there
+    /// is".
+    Other(&'static str),
+    /// The system refused or failed: nothing is there, it is closed to
+    /// whoever asks, another program has it open so that nobody else
+    /// may.
+    Failed(io::Error),
+}
+
+impl NotStarted {
+    /// The same as an error of the usual kind, for what tells a caller
+    /// why its scan did not begin.
+    #[must_use]
+    pub fn into_error(self) -> io::Error {
+        match self {
+            Self::Held => io::Error::other(
+                "another program holds it back, and the service does not wait for that",
+            ),
+            Self::Other(what) => io::Error::other(format!(
+                "there is {what}, and a scan starts at a folder or a file"
+            )),
+            Self::Failed(error) => error,
+        }
+    }
 }
 
 /// Asks twice before "nothing is there" stands.
@@ -170,6 +214,24 @@ pub trait System: Places + Tree {
     ///
     /// As [`open`](Self::open).
     fn open_to_list(&self, place: &Place) -> Result<File, NotOpened>;
+
+    /// Opens what is at `path` for a scan to start at: a path that a
+    /// caller named, in the form in which every name is taken as it is
+    /// written. It is the one question here that goes by a whole path.
+    /// The service asks it with the rights of the scan on, so for a
+    /// scan as its caller the path is looked up with the caller's
+    /// rights, and on Windows among the caller's own names for drives.
+    ///
+    /// It is the caller's path: links on the way and at its end are
+    /// gone through. The opening does not wait for a program that
+    /// holds what is there, and what was opened is asked what it is
+    /// before anything is read through it.
+    ///
+    /// # Errors
+    ///
+    /// If nothing is there, something that is neither a folder nor a
+    /// file, if it is held, or could not be opened.
+    fn start(&self, path: &Path) -> Result<Started, NotStarted>;
 
     /// The number that the open folder has for as long as it is this
     /// folder, wherever it is moved to on its volume and whatever it is
