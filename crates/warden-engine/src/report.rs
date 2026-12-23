@@ -240,10 +240,14 @@ pub struct ScanStats {
     /// can hide any number of them.
     pub folders_skipped: u64,
     /// How many of those folders were not gone into because another
-    /// program held them: open so that nobody else may list them, or
-    /// with a word to be told first, which a scan does not wait for.
-    /// Their reason is `in_use`, as that of a file that is open so. A
-    /// folder is counted apart because it can hide any number of files.
+    /// program held them: open so that nobody else may list them. Their
+    /// reason is `in_use`, as that of a file that is open so. A folder
+    /// is counted apart because it can hide any number of files.
+    ///
+    /// A folder that is held with a word to be told first would be
+    /// counted here as well. By what the reviewer tried on a Windows,
+    /// such a hold on a folder keeps others out only together with an
+    /// opening that shares nothing, and then shows itself as that.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub folders_held: u64,
     /// Both together, broken down by reason.

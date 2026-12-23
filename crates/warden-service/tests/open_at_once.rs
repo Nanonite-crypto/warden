@@ -22,11 +22,13 @@
 
 mod common;
 
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::{self, File};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::{fixture, folder, scanner};
@@ -52,6 +54,14 @@ struct Counting<'a> {
     real: &'a dyn System,
     most: AtomicUsize,
     slow: Duration,
+    /// What the names of the files begin with that another program
+    /// holds back for good, if there are such files.
+    held: Option<&'static str>,
+    /// The folders in which such a file was tried once, by the number
+    /// that a folder has on its disk.
+    tried_in: Mutex<HashSet<u64>>,
+    /// The most that was open when such a file was tried a second time.
+    most_at_a_second_try: AtomicUsize,
 }
 
 impl<'a> Counting<'a> {
@@ -60,6 +70,9 @@ impl<'a> Counting<'a> {
             real,
             most: AtomicUsize::new(0),
             slow,
+            held: None,
+            tried_in: Mutex::default(),
+            most_at_a_second_try: AtomicUsize::new(0),
         }
     }
 
@@ -81,6 +94,19 @@ impl Tree for Counting<'_> {
     fn file(&self, folder: &File, name: &OsStr) -> Result<File, Unopened> {
         self.look();
         std::thread::sleep(self.slow);
+        if self
+            .held
+            .is_some_and(|begins| name.to_string_lossy().starts_with(begins))
+        {
+            // Each such file is in a folder of its own, so a folder
+            // that comes a second time comes for a second try.
+            let number = folder.metadata().unwrap().ino();
+            if !self.tried_in.lock().unwrap().insert(number) {
+                self.most_at_a_second_try
+                    .fetch_max(open_now(), Ordering::SeqCst);
+            }
+            return Err(Unopened::Held);
+        }
         self.real.file(folder, name)
     }
 }
@@ -101,8 +127,23 @@ fn with_four_readers() -> Scanner {
 /// the service goes, and how many more files the process had open at
 /// the most during it than before it.
 fn scanned(root: &Path, slow: Duration) -> (ScanReport, usize) {
+    let (report, most, _) = scanned_with(root, slow, None);
+    (report, most)
+}
+
+/// The same, with the files held back for good whose names begin with
+/// `held`, and with how many more files were open at the most when one
+/// of those was tried a second time.
+fn scanned_with(
+    root: &Path,
+    slow: Duration,
+    held: Option<&'static str>,
+) -> (ScanReport, usize, usize) {
     let system = of_this_computer();
-    let counting = Counting::new(&*system, slow);
+    let counting = Counting {
+        held,
+        ..Counting::new(&*system, slow)
+    };
     let before = open_now();
     let place = system.place_of(&open_to_ask(root).unwrap()).unwrap();
     let start = Start {
@@ -121,7 +162,12 @@ fn scanned(root: &Path, slow: Duration) -> (ScanReport, usize) {
         .unwrap();
     assert_eq!(open_now(), before, "the scan left something open");
     let most = counting.most.load(Ordering::SeqCst);
-    (report, most.saturating_sub(before))
+    let at_a_second_try = counting.most_at_a_second_try.load(Ordering::SeqCst);
+    (
+        report,
+        most.saturating_sub(before),
+        at_a_second_try.saturating_sub(before),
+    )
 }
 
 #[test]
@@ -185,6 +231,32 @@ fn a_scan_on_what_is_open_has_no_more_open_at_a_time_than_its_bounds_allow() {
     assert!(most <= levels + besides, "{most} open files at a time");
     // The deepest folder was opened with every level above it open.
     assert!(most >= 2 * DEEPEST, "only {most} open files at a time");
+
+    // Held: 70 folders with one file each that another program holds
+    // back for good. A name that is put aside for its second try keeps
+    // its folder open, as a name that waits does, and a scan puts aside
+    // 64. So that many folders are open when the second tries begin,
+    // half a second later, and never more than there are folders.
+    const HELD: usize = 70;
+    const PUT_ASIDE: usize = 64;
+    let (_keep, dir) = folder();
+    for number in 0..HELD {
+        let one = dir.join(format!("folder {number:02}"));
+        fs::create_dir(&one).unwrap();
+        fs::write(one.join("kept.bin"), fixture(1, 64)).unwrap();
+    }
+    let (report, most, at_a_second_try) = scanned_with(&dir, Duration::ZERO, Some("kept"));
+    assert_eq!(report.stats.files_scanned, 0);
+    assert_eq!(report.stats.files_skipped, HELD as u64);
+    println!(
+        "{HELD} folders with one file each that is held back, {READERS} readers: at the most \
+         {most} more open files than before the scan, and {at_a_second_try} at a second try"
+    );
+    assert!(most <= HELD + besides, "{most} open files at a time");
+    assert!(
+        (PUT_ASIDE..=PUT_ASIDE + besides).contains(&at_a_second_try),
+        "{at_a_second_try} open files at a second try"
+    );
 
     // And a reader lets go of the folder before it reads the file: a
     // folder is held for as long as a name in it waits to be opened,
