@@ -10,16 +10,18 @@
 //! most of what is decided from the answers is tested against a real
 //! system on the way.
 
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
 
 use warden_engine::places::OfTheSystem;
 
-use super::{Listed, Named, NotOpened, Place, Places, System};
+use super::{Listed, Named, NotOpened, Place, Places, System, Tree, Unopened};
 
 /// What a place's volume begins with, as the engine writes one on
 /// these systems: the number of the device follows.
@@ -56,8 +58,59 @@ fn path_of(place: &Place) -> io::Result<PathBuf> {
 /// resolves from that folder and from nowhere else: through the link
 /// that it keeps to every file that a program has open. Only the one
 /// name is looked up, in the folder that is held.
-fn in_it(folder: &File, name: &str) -> PathBuf {
-    PathBuf::from(format!("/proc/self/fd/{}", folder.as_raw_fd())).join(name)
+fn in_it(folder: &File, name: impl AsRef<OsStr>) -> PathBuf {
+    PathBuf::from(format!("/proc/self/fd/{}", folder.as_raw_fd())).join(name.as_ref())
+}
+
+impl Tree for Unix {
+    fn file(&self, folder: &File, name: &OsStr) -> Result<File, Unopened> {
+        // One name means one name: nothing that leads out of the
+        // folder, or further down in it.
+        let written = name.as_bytes();
+        if written.is_empty() || written == b"." || written == b".." || written.contains(&b'/') {
+            return Err(Unopened::Failed(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "what is to be opened in a folder is not one name",
+            )));
+        }
+        // First what has the name, itself, and not opened: a link is
+        // not gone through, and a device or a pipe is not opened to be
+        // asked what it is, which can be an act already.
+        let held = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+            .open(in_it(folder, name))
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::NotFound => Unopened::NotThere,
+                _ => Unopened::Failed(error),
+            })?;
+        let kind = held.metadata().map_err(Unopened::Failed)?.file_type();
+        if kind.is_symlink() {
+            return Err(Unopened::Link);
+        }
+        if kind.is_dir() {
+            return Err(Unopened::Other("a folder"));
+        }
+        if !kind.is_file() {
+            return Err(Unopened::Other(if kind.is_fifo() || kind.is_socket() {
+                "a pipe"
+            } else {
+                "a device"
+            }));
+        }
+        // Then that very file to be read: through the link that the
+        // system keeps to what is held, which leads to the file and not
+        // to whatever has its name by now. Without waiting, if another
+        // program has asked to be told first.
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(format!("/proc/self/fd/{}", held.as_raw_fd()))
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::WouldBlock => Unopened::Held,
+                _ => Unopened::Failed(error),
+            })
+    }
 }
 
 /// One look at what is at `place`: see [`System::open`].
@@ -298,6 +351,111 @@ mod tests {
 
     fn place_at(path: &std::path::Path) -> Place {
         Unix.place_of(&File::open(path).unwrap()).unwrap()
+    }
+
+    /// How an opening by name went, in a word.
+    fn by_name(opened: Result<File, Unopened>) -> String {
+        match opened {
+            Ok(_) => "opened".to_owned(),
+            Err(Unopened::NotThere) => "not there".to_owned(),
+            Err(Unopened::Link) => "a link".to_owned(),
+            Err(Unopened::Other(what)) => format!("there is {what}"),
+            Err(Unopened::Held) => "held".to_owned(),
+            Err(Unopened::Failed(error)) => format!("failed: {:?}", error.kind()),
+        }
+    }
+
+    #[test]
+    fn a_file_is_opened_by_its_name_from_its_open_folder_and_nothing_else_is() {
+        use std::io::Read;
+
+        let (_keep, dir) = folder();
+        let games = dir.join("games");
+        fs::create_dir(&games).unwrap();
+        fs::write(games.join("file.bin"), "what was listed").unwrap();
+        fs::write(dir.join("outside.bin"), "outside the folder").unwrap();
+        let open = Unix.open(&place_at(&games)).unwrap();
+        let file = |name: &str| Unix.file(&open, OsStr::new(name));
+        let read = |mut file: File| {
+            let mut content = String::new();
+            file.read_to_string(&mut content).unwrap();
+            content
+        };
+
+        // The file, to be read.
+        assert_eq!(read(file("file.bin").unwrap()), "what was listed");
+        // Nothing of that name.
+        assert_eq!(by_name(file("no such file")), "not there");
+        // A link, to a file, to a folder, and to nothing: it is not
+        // gone through, whatever it leads to.
+        symlink(games.join("file.bin"), games.join("to a file")).unwrap();
+        symlink(&dir, games.join("to a folder")).unwrap();
+        symlink(games.join("gone"), games.join("to nothing")).unwrap();
+        for link in ["to a file", "to a folder", "to nothing"] {
+            assert_eq!(by_name(file(link)), "a link", "{link}");
+        }
+        // A folder under the name.
+        fs::create_dir(games.join("a folder")).unwrap();
+        assert_eq!(by_name(file("a folder")), "there is a folder");
+        // A pipe that waits for somebody to write to it, and a socket:
+        // neither is opened, and nothing waits at the pipe.
+        let made = std::process::Command::new("mkfifo")
+            .arg(games.join("a pipe"))
+            .status()
+            .unwrap();
+        assert!(made.success());
+        assert_eq!(by_name(file("a pipe")), "there is a pipe");
+        let _socket = std::os::unix::net::UnixListener::bind(games.join("a socket")).unwrap();
+        assert_eq!(by_name(file("a socket")), "there is a pipe");
+        // What is not one name is not looked up at all: nothing that
+        // leads out of the folder, or further down in it.
+        fs::write(games.join("a folder").join("below.bin"), "x").unwrap();
+        for not_a_name in [
+            "",
+            ".",
+            "..",
+            "../outside.bin",
+            "a folder/below.bin",
+            "/etc/hostname",
+        ] {
+            assert_eq!(
+                by_name(file(not_a_name)),
+                "failed: InvalidInput",
+                "{not_a_name:?}"
+            );
+        }
+
+        // The point of it. The folder is moved away after it was
+        // opened, and another is put where it was, with a file of the
+        // same name. The path now leads to that one. What is opened by
+        // the name is the file in the folder that was listed.
+        fs::rename(&games, dir.join("moved")).unwrap();
+        fs::create_dir(&games).unwrap();
+        fs::write(games.join("file.bin"), "what the path leads to now").unwrap();
+        assert_eq!(read(file("file.bin").unwrap()), "what was listed");
+        assert_eq!(
+            fs::read_to_string(games.join("file.bin")).unwrap(),
+            "what the path leads to now"
+        );
+        // And a link where the file was listed is a link.
+        fs::remove_file(dir.join("moved").join("file.bin")).unwrap();
+        symlink(dir.join("outside.bin"), dir.join("moved").join("file.bin")).unwrap();
+        assert_eq!(by_name(file("file.bin")), "a link");
+
+        // A file that its owner may not read is refused, for whoever
+        // the system refuses.
+        fs::write(dir.join("moved").join("closed.bin"), "x").unwrap();
+        fs::set_permissions(
+            dir.join("moved").join("closed.bin"),
+            fs::Permissions::from_mode(0o000),
+        )
+        .unwrap();
+        if File::open(dir.join("moved").join("closed.bin")).is_err() {
+            assert_eq!(by_name(file("closed.bin")), "failed: PermissionDenied");
+        } else {
+            // Whoever runs this is refused nothing by access rights.
+            assert_eq!(by_name(file("closed.bin")), "opened");
+        }
     }
 
     #[test]

@@ -26,12 +26,18 @@
 //! something that the service opened by its real place. A path that a
 //! caller wrote is opened once, with that caller's rights, and asked
 //! where it is; from there on the place is what counts.
+//!
+//! The system also opens a file by its name from an open folder, which
+//! is the engine's seam for a scan that walks on what is open:
+//! [`Tree`]. It is with these questions because both go one name at a
+//! time, through no link, by the same calls.
 
 use std::fs::File;
 use std::io;
 use std::sync::Arc;
 
 pub use warden_engine::places::{Place, Places, open_to_ask};
+pub use warden_engine::tree::{Tree, Unopened};
 
 #[cfg(not(windows))]
 mod unix;
@@ -125,7 +131,7 @@ pub struct Listed {
 ///
 /// An implementation is shared between everything that asks. Every
 /// question is asked with the rights of the program itself.
-pub trait System: Places {
+pub trait System: Places + Tree {
     /// Opens the folder that is at `place` at this moment, to ask about
     /// it. What is at the end of the place is opened as what it is: a
     /// link there is not followed, and is no folder. And no link on the

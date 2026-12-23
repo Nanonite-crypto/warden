@@ -98,25 +98,28 @@
 
 #![allow(unsafe_code)]
 
-use std::ffi::c_void;
+use std::ffi::{OsStr, c_void};
 use std::fs::{File, OpenOptions};
 use std::io;
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::ptr;
 
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
-    FILE_COMPLETE_IF_OPLOCKED, FILE_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_FOR_BACKUP_INTENT,
-    FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT, FileFsDeviceInformation, NtCreateFile,
+    FILE_COMPLETE_IF_OPLOCKED, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN,
+    FILE_OPEN_FOR_BACKUP_INTENT, FILE_OPEN_REPARSE_POINT, FILE_SEQUENTIAL_ONLY,
+    FILE_SYNCHRONOUS_IO_NONALERT, FileFsDeviceInformation, NtCreateFile,
     NtQueryVolumeInformationFile,
 };
 use windows_sys::Wdk::System::SystemServices::{FILE_FS_DEVICE_INFORMATION, FILE_REMOTE_DEVICE};
 use windows_sys::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, ERROR_SUCCESS, GENERIC_ALL,
-    GENERIC_WRITE, HANDLE, NTSTATUS, OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError,
-    STATUS_NOT_A_DIRECTORY, STATUS_OBJECT_NAME_NOT_FOUND, STATUS_OBJECT_PATH_NOT_FOUND,
-    STATUS_OPLOCK_BREAK_IN_PROGRESS, UNICODE_STRING,
+    GENERIC_WRITE, HANDLE, NTSTATUS, OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE, RtlNtStatusToDosError,
+    STATUS_FILE_IS_A_DIRECTORY, STATUS_NOT_A_DIRECTORY, STATUS_OBJECT_NAME_NOT_FOUND,
+    STATUS_OBJECT_PATH_NOT_FOUND, STATUS_OPLOCK_BREAK_IN_PROGRESS,
+    STATUS_REPARSE_POINT_ENCOUNTERED, UNICODE_STRING,
 };
 use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
 use windows_sys::Win32::Security::{
@@ -131,12 +134,12 @@ use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, BusType1394, BusTypeMmc, BusTypeSd, BusTypeUsb, FILE_ADD_FILE,
     FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
     FILE_ATTRIBUTE_TAG_INFO, FILE_ID_BOTH_DIR_INFO, FILE_ID_INFO, FILE_LIST_DIRECTORY,
-    FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_REMOTE_PROTOCOL_INFO, FILE_SHARE_DELETE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, FileAttributeTagInfo, FileIdBothDirectoryInfo,
-    FileIdBothDirectoryRestartInfo, FileIdInfo, FileRemoteProtocolInfo, GetDriveTypeW,
-    GetFileInformationByHandle, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
-    GetVolumeInformationByHandleW, GetVolumePathNamesForVolumeNameW, READ_CONTROL, SYNCHRONIZE,
-    VOLUME_NAME_GUID, WRITE_DAC, WRITE_OWNER,
+    FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_REMOTE_PROTOCOL_INFO,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileAttributeTagInfo,
+    FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FileIdInfo, FileRemoteProtocolInfo,
+    GetDriveTypeW, GetFileInformationByHandle, GetFileInformationByHandleEx,
+    GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, GetVolumePathNamesForVolumeNameW,
+    READ_CONTROL, SYNCHRONIZE, VOLUME_NAME_GUID, WRITE_DAC, WRITE_OWNER,
 };
 use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
 use windows_sys::Win32::System::Ioctl::{
@@ -146,7 +149,7 @@ use windows_sys::Win32::System::Ioctl::{
 };
 use windows_sys::Win32::UI::Shell::{FOLDERID_UserProfiles, FOLDERID_Windows};
 
-use super::{Listed, Named, NotOpened, Place, Places, System};
+use super::{Listed, Named, NotOpened, Place, Places, System, Tree, Unopened};
 use crate::win::{Local, is_well_known, known_folder, sid_text, wide};
 
 /// What the name of a volume begins with, in the form that has no drive
@@ -889,6 +892,76 @@ fn one_name(from: HANDLE, name: &[u16], access: u32, a_folder: bool) -> Result<F
     }
 }
 
+/// What a file is opened for when a scan reads it: its content, and to
+/// be asked what it is.
+const TO_READ: u32 = FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+
+/// Opens the file called `name` in the folder that `from` is open on,
+/// to be read from front to back: see [`Tree::file`].
+///
+/// `links` is how the name is read. The service says
+/// [`OBJ_DONT_REPARSE`] there and nothing else, by which Windows
+/// refuses a link of any kind before anything that it leads to is
+/// spoken to. A test says nothing there, to show what that reaches.
+///
+/// Three things are different from the way that a folder on the way to
+/// a place is opened, in [`one_name`]:
+///
+/// - **Not as what it is.** That option opens a link as the link, which
+///   a walk wants of a folder. It also tells the parts of Windows that
+///   put a file's content together to stay out of the way, and what is
+///   then read of a file that is kept in another form is not the
+///   file's content. So a link is refused here by the word to go
+///   through none, and nothing is read through an opening that was
+///   made as what it is.
+/// - **Nothing that is a folder.** A folder that stands under the name
+///   since the folder was listed is refused by Windows.
+/// - **The name as it is written**, in upper and lower case: it comes
+///   from a listing, and what is opened is what was listed. Where
+///   Windows takes the two for the same anyway, which it does unless
+///   it was told otherwise, that changes nothing.
+fn a_file_by_name(from: HANDLE, name: &[u16], links: u32) -> Result<File, Unopened> {
+    // One name means one name: nothing that leads out of the folder or
+    // further down in it, and no second stream of a file.
+    let one_name = !name.is_empty()
+        && name != [u16::from(b'.')]
+        && name != [u16::from(b'.'); 2]
+        && !name.iter().any(|&unit| {
+            unit == 0
+                || unit == u16::from(b'\\')
+                || unit == u16::from(b'/')
+                || unit == u16::from(b':')
+        });
+    if !one_name {
+        return Err(Unopened::Failed(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "what is to be opened in a folder is not one name",
+        )));
+    }
+    let options = FILE_NON_DIRECTORY_FILE
+        | FILE_SYNCHRONOUS_IO_NONALERT
+        | FILE_SEQUENTIAL_ONLY
+        | FILE_COMPLETE_IF_OPLOCKED;
+    match in_the_layer_below(from, name, TO_READ, options, links) {
+        // Opened, and another program is still being asked to let go.
+        // A read through this would wait for that program, so it is
+        // closed here, unread.
+        Ok((_, STATUS_OPLOCK_BREAK_IN_PROGRESS)) => Err(Unopened::Held),
+        Ok((open, _)) => Ok(open),
+        Err(STATUS_OBJECT_NAME_NOT_FOUND | STATUS_OBJECT_PATH_NOT_FOUND) => Err(Unopened::NotThere),
+        Err(STATUS_REPARSE_POINT_ENCOUNTERED) => Err(Unopened::Link),
+        Err(STATUS_FILE_IS_A_DIRECTORY) => Err(Unopened::Other("a folder")),
+        Err(status) => Err(Unopened::Failed(in_words(status))),
+    }
+}
+
+impl Tree for Windows {
+    fn file(&self, folder: &File, name: &OsStr) -> Result<File, Unopened> {
+        let name: Vec<u16> = name.encode_wide().collect();
+        a_file_by_name(folder.as_raw_handle(), &name, OBJ_DONT_REPARSE)
+    }
+}
+
 /// What Windows' layer below says with a number, as an error of the
 /// usual kind.
 fn in_words(status: NTSTATUS) -> io::Error {
@@ -1435,15 +1508,15 @@ mod tests {
     };
     use windows_sys::Win32::Foundation::{
         CloseHandle, ERROR_ACCESS_DENIED, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, GENERIC_READ,
-        INVALID_HANDLE_VALUE, OBJ_DONT_REPARSE, WAIT_OBJECT_0,
+        INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
     };
     use windows_sys::Win32::Security::{PROTECTED_DACL_SECURITY_INFORMATION, SetFileSecurityW};
     use windows_sys::Win32::Storage::FileSystem::{
         DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_OVERLAPPED,
-        PIPE_ACCESS_INBOUND,
+        PIPE_ACCESS_DUPLEX, PIPE_ACCESS_INBOUND,
     };
     use windows_sys::Win32::System::IO::OVERLAPPED;
-    use windows_sys::Win32::System::Ioctl::FSCTL_SET_OBJECT_ID;
+    use windows_sys::Win32::System::Ioctl::{FSCTL_GET_EXTERNAL_BACKING, FSCTL_SET_OBJECT_ID};
     use windows_sys::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, PIPE_TYPE_BYTE, PIPE_WAIT,
     };
@@ -1687,7 +1760,18 @@ mod tests {
     }
 
     impl Pipe {
+        /// A pipe that a caller writes to.
         fn listening(name: &str) -> Self {
+            Self::made(name, PIPE_ACCESS_INBOUND)
+        }
+
+        /// A pipe that a caller may read from as well: what opens a
+        /// file to read it can open this.
+        fn for_both_ways(name: &str) -> Self {
+            Self::made(name, PIPE_ACCESS_DUPLEX)
+        }
+
+        fn made(name: &str, ways: u32) -> Self {
             let name = wide(name);
             // SAFETY: `name` ends in a zero and lives through the call.
             // The pipe is made with the access rights that Windows
@@ -1695,7 +1779,7 @@ mod tests {
             let pipe = unsafe {
                 CreateNamedPipeW(
                     name.as_ptr(),
-                    PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED,
+                    ways | FILE_FLAG_OVERLAPPED,
                     PIPE_TYPE_BYTE | PIPE_WAIT,
                     1,
                     0,
@@ -1821,6 +1905,337 @@ mod tests {
             "the old way of opening reached no pipe by either link, so this test cannot tell \
              whether the new way would"
         );
+    }
+
+    /// How an opening by name went, in a word.
+    fn by_name(opened: &Result<File, Unopened>) -> String {
+        match opened {
+            Ok(_) => "opened".to_owned(),
+            Err(Unopened::NotThere) => "not there".to_owned(),
+            Err(Unopened::Link) => "a link".to_owned(),
+            Err(Unopened::Other(what)) => format!("there is {what}"),
+            Err(Unopened::Held) => "held".to_owned(),
+            Err(Unopened::Failed(error)) => format!("failed: {error}"),
+        }
+    }
+
+    /// An opening by name, tried again for a while if another program
+    /// holds the file back at that moment: on a computer with a
+    /// resident antivirus a new file can be held for a moment, and
+    /// what a test asks here is what the opening does with a file that
+    /// nobody holds.
+    fn when_nobody_holds_it(open: impl Fn() -> Result<File, Unopened>) -> Result<File, Unopened> {
+        for attempt in 0..50 {
+            match open() {
+                Err(Unopened::Held) => {
+                    if attempt == 0 {
+                        say(format_args!(
+                            "an opening by name found the file held back, and is tried again"
+                        ));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                other => return other,
+            }
+        }
+        open()
+    }
+
+    #[test]
+    fn a_file_is_opened_by_its_name_from_its_open_folder_and_nothing_else_is() {
+        use std::io::Read;
+
+        let windows = Windows::new();
+        let dir = folder();
+        let games = dir.path().join("games");
+        fs::create_dir_all(games.join("a folder")).unwrap();
+        fs::create_dir_all(dir.path().join("elsewhere")).unwrap();
+        fs::write(games.join("file.bin"), "what was listed").unwrap();
+        fs::write(games.join("a folder").join("below.bin"), "x").unwrap();
+        fs::write(dir.path().join("outside.bin"), "outside the folder").unwrap();
+        let held = windows.open(&asked(&games)).unwrap();
+        let file = |name: &str| when_nobody_holds_it(|| windows.file(&held, OsStr::new(name)));
+        let read = |mut file: File| {
+            let mut content = String::new();
+            file.read_to_string(&mut content).unwrap();
+            content
+        };
+
+        // The file, to be read.
+        assert_eq!(read(file("file.bin").unwrap()), "what was listed");
+        // Nothing of that name.
+        assert_eq!(by_name(&file("no such file")), "not there");
+        // A folder under the name.
+        assert_eq!(by_name(&file("a folder")), "there is a folder");
+        // A junction under the name: a link, which leads to a folder.
+        // It is not opened. Which of the two Windows says first is
+        // printed, and either is right.
+        junction(&games.join("a junction"), &dir.path().join("elsewhere"));
+        let at_a_junction = by_name(&file("a junction"));
+        say(format_args!(
+            "a junction where a file is to be opened by its name: {at_a_junction}"
+        ));
+        assert!(
+            at_a_junction == "a link" || at_a_junction == "there is a folder",
+            "{at_a_junction}"
+        );
+        // What is not one name is not looked up at all: nothing that
+        // leads out of the folder or further down in it, and no second
+        // stream of a file.
+        for not_a_name in [
+            "",
+            ".",
+            "..",
+            r"..\outside.bin",
+            r"a folder\below.bin",
+            "a folder/below.bin",
+            "file.bin:stream",
+            "file.bin::$DATA",
+        ] {
+            let refused = file(not_a_name);
+            assert!(
+                matches!(&refused, Err(Unopened::Failed(error))
+                    if error.kind() == io::ErrorKind::InvalidInput),
+                "{not_a_name:?}: {}",
+                by_name(&refused)
+            );
+        }
+
+        // Nobody is kept out by it: while the file is open so, another
+        // program writes to it, renames it and removes it.
+        let open = file("file.bin").unwrap();
+        fs::write(games.join("file.bin"), "written while it was open").unwrap();
+        fs::rename(games.join("file.bin"), games.join("renamed.bin")).unwrap();
+        fs::remove_file(games.join("renamed.bin")).unwrap();
+        drop(open);
+        fs::write(games.join("file.bin"), "what was listed").unwrap();
+        // A file that another program keeps to itself is refused, with
+        // the word that Windows has for a file in use.
+        let kept = OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(games.join("file.bin"))
+            .unwrap();
+        let refused = file("file.bin");
+        assert!(
+            matches!(&refused, Err(Unopened::Failed(error)) if error.raw_os_error() == Some(32)),
+            "{}",
+            by_name(&refused)
+        );
+        drop(kept);
+
+        // The point of it. The folder is moved away after it was
+        // opened, and another is put where it was, with a file of the
+        // same name. The path now leads to that one. What is opened by
+        // the name is the file in the folder that was listed.
+        fs::rename(&games, dir.path().join("moved")).unwrap();
+        fs::create_dir_all(&games).unwrap();
+        fs::write(games.join("file.bin"), "what the path leads to now").unwrap();
+        assert_eq!(read(file("file.bin").unwrap()), "what was listed");
+        assert_eq!(
+            fs::read_to_string(games.join("file.bin")).unwrap(),
+            "what the path leads to now"
+        );
+    }
+
+    /// The third way of the test of the contact: the opening of a file
+    /// by its name from an open folder. A file is in the folder, and by
+    /// the time it is opened a link has its name, which leads to a pipe
+    /// that the test holds.
+    ///
+    /// The control is this opening's own: the same call without the
+    /// word to go through no link. If that reaches no pipe by either
+    /// link, the test cannot tell an opening that reaches nobody from
+    /// a link that leads nowhere, and fails.
+    #[test]
+    fn what_a_link_where_a_file_was_listed_leads_to_sees_nobody() {
+        if !on_a_machine_for_tests() {
+            println!("not run: it takes the right to make a symbolic link, which CI's runner has");
+            return;
+        }
+        let windows = Windows::new();
+        let listed: Vec<u16> = "listed.bin".encode_utf16().collect();
+        let mut reached_without_the_word = Vec::new();
+        let mut number = 0;
+        for (which, target) in [
+            ("this computer's own pipes", r"\\.\pipe\"),
+            ("the pipes of a computer by its name", r"\\localhost\pipe\"),
+        ] {
+            for told_to_go_through_no_link in [false, true] {
+                number += 1;
+                let dir = folder();
+                let games = dir.path().join("games");
+                fs::create_dir_all(&games).unwrap();
+                fs::write(games.join("listed.bin"), "what was listed").unwrap();
+                let held = windows.open(&asked(&games)).unwrap();
+                // The file was listed, and now a link has its name.
+                let name = format!("warden-test-file-{}-{number}", std::process::id());
+                let pipe = Pipe::for_both_ways(&format!(r"\\.\pipe\{name}"));
+                fs::remove_file(games.join("listed.bin")).unwrap();
+                let made = std::os::windows::fs::symlink_file(
+                    format!("{target}{name}"),
+                    games.join("listed.bin"),
+                );
+                assert!(made.is_ok(), "the link could not be made: {made:?}");
+
+                let opened = a_file_by_name(
+                    held.as_raw_handle(),
+                    &listed,
+                    if told_to_go_through_no_link {
+                        OBJ_DONT_REPARSE
+                    } else {
+                        0
+                    },
+                );
+                let came = pipe.somebody_came();
+                say(format_args!(
+                    "a link where a file was listed, which leads to {which}, opened by its name \
+                     {}: {}; somebody came to the pipe: {came}",
+                    if told_to_go_through_no_link {
+                        "and told to go through no link"
+                    } else {
+                        "without that word"
+                    },
+                    by_name(&opened)
+                ));
+                if told_to_go_through_no_link {
+                    assert!(
+                        matches!(opened, Err(Unopened::Link)),
+                        "{}",
+                        by_name(&opened)
+                    );
+                    assert!(!came);
+                    // And as a scan asks for it.
+                    let asked_for = windows.file(&held, OsStr::new("listed.bin"));
+                    assert!(
+                        matches!(asked_for, Err(Unopened::Link)),
+                        "{}",
+                        by_name(&asked_for)
+                    );
+                    assert!(!pipe.somebody_came());
+                } else if came {
+                    reached_without_the_word.push(which);
+                }
+                drop(opened);
+                fs::remove_file(games.join("listed.bin")).unwrap();
+            }
+        }
+        assert!(
+            !reached_without_the_word.is_empty(),
+            "the opening without the word to go through no link reached no pipe by either \
+             link, so this test cannot tell whether the opening with it would"
+        );
+    }
+
+    /// Whether Windows keeps an open file in another form than its
+    /// content, asked of the file itself: by which provider and with
+    /// which algorithm, or `None` if it keeps the content as it is.
+    fn kept_in_another_form(open: &File) -> io::Result<Option<(u32, u32)>> {
+        // What Windows calls a file that is not kept in another form.
+        const NOT_KEPT_IN_ANOTHER_FORM: i32 = 342;
+        // Two numbers about whose form it is, the second of them the
+        // provider, and three about the form, the second of them the
+        // algorithm.
+        let mut answer = [0_u32; 8];
+        let mut returned = 0;
+        // SAFETY: the handle is open for as long as `open` lives. No
+        // input is given. `answer` is writable for the length that is
+        // given with it, `returned` is a place for one number, and the
+        // call waits for its answer.
+        let asked = unsafe {
+            DeviceIoControl(
+                open.as_raw_handle(),
+                FSCTL_GET_EXTERNAL_BACKING,
+                ptr::null(),
+                0,
+                answer.as_mut_ptr().cast::<c_void>(),
+                size_of_val(&answer) as u32,
+                &raw mut returned,
+                ptr::null_mut(),
+            )
+        };
+        if asked == 0 {
+            let error = io::Error::last_os_error();
+            return if error.raw_os_error() == Some(NOT_KEPT_IN_ANOTHER_FORM) {
+                Ok(None)
+            } else {
+                Err(error)
+            };
+        }
+        Ok(Some((answer[1], answer[3])))
+    }
+
+    /// A file that Windows keeps in another form than its content is
+    /// read as its content through the opening by name. `compact`
+    /// compresses one in the way that leaves a mark on the file, which
+    /// Windows keeps from a program that asks, and an opening "as what
+    /// it is" would tell the part of Windows that unpacks it to stay
+    /// out of the way.
+    ///
+    /// The content is harmless, and a throwaway signature database
+    /// names it, so that a scan of what was opened has to find it: the
+    /// bytes are tested, and not only the opening.
+    #[test]
+    fn a_file_that_windows_keeps_compressed_is_read_as_its_content() {
+        if !on_a_machine_for_tests() {
+            println!("not run: it changes how Windows keeps a file, which is tried on CI");
+            return;
+        }
+        let content: Vec<u8> = b"Harmless, and written over and over. "
+            .iter()
+            .copied()
+            .cycle()
+            .take(1 << 16)
+            .collect();
+        let dir = folder();
+        let games = dir.path().join("games");
+        fs::create_dir_all(&games).unwrap();
+        fs::write(games.join("kept small.bin"), &content).unwrap();
+        fs::write(games.join("as it is.bin"), &content).unwrap();
+        let compacted = Command::new("compact")
+            .args(["/c", "/exe:xpress4k"])
+            .arg(games.join("kept small.bin"))
+            .output()
+            .unwrap();
+        assert!(compacted.status.success(), "{compacted:?}");
+
+        let windows = Windows::new();
+        let held = windows.open(&asked(&games)).unwrap();
+        let mut builder = warden_sigdb::SigDbBuilder::new();
+        builder
+            .add(
+                warden_engine::sha256(&content),
+                "Test.KeptSmall",
+                warden_sigdb::Category::Malware,
+            )
+            .unwrap();
+        let database = warden_sigdb::SigDb::from_bytes(builder.build().unwrap().0).unwrap();
+        let scanner = warden_engine::Scanner::builder()
+            .detector(warden_engine::HashDetector::with_database(
+                std::sync::Arc::new(database),
+            ))
+            .build();
+        let mut session = scanner.session();
+        for (name, compressed) in [("kept small.bin", true), ("as it is.bin", false)] {
+            let open = when_nobody_holds_it(|| windows.file(&held, OsStr::new(name))).unwrap();
+            // Asked of what was opened: is this the file that Windows
+            // keeps in another form?
+            let kept = kept_in_another_form(&open);
+            say(format_args!(
+                "{name:?}, opened by its name: kept in another form by the provider and with \
+                 the algorithm {kept:?}"
+            ));
+            assert_eq!(matches!(kept, Ok(Some(_))), compressed, "{name}: {kept:?}");
+            let found = session.scan_open(&games.join(name), open).unwrap();
+            say(format_args!(
+                "{name:?}, scanned through that opening: {} bytes, {} finding",
+                found.size,
+                found.findings.len()
+            ));
+            assert_eq!(found.size, 1 << 16, "{name}");
+            assert_eq!(found.sha256, warden_engine::sha256(&content), "{name}");
+            assert_eq!(found.findings.len(), 1, "{name}: {found:?}");
+        }
     }
 
     /// Windows has a way to refuse every link on a path in one call.

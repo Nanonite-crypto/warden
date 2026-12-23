@@ -22,7 +22,7 @@ use warden_engine::{
     Detector, DetectorError, FileView, Finding, HashDetector, Rights, ScanOptions, Scanner, Session,
 };
 use warden_ipc::{Client, Identity, Timeouts, memory};
-use warden_service::places::{Listed, Named, NotOpened, Place, Places, System};
+use warden_service::places::{Listed, Named, NotOpened, Place, Places, System, Tree, Unopened};
 use warden_service::{Config, Known, Own, Server, Withheld};
 use warden_sigdb::{Category, SigDb, SigDbBuilder};
 
@@ -1013,6 +1013,12 @@ impl Places for Asked {
 
     fn names_of(&self, open: &fs::File) -> io::Result<u64> {
         self.real.names_of(open)
+    }
+}
+
+impl Tree for Asked {
+    fn file(&self, folder: &fs::File, name: &std::ffi::OsStr) -> Result<fs::File, Unopened> {
+        self.real.file(folder, name)
     }
 }
 

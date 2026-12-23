@@ -304,6 +304,103 @@ fn exclusions_prune_whole_subtrees() {
     assert_eq!(report.stats.files_scanned, 2);
 }
 
+/// A client that opens files itself, by other means than a path, hands
+/// them over open. What comes of one is what comes of the file at its
+/// path, and nothing is opened by the path that it is shown under.
+#[test]
+fn a_file_that_is_already_open_is_scanned_as_the_file_at_its_path_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let trojan = fixture(1, 5000);
+    // One above the limit for content, which is hashed without being
+    // kept, and one below it.
+    let large = fixture(3, 9000);
+    write(&dir.path().join("trojan.bin"), &trojan);
+    write(&dir.path().join("large.bin"), &large);
+    write(&dir.path().join("clean.bin"), &fixture(2, 300));
+    let scanner = hash_scanner(
+        &[
+            (&trojan, "Test.Trojan", Category::Malware),
+            (&large, "Test.Large", Category::Malware),
+        ],
+        ScanOptions {
+            max_content_bytes: 8000,
+            ..ScanOptions::default()
+        },
+    );
+    let mut session = scanner.session();
+    for name in ["trojan.bin", "large.bin", "clean.bin"] {
+        let path = dir.path().join(name);
+        let by_its_path = session.scan_file(&path).unwrap();
+        let open = session
+            .scan_open(&path, fs::File::open(&path).unwrap())
+            .unwrap();
+        assert_eq!(open, by_its_path, "{name}");
+        assert_eq!(open.findings.is_empty(), name == "clean.bin", "{name}");
+    }
+
+    // Shown under a path at which nothing is: what is read is what is
+    // open.
+    let found = session
+        .scan_open(
+            &dir.path().join("no such folder").join("shown.bin"),
+            fs::File::open(dir.path().join("trojan.bin")).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(found.sha256, warden_engine::sha256(&trojan));
+    assert_eq!(found.size, 5000);
+    assert_eq!(found.findings.len(), 1);
+
+    // What is open is asked what it is before it is read: a folder is
+    // no file.
+    let folder = warden_engine::places::open_to_ask(dir.path()).unwrap();
+    assert_eq!(
+        session.scan_open(dir.path(), folder).unwrap_err(),
+        (SkipReason::SpecialFile, "not a regular file".to_owned())
+    );
+}
+
+/// The answers of a listing may be older than the opening. A file whose
+/// content is not on this disk when it is open is not read, whatever a
+/// listing said of it: reading it would fetch it. Windows lets a
+/// program mark a file so, and the mark is all that this test makes.
+#[cfg(windows)]
+#[test]
+fn an_open_file_whose_content_is_not_on_this_disk_is_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let trojan = fixture(1, 5000);
+    let path = dir.path().join("kept elsewhere.bin");
+    write(&path, &trojan);
+    let scanner = hash_scanner(
+        &[(&trojan, "Test.Trojan", Category::Malware)],
+        ScanOptions::default(),
+    );
+    let mut session = scanner.session();
+    assert_eq!(
+        session
+            .scan_open(&path, fs::File::open(&path).unwrap())
+            .unwrap()
+            .findings
+            .len(),
+        1
+    );
+
+    let marked = std::process::Command::new("attrib")
+        .arg("+O")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(marked.status.success(), "{marked:?}");
+    assert_eq!(
+        session
+            .scan_open(&path, fs::File::open(&path).unwrap())
+            .unwrap_err(),
+        (
+            SkipReason::CloudPlaceholder,
+            "content is not stored on this disk".to_owned()
+        )
+    );
+}
+
 #[test]
 fn a_single_file_can_be_a_root() {
     let dir = tempfile::tempdir().unwrap();

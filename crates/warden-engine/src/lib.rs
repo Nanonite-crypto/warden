@@ -76,6 +76,7 @@ pub mod rights;
 mod scanner;
 mod session;
 pub mod text;
+pub mod tree;
 mod trust;
 mod verdict;
 
@@ -94,6 +95,7 @@ pub use report::{
 pub use rights::Rights;
 pub use scanner::{Scanner, ScannerBuilder};
 pub use session::{FileResult, ScanSession};
+pub use tree::{Tree, Unopened};
 pub use trust::{TrustAnswer, TrustCheck, TrustCheckInfo};
 pub use verdict::VerdictPolicy;
 

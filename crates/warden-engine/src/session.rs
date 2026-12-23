@@ -248,6 +248,48 @@ impl<'s> ScanSession<'s> {
         }
     }
 
+    /// Reads a file that is already open, once, hashing it on the way,
+    /// and checks it: for a client that opens a file by other means
+    /// than its path, such as by its name from an open folder
+    /// ([`Tree`](crate::Tree)). `shown` is the path that the detectors
+    /// are told of, and nothing is opened by it here.
+    ///
+    /// Before the first byte is read, what is open is asked what it is.
+    /// The answers of a listing may be older than the opening: a file
+    /// can have become one whose content a cloud service would have to
+    /// fetch, and reading it would fetch it. Such a file is not read.
+    ///
+    /// # Errors
+    ///
+    /// As [`scan_file`](Self::scan_file), in the form that the report
+    /// uses for skipped files: also if what is open is no file, or its
+    /// content is not on this disk.
+    pub fn scan_open(
+        &mut self,
+        shown: &Path,
+        file: std::fs::File,
+    ) -> Result<FileResult, (SkipReason, String)> {
+        self.abandoned = false;
+        let about = file
+            .metadata()
+            .map_err(|error| (file::classify_io_error(&error), error.to_string()))?;
+        if !about.is_file() {
+            return Err((SkipReason::SpecialFile, "not a regular file".to_owned()));
+        }
+        if let Some(reason) = file::reason_not_to_read(&about) {
+            return Err((reason, "content is not stored on this disk".to_owned()));
+        }
+        match self.read_and_check(shown, file)? {
+            Some(result) => Ok(result),
+            // Only a session that works for a scan has a flag that can
+            // go up, and a scan does not come this way.
+            None => Err((
+                SkipReason::ReadError,
+                "the scan was cancelled while the file was being read".to_owned(),
+            )),
+        }
+    }
+
     /// [`scan_file`](Self::scan_file) for the worker of a scan.
     ///
     /// The file is left if the scan was cancelled before it was done: a
