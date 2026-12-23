@@ -401,7 +401,7 @@ pub fn report_text(report: &ScanReport, show_skipped: bool) -> String {
         );
         // A folder that lies deeper than the scan goes is one that nobody
         // tried to open, so it is not said to be one that could not be.
-        let too_deep = too_deep(report);
+        let too_deep = skipped_for(report, SkipReason::TooDeep);
         if stats.folders_skipped > too_deep {
             let _ = writeln!(
                 out,
@@ -508,10 +508,12 @@ pub fn report_text(report: &ScanReport, show_skipped: bool) -> String {
 
     let _ = writeln!(out);
     // Whoever can make folders can make them deeper than a scan goes, and
-    // so keep what is in them from a scan that otherwise reads everything.
-    // So it is said here, next to the result, and not only among what was
-    // skipped: the result is not to be read without it.
-    let too_deep = too_deep(report);
+    // whoever can run a program can hold a file back from a scan that
+    // does not wait: both keep something from a scan that otherwise
+    // reads everything. So they are said here, next to the result, and
+    // not only among what was skipped: the result is not to be read
+    // without them.
+    let too_deep = skipped_for(report, SkipReason::TooDeep);
     if too_deep > 0 {
         let _ = writeln!(
             out,
@@ -521,6 +523,34 @@ pub fn report_text(report: &ScanReport, show_skipped: bool) -> String {
             plural(too_deep, "it", "them"),
         );
     }
+    let held_back = skipped_for(report, SkipReason::HeldBack);
+    if held_back > 0 {
+        let _ = writeln!(
+            out,
+            "{} {} held back by another program, and {} not scanned.",
+            group_digits(held_back),
+            plural(held_back, "file was", "files were"),
+            plural(held_back, "was", "were"),
+        );
+    }
+    // A folder apart from the files: one of them can hide any number.
+    if stats.folders_held > 0 {
+        let _ = writeln!(
+            out,
+            "{} {} held by another program, and what is in {} was not scanned.",
+            group_digits(stats.folders_held),
+            plural(stats.folders_held, "folder was", "folders were"),
+            plural(stats.folders_held, "it", "them"),
+        );
+    }
+    // "No threats found" stands alone only over a scan that went into
+    // every folder that it came to. A folder that was not gone into,
+    // for whatever reason, a file that was held back, and a part of the
+    // scan that broke down are each something that nobody looked at,
+    // and of a size that nobody knows.
+    let all_was_looked_at = stats.folders_skipped == 0
+        && held_back == 0
+        && skipped_for(report, SkipReason::InternalError) == 0;
     if report.nothing_was_scanned() {
         // Not "no threats found": nobody looked.
         let _ = writeln!(
@@ -532,10 +562,10 @@ pub fn report_text(report: &ScanReport, show_skipped: bool) -> String {
         let _ = writeln!(
             out,
             "{}",
-            if too_deep > 0 {
-                "No threats found in what was scanned."
-            } else {
+            if all_was_looked_at {
                 "No threats found."
+            } else {
+                "No threats found in what was scanned."
             }
         );
     } else {
@@ -687,13 +717,14 @@ pub fn report_text(report: &ScanReport, show_skipped: bool) -> String {
     out
 }
 
-/// How many folders the scan did not go into because they lie deeper
-/// than it goes. The engine gives that reason to folders only.
-fn too_deep(report: &ScanReport) -> u64 {
+/// How many files or folders the scan did not read for `reason`. The
+/// engine gives the reason of a folder that lies too deep to folders
+/// only, and that of a file that was held back to files only.
+fn skipped_for(report: &ScanReport, reason: SkipReason) -> u64 {
     report
         .stats
         .skipped_by_reason
-        .get(&SkipReason::TooDeep)
+        .get(&reason)
         .copied()
         .unwrap_or(0)
 }
@@ -909,16 +940,79 @@ mod tests {
         );
         assert!(!text.contains("No threats found"), "{text}");
 
+        // The same for files that another program held back: said
+        // before the result, which is then about what was scanned.
+        let mut held: ScanReport = a_report(&[], &serde_json::json!({"held_back": 2}), 0);
+        held.stats.files_skipped = 2;
+        let text = report_text(&held, false);
+        assert!(
+            text.contains(
+                "\n\n2 files were held back by another program, and were not scanned.\nNo \
+                 threats found in what was scanned.\n"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("deeper"), "{text}");
+        held.stats.skipped_by_reason.insert(SkipReason::HeldBack, 1);
+        held.stats.skipped_by_reason.insert(SkipReason::TooDeep, 1);
+        let text = report_text(&held, false);
+        assert!(
+            text.contains(
+                "\n\n1 folder lies deeper than this scan goes, and what is in it was not \
+                 scanned.\n1 file was held back by another program, and was not scanned.\nNo \
+                 threats found in what was scanned.\n"
+            ),
+            "{text}"
+        );
+
         // A folder that could not be opened is not one that lies too
-        // deep, and the last line stands as it always has.
+        // deep and gets no line of its own here: a scan with its
+        // caller's rights meets some on every computer. But the result
+        // is about what was scanned.
         let closed = a_report(
             &[("/tree/closed", "access_denied")],
             &serde_json::json!({"access_denied": 1}),
             0,
         );
         let text = report_text(&closed, true);
-        assert!(text.contains("\n\nNo threats found.\n"), "{text}");
+        assert!(
+            text.contains("not scanned.\n\nNo threats found in what was scanned.\n"),
+            "{text}"
+        );
         assert!(!text.contains("deeper"), "{text}");
+
+        // A folder that another program held is said, apart from files.
+        let mut folder_held = a_report(
+            &[("/tree/held", "in_use")],
+            &serde_json::json!({"in_use": 1}),
+            0,
+        );
+        folder_held.stats.folders_held = 1;
+        let text = report_text(&folder_held, false);
+        assert!(
+            text.contains(
+                "\n\n1 folder was held by another program, and what is in it was not \
+                 scanned.\nNo threats found in what was scanned.\n"
+            ),
+            "{text}"
+        );
+
+        // A file that could not be read for an everyday reason changes
+        // nothing: it is one file, and it is named.
+        let mut in_use: ScanReport = a_report(&[], &serde_json::json!({"in_use": 1}), 0);
+        in_use.stats.files_skipped = 1;
+        let text = report_text(&in_use, false);
+        assert!(text.contains("\n\nNo threats found.\n"), "{text}");
+        // A part of the scan that broke down does.
+        in_use
+            .stats
+            .skipped_by_reason
+            .insert(SkipReason::InternalError, 1);
+        let text = report_text(&in_use, false);
+        assert!(
+            text.contains("\n\nNo threats found in what was scanned.\n"),
+            "{text}"
+        );
     }
 
     #[test]
