@@ -2253,10 +2253,10 @@ names of the check's own.
 
 What the review of this block tried, on a Windows 11 with real
 packages of the Store, on NTFS, as an administrator and not as the
-installed service, and only reading. It looked at 124 folders of
-packages that have both files and opened 32,904 files in them by the
-paths under which a walk finds them, which was not every folder: it
-stopped after two minutes.
+installed service, and only reading. It looked at 128 folders in the
+folder of the apps, 124 of them with both files, and opened 32,904
+files in them by the paths under which a walk finds them, which was
+not every folder: it stopped after two minutes.
 
 | What was asked | What came of it |
 |---|---|
