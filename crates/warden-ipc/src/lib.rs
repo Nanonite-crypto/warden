@@ -9,6 +9,8 @@
 //! - [`frame`]: how a message is told apart from the next one. Four bytes
 //!   of length, then that many bytes.
 //! - [`message`]: what the messages are. JSON, one object each.
+//! - [`schedule`]: when a schedule runs, as a message and a person
+//!   write it.
 //! - [`Connection`]: both together, for either side.
 //! - [`Client`]: the caller's half of a conversation, on top of that.
 //! - [`memory`]: a connection that never leaves the process, for tests.
@@ -38,6 +40,7 @@ pub mod memory;
 pub mod message;
 #[cfg(windows)]
 mod pipe;
+pub mod schedule;
 pub mod transport;
 
 mod connection;
@@ -50,6 +53,7 @@ pub use message::{
     Identity, MAX_ENTRY, PART_BYTES, PROTOCOL, PastScan, Progress, ReadAs, Record, ReportList,
     ScanEnd, ScanStart, ServerMessage, Setting, Settings, Stands, Status,
 };
+pub use schedule::{Days, NotATimeOfDay, NotDays, TimeOfDay};
 #[cfg(windows)]
 pub use transport::SYSTEM;
 pub use transport::{Endpoint, EndpointError, Stream};

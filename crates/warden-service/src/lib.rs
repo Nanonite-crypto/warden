@@ -26,6 +26,9 @@
 //! - [`history`] is the scans that it ran, as it keeps them.
 //! - [`exclusions`] is the folders that its scans leave out, and
 //!   [`places`] is what the system is asked about a folder for that.
+//! - [`schedules`] is the scans that an administrator set for a time
+//!   of day, as they are kept, and what the service remembers about
+//!   each. Nothing runs them yet.
 //!
 //! # What there is so far
 //!
@@ -81,6 +84,7 @@ pub mod jobs;
 pub mod log;
 pub mod places;
 pub mod request;
+pub mod schedules;
 pub mod state;
 
 mod listen;

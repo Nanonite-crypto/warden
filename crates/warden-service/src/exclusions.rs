@@ -289,7 +289,7 @@ struct Unchecked {
 }
 
 /// Whether `name` can be one name on the way to a folder.
-fn is_a_name(name: &str) -> bool {
+pub(crate) fn is_a_name(name: &str) -> bool {
     !name.is_empty()
         && name != "."
         && name != ".."
