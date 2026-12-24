@@ -32,7 +32,7 @@ use warden_engine::rights;
 use warden_engine::{ByName, Rights};
 
 use crate::list::{Anchor, TrustList};
-use crate::package::{self, BlockMap, PackageDigests, PackageFiles};
+use crate::package::{self, BlockMap, ByPlace, PackageDigests, PackageFiles, Reached, Sought};
 use crate::sigarea::{self, SignatureArea};
 use crate::signature::{
     Examination, Found, Origin, Reason, Revocation, Route, RouteReport, Signer, Trust, hex,
@@ -42,8 +42,9 @@ use crate::signature::{
 /// by file, and reading its block map once is enough.
 const PACKAGES_REMEMBERED: usize = 16;
 
-/// What the package route says in a check that may go by no name: a
-/// file's package is found by the names of the folders above it.
+/// What the package route says in a check that may go by no name and
+/// was given no other way to a package: a file's package is found by
+/// the names of the folders above it.
 const NO_PACKAGE_BY_NO_NAME: &str = "a package was not looked for: this scan goes by no name, and a file's package is found by names";
 
 /// What Windows is asked. Everything else in the check is arithmetic and
@@ -116,6 +117,9 @@ pub struct Verifier {
     list: TrustList,
     os: Box<dyn Os>,
     packages: Mutex<HashMap<PathBuf, Arc<Package>>>,
+    /// The way to a file's package for a check that may go by no name,
+    /// if the program has one.
+    by_place: Option<Arc<dyn ByPlace>>,
 }
 
 impl std::fmt::Debug for Verifier {
@@ -124,6 +128,7 @@ impl std::fmt::Debug for Verifier {
             .debug_struct("Verifier")
             .field("publishers", &self.list.len())
             .field("available", &self.os.available())
+            .field("packages_by_place", &self.by_place.is_some())
             .finish()
     }
 }
@@ -141,7 +146,21 @@ impl Verifier {
             list,
             os,
             packages: Mutex::new(HashMap::new()),
+            by_place: None,
         }
+    }
+
+    /// Gives the check a way to a file's package for a scan that goes
+    /// by no name: by where the open file is, as `way` finds it. See
+    /// [`ByPlace`] for what such a way has to keep to.
+    ///
+    /// Without one, a check that may go by no name looks for no package
+    /// and says so. With one, it asks `way` and nobody else: a check
+    /// that may go by a name goes by the name, as before.
+    #[must_use]
+    pub fn with_packages_by_place(mut self, way: Arc<dyn ByPlace>) -> Self {
+        self.by_place = Some(way);
+        self
     }
 
     /// The trust list in use.
@@ -193,7 +212,7 @@ impl Verifier {
             );
         }
         match open_for_check(path) {
-            Ok(file) => self.examine_held(file, scanned, every_route, ByName::AsItself(path)),
+            Ok(file) => self.examine_held(file, scanned, every_route, ByName::AsItself(path), None),
             Err(error) => refused(
                 None,
                 Reason::NotChecked,
@@ -222,8 +241,13 @@ impl Verifier {
     /// from one such check to the next: what one caller's rights opened
     /// is not handed to another.
     ///
-    /// A check that may go by no name does not look for a package, and
-    /// says so where nothing else vouches for the file.
+    /// A check that may go by no name looks for the file's package by
+    /// where the open file is, if the verifier was given
+    /// [a way to](Self::with_packages_by_place). The two files that
+    /// describe the package are then handed over open, and are read
+    /// with the program's own rights, which are the scan's. Without
+    /// such a way it does not look for a package, and says so where
+    /// nothing else vouches for the file.
     #[must_use]
     pub fn examine_open(
         &self,
@@ -255,7 +279,7 @@ impl Verifier {
             }
         };
         match opened {
-            Ok(file) => self.examine_held(file, scanned, every_route, by_name),
+            Ok(file) => self.examine_held(file, scanned, every_route, by_name, Some(open)),
             Err(error) => refused(
                 None,
                 Reason::NotChecked,
@@ -269,12 +293,18 @@ impl Verifier {
     /// The check itself, of a file that is open in a way that keeps it
     /// from changing: the comparison with what was scanned, and the
     /// routes.
+    ///
+    /// `as_scanned` is the same file as a scan handed it over, where
+    /// one did. The way to a package by where a file is, is asked about
+    /// that opening: it is the one that the scan itself asks where it
+    /// is, for the folders that it leaves out.
     fn examine_held(
         &self,
         mut file: File,
         scanned: Option<&[u8; 32]>,
         every_route: bool,
         by_name: ByName<'_>,
+        as_scanned: Option<&File>,
     ) -> Examination {
         let rights = by_name.rights();
         let unreadable = |error: io::Error| {
@@ -328,11 +358,18 @@ impl Verifier {
                     },
                 },
                 // Where the package's folder is, is asked of the system
-                // by name, so with the rights of whoever this is for, and
-                // not at all in a check that may go by no name.
+                // by name, so with the rights of whoever this is for. A
+                // check that may go by no name asks by where the open
+                // file is, if the program has a way to, and not at all
+                // otherwise.
                 Route::Package => match by_name.path() {
-                    None => Found::NotApplicable {
-                        why: NO_PACKAGE_BY_NO_NAME.to_owned(),
+                    None => match (&self.by_place, as_scanned) {
+                        (Some(way), Some(open)) => {
+                            self.by_where_it_is(way.as_ref(), open, &mut file, &sha256)
+                        }
+                        _ => Found::NotApplicable {
+                            why: NO_PACKAGE_BY_NO_NAME.to_owned(),
+                        },
                     },
                     Some(path) => match rights::with(rights, || package::locate(path)) {
                         Ok(Some((folder, name))) => {
@@ -543,7 +580,64 @@ impl Verifier {
             Some(_) => Arc::new(self.read_package(folder, rights)),
             None => self.package(folder),
         };
-        let (signer, digests, block_map) = match &*package {
+        // The folder as it is written for people: the file was found
+        // by the form of its path that a scan walks by.
+        Self::vouched(&package, name, file, sha256, || {
+            warden_path::shown(folder).display().to_string()
+        })
+    }
+
+    /// The package route for a file that is open, in a check that may
+    /// go by no name: the package is the one that `way` comes to by
+    /// where the file is. `open` is the file as the scan handed it
+    /// over, which is what the way is asked about, and `file` the same
+    /// file as the check holds it, whose bytes are compared.
+    ///
+    /// What the package is worth is read anew for every file and not
+    /// remembered. A package is remembered by its folder's name on the
+    /// other way, and here nothing is known by a name.
+    fn by_where_it_is(
+        &self,
+        way: &dyn ByPlace,
+        open: &File,
+        file: &mut File,
+        sha256: &[u8; 32],
+    ) -> Found {
+        match way.package_of(open) {
+            Sought::NoPackage => Found::Nothing,
+            Sought::Ended(why) => Found::Failed {
+                why: format!(
+                    "the search for the file's package ended before it came to one: {why}"
+                ),
+            },
+            Sought::Package(Reached {
+                signature,
+                block_map,
+                name,
+                place,
+            }) => {
+                let package = match PackageFiles::read_open(signature, block_map) {
+                    Ok(files) => self.worth(&files),
+                    Err(error) => Package::Unusable(Found::Invalid {
+                        why: error.to_string(),
+                    }),
+                };
+                Self::vouched(&package, &name, file, sha256, || place.clone())
+            }
+        }
+    }
+
+    /// Whether `package` vouches for the file that is called `name` in
+    /// it. `sha256` is the digest of the whole file, and `place` says
+    /// where the package is, for a person.
+    fn vouched(
+        package: &Package,
+        name: &str,
+        file: &mut File,
+        sha256: &[u8; 32],
+        place: impl Fn() -> String,
+    ) -> Found {
+        let (signer, digests, block_map) = match package {
             Package::Unusable(found) => return found.clone(),
             Package::Signed {
                 signer,
@@ -553,9 +647,7 @@ impl Verifier {
         };
         let vouched_for = || Found::Valid {
             signer: signer.clone(),
-            // The folder as it is written for people: the file was
-            // found by the form of its path that a scan walks by.
-            place: Some(warden_path::shown(folder).display().to_string()),
+            place: Some(place()),
         };
         // One of the files that describe the package: the signature names
         // it whole.
@@ -622,14 +714,17 @@ impl Verifier {
     }
 
     fn read_package(&self, folder: &Path, rights: Option<&dyn Rights>) -> Package {
-        let files = match PackageFiles::read_as(folder, rights) {
-            Ok(files) => files,
-            Err(error) => {
-                return Package::Unusable(Found::Invalid {
-                    why: error.to_string(),
-                });
-            }
-        };
+        match PackageFiles::read_as(folder, rights) {
+            Ok(files) => self.worth(&files),
+            Err(error) => Package::Unusable(Found::Invalid {
+                why: error.to_string(),
+            }),
+        }
+    }
+
+    /// What the two files of a package are worth, once they are read:
+    /// whether Windows accepts the signature, and whose it is.
+    fn worth(&self, files: &PackageFiles) -> Package {
         // Windows gets the bytes that were read here, so its answer is
         // about the signature whose digest the block map was compared
         // with.
@@ -733,11 +828,82 @@ fn sha256_of(file: &mut File) -> io::Result<[u8; 32]> {
 #[doc(hidden)]
 pub mod stand_in {
     use std::fs::File;
+    use std::io;
+    use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use base64::Engine as _;
+    use sha2::{Digest, Sha256};
 
     use super::{Os, Verifier};
     use crate::list::TrustList;
+    use crate::package::{
+        BLOCK_BYTES, BLOCK_MAP_FILE, CONTENT_TYPES_FILE, SIGNATURE_FILE, unsigned_signature_file,
+    };
     use crate::signature::{Certificate, Found, Revocation, Signer};
+
+    /// What [`package_in`] writes as the file that says what kinds of
+    /// file a package holds.
+    pub const CONTENT_TYPES: &[u8] = b"<Types xmlns=\"http://example.test/content-types\"/>";
+    /// What [`package_in`] writes as the catalogue of a package's
+    /// executables.
+    pub const CATALOGUE: &[u8] = b"stands in for a catalogue of the package's executables";
+
+    /// Makes the folder at `root` a package's: writes `files` into it,
+    /// each under its name in the package, with a backslash between
+    /// folders as a block map writes names, then the block map that
+    /// lists them, the two other files that describe a package, and a
+    /// signature file that names those three by their digests.
+    ///
+    /// There is no signature in the signature file. What one would be
+    /// worth is for the stand-in to say, as [`Answers::package`].
+    ///
+    /// # Errors
+    ///
+    /// If a folder or a file cannot be written.
+    pub fn package_in(root: &Path, files: &[(&str, &[u8])]) -> io::Result<()> {
+        std::fs::create_dir_all(root)?;
+        let mut xml = String::from(
+            "<BlockMap xmlns=\"http://schemas.microsoft.com/appx/2010/blockmap\" \
+             HashMethod=\"http://www.w3.org/2001/04/xmlenc#sha256\">",
+        );
+        for (name, content) in files {
+            let path = root.join(name.replace('\\', "/"));
+            if let Some(folder) = path.parent() {
+                std::fs::create_dir_all(folder)?;
+            }
+            std::fs::write(&path, content)?;
+            xml.push_str(&format!(
+                "<File Name=\"{name}\" Size=\"{}\">",
+                content.len()
+            ));
+            for block in content.chunks(BLOCK_BYTES) {
+                let hash = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(block));
+                xml.push_str(&format!("<Block Hash=\"{hash}\"/>"));
+            }
+            xml.push_str("</File>");
+        }
+        xml.push_str("</BlockMap>");
+        std::fs::write(root.join(BLOCK_MAP_FILE), &xml)?;
+        // The two other files that describe a package, which the block
+        // map does not list.
+        std::fs::write(root.join(CONTENT_TYPES_FILE), CONTENT_TYPES)?;
+        std::fs::create_dir_all(root.join("AppxMetadata"))?;
+        std::fs::write(
+            root.join("AppxMetadata").join("CodeIntegrity.cat"),
+            CATALOGUE,
+        )?;
+        let mut digests = b"APPX".to_vec();
+        for (name, content) in [
+            (b"AXCT", CONTENT_TYPES),
+            (b"AXBM", xml.as_bytes()),
+            (b"AXCI", CATALOGUE),
+        ] {
+            digests.extend_from_slice(name);
+            digests.extend_from_slice(&Sha256::digest(content));
+        }
+        std::fs::write(root.join(SIGNATURE_FILE), unsigned_signature_file(&digests))
+    }
 
     /// The answers to give, and how often each question was asked.
     #[derive(Debug)]
@@ -838,13 +1004,9 @@ pub mod stand_in {
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use base64::Engine as _;
-
     use super::stand_in::{Answers, signer, valid, verifier};
     use super::*;
-    use crate::package::{
-        BLOCK_BYTES, BLOCK_MAP_FILE, CONTENT_TYPES_FILE, SIGNATURE_FILE, unsigned_signature_file,
-    };
+    use crate::package::{BLOCK_MAP_FILE, CONTENT_TYPES_FILE, SIGNATURE_FILE};
     use crate::sigarea::{executable_with_table, table_with_signature};
 
     const LIST: &str = r#"
@@ -1120,51 +1282,9 @@ machine = "a test"
     /// a signature file that names it.
     fn package_folder(dir: &tempfile::TempDir, files: &[(&str, &[u8])]) -> PathBuf {
         let root = dir.path().join("Example.App_1.0.0.0_x64__0123456789abc");
-        std::fs::create_dir_all(&root).expect("folder");
-        let mut xml = String::from(
-            "<BlockMap xmlns=\"http://schemas.microsoft.com/appx/2010/blockmap\" \
-             HashMethod=\"http://www.w3.org/2001/04/xmlenc#sha256\">",
-        );
-        for (name, content) in files {
-            let path = root.join(name.replace('\\', "/"));
-            std::fs::create_dir_all(path.parent().expect("inside the folder")).expect("folder");
-            std::fs::write(&path, content).expect("file");
-            xml.push_str(&format!(
-                "<File Name=\"{name}\" Size=\"{}\">",
-                content.len()
-            ));
-            for block in content.chunks(BLOCK_BYTES) {
-                let hash = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(block));
-                xml.push_str(&format!("<Block Hash=\"{hash}\"/>"));
-            }
-            xml.push_str("</File>");
-        }
-        xml.push_str("</BlockMap>");
-        std::fs::write(root.join(BLOCK_MAP_FILE), &xml).expect("file");
-        // The two other files that describe a package, which the block map
-        // does not list.
-        std::fs::write(root.join(CONTENT_TYPES_FILE), CONTENT_TYPES).expect("file");
-        std::fs::create_dir_all(root.join("AppxMetadata")).expect("folder");
-        std::fs::write(
-            root.join("AppxMetadata").join("CodeIntegrity.cat"),
-            CATALOGUE,
-        )
-        .expect("file");
-        let mut digests = b"APPX".to_vec();
-        for (name, content) in [
-            (b"AXCT", CONTENT_TYPES),
-            (b"AXBM", xml.as_bytes()),
-            (b"AXCI", CATALOGUE),
-        ] {
-            digests.extend_from_slice(name);
-            digests.extend_from_slice(&Sha256::digest(content));
-        }
-        std::fs::write(root.join(SIGNATURE_FILE), unsigned_signature_file(&digests)).expect("file");
+        super::stand_in::package_in(&root, files).expect("a package's folder");
         root
     }
-
-    const CONTENT_TYPES: &[u8] = b"<Types xmlns=\"http://example.test/content-types\"/>";
-    const CATALOGUE: &[u8] = b"stands in for a catalogue of the package's executables";
 
     #[test]
     fn the_files_that_describe_a_package_are_named_whole_by_its_signature() {
@@ -1560,6 +1680,380 @@ machine = "a test"
             );
         }
         assert_eq!(answers.package_asked.load(Ordering::Relaxed), 1);
+    }
+
+    /// A way to a package that says what a test tells it to, and
+    /// counts how often it was asked.
+    struct Told {
+        says: Box<dyn Fn() -> Sought + Send + Sync>,
+        asked: AtomicUsize,
+        /// Which opening it was asked about last: see [`opening`].
+        about: AtomicUsize,
+    }
+
+    /// The number that the system has for one opening of a file, which
+    /// tells two openings of the same file apart.
+    fn opening(file: &File) -> usize {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            file.as_raw_fd() as usize
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            file.as_raw_handle() as usize
+        }
+    }
+
+    impl Told {
+        fn saying(says: impl Fn() -> Sought + Send + Sync + 'static) -> Arc<Self> {
+            Arc::new(Self {
+                says: Box::new(says),
+                asked: AtomicUsize::new(0),
+                about: AtomicUsize::new(usize::MAX),
+            })
+        }
+
+        /// The way that comes to the package in `root` for the file
+        /// that is called `name` in it, and says that it is at
+        /// `place`. The two files are opened by their paths: where a
+        /// real way gets them from is not this crate's to test.
+        fn reaching(root: &Path, name: &str, place: &str) -> Arc<Self> {
+            let (root, name, place) = (root.to_path_buf(), name.to_owned(), place.to_owned());
+            Self::saying(move || {
+                Sought::Package(Reached {
+                    signature: File::open(root.join(SIGNATURE_FILE)).expect("the signature"),
+                    block_map: File::open(root.join(BLOCK_MAP_FILE)).expect("the block map"),
+                    name: name.clone(),
+                    place: place.clone(),
+                })
+            })
+        }
+
+        fn asked(&self) -> usize {
+            self.asked.load(Ordering::Relaxed)
+        }
+    }
+
+    impl ByPlace for Told {
+        fn package_of(&self, open: &File) -> Sought {
+            self.asked.fetch_add(1, Ordering::Relaxed);
+            self.about.store(opening(open), Ordering::Relaxed);
+            (self.says)()
+        }
+    }
+
+    fn of_the_package(examination: &Examination) -> &Found {
+        &examination
+            .routes
+            .iter()
+            .find(|report| report.route == Route::Package)
+            .expect("the package route, reported")
+            .found
+    }
+
+    #[test]
+    fn a_check_that_goes_by_no_name_is_shown_a_package_by_where_the_open_file_is() {
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let script = b"console.log('part of an app');".as_slice();
+        let root = package_folder(&dir, &[("app\\main.js", script)]);
+        let path = root.join("app").join("main.js");
+        let way = Told::reaching(&root, "app\\main.js", "where the way says the package is");
+        let (verifier, answers) = verifier(
+            list(),
+            Answers {
+                package: valid(listed()),
+                ..Answers::default()
+            },
+        );
+        let verifier = verifier.with_packages_by_place(way.clone());
+
+        // By no name: the way is asked, what it hands over is read, and
+        // the package vouches for the bytes that were scanned.
+        let open = as_a_scan_has_it(&path);
+        let examination = verifier.examine_open(&open, Some(&digest(script)), true, ByName::Never);
+        assert_eq!(
+            examination.trust,
+            Trust::Trusted {
+                publisher: "Example".to_owned(),
+                route: Route::Package
+            }
+        );
+        // Where the package is, is said as the way says it: the check
+        // knows no path to make it from.
+        assert_eq!(
+            of_the_package(&examination),
+            &Found::Valid {
+                signer: listed(),
+                place: Some("where the way says the package is".to_owned()),
+            }
+        );
+        assert_eq!(way.asked(), 1);
+        assert_eq!(answers.package_asked.load(Ordering::Relaxed), 1);
+        // The way was asked about the file as the scan handed it over,
+        // and not about the second opening that the check reads
+        // through: the first is the one that a scan asks where it is.
+        assert_eq!(answers.opened_once_more.load(Ordering::Relaxed), 1);
+        assert_eq!(way.about.load(Ordering::Relaxed), opening(&open));
+
+        // Nothing is remembered on this way: a second file of the same
+        // package is read anew, and Windows is asked again.
+        let open = as_a_scan_has_it(&path);
+        assert!(
+            verifier
+                .examine_open(&open, None, false, ByName::Never)
+                .trust
+                .is_trusted()
+        );
+        assert_eq!(way.asked(), 2);
+        assert_eq!(answers.package_asked.load(Ordering::Relaxed), 2);
+
+        // A check that may go by a name goes by the name, and the way
+        // is not asked.
+        let open = as_a_scan_has_it(&path);
+        let by_its_name = verifier.examine_open(&open, None, true, ByName::AsItself(&path));
+        assert!(by_its_name.trust.is_trusted(), "{:?}", by_its_name.trust);
+        assert_eq!(way.asked(), 2);
+        assert!(
+            matches!(
+                of_the_package(&by_its_name),
+                Found::Valid { place: Some(place), .. } if place != "where the way says the package is"
+            ),
+            "{:?}",
+            of_the_package(&by_its_name)
+        );
+    }
+
+    #[test]
+    fn what_a_way_by_place_comes_to_is_held_against_the_bytes_that_were_scanned() {
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let script = b"console.log('part of an app');".as_slice();
+        let root = package_folder(&dir, &[("app\\main.js", script)]);
+        let path = root.join("app").join("main.js");
+        let checked = |way: Arc<Told>, answers: Answers, path: &Path| {
+            let (verifier, answers) = verifier(list(), answers);
+            let open = as_a_scan_has_it(path);
+            let examination =
+                verifier
+                    .with_packages_by_place(way)
+                    .examine_open(&open, None, true, ByName::Never);
+            (examination, answers.package_asked.load(Ordering::Relaxed))
+        };
+        let signed = || Answers {
+            package: valid(listed()),
+            ..Answers::default()
+        };
+        let invalid = |examination: &Examination, why: &str| {
+            assert!(
+                matches!(
+                    &examination.trust,
+                    Trust::NotTrusted { reason: Reason::Invalid, detail } if detail.contains(why)
+                ),
+                "{:?} does not say {why:?}",
+                examination.trust
+            );
+        };
+
+        // The file as it is in the package: vouched for.
+        let (as_it_is, _) = checked(
+            Told::reaching(&root, "app\\main.js", "there"),
+            signed(),
+            &path,
+        );
+        assert!(as_it_is.trust.is_trusted(), "{:?}", as_it_is.trust);
+
+        // Under a name that the block map does not have. The way says
+        // by which names the file is reached from the package's folder,
+        // and a file that lies elsewhere in it is not the one that the
+        // block map describes under its own name.
+        let (elsewhere, _) = checked(Told::reaching(&root, "main.js", "there"), signed(), &path);
+        invalid(
+            &elsewhere,
+            "the block map of the file's package does not list the file",
+        );
+
+        // Other bytes than the block map has for that name.
+        let other = root.join("app").join("other.js");
+        std::fs::write(&other, b"console.log('not what was packed');").expect("file");
+        let (changed, _) = checked(
+            Told::reaching(&root, "app\\main.js", "there"),
+            signed(),
+            &other,
+        );
+        invalid(
+            &changed,
+            "the file is not the one that the block map of its package describes",
+        );
+
+        // A signature that Windows does not accept, and one that is
+        // somebody else's.
+        let (unsigned, asked) = checked(
+            Told::reaching(&root, "app\\main.js", "there"),
+            Answers::default(),
+            &path,
+        );
+        invalid(&unsigned, "Windows finds no signature");
+        assert_eq!(asked, 1);
+        let (foreign, _) = checked(
+            Told::reaching(&root, "app\\main.js", "there"),
+            Answers {
+                package: valid(stranger()),
+                ..Answers::default()
+            },
+            &path,
+        );
+        assert_eq!(reason(&foreign.trust), Some(Reason::NotListed));
+
+        // The files that describe the package are named whole by its
+        // signature, and the signature file by nothing: as by names.
+        let (block_map, _) = checked(
+            Told::reaching(&root, BLOCK_MAP_FILE, "there"),
+            signed(),
+            &root.join(BLOCK_MAP_FILE),
+        );
+        assert!(block_map.trust.is_trusted(), "{:?}", block_map.trust);
+        let (signature, _) = checked(
+            Told::reaching(&root, SIGNATURE_FILE, "there"),
+            signed(),
+            &root.join(SIGNATURE_FILE),
+        );
+        invalid(&signature, "a signature does not cover itself");
+
+        // A block map that is not the one that the signature names:
+        // here the two files are handed over the wrong way round, so
+        // the first is no signature at all, and then another file in
+        // the place of the block map. Windows is asked about neither.
+        let swapped = {
+            let root = root.clone();
+            Told::saying(move || {
+                Sought::Package(Reached {
+                    signature: File::open(root.join(BLOCK_MAP_FILE)).expect("a file"),
+                    block_map: File::open(root.join(SIGNATURE_FILE)).expect("a file"),
+                    name: "app\\main.js".to_owned(),
+                    place: "there".to_owned(),
+                })
+            })
+        };
+        let (wrong_way_round, asked) = checked(swapped, signed(), &path);
+        invalid(&wrong_way_round, "the package's signature cannot be read");
+        assert_eq!(asked, 0);
+        let another = {
+            let root = root.clone();
+            Told::saying(move || {
+                Sought::Package(Reached {
+                    signature: File::open(root.join(SIGNATURE_FILE)).expect("a file"),
+                    block_map: File::open(root.join(CONTENT_TYPES_FILE)).expect("a file"),
+                    name: "app\\main.js".to_owned(),
+                    place: "there".to_owned(),
+                })
+            })
+        };
+        let (not_the_signed_one, asked) = checked(another, signed(), &path);
+        invalid(
+            &not_the_signed_one,
+            "it is not the block map that the package's signature signs",
+        );
+        assert_eq!(asked, 0);
+    }
+
+    #[test]
+    fn a_way_by_place_that_finds_no_package_or_ends_vouches_for_nothing_and_says_which() {
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let script = b"console.log('part of an app');".as_slice();
+        let library = unsigned_executable();
+        let root = package_folder(
+            &dir,
+            &[("app\\main.js", script), ("bin\\helper.dll", &library)],
+        );
+        let script_path = root.join("app").join("main.js");
+        let library_path = root.join("bin").join("helper.dll");
+        let answers = || Answers {
+            package: valid(listed()),
+            ..Answers::default()
+        };
+
+        // No folder above the file has both files: a package was looked
+        // for and there is none. The answer does not say that none was
+        // looked for.
+        let none = Told::saying(|| Sought::NoPackage);
+        let (verifier_, asked) = verifier(list(), answers());
+        let verifier_ = verifier_.with_packages_by_place(none.clone());
+        for (path, said) in [
+            (
+                &script_path,
+                "the file is no Windows executable and no package vouches for it; signatures of \
+                 other files are not looked for",
+            ),
+            (
+                &library_path,
+                "no signature was found: not in the file, not in a catalogue of Windows, and \
+                 not in a package",
+            ),
+        ] {
+            let open = as_a_scan_has_it(path);
+            let examination = verifier_.examine_open(&open, None, true, ByName::Never);
+            assert_eq!(
+                examination.trust,
+                Trust::NotTrusted {
+                    reason: Reason::NoSignature,
+                    detail: said.to_owned(),
+                },
+                "{}",
+                path.display()
+            );
+            assert_eq!(of_the_package(&examination), &Found::Nothing);
+        }
+        assert_eq!(none.asked(), 2);
+        assert_eq!(asked.package_asked.load(Ordering::Relaxed), 0);
+
+        // The search ended before it came to an answer: nothing vouches
+        // for the file, and the answer says why the search ended. That
+        // is another answer than "no package".
+        let ended = Told::saying(|| {
+            Sought::Ended("a link has one of the two names in the folder above it".to_owned())
+        });
+        let (verifier_, asked) = verifier(list(), answers());
+        let verifier_ = verifier_.with_packages_by_place(ended.clone());
+        let open = as_a_scan_has_it(&script_path);
+        let examination = verifier_.examine_open(&open, None, true, ByName::Never);
+        assert_eq!(
+            examination.trust,
+            Trust::NotTrusted {
+                reason: Reason::NotChecked,
+                detail: "the search for the file's package ended before it came to one: a link \
+                         has one of the two names in the folder above it"
+                    .to_owned(),
+            }
+        );
+        assert!(
+            matches!(of_the_package(&examination), Found::Failed { .. }),
+            "{:?}",
+            of_the_package(&examination)
+        );
+        assert_eq!(ended.asked(), 1);
+        assert_eq!(asked.package_asked.load(Ordering::Relaxed), 0);
+
+        // A file that another route vouches for is not asked about on
+        // this way, unless every route is to be reported.
+        let never = Told::saying(|| panic!("the way to a package was asked"));
+        let (verifier_, _) = verifier(
+            list(),
+            Answers {
+                catalog: valid(listed()),
+                ..Answers::default()
+            },
+        );
+        let verifier_ = verifier_.with_packages_by_place(never);
+        let open = as_a_scan_has_it(&library_path);
+        let examination = verifier_.examine_open(&open, None, false, ByName::Never);
+        assert_eq!(
+            examination.trust,
+            Trust::Trusted {
+                publisher: "Example".to_owned(),
+                route: Route::WindowsCatalog
+            }
+        );
     }
 
     /// What stands in for Windows, with a file that it does not open
