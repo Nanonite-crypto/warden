@@ -65,7 +65,11 @@ const PUT_ASIDE_AT_MOST: usize = 64;
 /// that was put aside waits out this time together, so a scan with
 /// files that are held back lasts this much longer at the most, and not
 /// this much for each of them.
-const SECOND_TRY_AFTER: Duration = Duration::from_millis(500);
+///
+/// This is the time of a scan that somebody waits for. Whoever starts a
+/// scan that nobody waits for can give it more:
+/// [`Scanner::trying_again_after`].
+pub const SECOND_TRY_AFTER: Duration = Duration::from_millis(500);
 
 /// Configures and creates a [`Scanner`].
 #[derive(Default)]
@@ -138,6 +142,7 @@ impl ScannerBuilder {
             policy: self.policy,
             options: self.options,
             needs_content,
+            second_try_after: SECOND_TRY_AFTER,
         }
     }
 }
@@ -158,6 +163,10 @@ pub struct Scanner {
     /// Whether files are buffered: a detector reads content, or archives
     /// are unpacked.
     pub(crate) needs_content: bool,
+    /// How long after its first try a file or a folder that another
+    /// program holds is tried once more, in a scan that walks on what
+    /// is open.
+    second_try_after: Duration,
 }
 
 impl std::fmt::Debug for Scanner {
@@ -229,7 +238,34 @@ impl Scanner {
             policy: self.policy,
             options,
             needs_content,
+            second_try_after: self.second_try_after,
         }
+    }
+
+    /// The same scanner, whose scans on what is open try a file or a
+    /// folder that another program holds once more `time` after the
+    /// first try at the earliest, in place of
+    /// [`SECOND_TRY_AFTER`].
+    ///
+    /// The time is for whoever starts the scan to say. A caller waits
+    /// for its scan, and half a second is what a program needs that
+    /// held a file for an honest reason. A scan that nobody waits for,
+    /// as one on a schedule, can give whatever holds a file longer.
+    /// Everything that was put aside waits out the time together, so
+    /// such a scan lasts this much longer at the most.
+    #[must_use]
+    pub fn trying_again_after(&self, time: Duration) -> Self {
+        Self {
+            second_try_after: time,
+            ..self.with_options(self.options.clone())
+        }
+    }
+
+    /// How long after its first try a scan of this scanner tries what
+    /// another program holds once more.
+    #[must_use]
+    pub const fn second_try_after(&self) -> Duration {
+        self.second_try_after
     }
 
     /// Sets up one thread's working state: a session for every detector and
@@ -445,6 +481,7 @@ impl Scanner {
         }
         let aside = Aside::default();
         let aside = &aside;
+        let second_try_after = self.second_try_after;
         Ok(self.run(
             &exact_roots,
             observer,
@@ -463,6 +500,7 @@ impl Scanner {
                         outcomes: &outcomes,
                         cancel,
                         aside,
+                        second_try_after,
                     },
                 );
             },
@@ -601,7 +639,7 @@ impl Scanner {
         // worker that is still reading may put one more aside, and
         // comes here itself when it is done.
         while let Some((job, first_try)) = aside.take() {
-            if !waited_until(first_try + SECOND_TRY_AFTER, cancel) {
+            if !waited_until(first_try + self.second_try_after, cancel) {
                 // Cancelled: left, like the files that were never
                 // reached.
                 continue;
@@ -1204,6 +1242,9 @@ struct OpenWalk<'a> {
     outcomes: &'a Sender<Outcome>,
     cancel: &'a CancelToken,
     aside: &'a Aside,
+    /// How long after its first try a folder that is held is tried once
+    /// more.
+    second_try_after: Duration,
 }
 
 /// Walker thread body of a scan that walks on what is open, with the
@@ -1357,7 +1398,7 @@ fn walk_open(starts: Vec<(File, PathBuf)>, walk: &OpenWalk<'_>) {
     // that were put aside come after them: the queue stays open until
     // this is done.
     while let Some(folder) = held.pop_front() {
-        if !waited_until(folder.first_try + SECOND_TRY_AFTER, walk.cancel) {
+        if !waited_until(folder.first_try + walk.second_try_after, walk.cancel) {
             return;
         }
         let HeldFolder {

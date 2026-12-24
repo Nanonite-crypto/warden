@@ -1222,6 +1222,52 @@ fn a_folder_that_is_held_is_tried_once_more_and_its_tree_is_walked_then() {
     assert_eq!(holding.tries_of("inner kept").len(), 1);
 }
 
+/// How long a holder is given to let go is for whoever starts the scan
+/// to say: a scan that nobody waits for, as one on a schedule, gives
+/// more than the half second of a scan that a caller waits for. The
+/// time holds for a file and for a folder, and a scanner that is given
+/// other options keeps it.
+#[test]
+fn the_time_before_the_second_try_is_the_scans_to_say() {
+    const LONGER: Duration = Duration::from_millis(1300);
+    let (_keep, dir) = folder();
+    let root = dir.join("tree");
+    fs::create_dir_all(root.join("folder let go")).unwrap();
+    fs::write(root.join("file let go.bin"), threat(1)).unwrap();
+    fs::write(root.join("folder let go").join("in it.bin"), threat(2)).unwrap();
+    let system = of_this_computer();
+    when_nobody_holds_a_file_in(&root, &*system);
+    let holding = Answering {
+        held: vec![("file let go", 1), ("folder let go", 1)],
+        ..Answering::of(&*system)
+    };
+
+    // The engine's own time is what a scanner has until it is told.
+    assert_eq!(scanner().second_try_after(), SECOND_TRY_AFTER);
+    assert_eq!(warden_engine::SECOND_TRY_AFTER, SECOND_TRY_AFTER);
+    let patient = scanner().trying_again_after(LONGER);
+    let patient = patient.with_options(patient.options().clone());
+    assert_eq!(patient.second_try_after(), LONGER);
+
+    let report = on_what_is_open(&patient, &root, &*system, &holding, &[], DEEPEST);
+    assert_eq!(
+        (report.stats.files_scanned, report.stats.detections),
+        (2, 2),
+        "{:?}",
+        report.skipped
+    );
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+    for name in ["file let go.bin", "folder let go"] {
+        let tries = holding.tries_of(name);
+        assert_eq!(tries.len(), 2, "{name}");
+        assert!(
+            tries[1].duration_since(tries[0]) >= LONGER,
+            "{name}: tried again after {:?}",
+            tries[1].duration_since(tries[0])
+        );
+    }
+}
+
 /// Folders and files are put aside out of the same number: each keeps
 /// a folder open. Of more of them than a scan puts aside, as many are
 /// tried twice as it puts aside, and every one is named.

@@ -99,7 +99,7 @@ pub use report::{
     SkipReason, Skipped,
 };
 pub use rights::{Rights, Whose};
-pub use scanner::{Scanner, ScannerBuilder, Start};
+pub use scanner::{SECOND_TRY_AFTER, Scanner, ScannerBuilder, Start};
 pub use session::{FileResult, ScanSession};
 pub use tree::{Entry, Kind, Listing, Tree, Unopened};
 pub use trust::{ByName, TrustAnswer, TrustCheck, TrustCheckInfo};
