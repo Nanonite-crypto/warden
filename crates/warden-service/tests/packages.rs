@@ -1295,7 +1295,9 @@ fn a_file_below(folder: &Path, deeper: usize) -> Option<PathBuf> {
 /// says is held against what the path says: the same folder, and the
 /// names that lead from it to the file. Then the whole check is asked,
 /// by no name, and what Windows says of the package's signature is
-/// printed.
+/// printed, with whether the search by names says the same of the
+/// file: the same finding of the package route, but for how the place
+/// of the package is written.
 ///
 /// What a Windows has installed is not this project's to say, so the
 /// test asserts one thing: if a file of a package could be opened at
@@ -1317,6 +1319,17 @@ fn the_way_on_the_packages_of_the_store_that_this_windows_has() {
     let way = Arc::new(ByWhereItIs::new(system.clone()));
     let check = Verifier::new(TrustList::builtin().unwrap(), Options::default())
         .with_packages_by_place(way.clone());
+    let by_names = Verifier::new(TrustList::builtin().unwrap(), Options::default());
+    // What the package route found, without how the package's place is
+    // written: one way writes it from where the folder really is, and
+    // the other from the path.
+    let without_its_place = |found: warden_trust::Found| match found {
+        warden_trust::Found::Valid { signer, .. } => warden_trust::Found::Valid {
+            signer,
+            place: None,
+        },
+        other => other,
+    };
 
     let (named, said) = folders_of_packages();
     let with_both: Vec<&PathBuf> = named
@@ -1361,6 +1374,7 @@ fn the_way_on_the_packages_of_the_store_that_this_windows_has() {
         .copied()
         .collect();
     let (mut tried, mut found, mut as_the_path_says, mut vouched_for) = (0, 0, 0, 0);
+    let mut as_by_names = 0;
     for (number, package) in chosen.iter().enumerate() {
         println!("WAY package {}: {}", number + 1, package.display());
         let beside = fs::read_dir(package).ok().and_then(|entries| {
@@ -1411,8 +1425,14 @@ fn the_way_on_the_packages_of_the_store_that_this_windows_has() {
             ) {
                 vouched_for += 1;
             }
+            let the_same = without_its_place(of_the_package(&examination))
+                == without_its_place(of_the_package(&by_names.examine(&file, None, true)));
+            if the_same {
+                as_by_names += 1;
+            }
             println!(
-                "WAY       the check, by no name: the package route: {}; in all: {}",
+                "WAY       the check, by no name: the package route: {}; in all: {}; the same as \
+                 the search by names finds: {the_same}",
                 serde_json::to_string(&of_the_package(&examination)).unwrap(),
                 serde_json::to_string(&examination.trust).unwrap()
             );
@@ -1421,8 +1441,9 @@ fn the_way_on_the_packages_of_the_store_that_this_windows_has() {
     println!(
         "WAY RESULT, as whoever runs the tests: of {tried} files in {} packages, {} of them in \
          the folder of the Store's apps, the way came to a package for {found}, for \
-         {as_the_path_says} to the one that the path says, and the package's signature \
-         vouched for {vouched_for}",
+         {as_the_path_says} to the one that the path says, the package's signature vouched \
+         for {vouched_for}, and for {as_by_names} the package route found what the search by \
+         names finds",
         chosen.len(),
         apps.len().min(3)
     );
