@@ -5100,9 +5100,9 @@ mod tests {
     /// that the check of who signed a file looks for.
     const OF_A_PACKAGE: [&str; 2] = ["AppxBlockMap.xml", "AppxSignature.p7x"];
 
-    /// How many folders above a file's own the search for its package
-    /// goes, as the search by names does.
-    const LEVELS_UP: usize = 32;
+    /// How many folders the search for a file's package asks, the
+    /// file's own included, as the search by names does.
+    const FOLDERS_ASKED: usize = 32;
 
     /// What a try at the way to a file's package came to.
     #[derive(Debug, PartialEq, Eq)]
@@ -5230,7 +5230,7 @@ mod tests {
             | FILE_SYNCHRONOUS_IO_NONALERT
             | FILE_SEQUENTIAL_ONLY
             | FILE_COMPLETE_IF_OPLOCKED;
-        for (up, folder) in chain.iter().rev().enumerate().take(LEVELS_UP + 1) {
+        for (up, folder) in chain.iter().rev().enumerate().take(FOLDERS_ASKED) {
             let mut both = true;
             for name in OF_A_PACKAGE {
                 let wide: Vec<u16> = name.encode_utf16().collect();
@@ -5255,7 +5255,14 @@ mod tests {
                         ));
                     }
                     Ok(_) => {}
-                    Err(STATUS_OBJECT_NAME_NOT_FOUND | STATUS_OBJECT_PATH_NOT_FOUND) => {
+                    // No such name; or a folder of that name, which is
+                    // not the file and is not gone into. The search by
+                    // names asks for a file as well, and goes on.
+                    Err(
+                        STATUS_OBJECT_NAME_NOT_FOUND
+                        | STATUS_OBJECT_PATH_NOT_FOUND
+                        | STATUS_FILE_IS_A_DIRECTORY,
+                    ) => {
                         both = false;
                     }
                     Err(status) => {
@@ -5344,7 +5351,8 @@ mod tests {
     /// neither of the two files, end in "no package" and not in an
     /// error. A folder that has both files is found from two folders
     /// below it, the nearer of two such folders is the one, and a
-    /// folder with one of the two files is no package.
+    /// folder with one of the two files is no package, also when a
+    /// folder there carries the other name.
     ///
     /// Then the packages that this Windows has, on a machine for tests
     /// only. That half prints and asserts nothing: what Windows answers
@@ -5361,6 +5369,17 @@ mod tests {
         fs::create_dir_all(root.join("plain").join("deeper")).unwrap();
         let plain = root.join("plain").join("deeper").join("file.bin");
         fs::write(&plain, b"in no package").unwrap();
+        assert_eq!(
+            the_way_to_a_package(&windows, &File::open(&plain).unwrap(), quiet),
+            Way::NoPackage
+        );
+
+        // A folder that carries one of the two names, next to a file
+        // that carries the other: a folder is not the file, and the
+        // search goes on past it.
+        let with_a_folder = root.join("plain").join("deeper");
+        fs::create_dir(with_a_folder.join(OF_A_PACKAGE[0])).unwrap();
+        fs::write(with_a_folder.join(OF_A_PACKAGE[1]), b"no signature").unwrap();
         assert_eq!(
             the_way_to_a_package(&windows, &File::open(&plain).unwrap(), quiet),
             Way::NoPackage
