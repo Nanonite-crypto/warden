@@ -149,8 +149,16 @@ jobs:
           # schedule is set for the minute after next, and the scan
           # comes when the three minutes are over for which a service
           # that has just started does nothing about a schedule. They
-          # change nothing on the machine. They take minutes, so
-          # elsewhere they say that they were not run.
+          # take minutes, so elsewhere they say that they were not run.
+          # Two of them start the program in a terminal and change
+          # nothing on the machine. The third is for the installed
+          # service, and runs only where the variable above says as
+          # well that the machine may be changed: it installs the
+          # service once more, with a rule bundle of its own, has it
+          # run three schedules, one of them over a package of the
+          # Store that the runner has and one over every drive, which
+          # the test stops once it runs, and takes everything off
+          # again. It only exists on Windows.
           WARDEN_SCHEDULE_TESTS: wait-for-the-clock
       # What the tests assert, for a person to read: what Warden says about
       # each of the files made above and about a few files of Windows, route
