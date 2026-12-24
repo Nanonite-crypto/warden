@@ -141,6 +141,10 @@ impl CancelToken {
     /// the order in which they were begun. Empty for a token that was
     /// not made with [`watched`](Self::watched), and for a scan none of
     /// whose threads is at a file.
+    ///
+    /// The paths are in the form for people, as a report has them: a
+    /// scan keeps a path in the form that Windows opens exactly, and
+    /// that form is not what is said to anybody.
     #[must_use]
     pub fn at_work(&self) -> Vec<PathBuf> {
         self.0.at_work.as_ref().map_or_else(Vec::new, |at_work| {
@@ -149,7 +153,7 @@ impl CancelToken {
                 .unwrap_or_else(PoisonError::into_inner)
                 .files
                 .iter()
-                .map(|(_, path)| path.clone())
+                .map(|(_, path)| warden_path::into_shown(path.clone()))
                 .collect()
         })
     }
@@ -186,6 +190,24 @@ mod tests {
         drop(second);
         drop(third);
         assert!(token.at_work().is_empty());
+
+        // A scan on Windows has its paths in the form that Windows
+        // opens exactly. What it is at is said as a report says a
+        // path, and a path that is in no such form is said as it is.
+        #[cfg(windows)]
+        {
+            let exact = token.at(Path::new(r"\\?\C:\games\clean\file.bin"));
+            let plain = token.at(Path::new(r"D:\other\file.bin"));
+            assert_eq!(
+                token.at_work(),
+                [
+                    PathBuf::from(r"C:\games\clean\file.bin"),
+                    PathBuf::from(r"D:\other\file.bin")
+                ]
+            );
+            drop(exact);
+            drop(plain);
+        }
 
         // A plain token counts the step and keeps nothing.
         let plain = CancelToken::new();
