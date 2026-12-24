@@ -20,10 +20,17 @@
 //!   name.
 //! - A folder that a schedule names and that the second user replaced
 //!   by a link is not scanned, and nothing behind the link is read.
-//! - A file of a signed package is vouched for by its package, which
-//!   the service comes to by where the open file is: with its own
-//!   rights, on a package that Windows itself has, and going by no
-//!   name. A copy of the same file outside the package is reported.
+//! - A file of a signed package: the service comes to the package by
+//!   where the open file is, with its own rights, on a package that
+//!   Windows itself has, and going by no name, and Windows is asked
+//!   about the package's signature there. Whether that clears the file
+//!   is not this test's to say: the installed service asks nothing of
+//!   the network, so a signature counts only where Windows has stored
+//!   that its certificates were not revoked, for the account that the
+//!   service runs as. The service's log says how many files the check
+//!   vouched for and why not for the others, and the test goes by that
+//!   line. A copy of a file of the package outside the package is
+//!   reported either way.
 //! - "Everything": the installed service asks Windows which drives
 //!   there are, and starts at each. An administrator stops that scan
 //!   once it runs, since a runner's drives are large.
@@ -41,7 +48,10 @@
 //! It is one test, because there is one service of this name on a
 //! computer. What is not known before it has run on a Windows is said
 //! at its end, all of it together, so that one run tells as much as it
-//! can.
+//! can. The same package is then asked about by the test's own
+//! process, without the network and with it: that is another account
+//! than the service's, and it is printed to be read beside what the
+//! service said, and asserts nothing.
 //!
 //! Nothing here is malware. A "threat" is a few harmless bytes whose
 //! hash a throwaway signature database names, and the rule of the
@@ -55,16 +65,23 @@
 mod common;
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use warden_engine::ByName;
 use warden_ipc::{
     Asked, Client, Days, Ending, Endpoint, ErrorCode, LastRun, PastScan, ReadAs, RunEnd, Stream,
     TimeOfDay, ToScan,
 };
 use warden_service::installed::{self, Source, State};
+use warden_service::packages::ByWhereItIs;
+use warden_service::places::of_this_computer;
+use warden_trust::package::{ByPlace, Sought};
+use warden_trust::{Options, Route, TrustList, Verifier};
 
 use common::second::{self, USERS, icacls};
 use common::{folder, text, threat};
@@ -162,6 +179,101 @@ fn files_in(folder: &Path, at_most: usize) -> Option<usize> {
         }
     }
     Some(files)
+}
+
+/// The files in `folder` and below it, as the test sees them by their
+/// paths, sorted. Empty if a folder on the way cannot be listed.
+fn files_of(folder: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut to_list = vec![folder.to_path_buf()];
+    while let Some(next) = to_list.pop() {
+        let Ok(entries) = fs::read_dir(&next) else {
+            return Vec::new();
+        };
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                to_list.push(entry.path());
+            } else {
+                files.push(entry.path());
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+/// Whether the file at `path` begins as a Windows executable begins.
+/// `None` if the test cannot read it.
+fn begins_as_an_executable(path: &Path) -> Option<bool> {
+    let mut first = [0_u8; 2];
+    let mut file = fs::File::open(path).ok()?;
+    match file.read_exact(&mut first) {
+        Ok(()) => Some(first == *b"MZ"),
+        // Shorter than two bytes.
+        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => Some(false),
+        Err(_) => None,
+    }
+}
+
+/// What the service's log says the check of who signed a file said in
+/// one scan: how many files it was asked about, how many it vouched
+/// for, and for the files that the scan reports how many it did not
+/// vouch for by each reason.
+#[derive(Debug)]
+struct SignaturesSaid {
+    asked: u64,
+    vouched: u64,
+    why_not: Vec<(&'static str, u64)>,
+    line: String,
+}
+
+/// The words that the check has for why it does not vouch for a file.
+const REASONS: [&str; 7] = [
+    "no_signature",
+    "invalid",
+    "not_listed",
+    "revocation_unknown",
+    "changed",
+    "not_checked",
+    "unavailable",
+];
+
+impl SignaturesSaid {
+    /// The line of `log` about the scan with the number `scan`, if
+    /// there is one: a scan that asked about no file has none.
+    fn in_the_log(log: &str, scan: &str) -> Option<Self> {
+        let begins = format!(" scan {scan}: the check of who signed a file was asked about ");
+        let line = log.lines().find(|line| line.contains(&begins))?;
+        let after = |words: &str| -> Option<u64> {
+            let rest = &line[line.find(words)? + words.len()..];
+            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            digits.parse().ok()
+        };
+        let why_not = REASONS
+            .iter()
+            .filter_map(|word| {
+                // "168 revocation_unknown (the first: ...".
+                let at = line.find(&format!(" {word} (the first: "))?;
+                let files = line[..at].rsplit(' ').next()?.parse().ok()?;
+                Some((*word, files))
+            })
+            .collect();
+        Some(Self {
+            asked: after(&begins)?,
+            vouched: after(" and vouched for ")?,
+            why_not,
+            line: line.to_owned(),
+        })
+    }
+
+    /// For how many of the files that the scan reports the check gave
+    /// the reason `word`.
+    fn because(&self, word: &str) -> u64 {
+        self.why_not
+            .iter()
+            .find(|(reason, _)| *reason == word)
+            .map_or(0, |(_, files)| *files)
+    }
 }
 
 /// The minute of the day that the clock of the service's computer
@@ -338,6 +450,10 @@ fn the_installed_service_runs_its_schedules_by_the_computers_clock() {
     );
     let endpoint = Endpoint::installed();
     let mut administrator = Client::connect(endpoint.connect().unwrap(), "test").unwrap();
+    println!(
+        "STEP 5 the installed service scans with {:?}",
+        administrator.status().unwrap().runs_with
+    );
 
     // The folders of the test's own: one that is scanned, one that is
     // replaced by a link before its scan, and one behind that link.
@@ -671,35 +787,183 @@ fn the_installed_service_runs_its_schedules_by_the_computers_clock() {
                 if end.files == 0 {
                     wrong.push("the scan of the package read no file".to_owned());
                 }
-                if end.detected >= end.files {
-                    wrong.push(format!(
-                        "no file of the package was vouched for: {} of {} are reported",
-                        end.detected, end.files
-                    ));
-                }
-                if end.found.iter().any(|found| found.path.ends_with(MANIFEST)) {
-                    wrong.push(
-                        "the manifest of the package is reported, which only its package \
-                         vouches for"
-                            .to_owned(),
-                    );
-                }
-                // The signature of a package does not cover itself, so
-                // that one file is reported, if the names that are kept
-                // are all the names there are.
-                if end.found_more == 0
-                    && !end
-                        .found
-                        .iter()
-                        .any(|found| found.path.ends_with(OF_A_PACKAGE[1]))
-                {
-                    wrong.push(format!(
-                        "the signature file of the package, which nothing vouches for, is not \
-                         among what is reported: {:?}",
-                        end.found
-                    ));
+                // What the check of who signed a file said, by the
+                // line that the service writes about it at the end of
+                // a scan on a schedule: nobody is handed that scan's
+                // report. The number of the scan is the last part of
+                // its name in the history.
+                let number = scan.scan.rsplit('-').next().unwrap_or_default();
+                let log = fs::read_to_string(layout.log()).unwrap();
+                let in_the_package = files_of(folder);
+                let executables = in_the_package
+                    .iter()
+                    .filter(|file| begins_as_an_executable(file) != Some(false))
+                    .count() as u64;
+                match SignaturesSaid::in_the_log(&log, number) {
+                    None => wrong.push(format!(
+                        "the service's log has no line about what the check of who signed a \
+                         file said in scan {number}, the scan of the package: the check was \
+                         asked about no file, though {} are reported",
+                        end.detected
+                    )),
+                    Some(said) => {
+                        let unknown = said.because("revocation_unknown");
+                        println!(
+                            "STEP 5 RESULT the check of who signed a file, in the scan of the \
+                             package: asked about {} of {} files, vouched for {}; not vouched \
+                             for, of those that are reported: {:?}. Of the {} files of the \
+                             package as the test lists them, {executables} begin as a Windows \
+                             executable begins or could not be read by the test. The line: {}",
+                            said.asked,
+                            end.files,
+                            said.vouched,
+                            said.why_not,
+                            in_the_package.len(),
+                            said.line
+                        );
+                        // A file of the package is reported for one of
+                        // two reasons: Windows says that the signature
+                        // holds and does not know whether a certificate
+                        // was revoked, or the package's signature does
+                        // not cover the file, as it does not cover
+                        // itself. Any other reason says that the check
+                        // did not come to the package, or could not ask.
+                        let others: Vec<&(&str, u64)> = said
+                            .why_not
+                            .iter()
+                            .filter(|(word, _)| !["revocation_unknown", "invalid"].contains(word))
+                            .collect();
+                        if !others.is_empty() {
+                            wrong.push(format!(
+                                "with the rights of the installed service, the check of who \
+                                 signed a file did not come to an answer about the package \
+                                 for some of its files: {others:?}. The line: {}",
+                                said.line
+                            ));
+                        }
+                        // Only a package vouches for a file that is no
+                        // executable. So if a signature was found to
+                        // hold for more files than can be executables,
+                        // the service came to the package by where a
+                        // file is, read the package's two files, and
+                        // Windows judged the signature in them.
+                        if said.vouched + unknown <= executables {
+                            wrong.push(format!(
+                                "a signature was found to hold for {} files of the package, \
+                                 and {executables} of its files may be executables, which can \
+                                 be signed themselves: nothing shows that the service came to \
+                                 the package's own signature. The line: {}",
+                                said.vouched + unknown,
+                                said.line
+                            ));
+                        }
+                        if said.vouched == 0 {
+                            println!(
+                                "STEP 5 RESULT a file that its package clears: NOT SHOWN. The \
+                                 signature was found to hold for {unknown} files, and for none \
+                                 of them Windows knew whether a certificate was revoked: the \
+                                 installed service asks nothing of the network, and Windows \
+                                 had nothing stored about these certificates for the account \
+                                 that the service runs as. Every such file is reported"
+                            );
+                        } else {
+                            println!(
+                                "STEP 5 RESULT a file that its package clears: {} files were \
+                                 vouched for, and {} files are reported of {}",
+                                said.vouched, end.detected, end.files
+                            );
+                            // What was vouched for is not reported. The
+                            // history names the first few files that a
+                            // scan reports; where those are all, the
+                            // manifest is not among them, and the
+                            // signature file, which nothing vouches
+                            // for, is.
+                            if end.found_more == 0 {
+                                if end.found.iter().any(|found| found.path.ends_with(MANIFEST)) {
+                                    wrong.push(
+                                        "files of the package were vouched for, and its \
+                                         manifest is reported all the same"
+                                            .to_owned(),
+                                    );
+                                }
+                                if !end
+                                    .found
+                                    .iter()
+                                    .any(|found| found.path.ends_with(OF_A_PACKAGE[1]))
+                                {
+                                    wrong.push(format!(
+                                        "the signature file of the package, which nothing \
+                                         vouches for, is not among what is reported: {:?}",
+                                        end.found
+                                    ));
+                                }
+                            }
+                        }
+                    }
                 }
             }
+        }
+
+        // The same package, asked about by the test's own process: an
+        // administrator's, and so another account than the service's,
+        // with what Windows has stored for that one. First without the
+        // network, as the installed service asks, and then with it,
+        // which fetches what is missing. Printed to be read beside
+        // what the service said; nothing is asserted of it, since what
+        // a Windows has stored is not this project's to say.
+        let way = Arc::new(ByWhereItIs::new(of_this_computer()));
+        let in_the_package = files_of(folder);
+        let no_executable = in_the_package
+            .iter()
+            .find(|file| {
+                begins_as_an_executable(file) == Some(false)
+                    && !OF_A_PACKAGE
+                        .iter()
+                        .chain([&MANIFEST])
+                        .any(|name| file.ends_with(name))
+            })
+            .cloned();
+        let asked_about: Vec<PathBuf> = [folder.join(OF_A_PACKAGE[0]), folder.join(MANIFEST)]
+            .into_iter()
+            .chain(no_executable)
+            .collect();
+        for (network, in_words) in [(false, "without the network"), (true, "with the network")] {
+            let check = Verifier::new(TrustList::builtin().unwrap(), Options { network })
+                .with_packages_by_place(way.clone());
+            for file in &asked_about {
+                let inside = file.strip_prefix(folder).unwrap_or(file).display();
+                let open = match fs::File::open(file) {
+                    Ok(open) => open,
+                    Err(error) => {
+                        println!("STEP 5 AS THE TEST, {in_words}: {inside}: not opened: {error}");
+                        continue;
+                    }
+                };
+                let came_to = match way.package_of(&open) {
+                    Sought::Package(reached) => {
+                        format!("the package at {}, as {}", reached.place, reached.name)
+                    }
+                    Sought::NoPackage => "no package".to_owned(),
+                    Sought::Ended(why) => format!("the search ended: {why}"),
+                };
+                let examination = check.examine_open(&open, None, true, ByName::Never);
+                println!(
+                    "STEP 5 AS THE TEST, {in_words}: {inside}: the way comes to {came_to}; the \
+                     check says {:?}; the package route found {:?}",
+                    examination.trust,
+                    examination
+                        .routes
+                        .iter()
+                        .find(|report| report.route == Route::Package)
+                        .map(|report| &report.found)
+                );
+            }
+        }
+        for name in OF_A_PACKAGE {
+            println!(
+                "STEP 5 {name} of the package has {:?} bytes",
+                fs::metadata(folder.join(name)).map(|file| file.len()).ok()
+            );
         }
     }
     for said in &wrong {
@@ -808,13 +1072,18 @@ fn the_installed_service_runs_its_schedules_by_the_computers_clock() {
         }
     }
 
-    // What the service wrote into its log about all of it.
+    // What the service wrote into its log about all of it: every line
+    // from where the first of the three schedules was set. The lines
+    // before are those of the schedules that were set to find the
+    // minute.
     let log = fs::read_to_string(layout.log()).unwrap();
-    for line in log
-        .lines()
-        .filter(|line| line.contains("schedule") || line.contains(": scan "))
-    {
-        println!("STEP 5 LOG {line}");
+    let first_of_the_three = format!("schedules: number {of_folders} set by ");
+    let mut printing = false;
+    for line in log.lines() {
+        printing |= line.contains(&first_of_the_three);
+        if printing {
+            println!("STEP 5 LOG {line}");
+        }
     }
     assert!(
         log.contains(&format!("started by schedule {of_folders} for ")),
