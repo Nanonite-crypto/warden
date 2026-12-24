@@ -1274,10 +1274,21 @@ impl Served {
 
     /// The same with one more time at which a scan was found to have
     /// had no end. The last two are kept.
+    ///
+    /// A time that lies more than [`A_DAY`] after `when` is forgotten
+    /// first: a clock that was wrong wrote it, or the clock is wrong
+    /// now. Kept, it would be the later of the two for as long as the
+    /// clock does not come to it, every time that is written after it
+    /// would lie more than a day before it, and
+    /// [`none_until`](Self::none_until) would hold nothing back in all
+    /// that time. A day is the measure that `none_until` has for a
+    /// time that lies ahead, and a clock that was set back by less
+    /// leaves what is kept as it is.
     #[must_use]
     pub fn with_no_end_at(&self, when: OffsetDateTime, by: &str) -> Self {
         let mut after = self.clone();
         by.clone_into(&mut after.by);
+        after.no_end.retain(|kept| *kept - when <= A_DAY);
         after.no_end.push(when);
         after.no_end.sort_unstable();
         if after.no_end.len() > 2 {
@@ -3035,6 +3046,44 @@ mod tests {
         // began.
         let three = two.with_no_end_at(utc(1_000_002 + 2 * day), "0.1.0");
         assert_eq!(three.none_until(utc(1_000_003 + 2 * day)), None);
+
+        // One time that a wrong clock wrote, years ahead, and then
+        // scans without an end by a clock that is right, an hour apart.
+        // The far time is forgotten when the next one is written: kept
+        // as the later of the two, it would keep the two more than a
+        // day apart for all those years, and nothing would be held
+        // back.
+        let hour = 3_600;
+        let far = Served::default().with_no_end_at(utc(4_000_000_000), "0.1.0");
+        let one = far.with_no_end_at(utc(1_000_000), "0.1.0");
+        assert_eq!(one.no_end(), [utc(1_000_000)]);
+        assert_eq!(one.none_until(utc(1_000_000)), None);
+        let two_after_it = one.with_no_end_at(utc(1_000_000 + hour), "0.1.0");
+        assert_eq!(
+            two_after_it.no_end(),
+            [utc(1_000_000), utc(1_000_000 + hour)]
+        );
+        assert_eq!(
+            two_after_it.none_until(utc(1_000_000 + hour)),
+            Some(utc(1_000_000 + hour + day))
+        );
+        // A time that lies a day ahead, and no more, is kept: a clock
+        // that was set back by so much leaves it standing.
+        let ahead = Served::default().with_no_end_at(utc(1_000_000 + day), "0.1.0");
+        assert_eq!(
+            ahead.with_no_end_at(utc(1_000_000), "0.1.0").no_end(),
+            [utc(1_000_000), utc(1_000_000 + day)]
+        );
+        assert_eq!(
+            ahead.with_no_end_at(utc(999_999), "0.1.0").no_end(),
+            [utc(999_999)]
+        );
+        // And the far time is forgotten whichever of the two it is.
+        let both = at(1_000_000, 4_000_000_000);
+        assert_eq!(
+            both.with_no_end_at(utc(1_000_000 + hour), "0.1.0").no_end(),
+            [utc(1_000_000), utc(1_000_000 + hour)]
+        );
     }
 
     /// What a clock shows whose local time is its time in UTC, at

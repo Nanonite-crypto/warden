@@ -78,12 +78,16 @@
 //! and in the notes, with the files that it was at, and has no place
 //! any more: the next schedule has its turn. Nothing reaches into the
 //! call that it waits in. If its thread never comes back, it is left
-//! behind until the service ends, holding nothing that anybody else
-//! needs, and the log says so. If it does come back, nothing of it is
-//! used: it writes no second end, and changes neither the notes nor the
-//! history. After [`LEFT_BEHIND_AT_MOST`] scans that were left behind
-//! and have not come back, no scan on a schedule starts until one of
-//! them does or the service is started anew.
+//! behind until the service ends, and the log says so. It holds no
+//! lock and no place among the scans. What it has open, it keeps open:
+//! the folders that it was in, which nobody is refused for that. If it
+//! does come back, or a fault ends it, nothing of it is used: it writes
+//! no second end, and changes neither the notes nor the history nor
+//! what the looks keep. After [`LEFT_BEHIND_AT_MOST`] scans that were
+//! left behind and have not come back, no scan on a schedule starts
+//! until one of them does, or the service is started anew, or the
+//! computer: a thread in a call that does not come back may keep the
+//! service's process from going.
 //!
 //! Who has a scan is settled by one word that both sides change in one
 //! step each ([`Run`]): the thread of the scan takes it before
@@ -139,6 +143,14 @@ pub const SECOND_TRY: Duration = Duration::from_secs(2);
 /// How often a program that runs the service looks at the clock.
 pub const LOOK_EVERY: Duration = Duration::from_secs(60);
 
+/// How long after its last look at the clock a service that is to
+/// look every [`LOOK_EVERY`] says to every caller that it has not
+/// looked since. A look that waits somewhere, for whatever reason,
+/// makes no line in the log and starts no scan: without this, a
+/// service whose looks have stopped would be one in which schedules
+/// are set and nothing says why none runs.
+pub const NO_LOOK_SAID_AFTER: Duration = Duration::from_secs(5 * 60);
+
 /// How often the folders that scans leave out are looked at without a
 /// scan: an entry whose folder is gone leaves the list within this
 /// time, also on a computer on which no scan runs for days. The look
@@ -159,9 +171,9 @@ const AT_WORK_NAMED: usize = 3;
 /// How many scans that were given up may be left behind, their threads
 /// waiting in a call that has not come back, before no scan on a
 /// schedule starts any more: until one of them comes back, or the
-/// service is started anew. Each holds a thread or two and what a scan
-/// has open, and a service that left one behind every night would run
-/// out of something.
+/// service or the computer is started anew. Each holds a thread or two
+/// and what a scan has open, and a service that left one behind every
+/// night would run out of something.
 pub const LEFT_BEHIND_AT_MOST: u32 = 2;
 
 /// Where a scan on a schedule stands, as its own thread and the looks
@@ -226,6 +238,16 @@ impl Run {
 
     fn is_given_up(&self) -> bool {
         self.phase.load(Ordering::SeqCst) == phase::GIVEN_UP
+    }
+
+    /// Whether the scan is its thread's to end when a fault takes that
+    /// thread down, asked by the thread on its way out. It is, unless
+    /// a look gave the scan up before. It is asked by taking the scan,
+    /// so that no look gives it up after the answer.
+    fn is_its_threads_at_a_fault(&self) -> bool {
+        self.takes(phase::RUNNING, phase::ENDING)
+            || self.takes(phase::PREPARING, phase::ENDING)
+            || !self.is_given_up()
     }
 
     fn so_far(&self) -> MutexGuard<'_, SoFar> {
@@ -320,11 +342,32 @@ const fn again_in_words(why: Again) -> &'static str {
 struct Through<'a> {
     server: &'a Server,
     in_order: bool,
+    /// The scan that the thread is in, or was in last. One that has
+    /// ended in order is no scan that was given up, so it says of a
+    /// fault what no scan at all would say.
+    run: Option<Arc<Run>>,
 }
 
 impl Drop for Through<'_> {
     fn drop(&mut self) {
         if self.in_order {
+            return;
+        }
+        // If the scan that this thread was in had been given up, the
+        // look that gave it up has set free what the looks keep, and by
+        // now that may be about another scan, which runs. This thread
+        // says that it is gone, and touches none of it.
+        if let Some(run) = &self.run
+            && !run.is_its_threads_at_a_fault()
+        {
+            let left = self.server.one_fewer_left_behind();
+            (self.server.log)(&format!(
+                "scan {}: it was given up, and its thread was ended by a fault in the service \
+                 where it waited. Nothing of it is used: its end is written, and it changes \
+                 nothing. {left}",
+                run.number
+            ));
+            self.server.scheduler_idle.notify_all();
             return;
         }
         {
@@ -338,6 +381,38 @@ impl Drop for Through<'_> {
             "schedules: the thread that runs scans on a schedule was ended by a fault in the \
              service. The next look at the clock starts what is due",
         );
+    }
+}
+
+/// The line about a scan on a schedule in the history, for the thread
+/// that runs the scan. If a fault takes that thread down, the line gets
+/// an end that says so ([`InHistory`]), unless the scan was given up
+/// before: then a look wrote its end, and a second one would say of
+/// one scan that it ended twice.
+struct OwnHistory<'a> {
+    in_history: InHistory<'a>,
+    run: &'a Run,
+}
+
+impl<'a> std::ops::Deref for OwnHistory<'a> {
+    type Target = InHistory<'a>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.in_history
+    }
+}
+
+impl std::ops::DerefMut for OwnHistory<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.in_history
+    }
+}
+
+impl Drop for OwnHistory<'_> {
+    fn drop(&mut self) {
+        if !self.in_history.ended && !self.run.is_its_threads_at_a_fault() {
+            self.in_history.ended = true;
+        }
     }
 }
 
@@ -576,6 +651,12 @@ impl Server {
             }
             return;
         };
+        // Said before anything that this look does: if it waits
+        // somewhere, a caller is told how long ago it began.
+        *self
+            .last_look
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(reading.steady);
         if self.look_for_what_is_due(&reading, any) {
             // After the lock on what the looks keep is let go: this
             // opens every folder of the list.
@@ -626,15 +707,21 @@ impl Server {
         if let (true, Some(began)) = (any, began) {
             (self.log)(&began_in_words(began));
         }
-        if waiting || !any {
+        if waiting {
             return list_is_due;
         }
         if scheduler.busy {
             // One scan on a schedule at a time. Whatever else is due
             // has its turn when the thread that runs is through, or
-            // when the scan that runs is given up.
+            // when the scan that runs is given up. The scan is watched
+            // also when no schedule is left: one whose schedule was
+            // taken back runs on, and can wait in a call like any
+            // other.
             self.served_by_the_scan_that_runs(reading);
             self.watch_the_scan_that_runs(&mut scheduler, reading);
+            return list_is_due;
+        }
+        if !any {
             return list_is_due;
         }
         {
@@ -1080,6 +1167,7 @@ impl Server {
         let mut through = Through {
             server: self,
             in_order: false,
+            run: None,
         };
         loop {
             let next = {
@@ -1098,6 +1186,7 @@ impl Server {
                 };
                 next
             };
+            through.run = Some(Arc::clone(&next.run));
             if !self.run_scheduled(next) {
                 // The scan was given up while this thread was in it,
                 // and the thread has come back from where it waited.
@@ -1265,21 +1354,28 @@ impl Server {
     /// which is what [`run_scheduled`](Self::run_scheduled) returns for
     /// such a scan.
     fn came_back_given_up(&self, number: u64) -> bool {
+        let left = self.one_fewer_left_behind();
+        (self.log)(&format!(
+            "scan {number}: it was given up, and its thread has come back now from where it \
+             waited. Nothing of it is used: its end is written, and it changes nothing. {left}"
+        ));
+        self.scheduler_idle.notify_all();
+        false
+    }
+
+    /// Counts the thread of a scan that was given up out of those that
+    /// are left behind, because it has come back or is gone, and says
+    /// how many still are.
+    fn one_fewer_left_behind(&self) -> String {
         let left = self
             .left_behind
             .fetch_sub(1, Ordering::SeqCst)
             .saturating_sub(1);
-        (self.log)(&format!(
-            "scan {number}: it was given up, and its thread has come back now from where it \
-             waited. Nothing of it is used: its end is written, and it changes nothing. {}",
-            match left {
-                0 => "No thread of a scan that was given up is left behind".to_owned(),
-                1 => "1 thread of a scan that was given up is still left behind".to_owned(),
-                more => format!("{more} threads of scans that were given up are still left behind"),
-            }
-        ));
-        self.scheduler_idle.notify_all();
-        false
+        match left {
+            0 => "No thread of a scan that was given up is left behind".to_owned(),
+            1 => "1 thread of a scan that was given up is still left behind".to_owned(),
+            more => format!("{more} threads of scans that were given up are still left behind"),
+        }
     }
 
     /// Runs one scan on a schedule, from the line about its start in
@@ -1388,11 +1484,14 @@ impl Server {
                 SAID_CHARS,
             )),
         }
-        let mut in_history = InHistory {
-            server: self,
-            number,
-            who: &nobody,
-            ended: false,
+        let mut in_history = OwnHistory {
+            in_history: InHistory {
+                server: self,
+                number,
+                who: &nobody,
+                ended: false,
+            },
+            run: &run,
         };
         (self.log)(&format!(
             "scan {number}: started by schedule {id} for {moment}{}, {}, with the service's \
@@ -1871,7 +1970,8 @@ impl Server {
             format!(
                 "schedules: {left_behind} scans that were given up have not come back, and \
                  each holds a thread of the service where it waits. No scan on a schedule \
-                 starts until one of them comes back or the service is started anew"
+                 starts until one of them comes back, or the service or the computer is \
+                 started anew"
             )
         } else {
             format!(
@@ -1943,6 +2043,9 @@ impl Server {
         if kept.schedules.get().schedules().is_empty() {
             return None;
         }
+        if let Some(stopped_looking) = self.no_look_note() {
+            return Some(stopped_looking);
+        }
         match kept.served.standing() {
             Standing::Sound => {}
             // No schedule can be set at such a service.
@@ -1977,8 +2080,8 @@ impl Server {
             return Some(format!(
                 "no scan on a schedule starts at present: {left_behind} such scans were given \
                  up as scans that did not move, and have not come back from where they wait. \
-                 Scans start again when one of them comes back, or when the service is \
-                 started anew"
+                 Scans start again when one of them comes back, or when the service or \
+                 the computer is started anew"
             ));
         }
         let until = kept.served.get().none_until(self.clock.look()?.utc)?;
@@ -1987,6 +2090,26 @@ impl Server {
              within a day",
             in_utc(until)
         ))
+    }
+
+    /// What every caller is told when the service has looked at its
+    /// clock before and has not looked for longer than
+    /// [`NO_LOOK_SAID_AFTER`]: nothing starts a scan on a schedule but
+    /// a look, and a look that waits somewhere says nothing by itself.
+    /// A service that nothing has ever made look says nothing here.
+    fn no_look_note(&self) -> Option<String> {
+        let last = (*self
+            .last_look
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner))?;
+        let since = self.clock.look()?.steady.saturating_sub(last);
+        (since > NO_LOOK_SAID_AFTER).then(|| {
+            format!(
+                "no scan on a schedule starts at present: the service last looked at its \
+                 clock {} minutes ago, and it is to look once a minute",
+                since.as_secs() / 60
+            )
+        })
     }
 
     /// What a caller who looks after the computer is told about ends
@@ -2329,6 +2452,7 @@ mod tests {
         drop(Through {
             server: &server,
             in_order: false,
+            run: None,
         });
         assert!(server.wait_for_the_schedules(Duration::from_millis(50)));
         assert_eq!(server.running_schedule.load(Ordering::SeqCst), 0);
@@ -2345,8 +2469,65 @@ mod tests {
         drop(Through {
             server: &server,
             in_order: true,
+            run: None,
         });
         assert!(server.scheduler().busy);
         assert_eq!(lines.lock().unwrap().len(), 1);
+
+        // A fault in a thread whose scan was given up before: what the
+        // looks keep is about another scan by then, and none of it is
+        // touched. The thread is counted out of those left behind.
+        let a_scan_at = |at: u8| {
+            Arc::new(Run {
+                id: 4,
+                number: 9,
+                started: OffsetDateTime::UNIX_EPOCH,
+                cancel: CancelToken::new(),
+                phase: AtomicU8::new(at),
+                so_far: Mutex::default(),
+            })
+        };
+        server.running_schedule.store(5, Ordering::SeqCst);
+        server.left_behind.store(1, Ordering::SeqCst);
+        drop(Through {
+            server: &server,
+            in_order: false,
+            run: Some(a_scan_at(phase::GIVEN_UP)),
+        });
+        assert!(server.scheduler().busy);
+        assert_eq!(server.running_schedule.load(Ordering::SeqCst), 5);
+        assert_eq!(server.left_behind.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            lines.lock().unwrap().last().unwrap(),
+            "scan 9: it was given up, and its thread was ended by a fault in the service where \
+             it waited. Nothing of it is used: its end is written, and it changes nothing. No \
+             thread of a scan that was given up is left behind"
+        );
+        assert_eq!(lines.lock().unwrap().len(), 2);
+
+        // A fault in a thread whose scan is still its own, wherever
+        // the scan stands: the scheduler is set free as above, and the
+        // thread has taken the scan on its way out, so that no look
+        // gives it up after that.
+        for at in [
+            phase::PREPARING,
+            phase::WRITING,
+            phase::RUNNING,
+            phase::ENDING,
+        ] {
+            let its_own = a_scan_at(at);
+            server.scheduler().busy = true;
+            drop(Through {
+                server: &server,
+                in_order: false,
+                run: Some(Arc::clone(&its_own)),
+            });
+            assert!(!server.scheduler().busy, "{at}");
+            assert_eq!(server.running_schedule.load(Ordering::SeqCst), 0, "{at}");
+            assert!(!its_own.takes(phase::RUNNING, phase::GIVEN_UP), "{at}");
+            assert!(!its_own.takes(phase::PREPARING, phase::GIVEN_UP), "{at}");
+            assert!(!its_own.is_given_up(), "{at}");
+        }
+        assert_eq!(server.left_behind.load(Ordering::SeqCst), 0);
     }
 }

@@ -1817,6 +1817,60 @@ fn a_scan_that_left_nothing_out_does_not_look_at_the_list_after_it() {
     assert_eq!(service.system.refused_to_open(), 1);
 }
 
+/// Nothing starts a scan on a schedule but a look at the clock, and a
+/// look that waits somewhere writes no line and tells nobody. So a
+/// service that has looked before and has not looked for more than five
+/// minutes says so to every caller, for as long as a schedule is set:
+/// whatever its looks wait for, schedules do not stop in silence.
+#[test]
+fn a_service_that_has_stopped_looking_at_its_clock_says_so_to_every_caller() {
+    let service = Service::new();
+    let (_keep, dir) = folder();
+    let games = a_folder(&dir, "games");
+    // Without a schedule there is nothing to say, however long ago
+    // the last look was.
+    service.has_waited();
+    service.clock.turn_to("2026-12-24 03:30");
+    assert_eq!(service.user().status().unwrap().notes, [""; 0]);
+    service.looks();
+    let mut admin = service.administrator();
+    admin
+        .schedule(Days::Daily, at("05:00"), folders(&[&games]))
+        .unwrap();
+    assert_eq!(service.user().status().unwrap().notes, [""; 0]);
+
+    // Five minutes without a look are not yet said: a look may take a
+    // while. Six are.
+    service.clock.turn_to("2026-12-24 03:35");
+    assert_eq!(service.user().status().unwrap().notes, [""; 0]);
+    service.clock.turn_to("2026-12-24 03:36");
+    let stopped = "no scan on a schedule starts at present: the service last looked at its \
+                   clock 6 minutes ago, and it is to look once a minute";
+    assert_eq!(service.user().status().unwrap().notes, [stopped]);
+    assert_eq!(service.user().schedules().unwrap().notes, [stopped]);
+    assert_eq!(admin.schedules().unwrap().notes, [stopped]);
+    // Nothing was written about it: the look that would write is the
+    // one that does not come.
+    assert!(
+        service
+            .logged("schedules: the service last looked")
+            .is_empty()
+    );
+    service.clock.turn_to("2026-12-24 04:36");
+    assert_eq!(
+        service.user().status().unwrap().notes,
+        [
+            "no scan on a schedule starts at present: the service last looked at its clock 66 \
+             minutes ago, and it is to look once a minute"
+        ]
+    );
+
+    // A look, and there is nothing to say any more.
+    service.looks();
+    assert_eq!(service.user().status().unwrap().notes, [""; 0]);
+    assert_eq!(admin.schedules().unwrap().notes, [""; 0]);
+}
+
 /// Once an hour the service looks at the folders that scans leave out,
 /// without a scan: an entry whose folder is gone leaves the list within
 /// the hour, also on a computer on which no scan runs for days. It is
@@ -3999,6 +4053,257 @@ fn a_scan_that_waits_where_the_list_is_looked_at_after_it_is_given_up_too() {
     assert_eq!(admin.status().unwrap().exclusions, Some(1));
 }
 
+/// A scan that was given up, and whose thread a fault then ends where
+/// it waited, takes nothing with it. By then what the looks keep is
+/// about the next scan, which runs: that one goes on as the scan that
+/// runs, and is not found as a scan without an end. The scan that was
+/// given up gets no second end, and its thread is counted out of those
+/// that are left behind.
+#[test]
+fn a_fault_that_ends_the_thread_of_a_scan_that_was_given_up_changes_nothing() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let (scanner, at_a_file) = a_scanner_that_waits_at_the_files_of("other");
+    let service = Service::scanning_with(scanner);
+    let (_keep, dir) = folder();
+    let games = a_folder(&dir, "games");
+    tree(&games, 1, 0);
+    let other = a_folder(&dir, "other");
+    tree(&other, 2, 0);
+    // The first scan waits where it opens its place. When the test
+    // lets it go on from there, it fails, if the test has said so.
+    let (waits, at_its_place) = a_wait();
+    let fails = Arc::new(AtomicBool::new(false));
+    service
+        .system
+        .waits_where_it_is_opened_to_be_listed("games", {
+            let fails = Arc::clone(&fails);
+            move || {
+                waits();
+                assert!(
+                    !fails.load(Ordering::SeqCst),
+                    "the stand-in fails here, as the test told it to"
+                );
+            }
+        });
+    // Setting the schedule opens the place once: let that one go.
+    std::thread::scope(|scope| {
+        let set = scope.spawn(|| {
+            service
+                .administrator()
+                .schedule(Days::Daily, at("03:00"), folders(&[&games]))
+        });
+        at_its_place.has_come();
+        at_its_place.goes_on();
+        set.join().unwrap()
+    })
+    .unwrap();
+    let mut admin = service.administrator();
+    admin
+        .schedule(Days::Daily, at("03:40"), folders(&[&other]))
+        .unwrap();
+    service.has_waited();
+    service.minutes_pass_until("2026-12-24 03:00");
+    at_its_place.has_come();
+    service.minutes_pass_until("2026-12-24 03:31");
+    assert_eq!(service.logged("scan 1: given up").len(), 1);
+
+    // The second schedule's scan starts, and waits at a file.
+    service.minutes_pass_until("2026-12-24 03:40");
+    at_a_file.has_come();
+    assert_eq!(admin.status().unwrap().jobs, [2]);
+    assert!(service.runs_of(2).running);
+    let told_before = service.history();
+    let state_before = files_of(&service.state);
+
+    // Now the thread of the first scan comes back, and a fault ends it.
+    fails.store(true, Ordering::SeqCst);
+    at_its_place.goes_on();
+    let gone = at_last_logged(
+        &service,
+        "scan 1: it was given up, and its thread was ended by a fault",
+    );
+    assert!(
+        gone.ends_with("No thread of a scan that was given up is left behind"),
+        "{gone}"
+    );
+    // The scan that runs is the scan that runs, the first one has the
+    // one end that it had, and nothing was written.
+    assert_eq!(admin.status().unwrap().jobs, [2]);
+    assert!(service.runs_of(2).running);
+    assert_eq!(service.history(), told_before);
+    assert_eq!(files_of(&service.state), state_before);
+    assert!(
+        service
+            .logged("schedules: the thread that runs scans on a schedule was ended")
+            .is_empty()
+    );
+    // The looks that come find it running, and start nothing beside
+    // it.
+    service.minutes_pass_until("2026-12-24 03:45");
+    assert!(
+        no_end_lines(&service).is_empty(),
+        "{:#?}",
+        lines(&service.log)
+    );
+    assert!(service.logged("scan 3").is_empty());
+    assert_eq!(admin.status().unwrap().jobs, [2]);
+
+    at_a_file.goes_on_for_good();
+    service.is_idle();
+    let told = service.history();
+    assert_eq!(told.scans.len(), 2, "{told:#?}");
+    assert_eq!(told.scans[0].ending, Ending::Failed);
+    assert!(
+        told.scans[0]
+            .end
+            .as_ref()
+            .unwrap()
+            .why
+            .as_deref()
+            .unwrap()
+            .starts_with("it was given up"),
+        "{told:#?}"
+    );
+    assert_eq!(told.scans[1].ending, Ending::Finished);
+    assert_eq!(service.runs_of(2).last.unwrap().how, Some(RunEnd::Finished));
+}
+
+/// A fault that ends the thread of a scan on a schedule while the scan
+/// is that thread's own ends the scan and no more. The line about it
+/// in the history gets an end that says so, its place among the scans
+/// is free, and the log says that the thread is gone.
+#[test]
+fn a_fault_in_the_thread_of_a_scan_on_a_schedule_ends_that_scan_and_no_more() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let service = Service::new();
+    let (_keep, dir) = folder();
+    let games = a_folder(&dir, "games");
+    tree(&games, 2, 0);
+    // The scan waits where it opens its place. When the test lets it
+    // go on from there, it fails, if the test has said so.
+    let (waits, at_its_place) = a_wait();
+    let fails = Arc::new(AtomicBool::new(false));
+    service
+        .system
+        .waits_where_it_is_opened_to_be_listed("games", {
+            let fails = Arc::clone(&fails);
+            move || {
+                waits();
+                assert!(
+                    !fails.load(Ordering::SeqCst),
+                    "the stand-in fails here, as the test told it to"
+                );
+            }
+        });
+    // Setting the schedule opens the place once: let that one go.
+    std::thread::scope(|scope| {
+        let set = scope.spawn(|| {
+            service
+                .administrator()
+                .schedule(Days::Daily, at("03:00"), folders(&[&games]))
+        });
+        at_its_place.has_come();
+        at_its_place.goes_on();
+        set.join().unwrap()
+    })
+    .unwrap();
+    let mut admin = service.administrator();
+    service.has_waited();
+    service.minutes_pass_until("2026-12-24 03:00");
+    at_its_place.has_come();
+    assert_eq!(admin.status().unwrap().jobs, [1]);
+
+    fails.store(true, Ordering::SeqCst);
+    at_its_place.goes_on();
+    at_last_logged(
+        &service,
+        "schedules: the thread that runs scans on a schedule was ended by a fault in the service",
+    );
+    fails.store(false, Ordering::SeqCst);
+
+    // The scan has its end in the history, which says what ended it,
+    // and its place among the scans is free. Nothing was given up, so
+    // no thread is counted as left behind.
+    assert_eq!(admin.status().unwrap().jobs, [0u64; 0]);
+    let told = service.history();
+    assert_eq!(told.scans.len(), 1, "{told:#?}");
+    assert_eq!(told.scans[0].ending, Ending::Failed);
+    assert_eq!(
+        told.scans[0].end.as_ref().unwrap().why.as_deref(),
+        Some("the scan was cut off by a fault in the service")
+    );
+    assert!(service.logged("scan 1: it was given up").is_empty());
+
+    // The notes have its start and no end. The next look finds it as
+    // a scan without an end, and runs it once more.
+    service.server.look_at_the_clock();
+    at_its_place.has_come();
+    assert_eq!(
+        no_end_lines(&service).len(),
+        1,
+        "{:#?}",
+        lines(&service.log)
+    );
+    assert_eq!(admin.status().unwrap().jobs, [2]);
+    at_its_place.goes_on();
+    service.is_idle();
+    let told = service.history();
+    assert_eq!(told.scans.len(), 2, "{told:#?}");
+    assert_eq!(told.scans[0].ending, Ending::Failed);
+    assert_eq!(told.scans[1].ending, Ending::Finished);
+    assert_eq!(service.runs_of(1).last.unwrap().how, Some(RunEnd::Finished));
+    // A scan that asked nobody who signed a file says nothing of it.
+    assert!(
+        !lines(&service.log)
+            .iter()
+            .any(|line| line.contains("the check of who signed a file")),
+        "{:#?}",
+        lines(&service.log)
+    );
+}
+
+/// A scan is watched also when no schedule is left. One whose schedule
+/// was taken back runs on to its end, and it can wait in a call like
+/// any other: it is given up then, and is not shown as a scan that
+/// runs for as long as the service does.
+#[test]
+fn a_scan_whose_schedule_was_taken_back_is_watched_all_the_same() {
+    let (scanner, held) = a_scanner_that_waits_at_the_files_of("games");
+    let service = Service::scanning_with(scanner);
+    let (_keep, dir) = folder();
+    let games = a_folder(&dir, "games");
+    tree(&games, 1, 0);
+    let mut admin = service.administrator();
+    admin
+        .schedule(Days::Daily, at("03:00"), folders(&[&games]))
+        .unwrap();
+    service.has_waited();
+    service.minutes_pass_until("2026-12-24 03:00");
+    held.has_come();
+    service.stands_still(1);
+    // The one schedule that there is, is taken back.
+    let taken_back = admin.unschedule(1).unwrap();
+    assert!(taken_back.schedules.is_empty());
+    assert_eq!(admin.status().unwrap().jobs, [1]);
+
+    service.looks_until_it_gives_up(1, "2026-12-24 03:31");
+    assert_eq!(service.logged("scan 1: given up").len(), 1);
+    assert_eq!(admin.status().unwrap().jobs, [0u64; 0]);
+    assert!(service.server.jobs().wait_until_idle(Duration::ZERO));
+    let told = service.history();
+    assert_eq!(told.scans.len(), 1, "{told:#?}");
+    assert_eq!(told.scans[0].ending, Ending::Failed);
+    // Nothing is remembered about a schedule that is not there.
+    assert_eq!(on_disk(&service.state, SERVED_FILE)["of"], json!([]));
+    held.goes_on_for_good();
+    at_last_logged(
+        &service,
+        "scan 1: it was given up, and its thread has come back",
+    );
+}
+
 /// A scan that is given up keeps what it had come to: the files that
 /// it had read, and what it had found in them, are in the line about
 /// its end, which is all that anybody gets of such a scan.
@@ -4270,7 +4575,7 @@ fn no_more_than_two_scans_that_were_given_up_are_left_behind() {
         [
             "schedules: 2 scans that were given up have not come back, and each holds a \
              thread of the service where it waits. No scan on a schedule starts until one of \
-             them comes back or the service is started anew"
+             them comes back, or the service or the computer is started anew"
         ]
     );
     // The third schedule is due, and gets no scan.
@@ -4279,7 +4584,8 @@ fn no_more_than_two_scans_that_were_given_up_are_left_behind() {
     assert!(service.logged("scan 3").is_empty());
     let none = "no scan on a schedule starts at present: 2 such scans were given up as scans \
                 that did not move, and have not come back from where they wait. Scans start \
-                again when one of them comes back, or when the service is started anew";
+                again when one of them comes back, or when the service or the computer is \
+                started anew";
     let mut a_user = service.user();
     assert_eq!(a_user.status().unwrap().notes, [none]);
     assert_eq!(a_user.schedules().unwrap().notes, [none]);

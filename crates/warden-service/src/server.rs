@@ -83,7 +83,9 @@ use crate::who::{BelowOrdinary, Identity, Known, Withheld};
 
 mod scheduled;
 
-pub use scheduled::{LEFT_BEHIND_AT_MOST, LIST_EVERY, LOOK_EVERY, SECOND_TRY, WATCH_LOOKS};
+pub use scheduled::{
+    LEFT_BEHIND_AT_MOST, LIST_EVERY, LOOK_EVERY, NO_LOOK_SAID_AFTER, SECOND_TRY, WATCH_LOOKS,
+};
 
 /// The service's version, as it names it in `hello` and `status`.
 pub const SERVICE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -381,6 +383,9 @@ pub struct Server {
     /// not move and have not come back: each is a thread that waits
     /// somewhere.
     left_behind: AtomicU32,
+    /// When the service last looked at its clock, by the clock's count
+    /// of time that no setting moves. None before the first look.
+    last_look: Mutex<Option<Duration>>,
     /// The way by which a scan with the service's own rights comes to
     /// a file's package, if the program that runs the service handed
     /// one to its scanner: see [`packages`]. The service takes its
@@ -851,6 +856,7 @@ impl Server {
             not_started: AtomicU64::new(0),
             notes_not_written: AtomicU64::new(0),
             left_behind: AtomicU32::new(0),
+            last_look: Mutex::new(None),
             way: None,
             vet: None,
             started: Instant::now(),
