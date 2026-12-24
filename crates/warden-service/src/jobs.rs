@@ -92,6 +92,9 @@ struct Running {
     /// then is it the user's to see and to stop without them, and only
     /// then does it count in that user's share.
     shared: bool,
+    /// Whether a schedule started it. Such a scan has a place of its
+    /// own, and takes none of the callers'.
+    scheduled: bool,
 }
 
 /// A scan that runs. When this is dropped, the scan has ended, however it
@@ -158,7 +161,14 @@ impl Jobs {
         if state.closing {
             return Err(Refusal::Closing);
         }
-        if state.running.len() >= self.limit {
+        // A scan that a schedule started has a place of its own, and
+        // does not take one of these.
+        let of_callers = state
+            .running
+            .values()
+            .filter(|scan| !scan.scheduled)
+            .count();
+        if of_callers >= self.limit {
             return Err(Refusal::Busy { limit: self.limit });
         }
         let shared = !who.administrator;
@@ -181,6 +191,7 @@ impl Jobs {
                 cancel: cancel.clone(),
                 owner: who.user.clone(),
                 shared,
+                scheduled: false,
             },
         );
         Ok(Job {
@@ -188,6 +199,58 @@ impl Jobs {
             number,
             cancel,
         })
+    }
+
+    /// Registers a scan that a schedule starts, for the service itself
+    /// as `service` names it.
+    ///
+    /// It has a place of its own beside the callers'. It does not
+    /// count towards how many scans run at a time or towards anybody's
+    /// share, so no caller is told "busy" for a scan that the caller
+    /// cannot see, and callers who hold every place cannot hold up the
+    /// night. One such scan runs at a time. It is for a caller with an
+    /// administrator's rights to see and to stop, and for nobody else.
+    ///
+    /// # Errors
+    ///
+    /// If a scan that a schedule started runs already, or the service
+    /// is on its way out.
+    pub fn start_scheduled(&self, service: &str) -> Result<Job<'_>, Refusal> {
+        let mut state = self.lock();
+        if state.closing {
+            return Err(Refusal::Closing);
+        }
+        if state.running.values().any(|scan| scan.scheduled) {
+            return Err(Refusal::Busy { limit: 1 });
+        }
+        let number = state.next;
+        state.next += 1;
+        let cancel = CancelToken::new();
+        state.running.insert(
+            number,
+            Running {
+                cancel: cancel.clone(),
+                owner: service.to_owned(),
+                shared: false,
+                scheduled: true,
+            },
+        );
+        Ok(Job {
+            jobs: self,
+            number,
+            cancel,
+        })
+    }
+
+    /// The number of the scan that a schedule started and that runs,
+    /// if one does.
+    #[must_use]
+    pub fn scheduled(&self) -> Option<u64> {
+        self.lock()
+            .running
+            .iter()
+            .find(|(_, scan)| scan.scheduled)
+            .map(|(&number, _)| number)
     }
 
     /// Asks the scan with this number to stop, on behalf of `who`. Returns
@@ -477,6 +540,63 @@ mod tests {
     fn a_share_of_nothing_is_a_share_of_one() {
         let jobs = Jobs::new(2).with_share(0);
         assert!(jobs.start(&ann()).is_ok());
+    }
+
+    #[test]
+    fn a_scan_that_a_schedule_started_has_a_place_of_its_own() {
+        // One place for callers, and it is taken.
+        let jobs = Jobs::new(1);
+        let of_a_caller = jobs.start(&ann()).unwrap();
+        assert_eq!(jobs.scheduled(), None);
+        // A schedule's scan starts all the same, in the same row of
+        // numbers.
+        let scheduled = jobs.start_scheduled("the service").unwrap();
+        assert_eq!(scheduled.number(), 2);
+        assert_eq!(jobs.scheduled(), Some(2));
+        assert_eq!(jobs.running(), [1, 2]);
+        // One at a time.
+        assert_eq!(
+            jobs.start_scheduled("the service").unwrap_err(),
+            Refusal::Busy { limit: 1 }
+        );
+        // It takes no caller's place: with the caller's scan over, the
+        // next caller has that place, while the schedule's scan runs.
+        drop(of_a_caller);
+        let next = jobs.start(&ann()).unwrap();
+        assert_eq!(jobs.start(&ann()).unwrap_err(), Refusal::Busy { limit: 1 });
+        // Nor anybody's share.
+        let shared = Jobs::new(4).with_share(1);
+        let _scheduled = shared.start_scheduled("ann").unwrap();
+        let _ann = shared.start(&ann()).unwrap();
+
+        // It is an administrator's to see and to stop, and no user's:
+        // not even one that the system writes as it writes the service.
+        assert_eq!(jobs.running_of(&administrator("root")), [2, next.number()]);
+        assert_eq!(jobs.running_of(&ann()), [next.number()]);
+        assert!(!jobs.cancel(2, &user("the service")));
+        assert!(!scheduled.cancel_token().is_cancelled());
+        assert!(jobs.cancel(2, &administrator("root")));
+        assert!(scheduled.cancel_token().is_cancelled());
+
+        // When it has ended, the next one can start, and it is counted
+        // among the scans that ended, for an administrator.
+        drop(scheduled);
+        assert_eq!(jobs.scheduled(), None);
+        assert_eq!(jobs.finished_of(&administrator("root")), 2);
+        assert_eq!(jobs.finished_of(&ann()), 1);
+        assert_eq!(jobs.finished_of(&user("the service")), 0);
+        let again = jobs.start_scheduled("the service").unwrap();
+        assert_eq!(again.number(), 4);
+
+        // A service on its way out starts none, and stops the one that
+        // runs.
+        jobs.close();
+        assert!(again.cancel_token().is_cancelled());
+        drop(again);
+        assert_eq!(
+            jobs.start_scheduled("the service").unwrap_err(),
+            Refusal::Closing
+        );
     }
 
     #[test]

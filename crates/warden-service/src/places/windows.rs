@@ -139,8 +139,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK, FileAttributeTagInfo,
     FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FileIdInfo, FileRemoteProtocolInfo,
     GetDriveTypeW, GetFileInformationByHandle, GetFileInformationByHandleEx, GetFileType,
-    GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, GetVolumePathNamesForVolumeNameW,
-    READ_CONTROL, SYNCHRONIZE, VOLUME_NAME_GUID, WRITE_DAC, WRITE_OWNER,
+    GetFinalPathNameByHandleW, GetLogicalDrives, GetVolumeInformationByHandleW,
+    GetVolumeNameForVolumeMountPointW, GetVolumePathNamesForVolumeNameW, READ_CONTROL, SYNCHRONIZE,
+    VOLUME_NAME_GUID, WRITE_DAC, WRITE_OWNER,
 };
 use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
 use windows_sys::Win32::System::Ioctl::{
@@ -180,6 +181,9 @@ const FILE_SUPPORTS_OBJECT_IDS: u32 = 0x0001_0000;
 /// of memory.
 const DRIVE_NO_ROOT_DIR: u32 = 1;
 const DRIVE_REMOVABLE: u32 = 2;
+/// What it answers for a disk that stays in the computer, by its own
+/// account: a disk in a case that is plugged in says the same.
+const DRIVE_FIXED: u32 = 3;
 const DRIVE_CDROM: u32 = 5;
 const DRIVE_RAMDISK: u32 = 6;
 
@@ -1190,11 +1194,7 @@ impl Windows {
     /// at the place itself is returned and not handed over.
     fn down(place: &Place, access: u32, passed: &mut dyn FnMut(File)) -> Result<File, NotOpened> {
         let (top, names) = for_the_layer_below(place).map_err(NotOpened::Failed)?;
-        let held = || {
-            NotOpened::Failed(io::Error::other(
-                "another program holds it back, and the service does not wait for that",
-            ))
-        };
+        let held = super::held;
         let a_volume = names.is_empty();
         let mut at = one_name(
             ptr::null_mut(),
@@ -1739,6 +1739,69 @@ impl System for Windows {
 
     fn has_drives(&self) -> bool {
         true
+    }
+
+    fn drives(&self) -> io::Result<Vec<Place>> {
+        // SAFETY: the call takes nothing.
+        let letters = unsafe { GetLogicalDrives() };
+        if letters == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut drives: Vec<Place> = Vec::new();
+        for letter in 0..26_u8 {
+            if letters & (1 << letter) == 0 {
+                continue;
+            }
+            // The letter is asked for the volume that it stands for,
+            // among the names that hold for everybody: this is the
+            // service's own question, with no caller's rights on. A
+            // letter that is no volume of this computer has none: one
+            // that stands for a place on another computer, or one that
+            // a user made stand for a folder.
+            let root = wide(&format!("{}:\\", char::from(b'A' + letter)));
+            // A volume's own name is 49 units long, and Windows asks
+            // for room for 50.
+            let mut name = [0_u16; 64];
+            // SAFETY: `root` ends in a zero and lives through the
+            // call, and `name` is writable for the length that is
+            // given with it, in units.
+            let named = unsafe {
+                GetVolumeNameForVolumeMountPointW(
+                    root.as_ptr(),
+                    name.as_mut_ptr(),
+                    name.len() as u32,
+                )
+            };
+            if named == 0 {
+                continue;
+            }
+            let length = name
+                .iter()
+                .position(|&unit| unit == 0)
+                .unwrap_or(name.len());
+            let Ok(volume) = String::from_utf16(&name[..length]) else {
+                continue;
+            };
+            if !volume.starts_with(VOLUME) {
+                continue;
+            }
+            let top = Place {
+                volume,
+                names: Vec::new(),
+            };
+            if drives.contains(&top) {
+                continue;
+            }
+            let as_units = wide(&top.volume);
+            // SAFETY: `as_units` ends in a zero and lives through the
+            // call.
+            let kind = unsafe { GetDriveTypeW(as_units.as_ptr()) };
+            if kind != DRIVE_FIXED || self.can_be_taken_out(&top) {
+                continue;
+            }
+            drives.push(top);
+        }
+        Ok(drives)
     }
 
     fn named(&self) -> Vec<(Named, Place)> {

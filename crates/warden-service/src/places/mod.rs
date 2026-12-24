@@ -75,6 +75,54 @@ pub enum NotOpened {
     Failed(io::Error),
 }
 
+/// What an opening says when another program holds what is at a place
+/// in a way that would make the service wait for it. The service does
+/// not wait.
+///
+/// It is told apart from every other failure, because whoever holds a
+/// folder decides for how long, and may let go of it: a scan on a
+/// schedule tries such a place once more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeldBack;
+
+impl std::fmt::Display for HeldBack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("another program holds it back, and the service does not wait for that")
+    }
+}
+
+impl std::error::Error for HeldBack {}
+
+/// That another program holds what is at a place: see [`HeldBack`].
+#[must_use]
+pub fn held() -> NotOpened {
+    NotOpened::Failed(io::Error::other(HeldBack))
+}
+
+/// What Windows says when a program has something open and shares it
+/// with nobody, or has locked a part of it.
+const NOT_SHARED: [i32; 2] = [32, 33];
+
+impl NotOpened {
+    /// Whether the folder was not opened because another program holds
+    /// it: in the way that makes the system ask that program first, or,
+    /// on Windows, by having it open without sharing it. Either may be
+    /// over a moment later, which nothing else that is said here is.
+    #[must_use]
+    pub fn is_held(&self) -> bool {
+        match self {
+            Self::Failed(error) => {
+                error.get_ref().is_some_and(|inner| inner.is::<HeldBack>())
+                    || (cfg!(windows)
+                        && error
+                            .raw_os_error()
+                            .is_some_and(|code| NOT_SHARED.contains(&code)))
+            }
+            Self::NotThere | Self::NoVolume | Self::NoFolder(_) => false,
+        }
+    }
+}
+
 /// What a scan starts at, opened by the path that its caller named.
 #[derive(Debug)]
 pub enum Started {
@@ -119,9 +167,7 @@ impl NotStarted {
     #[must_use]
     pub fn into_error(self) -> io::Error {
         match self {
-            Self::Held => io::Error::other(
-                "another program holds it back, and the service does not wait for that",
-            ),
+            Self::Held => io::Error::other(HeldBack),
             Self::Other(what) => io::Error::other(format!(
                 "there is {what}, and a scan starts at a folder or a file"
             )),
@@ -402,6 +448,28 @@ pub trait System: Places + Tree {
         false
     }
 
+    /// The top of every drive that "everything" means at this moment:
+    /// on Windows each volume that has a drive letter and is on a disk
+    /// which is built into the computer, as
+    /// [`can_be_taken_out`](Self::can_be_taken_out) tells such a disk
+    /// from one that is plugged in. Each volume once, whatever letters
+    /// it has, in the order of its first letter, and by the volume's
+    /// own name: a letter is each user's own to define, and the service
+    /// goes by none.
+    ///
+    /// They are found anew for each scan. A drive that is locked, or
+    /// that does not answer, is among them: that it could not be
+    /// scanned is said by the scan, which tries to open it.
+    ///
+    /// # Errors
+    ///
+    /// If the system does not say which drives there are. Where
+    /// [`has_drives`](Self::has_drives) says no, there are none, and
+    /// that is no error.
+    fn drives(&self) -> io::Result<Vec<Place>> {
+        Ok(Vec::new())
+    }
+
     /// The places of the folders that have a name here, where the
     /// system has them.
     fn named(&self) -> Vec<(Named, Place)>;
@@ -427,6 +495,38 @@ pub fn of_this_computer() -> Arc<dyn System> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_that_a_program_holds_is_told_from_every_other_failure() {
+        assert!(held().is_held());
+        let NotOpened::Failed(error) = held() else {
+            panic!("held is a failure");
+        };
+        assert_eq!(
+            error.to_string(),
+            "another program holds it back, and the service does not wait for that"
+        );
+        // A start that is held says the same, in the same words.
+        assert_eq!(NotStarted::Held.into_error().to_string(), error.to_string());
+        for other in [
+            NotOpened::NotThere,
+            NotOpened::NoVolume,
+            NotOpened::NoFolder("a file"),
+            NotOpened::Failed(io::Error::from(io::ErrorKind::PermissionDenied)),
+            NotOpened::Failed(io::Error::other("anything else")),
+            a_link_on_the_way(1, 2),
+        ] {
+            assert!(!other.is_held(), "{other:?}");
+        }
+        // Windows' own two words for a program that shares nothing.
+        for code in NOT_SHARED {
+            assert_eq!(
+                NotOpened::Failed(io::Error::from_raw_os_error(code)).is_held(),
+                cfg!(windows),
+                "{code}"
+            );
+        }
+    }
 
     #[test]
     fn nothing_is_there_has_to_be_said_twice() {
