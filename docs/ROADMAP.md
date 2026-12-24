@@ -1914,7 +1914,25 @@ each is marked. Two things were added to the third part on the same
 day, when the second part was built and its steps had left notes for
 this one: that each place of a schedule stands by itself, and how a
 scheduled scan comes to a file's package. Each is marked as well.
-Nothing of the third part is built.
+
+**The third part is being built before the run in the virtual
+machine**, since 2026-12-24, and not after it as the plan has it. The
+plan's reason for the order is that the step changes how the service
+is registered, and that holds for one thing in the step: that Windows
+starts the service again when it has failed. The rest is built on a
+branch of its own, `phase-6-schedules`, which stands on the phase's
+branch and is not merged into it before that run. So the run in the
+virtual machine is of the service as it has been reviewed, and what
+that run finds is mended there first and then brought over. On the
+branch nothing of the registration is touched, the list of privileges
+that the service keeps included: if a scan with the service's own
+rights turns out to need one more, the work stops there and waits. It
+is built in this order, and a review reads it at three points: a
+schedule as data and its two files, and the requests; then the way to
+a file's package, before the installed service uses it; then the
+scheduler, in two cuts, and what CI's Windows shows of it. That
+Windows starts the service again by itself is not built with it and
+not shown by it.
 
 **It begins with a fault in what is built**, which the review of this
 layout found. The first writing said that a folder which a schedule
@@ -3933,6 +3951,7 @@ control as built and not the first version.
 | 2026-12-23 | Windows is told one name of the check's own beside the open file, `checked.exe`, and no path of the file. The ending of a name picks Windows' reader of signatures for kinds of files that it tells by their ending, so a name that a caller wrote would pick it. Asked for by the review, which had tried it; CI's Windows showed the same. |
 | 2026-12-23 | A scan on what is open is told whose it is: handed somebody's rights, the program's own where those are the rights of whoever asked, or the program's own with nobody to say that. Only the last goes by no name: it looks for no file's package, and the reason that is reported with a finding says so. Laid out as one rule without the second kind, at the price that the service in a terminal looks for no package; built with it, and the review of what was built agreed. The service says whose a caller's scan is in one place, by how it reads for that caller, and the installed service never says the second. |
 | 2026-12-23 | The engine has one scan by paths, with the rights of the program and with no folder left out by where it is: the scan of a program that its user runs. Rights that a scan is handed and folders to leave out are taken by the walk on what is open and by nothing else. A scan by paths reads what a path leads to at the moment of each opening and waits where a program holds a file, and whoever can write where it goes decides both: it is no scan for somebody else's rights, and none to leave anything out for everybody. The review had said to keep the walk by paths that takes rights through the fourth step, as a control, and to take it out then. |
+| 2026-12-24 | The scans on a schedule are begun before the second piece's run in the virtual machine, and not after it as the plan has it. The plan's reason for the order is that the step changes how the service is registered, which holds for one thing in it: that Windows starts the service again when it has failed. Everything else is built on a branch of its own, `phase-6-schedules`, which stands on the phase's branch and is not merged into it before that run: the run in the virtual machine is then of the service as it was reviewed, and what it finds is mended on the phase's branch first. On the new branch the registration is closed, the privileges that the service keeps included, and so is the kit for the virtual machine. The run has waited since 2026-12-22 for the computer that the virtual machine is on. Advised by the review, as a matter of the order of work; the author's word ends it. |
 
 ## Open decisions
 
