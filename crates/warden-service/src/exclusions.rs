@@ -1552,6 +1552,10 @@ mod tests {
             unreachable!("not asked here")
         }
 
+        fn content_is_elsewhere(&self, _open: &File) -> std::io::Result<bool> {
+            unreachable!("not asked here")
+        }
+
         fn start(
             &self,
             _path: &std::path::Path,

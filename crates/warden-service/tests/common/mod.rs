@@ -913,9 +913,16 @@ pub struct Asked {
     /// each, whether another program holds it, and otherwise the
     /// system refuses.
     not_opened_as_files: std::sync::Mutex<Vec<(String, bool)>>,
+    /// What the system says when it refuses one of them, if a test
+    /// has words for it.
+    refusal: std::sync::Mutex<Option<String>>,
     /// Every name that was asked for as a file in an open folder, with
     /// the name of that folder: kept once a test asks for it.
     asked_for: std::sync::Mutex<Option<Vec<(String, String)>>>,
+    /// Names of files and folders whose content is said to be kept
+    /// elsewhere than on this disk, and of those of which the system
+    /// does not say.
+    kept_elsewhere: std::sync::Mutex<Vec<(String, bool)>>,
 }
 
 /// What a test does at a start: see [`Asked::at_each_start`].
@@ -955,8 +962,28 @@ impl Asked {
             listed_elsewhere: std::sync::Mutex::new(Vec::new()),
             said_to_be_at: std::sync::Mutex::new(Vec::new()),
             not_opened_as_files: std::sync::Mutex::new(Vec::new()),
+            refusal: std::sync::Mutex::new(None),
             asked_for: std::sync::Mutex::new(None),
+            kept_elsewhere: std::sync::Mutex::new(Vec::new()),
         })
+    }
+
+    /// Says that the content of what is called `name`, a file or a
+    /// folder, is kept elsewhere than on this disk.
+    pub fn is_kept_elsewhere(&self, name: &str) {
+        self.kept_elsewhere
+            .lock()
+            .unwrap()
+            .push((name.to_owned(), true));
+    }
+
+    /// Says that the system does not tell whether the content of what
+    /// is called `name` is on this disk.
+    pub fn does_not_say_where_its_content_is(&self, name: &str) {
+        self.kept_elsewhere
+            .lock()
+            .unwrap()
+            .push((name.to_owned(), false));
     }
 
     /// Says that a file called `name` is at `place`, whatever place it
@@ -976,6 +1003,14 @@ impl Asked {
             .lock()
             .unwrap()
             .push((name.to_owned(), false));
+    }
+
+    /// Says that the system refuses to open what is called `name` as a
+    /// file from an open folder, and says `words` when it does: what a
+    /// system says is not the program's to choose.
+    pub fn is_refused_as_a_file_with(&self, name: &str, words: &str) {
+        self.is_refused_as_a_file(name);
+        *self.refusal.lock().unwrap() = Some(words.to_owned());
     }
 
     /// Says that another program holds what is called `name` back when
@@ -1332,8 +1367,9 @@ impl Tree for Asked {
         match not_opened.iter().find(|(shut, _)| *shut == written) {
             Some((_, true)) => return Err(Unopened::Held),
             Some((_, false)) => {
+                let words = self.refusal.lock().unwrap().clone();
                 return Err(Unopened::Failed(io::Error::other(
-                    "the stand-in does not open it",
+                    words.unwrap_or_else(|| "the stand-in does not open it".to_owned()),
                 )));
             }
             None => {}
@@ -1393,6 +1429,21 @@ impl System for Asked {
 
     fn open_the_way(&self, place: &Place) -> Result<Vec<fs::File>, NotOpened> {
         self.real.open_the_way(place)
+    }
+
+    fn content_is_elsewhere(&self, open: &fs::File) -> io::Result<bool> {
+        let name = self
+            .real
+            .place_of(open)
+            .ok()
+            .and_then(|place| place.names.last().cloned())
+            .unwrap_or_default();
+        let said = self.kept_elsewhere.lock().unwrap();
+        match said.iter().find(|(kept, _)| *kept == name) {
+            Some((_, true)) => Ok(true),
+            Some((_, false)) => Err(io::Error::other("the stand-in does not say")),
+            None => self.real.content_is_elsewhere(open),
+        }
     }
 
     fn has_drives(&self) -> bool {

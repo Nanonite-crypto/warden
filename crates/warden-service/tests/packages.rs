@@ -572,6 +572,73 @@ fn one_of_the_two_files_whose_content_is_not_on_this_disk_ends_the_search() {
     );
     mark(&app.join(SIGNATURE_FILE), "+O");
     assert_eq!(sought(&computer, &own), is_elsewhere(SIGNATURE_FILE));
+    mark(&app.join(SIGNATURE_FILE), "-O");
+
+    // And a folder that is marked so: no name is asked for in it. The
+    // file's own folder, in a package that it would otherwise have.
+    // Whether Windows lets a program mark a folder so was not known
+    // when this was written: if it does not, that is said, and the
+    // rule is shown by the test with a stand-in alone.
+    use std::os::windows::fs::MetadataExt;
+    /// The mark of a file or folder whose content is kept elsewhere,
+    /// as a program may set it.
+    const FILE_ATTRIBUTE_OFFLINE: u32 = 0x0000_1000;
+    let deeper = app.join("deeper");
+    let below = deeper.join("app.bin");
+    a_file(&below);
+    assert_eq!(
+        sought(&computer, &below),
+        the_package(&app, "the app", "deeper\\app.bin")
+    );
+    let marked = std::process::Command::new("attrib")
+        .arg("+O")
+        .arg(&deeper)
+        .output()
+        .unwrap();
+    let is_marked = fs::metadata(&deeper)
+        .is_ok_and(|about| about.file_attributes() & FILE_ATTRIBUTE_OFFLINE != 0);
+    if !is_marked {
+        println!(
+            "not run: Windows did not mark a folder as one whose content is not on this disk \
+             ({marked:?})"
+        );
+        return;
+    }
+    assert_eq!(
+        sought(&computer, &below),
+        "ended: the content of the file's own folder is not on this disk, and the service asks \
+         for no name in such a folder"
+    );
+}
+
+/// The two names are asked for as they are written, in the layer of
+/// Windows that can tell upper and lower case apart. As Windows is set
+/// up unless somebody changed it, it takes the two for the same there
+/// as well, and a package whose two files are written in other letters
+/// is a package. A review found such packages among those that a
+/// person had installed: 9 of 177 on one computer.
+#[cfg(windows)]
+#[test]
+fn on_windows_the_two_files_are_found_under_their_names_in_other_letters() {
+    let (_keep, dir) = folder();
+    let computer = of_this_computer();
+    let app = dir.join("app");
+    let own = app.join("bin").join("app.bin");
+    a_file(&own);
+    fs::write(
+        app.join(BLOCK_MAP_FILE.to_lowercase()),
+        "the block map of the app",
+    )
+    .unwrap();
+    fs::write(
+        app.join(SIGNATURE_FILE.to_uppercase()),
+        "the signature of the app",
+    )
+    .unwrap();
+    assert_eq!(
+        sought(&computer, &own),
+        the_package(&app, "the app", "bin\\app.bin")
+    );
 }
 
 #[test]
@@ -626,6 +693,109 @@ fn a_name_that_the_system_refuses_or_that_a_program_holds_ends_the_search() {
              stand-in does not open it"
         )
     );
+}
+
+/// A scan does not go into a folder whose content a cloud service
+/// keeps, so no file that it reads lies below one that a listing
+/// showed it. The folders above where a scan starts were listed by
+/// nobody, and the search goes up through them: it asks each before it
+/// asks for a name in it, and at such a folder it ends. A name that is
+/// not there can be a question to the service that fills the folder
+/// in, which answers when it likes.
+///
+/// And a file of the two that is kept elsewhere is opened, asked, and
+/// not read. What marks either so is a stand-in's to say here, since
+/// only Windows marks anything so.
+#[test]
+fn nothing_is_asked_for_in_a_folder_whose_content_is_kept_elsewhere_and_no_such_file_is_read() {
+    let (_keep, dir) = folder();
+    let app = dir.join("app");
+    let own = app.join("programs").join("deeper").join("app.bin");
+    a_file(&own);
+    make_a_package_of(&app, "the app");
+    let no_name_in = |the_folder: &str| {
+        format!(
+            "ended: the content of {the_folder} is not on this disk, and the service asks for \
+             no name in such a folder"
+        )
+    };
+
+    // The file's own folder, the one above it, and the package's own,
+    // which is two above: the search ends at each, and no name was
+    // asked for in it.
+    for (kept_elsewhere, said, asked_in) in [
+        ("deeper", no_name_in("the file's own folder"), vec![]),
+        (
+            "programs",
+            no_name_in("the folder above the file's"),
+            vec!["deeper"],
+        ),
+        (
+            "app",
+            no_name_in("the folder 2 above the file's"),
+            vec!["deeper", "programs"],
+        ),
+    ] {
+        let asked = Asked::new();
+        asked.is_kept_elsewhere(kept_elsewhere);
+        asked.asked_for_as_files();
+        assert_eq!(sought_asking(&asked, &own), said);
+        let folders: Vec<String> = asked
+            .asked_for_as_files()
+            .into_iter()
+            .map(|(folder, _)| folder)
+            .collect();
+        assert_eq!(folders, asked_in, "{kept_elsewhere}");
+    }
+
+    // A folder above the package's is not come to: the search has its
+    // answer before it.
+    let asked = Asked::new();
+    asked.is_kept_elsewhere(dir.file_name().unwrap().to_str().unwrap());
+    assert_eq!(
+        sought_asking(&asked, &own),
+        the_package(&app, "the app", "programs\\deeper\\app.bin")
+    );
+    // But for a file in no package it is, and the search ends there
+    // and does not go on to the top.
+    let plain = dir.join("plain").join("file.bin");
+    a_file(&plain);
+    assert_eq!(
+        sought_asking(&asked, &plain),
+        no_name_in("the folder above the file's")
+    );
+
+    // A folder that does not say ends the search as well.
+    let asked = Asked::new();
+    asked.does_not_say_where_its_content_is("programs");
+    assert_eq!(
+        sought_asking(&asked, &own),
+        "ended: the folder above the file's did not say whether its content is on this disk: \
+         the stand-in does not say"
+    );
+
+    // One of the two files, in the package's own folder: opened, asked,
+    // and the search ends.
+    for name in [BLOCK_MAP_FILE, SIGNATURE_FILE] {
+        let asked = Asked::new();
+        asked.is_kept_elsewhere(name);
+        assert_eq!(
+            sought_asking(&asked, &own),
+            format!(
+                "ended: the content of {name}, 2 folders above the file's, is not on this \
+                 disk, and the service does not fetch it"
+            )
+        );
+        let asked = Asked::new();
+        asked.does_not_say_where_its_content_is(name);
+        assert_eq!(
+            sought_asking(&asked, &own),
+            format!(
+                "ended: {name}, 2 folders above the file's, did not say whether its content \
+                 is on this disk: the stand-in does not say"
+            )
+        );
+    }
 }
 
 /// The search goes by where the system says that the open file is, and
@@ -809,7 +979,7 @@ fn a_file_with_two_names_has_the_package_of_the_name_that_it_was_opened_by() {
 }
 
 #[test]
-fn a_log_is_told_where_the_file_is_and_why_its_search_ended_and_of_no_other_search() {
+fn a_log_is_told_why_a_search_ended_and_where_the_file_is_and_of_no_other_search() {
     let (_keep, dir) = folder();
     let app = dir.join("app");
     let own = app.join("bin").join("app.bin");
@@ -839,21 +1009,25 @@ fn a_log_is_told_where_the_file_is_and_why_its_search_ended_and_of_no_other_sear
         Sought::NoPackage
     ));
     assert_eq!(*lines.lock().unwrap(), Vec::<String>::new());
+    assert_eq!(way.take_ended(), (0, 0));
 
-    // One that ends: a line, with where the file is and why.
+    // One that ends: a line, with why and then where the file is. The
+    // reason is first, because a line is cut at a length and the place
+    // is the long part of it.
     asked.is_held_as_a_file(SIGNATURE_FILE);
     assert!(matches!(
         way.package_of(&File::open(&own).unwrap()),
         Sought::Ended(_)
     ));
+    let of_the_held_one = format!(
+        "the search for a file's package ended before it came to one: {SIGNATURE_FILE}, in the \
+         folder above the file's, is held back by another program, and the service does not \
+         wait for that; the file is at {}",
+        written(&own)
+    );
     assert_eq!(
         *lines.lock().unwrap(),
-        [format!(
-            "the search for the package of the file at {} ended before it came to one: \
-             {SIGNATURE_FILE}, in the folder above the file's, is held back by another program, \
-             and the service does not wait for that",
-            written(&own)
-        )]
+        std::slice::from_ref(&of_the_held_one)
     );
 
     // And one for a file that was not told where it is, which names no
@@ -867,9 +1041,113 @@ fn a_log_is_told_where_the_file_is_and_why_its_search_ended_and_of_no_other_sear
     assert_eq!(
         *lines.lock().unwrap(),
         [
-            "the search for the package of a file ended before it came to one: the open file \
-             was not told where it is: the stand-in does not say"
+            "the search for a file's package ended before it came to one: the open file was \
+             not told where it is: the stand-in does not say"
         ]
+    );
+
+    // Whoever can write files can have as many searches end as there
+    // are files, and a log loses its oldest lines when it is full. So
+    // the first eight are written and the rest are counted. Two are
+    // written by now; of ten more, six are.
+    lines.lock().unwrap().clear();
+    for _ in 0..10 {
+        way.package_of(&File::open(&own).unwrap());
+    }
+    assert_eq!(*lines.lock().unwrap(), vec![of_the_held_one.clone(); 6]);
+    // Whoever runs the scan asks how many there were when it is over,
+    // and the count begins anew with that: the next one is written
+    // again.
+    assert_eq!(way.take_ended(), (12, 4));
+    assert_eq!(way.take_ended(), (0, 0));
+    lines.lock().unwrap().clear();
+    way.package_of(&File::open(&own).unwrap());
+    assert_eq!(*lines.lock().unwrap(), [of_the_held_one]);
+    assert_eq!(way.take_ended(), (1, 0));
+
+    // A way without a log counts all the same.
+    let quiet: Arc<dyn System> = asked.clone();
+    let quiet = ByWhereItIs::new(quiet);
+    quiet.package_of(&File::open(&own).unwrap());
+    assert_eq!(quiet.take_ended(), (1, 0));
+}
+
+/// What a file is called is not this program's to choose, and a log is
+/// read by people: a name that would turn the direction of the text
+/// that follows it, or break the line, does neither there. And a long
+/// path loses its middle, so that the reason before it is never what
+/// is cut.
+#[cfg(unix)]
+#[test]
+fn a_line_of_the_log_is_safe_to_print_whatever_the_file_is_called() {
+    let (_keep, dir) = folder();
+    // A name with a character that turns the direction of text, and
+    // one that begins a new line.
+    let odd = dir.join("app").join("a\u{202e}b\nc").join("app.bin");
+    a_file(&odd);
+    // And a path that is longer than a line shows of one.
+    let mut long = dir.join("app");
+    long.extend(std::iter::repeat_n("n".repeat(100), 9));
+    let long = long.join("app.bin");
+    a_file(&long);
+    make_a_package_of(&dir.join("app"), "the app");
+    let asked = Asked::new();
+    asked.is_held_as_a_file(BLOCK_MAP_FILE);
+    let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+    let system: Arc<dyn System> = asked.clone();
+    let way = {
+        let lines = lines.clone();
+        ByWhereItIs::new(system).telling(Arc::new(move |line: &str| {
+            lines.lock().unwrap().push(line.to_owned());
+        }))
+    };
+    for file in [&odd, &long] {
+        assert!(matches!(
+            way.package_of(&File::open(file).unwrap()),
+            Sought::Ended(_)
+        ));
+    }
+    let lines = lines.lock().unwrap();
+    assert_eq!(lines.len(), 2);
+    for line in lines.iter() {
+        assert!(
+            line.starts_with(&format!(
+                "the search for a file's package ended before it came to one: {BLOCK_MAP_FILE}, \
+                 in the file's own folder, is held back by another program, and the service \
+                 does not wait for that; the file is at /"
+            )),
+            "{line}"
+        );
+        assert!(
+            !line.contains(['\u{202e}', '\n']),
+            "a character of a file's name that is not to be printed is in the line: {line:?}"
+        );
+    }
+    assert!(lines[0].ends_with("/app.bin"), "{}", lines[0]);
+    // The long one has lost its middle and kept both ends.
+    assert!(lines[1].len() < 900, "{}", lines[1].len());
+    assert!(lines[1].ends_with("/app.bin"), "{}", lines[1]);
+    drop(lines);
+
+    // What the system says when it refuses is not the program's to
+    // choose either, and is in the line before the place.
+    let asked = Asked::new();
+    asked.is_refused_as_a_file_with(BLOCK_MAP_FILE, "no\u{202e}t \u{7}now");
+    let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+    let system: Arc<dyn System> = asked.clone();
+    let way = {
+        let lines = lines.clone();
+        ByWhereItIs::new(system).telling(Arc::new(move |line: &str| {
+            lines.lock().unwrap().push(line.to_owned());
+        }))
+    };
+    way.package_of(&File::open(&long).unwrap());
+    let lines = lines.lock().unwrap();
+    assert!(lines[0].contains("was not opened: no"), "{}", lines[0]);
+    assert!(
+        !lines[0].contains(['\u{202e}', '\u{7}']),
+        "a character of the system's words that is not to be printed is in the line: {:?}",
+        lines[0]
     );
 }
 
@@ -1300,9 +1578,11 @@ fn a_file_below(folder: &Path, deeper: usize) -> Option<PathBuf> {
 /// of the package is written.
 ///
 /// What a Windows has installed is not this project's to say, so the
-/// test asserts one thing: if a file of a package could be opened at
-/// all, the way came to the package that the path says for at least
-/// one of them. The rest is printed, and the documents quote from it.
+/// test asserts two things and no more. If a file of a package could
+/// be opened at all, the way came to the package that the path says
+/// for at least one of them. And wherever it came to the package that
+/// the path says, the check says of the file what the search by names
+/// says of it. The rest is printed, and the documents quote from it.
 #[cfg(windows)]
 #[test]
 fn the_way_on_the_packages_of_the_store_that_this_windows_has() {
@@ -1399,6 +1679,7 @@ fn the_way_on_the_packages_of_the_store_that_this_windows_has() {
                 }
             };
             tried += 1;
+            let mut came_to_what_the_path_says = false;
             match way.package_of(&open) {
                 Sought::Package(reached) => {
                     found += 1;
@@ -1408,6 +1689,7 @@ fn the_way_on_the_packages_of_the_store_that_this_windows_has() {
                             .eq_ignore_ascii_case(&package.display().to_string());
                     if the_same {
                         as_the_path_says += 1;
+                        came_to_what_the_path_says = true;
                     }
                     println!(
                         "WAY    {inside}: a package at {}, in which the file is {}; as the \
@@ -1425,10 +1707,21 @@ fn the_way_on_the_packages_of_the_store_that_this_windows_has() {
             ) {
                 vouched_for += 1;
             }
-            let the_same = without_its_place(of_the_package(&examination))
-                == without_its_place(of_the_package(&by_names.examine(&file, None, true)));
+            let by_no_name = without_its_place(of_the_package(&examination));
+            let by_its_name =
+                without_its_place(of_the_package(&by_names.examine(&file, None, true)));
+            let the_same = by_no_name == by_its_name;
             if the_same {
                 as_by_names += 1;
+            }
+            // Where both ways came to the same folder for the file,
+            // they have to say the same of it: from the package's two
+            // files on, they are one way.
+            if came_to_what_the_path_says {
+                assert_eq!(
+                    by_no_name, by_its_name,
+                    "{inside}: the two ways came to one package and say two things of the file"
+                );
             }
             println!(
                 "WAY       the check, by no name: the package route: {}; in all: {}; the same as \

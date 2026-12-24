@@ -48,9 +48,29 @@
 //! | Something that the system refuses, or a file that another program holds | The search ends with no package |
 //! | A file whose content is not on this disk | The search ends with no package. Nothing is read through what was opened |
 //!
-//! Where the search ends, the check is told why, and so is the log if
-//! there is one. The scan of the file is over by then and is not
-//! undone: the finding stays as it is, with the reason beside it.
+//! And before either name is asked for in a folder, the folder itself
+//! is asked whether its content is kept elsewhere: a folder that a
+//! cloud service fills in. In such a folder a name that is not there
+//! can be a question to that service, which answers when it likes. A
+//! scan does not go into such a folder, so no file that it reads lies
+//! below one that a listing has shown it. But the folders above where
+//! a scan starts were listed by nobody, and the search goes up through
+//! them. At such a folder the search ends, with no name asked for in
+//! it.
+//!
+//! Where the search ends, the check is told why. The scan of the file
+//! is over by then and is not undone: the finding stays as it is, with
+//! the reason beside it.
+//!
+//! # The log
+//!
+//! A log that is handed to the way is told of a search that ended:
+//! why, and where the file is. Whoever can write files can have as
+//! many searches end as there are files with a finding that gives way,
+//! and a log has a size at which its oldest lines go. So only the
+//! first [`WRITTEN_ONE_BY_ONE`] are written, and the rest are counted:
+//! [`ByWhereItIs::take_ended`] says how many, and begins anew. Whoever
+//! runs a scan asks it when the scan is over.
 //!
 //! On Windows the rows are cut where Windows cuts them. A link that was
 //! made as a folder's, which is a junction or a symbolic link for a
@@ -87,21 +107,31 @@
 
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io;
 use std::sync::Arc;
 
 use warden_trust::package::{
     BLOCK_MAP_FILE, ByPlace, FOLDERS_ASKED, Reached, SIGNATURE_FILE, Sought,
 };
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use warden_engine::text::printable;
+
 use crate::Log;
 use crate::places::{NotOpened, Place, System, Unopened};
+
+/// How many searches that ended are written to the log one by one,
+/// counted from when the count was last taken. Those after them are
+/// only counted.
+pub const WRITTEN_ONE_BY_ONE: u64 = 8;
 
 /// The way to a file's package by where the open file is: see the
 /// [module](self).
 pub struct ByWhereItIs {
     system: Arc<dyn System>,
     log: Option<Arc<Log>>,
+    /// How many searches have ended since the count was last taken.
+    ended: AtomicU64,
 }
 
 impl std::fmt::Debug for ByWhereItIs {
@@ -123,21 +153,12 @@ fn above(up: usize) -> String {
     }
 }
 
-/// Whether the content of an open file is kept elsewhere than on this
-/// disk, as the system marks such a file. Nothing is marked so on a
-/// system other than Windows.
-fn content_is_elsewhere(open: &File) -> io::Result<bool> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        Ok(warden_engine::tree::content_is_elsewhere(
-            open.metadata()?.file_attributes(),
-        ))
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = open;
-        Ok(false)
+/// The same folder as the one that a sentence is about.
+fn the_folder(up: usize) -> String {
+    match up {
+        0 => "the file's own folder".to_owned(),
+        1 => "the folder above the file's".to_owned(),
+        up => format!("the folder {up} above the file's"),
     }
 }
 
@@ -145,17 +166,77 @@ impl ByWhereItIs {
     /// The way, asking `system`.
     #[must_use]
     pub fn new(system: Arc<dyn System>) -> Self {
-        Self { system, log: None }
+        Self {
+            system,
+            log: None,
+            ended: AtomicU64::new(0),
+        }
     }
 
-    /// The same, with a line to `log` for every search that ends before
-    /// it comes to an answer: where the file is, and why the search
-    /// ended. The line names a place, so `log` is one that is closed to
-    /// the users of the computer.
+    /// The same, with a line to `log` for a search that ends before it
+    /// comes to an answer: why the search ended, and where the file
+    /// is. Only the first [`WRITTEN_ONE_BY_ONE`] are written, see
+    /// [the module](self#the-log). The line names a place, so `log` is
+    /// one that is closed to the users of the computer.
     #[must_use]
     pub fn telling(mut self, log: Arc<Log>) -> Self {
         self.log = Some(log);
         self
+    }
+
+    /// How many searches have ended before they came to an answer since
+    /// this was last asked, and how many of them were not written to
+    /// the log. The count begins anew with the question.
+    pub fn take_ended(&self) -> (u64, u64) {
+        let ended = self.ended.swap(0, Ordering::SeqCst);
+        (ended, ended.saturating_sub(WRITTEN_ONE_BY_ONE))
+    }
+
+    /// Counts a search that ended, and writes it to the log if it is
+    /// one of the first. `at` is where the file is, if the system said.
+    fn ended(&self, why: &str, at: Option<&Place>) {
+        let so_far = self.ended.fetch_add(1, Ordering::SeqCst);
+        let Some(log) = &self.log else {
+            return;
+        };
+        if so_far >= WRITTEN_ONE_BY_ONE {
+            return;
+        }
+        // The reason first: a line has a length at which it is cut, and
+        // the place is the long part. What Windows says in an error and
+        // what a file is called are not this program's words, so the
+        // line is made safe to print as a whole.
+        let line = match at {
+            Some(place) => format!(
+                "the search for a file's package ended before it came to one: {why}; the file \
+                 is at {}",
+                crate::exclusions::shown(&self.system.written(place))
+            ),
+            None => format!("the search for a file's package ended before it came to one: {why}"),
+        };
+        log(&printable(&line, crate::log::MAX_LINE));
+    }
+
+    /// Whether a name may be asked for in the open folder that is `up`
+    /// above the file's own: not in one whose content is kept
+    /// elsewhere.
+    ///
+    /// # Errors
+    ///
+    /// With why the search ends at this folder.
+    fn may_be_asked(&self, folder: &File, up: usize) -> Result<(), String> {
+        match self.system.content_is_elsewhere(folder) {
+            Ok(false) => Ok(()),
+            Ok(true) => Err(format!(
+                "the content of {} is not on this disk, and the service asks for no name in \
+                 such a folder",
+                the_folder(up)
+            )),
+            Err(error) => Err(format!(
+                "{} did not say whether its content is on this disk: {error}",
+                the_folder(up)
+            )),
+        }
     }
 
     /// One of the two files of a package, asked for by its name in an
@@ -190,7 +271,7 @@ impl ByWhereItIs {
                 return Err(format!("{name}, {}, was not opened: {error}", above(up)));
             }
         };
-        match content_is_elsewhere(&open) {
+        match self.system.content_is_elsewhere(&open) {
             Ok(false) => Ok(Some(open)),
             Ok(true) => Err(format!(
                 "the content of {name}, {}, is not on this disk, and the service does not fetch it",
@@ -235,6 +316,7 @@ impl ByWhereItIs {
                 }
             })?;
         for (up, folder) in way.iter().rev().enumerate().take(FOLDERS_ASKED) {
+            self.may_be_asked(folder, up)?;
             let Some(block_map) = self.one_of_the_two(folder, BLOCK_MAP_FILE, up)? else {
                 continue;
             };
@@ -269,11 +351,7 @@ impl ByPlace for ByWhereItIs {
             Ok(place) => place,
             Err(error) => {
                 let why = format!("the open file was not told where it is: {error}");
-                if let Some(log) = &self.log {
-                    log(&format!(
-                        "the search for the package of a file ended before it came to one: {why}"
-                    ));
-                }
+                self.ended(&why, None);
                 return Sought::Ended(why);
             }
         };
@@ -281,13 +359,7 @@ impl ByPlace for ByWhereItIs {
             Ok(Some(reached)) => Sought::Package(reached),
             Ok(None) => Sought::NoPackage,
             Err(why) => {
-                if let Some(log) = &self.log {
-                    log(&format!(
-                        "the search for the package of the file at {} ended before it came to \
-                         one: {why}",
-                        self.system.written(&place)
-                    ));
-                }
+                self.ended(&why, Some(&place));
                 Sought::Ended(why)
             }
         }

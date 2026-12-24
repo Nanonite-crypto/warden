@@ -1573,6 +1573,11 @@ impl System for Windows {
         super::twice(|| Self::open_once(place, TO_LIST))
     }
 
+    fn content_is_elsewhere(&self, open: &File) -> io::Result<bool> {
+        let (attributes, _) = what_it_is(open.as_raw_handle())?;
+        Ok(content_is_elsewhere(attributes))
+    }
+
     fn open_the_way(&self, place: &Place) -> Result<Vec<File>, NotOpened> {
         // The folder at the place itself is opened for what a folder
         // on the way is opened for, like every folder above it.

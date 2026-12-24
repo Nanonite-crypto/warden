@@ -365,6 +365,10 @@ impl System for Unix {
         super::twice(|| open_once(place))
     }
 
+    fn content_is_elsewhere(&self, _open: &File) -> io::Result<bool> {
+        Ok(false)
+    }
+
     fn open_the_way(&self, place: &Place) -> Result<Vec<File>, NotOpened> {
         let mut way = Vec::with_capacity(place.names.len() + 1);
         let last = down(place, false, &mut |folder| way.push(folder))?;

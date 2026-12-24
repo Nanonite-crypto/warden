@@ -245,6 +245,21 @@ pub trait System: Places + Tree {
     /// was not opened. "Nothing is there" is not asked twice here.
     fn open_the_way(&self, place: &Place) -> Result<Vec<File>, NotOpened>;
 
+    /// Whether the content of what is open, a file or a folder, is
+    /// kept elsewhere than on this disk, as the system marks such a
+    /// thing: a cloud service keeps it, and would fetch it for whoever
+    /// reads the file or asks for a name in the folder. A scan that
+    /// lists a folder is told by the listing, before anything is
+    /// opened. This is for what no listing has judged: the folders
+    /// above a file, and a file that is asked for by a name of the
+    /// program's own. Nothing is marked so on systems other than
+    /// Windows.
+    ///
+    /// # Errors
+    ///
+    /// If the system does not say what is open.
+    fn content_is_elsewhere(&self, open: &File) -> io::Result<bool>;
+
     /// Opens what is at `path` for a scan to start at: a path that a
     /// caller named, in the form in which every name is taken as it is
     /// written. It is the one question here that goes by a whole path.
