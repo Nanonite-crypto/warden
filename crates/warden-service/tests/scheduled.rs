@@ -1845,7 +1845,9 @@ fn a_service_that_has_stopped_looking_at_its_clock_says_so_to_every_caller() {
     assert_eq!(service.user().status().unwrap().notes, [""; 0]);
     service.clock.turn_to("2026-12-24 03:36");
     let stopped = "no scan on a schedule starts at present: the service last looked at its \
-                   clock 6 minutes ago, and it is to look once a minute";
+                   clock 6 minutes ago, and it is to look once a minute. If the computer has \
+                   just woken from sleep, the next look comes within a minute; if this is \
+                   still said after that, the service's looks have stopped";
     assert_eq!(service.user().status().unwrap().notes, [stopped]);
     assert_eq!(service.user().schedules().unwrap().notes, [stopped]);
     assert_eq!(admin.schedules().unwrap().notes, [stopped]);
@@ -1861,7 +1863,9 @@ fn a_service_that_has_stopped_looking_at_its_clock_says_so_to_every_caller() {
         service.user().status().unwrap().notes,
         [
             "no scan on a schedule starts at present: the service last looked at its clock 66 \
-             minutes ago, and it is to look once a minute"
+             minutes ago, and it is to look once a minute. If the computer has just woken \
+             from sleep, the next look comes within a minute; if this is still said after \
+             that, the service's looks have stopped"
         ]
     );
 

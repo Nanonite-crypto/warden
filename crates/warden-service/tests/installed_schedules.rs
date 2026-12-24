@@ -821,6 +821,23 @@ fn the_installed_service_runs_its_schedules_by_the_computers_clock() {
                             in_the_package.len(),
                             said.line
                         );
+                        // Every file that the check was asked about is
+                        // either vouched for or reported with a reason.
+                        // The rule matches every file, so a file that
+                        // is not vouched for is reported, and the two
+                        // add up. If they do not, the check gave a
+                        // reason that this test does not know by name,
+                        // and such a reason would go unseen below.
+                        let accounted_for =
+                            said.vouched + said.why_not.iter().map(|(_, files)| files).sum::<u64>();
+                        if accounted_for != said.asked {
+                            wrong.push(format!(
+                                "the check of who signed a file was asked about {} files, and \
+                                 the line about it accounts for {accounted_for}: vouched for, \
+                                 or not for a reason that this test knows. The line: {}",
+                                said.asked, said.line
+                            ));
+                        }
                         // A file of the package is reported for one of
                         // two reasons: Windows says that the signature
                         // holds and does not know whether a certificate

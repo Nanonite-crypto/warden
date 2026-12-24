@@ -1623,7 +1623,13 @@ at its clock, in time that no setting of a clock moves, and once that
 is more than five minutes ago while a schedule is set, every caller is
 told that no scan on a schedule starts and for how many minutes the
 service has not looked. Nothing is written about it, since the look
-that would write is the one that does not come.
+that would write is the one that does not come. The service cannot
+tell a look that waits from a computer that slept: where the count of
+time goes on during a sleep, which by what is known here it does on
+Windows and which was not tried, a caller who asks in the minute after
+the computer has woken is told the same though nothing is wrong. So
+the sentence says how to tell the two apart, which is to ask again a
+minute later.
 
 Nothing reaches into the call that such a scan waits in. Its thread
 is left where it is until it comes back or the service ends. It holds

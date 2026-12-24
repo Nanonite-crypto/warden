@@ -4445,6 +4445,38 @@ when nothing runs. That Windows starts the service again after a
 failure. And all of it in the virtual machine, whose kit does not
 carry this test.
 
+**What the review said of it**, at the last of its three stops, where
+it read everything since the second cut (`0aba374`): the stop is
+passed, the mends are as asked, and nothing has to change before the
+run in the virtual machine. Three things came of it.
+
+- The test knew the check's reasons by their names, and a reason that
+  is not among them went unseen. It also holds now that the files
+  which were vouched for and those with a reason add up to the files
+  that the check was asked about: 0, 169 and 1 of 170 in the run
+  above.
+- The note about a service that has stopped looking at its clock can
+  be wrong for a minute after a computer has woken, where the count of
+  time goes on during a sleep. The service cannot tell the two apart.
+  The sentence says how to: ask again a minute later.
+- A fourth way for what a signature is worth to the installed service,
+  which is with [the open decisions](#open-decisions), and the advice
+  to keep what the check said in the log for now and, once that is
+  decided, to put one number beside a scan's end in the history: how
+  many of the files that are reported have a signature that holds, of
+  a publisher on the list, whose revocation is not known. As it is,
+  "170 files, 170 detected" reads like a disaster to whoever does not
+  read the log.
+
+For the run in the virtual machine the review advises to carry this
+test, or a shorter one, since that is the one place where three things
+can be shown: the service stopped by Windows under a scan on a
+schedule and the scan run once more after the start, a schedule that
+came due while the machine was off, and Windows starting the service
+again. And to say beforehand what the scan of a package is expected to
+show there: a fresh machine will most likely have nothing stored
+either.
+
 ## Decisions
 
 | Date | Decision |
@@ -4712,12 +4744,33 @@ carry this test.
   file that any user can put on the disk. Or count a signature that
   holds and whose revocation is not known, for the service only: that
   is what Windows itself does, and what the decision of 2026-11-21
-  ruled out for every scan. Nothing is changed.
+  ruled out for every scan. The review advises against it: a
+  certificate that was stolen and revoked would count for exactly the
+  scan that nobody watches.
+
+  The review proposed a fourth: ask in two steps. First without the
+  network, as now; and only if the answer is `revocation_unknown`,
+  once more with it. That answer is given only where a signature holds
+  and its signer is on the trust list, by its names and by its chain.
+  So the address that is then called comes out of a certificate that
+  the authority of a listed publisher issued, and not out of whatever
+  a user put on the disk: a file with a certificate of the user's own
+  making is `not_listed`, and nobody is asked. What would have to be
+  looked at first, none of it tried: whether Windows calls only
+  addresses out of that chain in the second question, or also ones
+  that come with the file beside it, the chain of a time stamp before
+  all; that the second question is about the same open file; a limit
+  of time for the call and one try for a publisher's authority in a
+  scan, so that a night without a network does not wait for every
+  file; and that the call tells a server that a file of this publisher
+  is on this computer. Nothing is changed, and nothing is built.
 - **Whether a scan on a schedule has a longest time as a whole.** The
   bound above is for one file, and the watch gives up a scan that does
   not move. A scan that moves all the time through terabytes of large
   files is neither, and runs for as long as it takes; the next
-  schedule waits behind it. The review named it. Nothing is built.
+  schedule waits behind it. The review named it, and advises none for
+  now: the history says how long each scan ran, and a real night can
+  be looked at first. Nothing is built.
 - **Real samples, scanned and never run.** Asked on 2026-11-25: whether
   Warden's detection can be measured on real malware, scanned inside the
   offline virtual machine and never executed. The evaluation says it can,

@@ -2165,6 +2165,12 @@ impl Server {
     /// [`NO_LOOK_SAID_AFTER`]: nothing starts a scan on a schedule but
     /// a look, and a look that waits somewhere says nothing by itself.
     /// A service that nothing has ever made look says nothing here.
+    ///
+    /// The service cannot tell a look that waits from a computer that
+    /// slept. Where the count of time goes on while a computer sleeps,
+    /// a caller who asks in the minute after it has woken is told this
+    /// though nothing is wrong, so the sentence says how to tell the
+    /// two apart: by asking again a minute later.
     fn no_look_note(&self) -> Option<String> {
         let last = (*self
             .last_look
@@ -2174,7 +2180,9 @@ impl Server {
         (since > NO_LOOK_SAID_AFTER).then(|| {
             format!(
                 "no scan on a schedule starts at present: the service last looked at its \
-                 clock {} minutes ago, and it is to look once a minute",
+                 clock {} minutes ago, and it is to look once a minute. If the computer has \
+                 just woken from sleep, the next look comes within a minute; if this is \
+                 still said after that, the service's looks have stopped",
                 since.as_secs() / 60
             )
         })
