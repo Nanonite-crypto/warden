@@ -2085,6 +2085,20 @@ fn a_scan_on_a_schedule_clears_a_file_of_a_signed_package_by_where_it_is() {
         lines(&service.log)
     );
 
+    // What the check said, in one line of the log: nobody is handed
+    // the report of such a scan, where each finding says it.
+    let said = service.logged("scan 1: the check of who signed a file");
+    assert!(
+        said.len() == 1
+            && said[0].starts_with(
+                "scan 1: the check of who signed a file was asked about 3 files and vouched \
+                 for 1. Why not, for those that are reported: 1 invalid (the first: "
+            )
+            && said[0].contains("); 1 no_signature (the first: "),
+        "{:#?}",
+        lines(&service.log)
+    );
+
     // The next night the system refuses the list of a package's files
     // wherever it is asked for one: every search ends, each finding
     // stays, and the log says so, with their number at the scan's end.
@@ -2110,12 +2124,33 @@ fn a_scan_on_a_schedule_clears_a_file_of_a_signed_package_by_where_it_is() {
           and a finding in such a file was not held against a package"
         ]
     );
+    let said = service.logged("scan 2: the check of who signed a file");
+    assert!(
+        said.len() == 1
+            && said[0].starts_with(
+                "scan 2: the check of who signed a file was asked about 3 files and vouched \
+                 for 0. Why not, for those that are reported: 3 not_checked (the first: the \
+                 search for the file's package ended before it came to one: "
+            ),
+        "{:#?}",
+        lines(&service.log)
+    );
     // The count was this scan's: the night after says nothing of it.
     service.system.is_opened_as_a_file_again("AppxBlockMap.xml");
     service.minutes_pass_until("2026-12-26 03:00");
     service.is_idle();
     assert_eq!(service.history().scans[2].end.as_ref().unwrap().detected, 2);
     assert!(service.logged("scan 3: for ").is_empty());
+    let said = service.logged("scan 3: the check of who signed a file");
+    assert!(
+        said.len() == 1
+            && said[0].starts_with(
+                "scan 3: the check of who signed a file was asked about 3 files and vouched \
+                 for 1. "
+            ),
+        "{:#?}",
+        lines(&service.log)
+    );
 }
 
 /// A clock that shows no time that a schedule could go by starts no

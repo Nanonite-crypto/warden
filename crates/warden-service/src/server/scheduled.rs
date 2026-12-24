@@ -113,7 +113,8 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use warden_engine::text::printable;
 use warden_engine::{
-    CancelToken, Detection, LeaveOut, Progress, ScanObserver, ScanReport, SkipReason, Start, Whose,
+    CancelToken, Detection, LeaveOut, Progress, ScanObserver, ScanReport, SkipReason, Start,
+    TrustAnswer, Whose,
 };
 use warden_ipc::{
     Asked, Found, LastRun, NotScanned, PassedOver, ReadAs, RunEnd, Runs, ScanEnd, ScanStart,
@@ -414,6 +415,65 @@ impl Drop for OwnHistory<'_> {
             self.in_history.ended = true;
         }
     }
+}
+
+/// How many characters of what the check of who signed a file said of
+/// one file are put into the log, and how many the line about a scan
+/// has at most: room for every reason that the check has, each with
+/// what was said of one file, within what a line of the log holds.
+const SIGNATURE_SAID_CHARS: usize = 200;
+const SIGNATURES_SAID_CHARS: usize = 2000;
+
+/// What the check of who signed a file said in a scan, as the words
+/// that follow "scan N: " in the log: how many files it was asked
+/// about, how many it vouched for, and for the files that the scan
+/// reports why it did not vouch for them. That is by the check's own
+/// word for the reason, the reason of the most files first, each with
+/// what the check said of the first such file in the report. Nothing
+/// for a scan that asked about no file.
+///
+/// A caller's scan has a report in which every finding says this. A
+/// scan on a schedule has no report that anybody is handed: without
+/// this line, whoever reads that a night's scan reported the files of
+/// a signed program could not find out why the signature did not
+/// count. What the check says of a file names who signed it and no
+/// place.
+fn signatures_in_words(report: &ScanReport) -> Option<String> {
+    let asked = report.stats.trust_checks;
+    if asked == 0 {
+        return None;
+    }
+    let mut why_not: Vec<(&str, u64, &str)> = Vec::new();
+    for detection in &report.detections {
+        let Some(TrustAnswer::NotTrusted { reason, detail }) = &detection.trust else {
+            continue;
+        };
+        match why_not
+            .iter_mut()
+            .find(|(word, ..)| *word == reason.as_ref())
+        {
+            Some((_, files, _)) => *files += 1,
+            None => why_not.push((reason.as_ref(), 1, detail)),
+        }
+    }
+    why_not.sort_by(|one, other| other.1.cmp(&one.1).then_with(|| one.0.cmp(other.0)));
+    let mut said = format!(
+        "the check of who signed a file was asked about {asked} {} and vouched for {}",
+        if asked == 1 { "file" } else { "files" },
+        report.stats.files_trusted
+    );
+    for (index, (word, files, first)) in why_not.iter().enumerate() {
+        said.push_str(if index == 0 {
+            ". Why not, for those that are reported: "
+        } else {
+            "; "
+        });
+        said.push_str(&format!(
+            "{files} {word} (the first: {})",
+            printable(first, SIGNATURE_SAID_CHARS)
+        ));
+    }
+    Some(said)
 }
 
 /// What came of opening the places of a schedule, each by its index
@@ -1718,6 +1778,12 @@ impl Server {
                 ));
                 self.say_what_moved(number, &moved);
                 self.say_what_was_not_told(number, report);
+                if let Some(said) = signatures_in_words(report) {
+                    (self.log)(&printable(
+                        &format!("scan {number}: {said}"),
+                        SIGNATURES_SAID_CHARS,
+                    ));
+                }
             }
             Some(Err(_)) => (self.log)(&printable(
                 &format!(
@@ -2266,6 +2332,102 @@ mod tests {
             }
         }
         report
+    }
+
+    #[test]
+    fn what_the_signature_check_said_is_counted_by_reason_with_the_first_of_each() {
+        use warden_engine::Verdict;
+
+        // A scan that asked about no file says nothing of the check.
+        let mut report = a_report_with(&[]);
+        assert_eq!(signatures_in_words(&report), None);
+
+        let reported = |path: &str, trust: Option<TrustAnswer>| Detection {
+            path: PathBuf::from(path),
+            size: 0,
+            sha256: String::new(),
+            verdict: Verdict::Malicious,
+            trust,
+            findings: Vec::new(),
+            findings_omitted: 0,
+        };
+        let not = |reason: &'static str, detail: &str| {
+            Some(TrustAnswer::NotTrusted {
+                reason: reason.into(),
+                detail: detail.to_owned(),
+            })
+        };
+
+        // Every file that it was asked about was vouched for.
+        report.stats.trust_checks = 1;
+        report.stats.files_trusted = 1;
+        assert_eq!(
+            signatures_in_words(&report).as_deref(),
+            Some("the check of who signed a file was asked about 1 file and vouched for 1")
+        );
+
+        // The reason of the most files first, and two of as many by
+        // their words; of each the first in the report. A file that
+        // nobody was asked about and one that is reported though it
+        // was vouched for are no file that the check did not vouch
+        // for.
+        report.stats.trust_checks = 6;
+        report.detections = vec![
+            reported("/a/1", not("revocation_unknown", "signed for A")),
+            reported("/a/2", not("invalid", "not in the list")),
+            reported("/a/3", not("revocation_unknown", "signed for C")),
+            reported("/a/4", None),
+            reported(
+                "/a/5",
+                Some(TrustAnswer::Trusted {
+                    publisher: "Somebody".to_owned(),
+                    route: "embedded".into(),
+                    detail: "signed".to_owned(),
+                }),
+            ),
+            reported("/a/6", not("invalid", "does not cover itself")),
+            reported("/a/7", not("no_signature", "none was found")),
+        ];
+        assert_eq!(
+            signatures_in_words(&report).as_deref(),
+            Some(
+                "the check of who signed a file was asked about 6 files and vouched for 1. Why \
+                 not, for those that are reported: 2 invalid (the first: not in the list); 2 \
+                 revocation_unknown (the first: signed for A); 1 no_signature (the first: none \
+                 was found)"
+            )
+        );
+        report
+            .detections
+            .push(reported("/a/8", not("revocation_unknown", "signed for D")));
+        report.stats.trust_checks = 7;
+        assert!(
+            signatures_in_words(&report)
+                .unwrap()
+                .contains("reported: 3 revocation_unknown (the first: signed for A); 2 invalid (")
+        );
+
+        // What the check said of a file can have a name in it that
+        // somebody else wrote: it is cut, and nothing in it moves a
+        // line of the log.
+        report.detections = vec![reported(
+            "/a/1",
+            not(
+                "not_listed",
+                &format!("signed for a\nb{}", "x".repeat(SIGNATURE_SAID_CHARS)),
+            ),
+        )];
+        report.stats.trust_checks = 1;
+        report.stats.files_trusted = 0;
+        assert_eq!(
+            signatures_in_words(&report).unwrap(),
+            format!(
+                "the check of who signed a file was asked about 1 file and vouched for 0. Why \
+                 not, for those that are reported: 1 not_listed (the first: signed for \
+                 a\u{fffd}b{}...)",
+                "x".repeat(SIGNATURE_SAID_CHARS - "signed for a b".len())
+            )
+        );
     }
 
     #[test]
