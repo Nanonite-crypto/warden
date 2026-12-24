@@ -4359,12 +4359,12 @@ a published rule that is wrong about clean files, which is the kind of
 finding that gives way to a signature. The clock is the computer's,
 and the second user is a user of the computer.
 
-| What the layout asked for | What the run of `8b6e8e2` showed |
+| What the layout asked for | What the run of `8b6e8e2` showed, and the two runs after it but for the times |
 |---|---|
 | A schedule a minute ahead runs with the service's rights and is in the history as scheduled | Three schedules, set for the minute after next by the service's own clock, which the test finds through the service's answers. The first scan had ended 182 seconds after the service was installed: the three minutes for which a service that has just started does nothing about a schedule, and the scan. The history has it as started by a schedule and read as the service |
 | The second user is refused one, and is told what a user is told | Refused to set one and to take one back, as a caller who is no administrator. Told when each runs, how much it scans, how its last scan ended and how many places that did not scan; not which folders, who set them or when. The command line, started by that user, names no folder |
 | A folder that the second user replaced by a link is not scanned, and nothing behind the link is opened | The second user took the folder away and put a junction in its place, to a folder with a threat in it. The scan did not scan the place, "there is a link at its place, and no folder", read the two files of the schedule's other folder and nothing else, and every caller is told that one place was not scanned |
-| The installed service scans a file in a package | A package of the Store that the runner has: 170 files, 4 of which begin as a program begins. The service came to the package by where each open file is, with its own rights, and Windows found the package's signature to hold for 169 of them; the 170th is the signature file, which nothing covers. **None of them was cleared**, which is the next block |
+| The installed service scans a file in a package | A package of the Store that the runner has: 170 files, 4 of which begin as a program begins. The service came to the package by where each open file is, with its own rights, and a signature was found to hold for 169 of them, which for the 165 that are no program can only be the package's own; the 170th is the signature file, which nothing covers. **None of them was cleared**, which is the next block |
 | Not in the layout's list: "everything", with the rights of the installed service, which the second cut had left open | Windows named the drives, `C:\` and `D:\` on the runner, and the scan started at both. An administrator stopped it after 36 files, and it is in the history and in what every caller is told as stopped |
 
 **What the first run found.** The first run, of `dc3bff4`, held in
@@ -4377,9 +4377,10 @@ that the certificate names; the certificate comes out of the file that
 is scanned; and the service would make that call as the computer. So a
 signature counts for the installed service only where Windows has
 stored that its certificates were not revoked, and on the runner it
-had nothing stored. The check found the signature of Microsoft
-Corporation to hold for 169 files and vouched for none of them, each
-for the reason `revocation_unknown`. The test's own process, an
+had nothing stored. The check found a signature of a publisher on
+its list to hold for 169 files, the package's own, of Microsoft
+Corporation, for at least 165 of them, and vouched for none, each for
+the reason `revocation_unknown`. The test's own process, an
 administrator's, then asked about three files of the same package:
 without the network it was told the same, and with it "trusted,
 Microsoft Corporation, by the package".
@@ -4414,10 +4415,10 @@ only some lines of the service's log. Two things came of it:
 step asked to have measured. What a package is worth is read anew for
 every file of it: the two files that describe it, 58 KB and 12 KB in
 this package, and Windows' word on the signature in them. The scan of
-the 170 files, every one of them asked about, took 2.47 seconds in the
-first run and 2.17 in the second, with the service as the tests build
-it, which is without optimisation. That is 13 to 15 thousandths of a
-second for a file, reading and rules included. A scan asks about a
+the 170 files, every one of them asked about, took 2.47, 2.17, 1.55
+and 2.49 seconds in its four runs so far, with the service as the
+tests build it, which is without optimisation. That is 9 to 15
+thousandths of a second for a file, reading and rules included. A scan asks about a
 file only when a finding in it would give way, which with rules that
 are right about most files is a few files in a night. Nothing is
 remembered, as built.

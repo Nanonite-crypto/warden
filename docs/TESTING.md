@@ -4119,7 +4119,13 @@ network and with it. That is another account than the service's, so it
 is printed to be read beside what the service said, and asserts
 nothing.
 
-**On CI**, where it has run twice.
+**On CI.** Its first two runs are told here. The two after them, of
+`0aba374` and `1cafa3e`, said the same as the second but for the
+times: the first scan had ended after 182 and 181 seconds, the scan of
+the package took 1.55 and 2.49 seconds, and the scan of everything had
+read 32 and 33 files when it was stopped. The last of them also held
+that the files which the check vouched for and those with a reason add
+up to the files that it was asked about, 0 and 170 of 170.
 
 The first run, of `dc3bff4`: 1,150 tests on Linux, none failed. On
 Windows 1,235 passed and this one failed, in the row of the package

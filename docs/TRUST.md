@@ -435,9 +435,10 @@ wish: the address that Windows would ask comes out of the file that is
 scanned, and the service would call it
 [as the computer](ARCHITECTURE.md#with-the-callers-rights). What that
 costs was seen on CI's Windows, where nothing was stored for the
-account that the service runs as. A scan on a schedule found the
-signature of Microsoft Corporation to hold for 169 files of an app of
-the Store and cleared none of them, each for the reason
+account that the service runs as. A scan on a schedule found a
+signature of a listed publisher to hold for 169 files of an app of the
+Store, the app's own signature of Microsoft Corporation for at least
+165 of them, and cleared none, each for the reason
 `revocation_unknown`; the same check with the network, asked about
 three of those files by the test's own process, called them trusted. [Whether that stays so](ROADMAP.md#open-decisions) is
 not decided. At the end of a scan on a schedule the service's log says
