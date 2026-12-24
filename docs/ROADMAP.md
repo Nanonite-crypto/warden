@@ -4139,9 +4139,11 @@ after the service had been started, and 185 seconds after on CI's
 Linux.
 
 **Not shown.** The question which drives "everything" means: its code
-for Windows was built on CI and no test calls it there. The installed
-service on CI is the first that will, in the fifth step, which is
-also the first time that the installed service runs a schedule. A
+for Windows was built on CI and no test called it there, until
+[the second cut](#the-schedulers-second-cut-as-built) had one that
+does. The installed service on CI has still to ask it, in the fifth
+step, which is also the first time that the installed service runs a
+schedule. A
 second user of a computer. A real package of the Store under a
 scheduled scan. And a computer that sleeps: what a look sees after it
 was tried with a clock that the test turns.
@@ -4280,6 +4282,19 @@ them did not when the lists were first run, and each showed a test
 that was wanting. One was to a line that did nothing, which is gone.
 Six cannot fail, and the same document names each with why.
 
+**On CI's Windows**, which ran this cut twice. The first run, of
+`0dcbfaa`, was the first on any Windows: 1,234 of its 1,235 tests
+passed there, and the one that did not compares the line about a scan
+that was given up word for word. The line named the file that the scan
+was at in the form in which a scan keeps its paths on Windows,
+`\\?\C:\...`, and not in the form for people. Mended in the engine
+(`9a0404d`), and in that run all 1,236 passed, with 1,150 on Linux.
+The program that is ended twice ran on both systems as it had run
+where it was written. And Windows itself was asked which drives
+"everything" means, which the first cut had left open: `C:\` and `D:\`
+on the runner, each the top of a volume and each opened to be listed.
+[TESTING.md](TESTING.md#the-schedulers-second-cut) has the numbers.
+
 **Not watched.** The watch is over a scan on a schedule. The same
 questions are asked of the system where nothing watches: by the look
 at the list that the clock's thread makes once an hour, by the one
@@ -4291,12 +4306,10 @@ the clock would be made any more, no schedule would run and nothing
 would say so. Whether the hourly look is to have a thread of its own
 is asked of the review.
 
-**Not shown.** Anything of this cut on a Windows: its code was checked
-for Windows from Linux and has run on none, and neither has the test
-that asks Windows itself which drives "everything" means, which the
-first cut left open. A scan that waits in a real call of a real
-system: the tests hold a scan by a detector and a stand-in for the
-system that wait. A thread that is left behind for good. A computer
+**Not shown.** The drives with the rights of the installed service:
+the test that asks Windows for them runs as an administrator. A scan
+that waits in a real call of a real system: the tests hold a scan by a
+detector and a stand-in for the system that wait. A thread that is left behind for good. A computer
 that really sleeps. And everything with the installed service, which
 is the fifth step.
 

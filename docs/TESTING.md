@@ -3887,10 +3887,11 @@ With these, 334 changes were made to the code of the scans on a
 schedule.
 
 **Not shown.** The question which drives "everything" means: its
-code for Windows has been built there and no test calls it, with a
+code for Windows had been built there and no test called it, with a
 real drive or without. The tests of "everything" run on Windows too,
-and ask a stand-in. The first to ask a real Windows is the installed
-service on CI, in the fifth step. The
+and ask a stand-in. [The second cut](#the-schedulers-second-cut) has a
+test that asks a real Windows, as an administrator; the installed
+service has still to ask it, in the fifth step. The
 installed service running a schedule, which is that step. A
 second user of a computer: who is told what was tried with callers
 that the test names. A real package of the Store under a scheduled
@@ -3948,6 +3949,42 @@ it once more 360 seconds after the first had been started, and the
 third said 541 seconds after that the schedule rests for a week and
 that no scan on a schedule starts for a day. The test took 541
 seconds.
+
+**On CI.** The first run with this cut, of `0dcbfaa`, was the first on
+any Windows. All 1,150 tests passed on Linux. On Windows 1,234 of
+1,235 did, and one did not: the test that compares the line about a
+scan that was given up word for word. The line said that the scan was
+at `\\?\C:\...`, where every other line and the history say `C:\...`.
+A scan keeps its paths in the form that Windows opens exactly and
+writes them in the form for people where it reports them, and the list
+of the files that a scan's threads are at, which this cut added,
+handed them out as they are kept. On Linux the two forms are the same,
+so nothing could show it there. It is mended in the engine
+(`9a0404d`), and the token's unit test has the case for Windows.
+
+The run of `9a0404d`: 1,150 tests on Linux and 1,236 on Windows, none
+failed. Those are the 1,105 and 1,191 of the first cut's run and the
+45 of this cut that each system has.
+
+- The program that is ended twice ran on both: its first scan started
+  180 seconds after the first program had been started, the second
+  program found that scan and ran it once more at 360 seconds on Linux
+  and 361 on Windows, and the third said at 540 and 541 that the
+  schedule rests and that no scan on a schedule starts for a day.
+- Windows itself was asked which drives "everything" means: two on
+  CI's runner, `C:\` and `D:\`. Each is the top of a volume, each was
+  opened to be listed, and the drive of the test's own folder is one
+  of them. That is the code which the first cut built and no test had
+  called. It ran as the test, an administrator of the runner, and not
+  as the installed service.
+- The file of a terabyte that was never written was passed over in
+  0.5 and 1.7 thousandths of a second on Linux, in the two runs, and
+  in 1.4 and 1.6 on Windows, where the test could mark it as a file
+  that takes no room.
+- The folder that a program really holds was tried twice, 700.5 ms
+  apart.
+- Every other test of the cut passed on a Windows the first time that
+  it ran there.
 
 **Changes to the code.** 134 were made on Linux to see whether a test
 fails: to the rule, to what is found and counted, to the rests and the
@@ -4017,11 +4054,8 @@ Six cannot fail:
 With these, 468 changes were made to the code of the scans on a
 schedule.
 
-**Not shown.** Anything of this cut on a Windows: its code was checked
-for Windows from Linux and has run on none, the test that asks Windows
-itself for the drives included. A scan that waits in a real call of a
-real system: a detector and a stand-in of the test's own wait in its
-place. A thread that is left behind for good, and what a service does
+**Not shown.** A scan that waits in a real call of a real system: a
+detector and a stand-in of the test's own wait in its place. A thread that is left behind for good, and what a service does
 that has two of them for a week. A computer that really sleeps. A file
 that grows while it is read, on Windows: the file that says nothing
 true of its size is one of Linux. And the installed service, which has
