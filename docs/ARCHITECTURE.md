@@ -1483,6 +1483,51 @@ has both.
   real system. Who may write is read from the owner and the mode
   alone.
 
+#### Scans that are set for a time of day
+
+An administrator sets a scan for a time of day, every day or on one
+day of the week, of everything or of up to 16 folders. **The service
+keeps a schedule and does not run it yet**, and tells every caller so
+for as long as one is set. What is here is what is kept, and what was
+decided about it before anything runs.
+
+**Two files.** `schedules.json` is what an administrator set, and
+changes only when an administrator changes it. `served.json` is what
+the service remembers about each schedule, by its number: up to which
+moment it is served, how its last scan ended, how many scans in a row
+had no end, until when it rests. They are two so that what somebody
+set is not a file that the service writes every night, and nothing in
+the second is anybody's setting: without it every schedule counts as
+served up to now, which makes up no scan and runs none twice. They are
+written one after the other, so they can disagree, and the rule for
+that is one-sided: what is remembered about a number that no schedule
+has is dropped, and a schedule that is set has what is remembered
+about its number written anew and written first.
+
+**A schedule names a place, and a moment is what the clock shows.**
+A scan on a schedule will read with the service's own rights, so it
+must not go where a user sends it. The path that an administrator
+wrote is opened once, as that caller, and the schedule keeps where the
+folder really is: [the same seam](#the-folders-that-scans-leave-out)
+that says where a folder of the list is. And a schedule for 03:00
+means the 03:00 that the computer's clock shows, so the service keeps
+"the 03:00 of the 24th was served" as a date and a time of day, and
+never as a point in time: a point in time has to be compared with a
+time of day that depends on the zone, and a user may set the zone.
+
+**Who is told what.** Every caller is told when each schedule runs and
+how much it scans. Which folders it names, who set it and when, is told
+to a caller that may set one. That is less than the phase's table
+gives a user, it is one function, and it is
+[the author's to say](ROADMAP.md#open-decisions).
+
+**The clock is a seam.** The service is given its clock as it is given
+the system that it asks about folders, and a test turns one. A reading
+is the local date and time of day, the same instant in UTC, and a
+count of time that no setting of a clock moves. A local time that no
+zone of the world has, more than 14 hours ahead of UTC or more than 12
+behind, is not believed.
+
 #### A file that is in the way
 
 A file in the folder whose access rights give the system nothing, or
@@ -1541,9 +1586,9 @@ no settings and no record on its own, and says what it found.
   user. The run in the virtual machine, with a restart in it, is the
   rest of the last step: [the plan](ROADMAP.md#the-second-piece-as-planned).
 - **Most of what only an administrator may ask.** Changing a setting,
-  reading who changed it, and naming a folder that scans leave out are
-  there. To restore from the quarantine and to set a schedule come
-  with the steps and pieces that bring those things.
+  reading who changed it, naming a folder that scans leave out and
+  setting a scan for a time of day are there. To restore from the
+  quarantine comes with the piece that brings it.
 - **The author's word on who may read the list of folders that scans
   leave out.** [As built](#the-folders-that-scans-leave-out), an
   administrator.
@@ -1551,10 +1596,13 @@ no settings and no record on its own, and says what it found.
   its numbers, or its program ends, it stays down until the computer
   starts again or an administrator starts it. Windows can be told to
   start a service again, and is not told so yet.
-- **Schedules.** The settings, the history of scans and the folders
-  that scans leave out are kept. Scans on a schedule are [the next
-  step](ROADMAP.md#the-third-piece-as-planned), after the second
-  piece's run in the virtual machine.
+- **A scan that runs on a schedule.** A schedule can be set, shown and
+  taken back, and the service keeps it:
+  [as far as that is built](#scans-that-are-set-for-a-time-of-day).
+  Nothing starts a scan at the time that one names. The scheduler is
+  the rest of [that step](ROADMAP.md#the-third-part-of-it-so-far), and
+  that Windows starts the service again after a failure waits for the
+  second piece's run in the virtual machine.
 
 ## Design rules
 

@@ -3631,6 +3631,48 @@ And an app of the kind that a person installs: the three packages that
 were tried in the folder of the Store's apps are libraries that apps
 share.
 
+### Scans that are set for a time of day
+
+What is built of the scans on a schedule is what an administrator sets
+and what the service keeps of it
+([ROADMAP.md](ROADMAP.md#the-third-part-of-it-so-far)). **Nothing runs
+a schedule yet**, so nothing here is about a scan that starts at its
+time: these are the tests of the two files, of the rule's one question
+of a clock, and of the three requests.
+
+| Where | What is tested |
+|---|---|
+| The protocol's crate: 4 unit tests in `schedule.rs`, 1 each in `message.rs` and `client.rs` | A time of day is `03:00` and nothing else: no `3:00`, no `24:00`, no digits of another script, no five bytes that are not five characters. The days are words, in lower case in a message and in any case from a person. The three requests and their answer under the names that the documents give, what is no request, and that what a caller may not know is not sent as an empty field but not at all |
+| The service, 20 unit tests in `schedules.rs` | The two files as JSON, written out in the test. Every way in which a file is not what the service could have written, each as one change of a file that is taken, and the bounds from both sides: 16 schedules, 16 folders, a place and a path of 2,000 bytes. A moment as text, and what is none. The last moment that a schedule has reached: before, at and after its time, for every day of the week, over the first of a month and of a year and over a 29th of February, where the calendar ends, and for every minute of nine days against what the rule says in words. What is remembered about a number that no schedule has, and what a new schedule under an old number finds |
+| The service, 5 unit tests in `clock.rs` | A local time that the system told is gone by; one that is 14 hours ahead of UTC or 12 behind is believed, and a minute beyond either is not; so are 40 hours and 30 days. Where no local time is told, or one that the calendar does not have, UTC is gone by and the reading says so. A clock in a year that no moment names gives no reading. And the computer's own clock is read once |
+| The real service with callers that the test names, a stand-in for the system's answers about folders and a clock that the test turns: 18 tests in `tests/schedules.rs`, 17 of them on Windows | Who may: a user is refused both changes, and at a service that is its user's own that user sets one. Who is told what: the answer to a user, field for field. What a schedule keeps: the place of a folder that was named through a link, one folder for two paths to it, and the record's lines with each folder's own place. What is refused, each with its reason, and that nothing was written. The 17th schedule, refused before anything is opened. The moment up to which a schedule that is set counts as served, by the clock. The two writes, with a folder in the way of each file in turn. Both files damaged, a file of a newer layout, and notes about numbers that no schedule has. A service that keeps nothing. And with whose rights a folder is opened |
+| The command line against a service in the test: 2 tests in its `tests/service.rs` | `warden service schedules`, `add` and `remove`, what each prints, the status line, what the command refuses by itself and what the service refuses; and that a schedule which a stranger at the other end sends cannot rewrite the terminal |
+
+The place of exactly 2,000 bytes and the one of 2,001 are folders that
+the test makes, nine names of 200 bytes deep. That takes a path which
+Windows does not take from a program as it is, so that one test is for
+other systems.
+
+**Changes to the code.** 138 were made on Linux to see whether a test
+fails: 74 to the code of the first step, which is the two files and
+the rule's question, and 64 to that of the second. Each makes a test
+fail. Of the 64, one did not when the list was first run: that a place
+of exactly as many bytes as a schedule keeps is refused. It has a test
+since, and the five changes to that function were run again.
+
+Two things were taken out of the code because no change to them could
+make anything fail: a second look at whether the schedules can be
+changed, after a first one that settles it for as long as the service
+runs, and a check that the notes can be written where there was
+nothing of theirs to write.
+
+**Not shown.** A schedule that runs. A zone that is set while the
+service runs: the computer's own clock is read by one test, in the one
+zone of the machine that runs it. The installed service and two real
+users of a Windows: the requests were tried with callers that the test
+names. And Windows' side of the changes to the code: those are run on
+Linux.
+
 ### What of the service is not tested
 
 - **Ctrl-C on Windows.** Where a test can send Ctrl-C it does, as a

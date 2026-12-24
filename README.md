@@ -15,7 +15,7 @@ hardware and reviews it before the next one starts:
 > that run on a schedule, has begun: the first of its four pieces is
 > built, the second but for its run in a virtual machine, and of the
 > third the first three of five steps, the third of them but for one
-> decision that is the author's.** The scan
+> decision that is the author's, and the fourth in part.** The scan
 > engine has three detection layers: hash matching, YARA rules, and
 > heuristics that judge a Windows executable by its structure. It looks
 > inside zip archives, and it reads a path as it is written, so a file
@@ -35,7 +35,9 @@ hardware and reviews it before the next one starts:
 > leave out: each is left out for where it really is and for which
 > folder it is, whatever path a scan comes by, a scan says what it
 > left out, and an entry of the list ends when its folder is gone or
-> replaced. That has run on the machines of the
+> replaced. An administrator can also set a scan for a time of day,
+> and the service keeps that and says when it is set: nothing runs
+> such a scan yet. That has run on the machines of the
 > continuous integration and nowhere else yet.
 > Everything is driven from the command line: there is no GUI, no
 > installer, no scan on a schedule and no real-time protection yet.
@@ -216,6 +218,7 @@ routes to a signature, the list, and the limits.
 | `warden service settings` / `set <setting> on\|off` / `changes` | Shows what the service is set to; changes one setting; shows who changed what and when. The one setting so far is `archives`: whether scans look inside zip archives. A scan goes by the settings as they are when it starts. Every user may read them. At the installed service, changing one and reading who did take an administrator's rights. |
 | `warden service history` | Shows the scans that the service ran, the newest last: when each began, how it ended, what was scanned and the worst of the files that were reported. A user is shown the scans that the same user asked for without an administrator's rights, and a terminal with those rights everybody's, with who asked. A scan that was running when the service ended is there as one that did not finish. `--limit <n>` for more or fewer than twenty, `--json` for the answer as it came. |
 | `warden service exclusions` / `add <folder>` / `remove <number>` | Shows the folders that scans through the service leave out; names one; takes one back by its number. A folder is left out for where it really is and for which folder it is: a link to it, a drive letter that a user made up or another spelling leads to the same folder, and a folder that somebody puts in its place later is scanned: the scan that sees it takes the entry out of the list and says so, and the record of changes has what is needed to name the folder again. The list says of each folder who else can write into it, because whoever can write there can hide there. At the installed service all three take an administrator's rights, and every user is told how many folders the list has. |
+| `warden service schedules` / `add <days> <time> <folder>...` / `remove <number>` | Shows the scans that are set for a time of day; sets one; takes one back by its number. `<days>` is `daily` or a day of the week, `<time>` is a time of day as `03:00`, by the clock of the computer that the service runs on, and `--everything` in place of folders is every drive that is built into the computer. Every user is shown when each schedule runs and how much it scans; which folders it names, whoever may set one. At the installed service, setting one and taking one back take an administrator's rights. **The service keeps a schedule and does not run it yet**: the part that starts a scan at its time is not built, and the command says so whenever one is set. |
 | `warden service install` / `uninstall` | With an administrator's rights, on Windows: copies the programs into `C:\Program Files\Warden`, registers the service with Windows and starts it, or stops it and takes all of that off again. Installed, it runs as the system, starts with the computer, and scans for every user who is logged on, each with that user's own rights. `--rules <bundle>` and `--sigdb <file>` give it a rule bundle and a signature database of its own. |
 | `warden trust check <file>...` / `list` / `survey <folder>` | Says who signed a file, by which of three routes, and whether that publisher is on the trust list; prints the list; or checks every file of a folder and counts. Windows only. |
 | `warden quarantine add` / `list` / `info` / `restore` / `delete` | Moves files into the quarantine, shows what is in it, puts a file back with its content, timestamps and permissions, or removes an entry for good. `add` leaves a file that Windows itself signed where it is, unless `--even-if-signed-by-windows` is given, and a driver that Windows loads while it starts, unless `--even-if-loaded-at-boot` is given. On Windows, `add` also removes what starts the file, and `restore` puts it back. |
@@ -704,7 +707,14 @@ folder's own name; a new folder and then a link that the same user
 put where the folder had been were called what they are by the list,
 that user's own scan read what the link leads to, and the service
 took the entry out; and the list was there after Windows had stopped
-the service and started it again.
+the service and started it again. Of the fourth step, the scans on a
+schedule, what an administrator sets is built: a scan for a time of
+day, every day or on one day of the week, of everything or of named
+folders, which the service keeps with where those folders really are.
+Every user is shown when each schedule runs and how much it scans.
+Nothing runs a schedule yet, and the service says so for as long as
+one is set: that a scan starts at its time is
+[the rest of the step](docs/ROADMAP.md#the-third-part-of-it-so-far).
 
 ## How this project is built
 
