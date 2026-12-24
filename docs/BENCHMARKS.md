@@ -1296,20 +1296,20 @@ itself over the same files. In the run of commit `e4a92aa`:
 So the look that was added costs a third of a millionth of a second,
 and the name is nearly all of the price. Every run has a virtual
 machine of its own, and the numbers move from run to run more than
-with the code: the forty-three runs since the look was added, up to the
-run of `6f33ee1` and with the same code for this question, had it
-between 18.4 and 46.6 millionths of a second, and the count of a
-file's names, in which nothing changed, between 3.5 and 6.8 against
+with the code: the forty-five runs since the look was added, up to the
+run of `d5c13fb` and with the same code for this question, had it
+between 17.1 and 46.6 millionths of a second, and the count of a
+file's names, in which nothing changed, between 3.3 and 6.8 against
 4.5 in the run above.
 [TESTING.md](TESTING.md#what-windows-answered-about-folders) has them
-run by run. Two runs between the run above and those forty-three had
-37.5 and 40.0 for the whole question. Between 18 and 47 millionths of
-a second for a file is what all forty-six runs say.
+run by run. Two runs between the run above and those forty-five had
+37.5 and 40.0 for the whole question. Between 17 and 47 millionths of
+a second for a file is what all forty-eight runs say.
 
-Much of that is which machine a run was given. Those forty-three runs
-printed how the machine's disk is connected. The twenty whose disk
+Much of that is which machine a run was given. Those forty-five runs
+printed how the machine's disk is connected. The twenty-one whose disk
 says the way that Windows numbers 17, which its headers call NVMe, had
-between 18.4 and 27.4 millionths of a second, and the twenty-three
+between 17.1 and 27.4 millionths of a second, and the twenty-four
 whose disk says the way numbered 10 between 26.0 and 46.6.
 
 **What the list itself costs a scan** is not in these numbers and is

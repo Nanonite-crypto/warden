@@ -2163,7 +2163,7 @@ went over as in every run before it.
 
 Every run since has had a machine of one kind or the other, and each
 answered as its kind had before. Run by run, up to the run of
-`6f33ee1`: how the machine's disk says that it is connected, what
+`d5c13fb`: how the machine's disk says that it is connected, what
 became of the mark between the two volumes, and what the two questions
 about a file cost on that machine, in millionths of a second for a
 file ([BENCHMARKS.md](BENCHMARKS.md#what-leaving-a-folder-out-costs-a-scan)
@@ -2214,12 +2214,14 @@ says what is timed):
 | `89cc6dc` | 17 | stayed, three times of three | 24.5 | 5.5 |
 | `aef75a0` | 10 | went over, three times of three | 36.2 | 6.0 |
 | `6f33ee1` | 10 | went over, three times of three | 38.3 | 6.6 |
+| `463f5f7` | 17 | stayed, three times of three | 17.1 | 3.3 |
+| `d5c13fb` | 10 | went over, three times of three | 36.0 | 5.5 |
 
-Within a volume the mark went over in every one of the forty-three runs,
-three times of three: a hundred and twenty-nine of a hundred and twenty-nine. Between
-two volumes it went over on each of the twenty-three machines whose disk
-says 10, and on none of the twenty whose disk says 17. What one of those printed, in
-the fourth run:
+Within a volume the mark went over in every one of the forty-five runs,
+three times of three: a hundred and thirty-five of a hundred and
+thirty-five. Between two volumes it went over on each of the
+twenty-four machines whose disk says 10, and on none of the twenty-one
+whose disk says 17. What one of those printed, in the fourth run:
 
 ```text
 between two volumes: from \\?\Volume{607550d6-f801-4d96-a16f-d6775f0213da}\ to \\?\Volume{6dac14b4-03cf-40bc-a178-4e89b2c5c4a0}\
@@ -2244,7 +2246,7 @@ the machine of the sixth run, which carried the mark between its two
 volumes, both said NTFS with the same flags as well, and both disks
 the way numbered 10, which is what the first disk of the three
 machines before had said. So the way the disks are connected and the
-kind of name of the second volume go together in all forty-three runs: these
+kind of name of the second volume go together in all forty-five runs: these
 runs cannot tell which of the two matters, or whether something else
 does that was not printed. One machine with the two mixed would. An entry of the list and a folder that is made to fit it are on
 one volume, so the answer within a volume is the one that matters
@@ -3572,7 +3574,12 @@ before it, of `aef75a0`, which took the first three packages that
 Windows named: all three apps of Windows itself, in its own folder.
 The trial was changed to take packages in the folder of the Store's
 apps first, since that is the folder that is closed in a way of its
-own.
+own. The two runs after it, of `463f5f7` and of `d5c13fb`, were one on
+a machine of each kind of disk, and the trial printed the same in
+both, line for line but for the name of the test's own folder. Between
+`6f33ee1` and those two the trial was changed to ask 32 folders and to
+go on past a folder that carries one of the two names, and none of its
+lines about the real packages changed with that.
 
 - Windows names 50 folders of packages, and each has both files as the
   test sees them by their paths. 13 are in the folder of the Store's
