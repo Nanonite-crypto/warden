@@ -4120,15 +4120,22 @@ them did not when the list was first run, and each showed a test that
 was wanting, which the same document names. One cannot fail: it takes
 out a line that is there for a moment which no test can open.
 
-**Not shown**, when this was written. Anything of it on a Windows: the
-code was checked for Windows from Linux and had run on none. That
-holds most of all for the question which drives "everything" means,
-which no test asks of a real Windows, and for a folder that a program
-really holds, which one test on Windows has. The installed service
-running a schedule: the fifth step. A second user of a computer. A
-real package of the Store under a scheduled scan. And a computer that
-sleeps: what a look sees after it was tried with a clock that the test
-turns.
+**On CI's Windows**, in the run of `b993110`: 1,191 tests, none
+failed, which are the 1,135 of the run before and these 56. Until
+then the code had been checked for Windows from Linux and had run on
+none. The test with a folder that a program really holds passed the
+first time it ran: tried twice, 700.4 ms apart, not scanned, named.
+The program by the computer's own clock started its scan 181 seconds
+after the service had been started, and 185 seconds after on CI's
+Linux.
+
+**Not shown.** The question which drives "everything" means: its code
+for Windows was built on CI and no test calls it there. The installed
+service on CI is the first that will, in the fifth step, which is
+also the first time that the installed service runs a schedule. A
+second user of a computer. A real package of the Store under a
+scheduled scan. And a computer that sleeps: what a look sees after it
+was tried with a clock that the test turns.
 
 ## Decisions
 

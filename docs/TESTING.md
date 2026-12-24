@@ -3830,6 +3830,25 @@ the day, the schedule was set for 15:11, and its scan started 185
 seconds after the service had been started, which is the first look
 after the wait.
 
+**On CI**, in the run of `b993110`, the first with any of this: 1,105
+tests on Linux and 1,191 on Windows, none failed. Those are the 1,050
+and 1,135 of the run before, the 55 of the table above, and on Windows
+the one more.
+
+- The program by the real clock ran on both, since CI's test jobs
+  switch it on. On Linux the scan started 185 seconds after the
+  service had been started, on Windows 181 seconds after, and each
+  time the schedule's minute had come while the service still did
+  nothing about a schedule: the scan was the first look after the
+  wait.
+- On Windows the folder that a program really holds without sharing it
+  was tried twice, 700.4 ms apart where the test's service is given
+  700 ms, was not scanned and was named. That test was written from
+  Linux and passed the first time it ran.
+- Every other test of the table ran on a Windows for the first time
+  and passed as it was written, the junction for a place of a schedule
+  among them.
+
 **Changes to the code.** 125 were made on Linux to see whether a test
 fails: to the look at the clock, to what is due, to the start and the
 end of a scan, to the places, to what is written and what is told, to
@@ -3867,12 +3886,12 @@ which no test can open, and the line stays.
 With these, 334 changes were made to the code of the scans on a
 schedule.
 
-**Not shown.** Anything on a Windows, when this was written: the
-tests above are the same there but for the one with a folder that a
-program really holds without sharing it, which exists on Windows only
-and was written from Linux, and the question which drives "everything"
-means, whose code for Windows no test calls with a real drive. The
-installed service running a schedule, which is the fifth step. A
+**Not shown.** The question which drives "everything" means: its
+code for Windows has been built there and no test calls it, with a
+real drive or without. The tests of "everything" run on Windows too,
+and ask a stand-in. The first to ask a real Windows is the installed
+service on CI, in the fifth step. The
+installed service running a schedule, which is that step. A
 second user of a computer: who is told what was tried with callers
 that the test names. A real package of the Store under a scheduled
 scan. A computer that sleeps: what a look sees after it was tried with
