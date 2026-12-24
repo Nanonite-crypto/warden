@@ -2270,18 +2270,63 @@ One program could not be opened at all, by an administrator either.
 No signature and no list of a package's files was checked on this
 way: what was tried is that the folders and the two files are reached.
 
-Still not known, and CI's to show before any of it is built:
+Two things were left for CI's Windows to show before any of it is
+built: whether the folders above such a file are opened one by one
+with the rights that the installed service has, and whether CI's
+Windows has a package of the Store to try it on. A trial was written
+for the two, which builds nothing of the way
+([TESTING.md](TESTING.md#the-way-to-a-files-package-tried)). In the
+run of `6f33ee1`, on CI's Windows, which is a Windows Server:
 
-- Whether the folders above such a file are opened one by one with
-  the rights that the installed service has.
-- Whether CI's Windows has a package of the Store to try it on. A
-  package of the test's own making is signed by nobody whom the
-  machine trusts, and to make the machine trust the test would be a
-  change to its list of certificates. Without a package there, the way
-  is tested with a stand-in for what Windows says of the signature, as
-  the route by names is today; what the review tried is then what
-  there is about real packages, until a run on the author's computer
-  that is his to make.
+| What was asked | What came of it |
+|---|---|
+| Whether CI's Windows has a package | Windows names 50 folders of packages there, and each has both files. 13 are in the folder of the Store's apps, and 37 are apps of Windows itself, in its own folder |
+| The way, as the administrator who runs the tests | For 8 files in 4 packages, 3 of them in the folder of the Store's apps: every folder on the way was opened for the right that is asked on the way and no more, the file's own name from its folder was the open file, and the two files were found in the folder that the path says and in none nearer |
+| The folders above, with the rights of the installed service, which runs as the system and keeps two of the system's privileges | The service came to a folder below two packages in the folder of the Store's apps, and below one elsewhere, one name at a time from the top of the volume, and listed each. It was asked through its list of what scans leave out: the one place where it looks at a folder of a caller's choosing with its own rights, and it goes to such a folder as this way goes |
+
+Not shown by the trial: the two files of a package opened with the
+service's own rights, because the list looks at folders; a signature
+or a list of a package's files checked on this way; and a package of
+the kind that a person installs, since the three that were tried in
+the folder of the Store's apps are libraries that apps share. For
+that kind there is what the review tried on a Windows 11, above, as an
+administrator, and after it a run on the author's computer that is his
+to make.
+
+Of the two files and the service's rights, the review of the trial
+read what the access lists say on that Windows 11, as an administrator
+and only reading: the system's account has every right, with no entry
+that takes one away, to the folder of the Store's apps, to each of the
+255 folders in it, to each of the 492 files in them that carry one of
+the two names, and to 723 folders one level further down. That is
+read from the lists, and nothing was opened as the service. What
+closes it is the way itself once it is built: the installed service
+on CI scans a file in one of those packages of libraries, and the
+test prints which package it came to and what Windows said of the
+signature.
+
+So the first way holds as far as it could be tried without building
+it, and it is the one to build. The same review said what the way does
+with what it can meet under one of the two names, so that it and the
+search by names give the same answer for the same folder:
+
+| What is under the name | What the search does |
+|---|---|
+| Nothing | This folder is no package, and the search goes on upwards |
+| A folder, or a link to a folder | The same: it is not the file, nothing is gone into, and the search goes on. The search by names asks for a file as well |
+| A link to a file | The search ends with no package, and the log says why. The link is not gone through |
+| Something that Windows refuses, or a file that another program holds | The search ends with no package, and the log says why |
+
+None of them ends the scan of the file, and the finding stays as it
+is. Each gets a test. What Windows says to the opening that the way
+makes, the review tried in a folder of its own on that Windows 11: for
+a folder under the name and for a link to a folder alike that a folder
+is there, for a link to a file that a link was met, and for the name
+in other upper and lower case that it was opened. A link to a folder
+is in the second row for that reason: Windows answers for it as for a
+folder, and the way has no cause to look closer at what it does not go
+into. And the way asks 32 folders, the file's own included, as the
+search by names does.
 
 *By saying it.* If the first way does not hold, a scheduled scan looks
 for no package, and that is said where somebody decides and where
@@ -2447,8 +2492,11 @@ schedule, and the scan is in the administrators' file.
   link is not scanned, and nothing behind the link is opened; and the
   service's process is ended from outside and Windows starts it again
   by itself, which would be the first time that a test here waits for
-  Windows to do that. Added: the three things that are not known about
-  the way to a package, before any of it is built.
+  Windows to do that. Added: the things that were not known about the
+  way to a package, before any of it is built. That trial has been
+  run, and is in the block above. When the way is built, the trial
+  calls it in place of the copy of the way that it carries, and the
+  installed service on CI scans a file in a package of libraries.
 - *In the virtual machine*, with the fifth step: a moment that passes
   while the machine is off.
 
@@ -2492,11 +2540,12 @@ it, not built, and open to the author's word:
 11. Added the same day: a scheduled scan finds a file's package by
     where the open file is, on what is open: the nearest folder above
     the file that has the two files of a package, and none above it.
-    That holds if what is not known about it holds on CI's Windows. If
-    it does not, such a scan looks for no package and says so wherever
-    a schedule is set and a scheduled scan is read. It goes by no name
-    either way, and schedules are given to nobody before one of the
-    two is built.
+    What was not known about it held on CI's Windows, as far as a
+    trial could try it without building it. If the way does not hold
+    when it is built, such a scan looks for no package and says so
+    wherever a schedule is set and a scheduled scan is read. It goes
+    by no name either way, and schedules are given to nobody before
+    one of the two is built.
 
 ##### The first part of it, as built
 

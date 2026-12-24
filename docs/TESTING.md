@@ -2163,7 +2163,7 @@ went over as in every run before it.
 
 Every run since has had a machine of one kind or the other, and each
 answered as its kind had before. Run by run, up to the run of
-`9b5c9fc`: how the machine's disk says that it is connected, what
+`6f33ee1`: how the machine's disk says that it is connected, what
 became of the mark between the two volumes, and what the two questions
 about a file cost on that machine, in millionths of a second for a
 file ([BENCHMARKS.md](BENCHMARKS.md#what-leaving-a-folder-out-costs-a-scan)
@@ -2210,11 +2210,15 @@ says what is timed):
 | `b4d34ac` | 10 | went over, three times of three | 26.0 | 5.4 |
 | `64f065d` | 17 | stayed, three times of three | 26.6 | 5.5 |
 | `9b5c9fc` | 17 | stayed, three times of three | 25.0 | 6.5 |
+| `dd570dd` | 10 | went over, three times of three | 42.2 | 6.1 |
+| `89cc6dc` | 17 | stayed, three times of three | 24.5 | 5.5 |
+| `aef75a0` | 10 | went over, three times of three | 36.2 | 6.0 |
+| `6f33ee1` | 10 | went over, three times of three | 38.3 | 6.6 |
 
-Within a volume the mark went over in every one of the thirty-nine runs,
-three times of three: a hundred and seventeen of a hundred and seventeen. Between
-two volumes it went over on each of the twenty machines whose disk
-says 10, and on none of the nineteen whose disk says 17. What one of those printed, in
+Within a volume the mark went over in every one of the forty-three runs,
+three times of three: a hundred and twenty-nine of a hundred and twenty-nine. Between
+two volumes it went over on each of the twenty-three machines whose disk
+says 10, and on none of the twenty whose disk says 17. What one of those printed, in
 the fourth run:
 
 ```text
@@ -2240,7 +2244,7 @@ the machine of the sixth run, which carried the mark between its two
 volumes, both said NTFS with the same flags as well, and both disks
 the way numbered 10, which is what the first disk of the three
 machines before had said. So the way the disks are connected and the
-kind of name of the second volume go together in all thirty-nine runs: these
+kind of name of the second volume go together in all forty-three runs: these
 runs cannot tell which of the two matters, or whether something else
 does that was not printed. One machine with the two mixed would. An entry of the list and a folder that is made to fit it are on
 one volume, so the answer within a volume is the one that matters
@@ -3538,6 +3542,87 @@ that it has left it: the test asserts what the scan read and what it
 found, and not how many links the scan counted, because a listing of
 the folder above can come upon the new link or not, by how its system
 lists a folder that changes.
+
+### The way to a file's package, tried
+
+A trial, and no test of anything that is built. The layout of the
+scheduled scans has a way for a scan that goes by no name to a file's
+package all the same
+([ROADMAP.md](ROADMAP.md#the-third-pieces-fourth-step-as-laid-out)):
+the open file is asked where it is, the folders on that way are opened
+from the top of the volume one name at a time, and the two files of a
+package are asked for from the file's own folder upwards. Two things
+about it were CI's to show before any of it is built, and the trial is
+what was written to show them. It has two halves, because one of the
+two things is whether the installed service may open those folders,
+and an administrator in a terminal has not tried that for it.
+
+| Half | What it does | What it asserts |
+|---|---|---|
+| As whoever runs the tests: one test in the service's code for places | The way is written down once, with every opening told by the right that was asked for and by what Windows said in its own number. It is held against folders of the test's own on every Windows, and on a machine for tests against the packages that Windows itself names | For the folders of its own: a file in no package, and a file in a folder that is named like a package's and has neither of the two files, end in "no package" and not in an error; a folder with one of the two files is no package, also when a folder there carries the other name; a folder with both is found from the folder itself and from two folders below it; and of two such folders the nearer one is the package. For the real packages, nothing: what Windows answers is what the trial is run to learn |
+| With the rights of the installed service: `tests/way_to_a_package.rs` | The service looks at a folder of a caller's choosing with its own rights in one place, its list of what scans leave out, and it goes to such a folder as the way goes: from the top of the volume, one name at a time, with the right that is asked on the way. The trial installs the service, names a folder below a package to the list, prints what the service says of it next to what the test sees by the folder's path, and takes it back | That the service says of a folder of the test's own that it is left out, which is what the reading of its answers stands on. Of the packages, nothing |
+
+That this Windows has no package, or none in the folder of the Store's
+apps, is an answer of its own in both halves and is printed as one, so
+that an image without packages does not read as a way that works.
+
+**What CI's Windows said**, in the run of `6f33ee1`. It is a Windows
+Server, and the first run on any Windows of both halves was the run
+before it, of `aef75a0`, which took the first three packages that
+Windows named: all three apps of Windows itself, in its own folder.
+The trial was changed to take packages in the folder of the Store's
+apps first, since that is the folder that is closed in a way of its
+own.
+
+- Windows names 50 folders of packages, and each has both files as the
+  test sees them by their paths. 13 are in the folder of the Store's
+  apps, which the test could list by its path: 26 names. 37 are
+  elsewhere.
+- As whoever runs the tests, an administrator of the runner: 8 files
+  in 4 packages, 3 of them in the folder of the Store's apps, of each
+  a file in the package's own folder and one a folder below. For all 8
+  the way came to a package, and to the folder that the path says. Every folder on
+  the way was opened for `0x00100080`, which is to be told about it
+  and to wait for the answer, and Windows said `0x00000000` to each.
+  The file's own name, opened from its folder, was the open file by
+  its number. The two files were asked for `0x00100081`, which adds
+  reading: `0xc0000034`, no such name, in a folder that has none, and
+  `0x00000000` in the package's own.
+- With the rights of the installed service, which runs as the system
+  and keeps two of its privileges, to pass through folders and to act
+  for a caller: of a folder below two packages in the folder of the
+  Store's apps, and below one elsewhere, the service said "left out"
+  each time. So it came to each one name at a time from the top of the
+  volume, through the folder of the Store's apps and the package's
+  own. It listed each as well: it said of each that no folder was
+  below it, which it says only of a folder that it has listed itself.
+
+**What the second half changes on the machine.** It installs the
+service, as the test of the installed service does. And a folder that
+is named to the list is given a mark by its file system if it has
+none, by which the service knows it again, and the mark stays when the
+folder is taken back. So one folder below each of at most three
+packages keeps a mark. It runs only where a machine says that it may
+be changed, which is CI's runner; the kit for the virtual machine does
+not carry it, and on a person's computer neither half asks Windows
+which packages it has, because that list says what is installed there.
+
+**Not shown by it.** The two files of a package opened with the
+service's own rights: the list looks at folders. The review of the
+trial read the access lists on a Windows 11 for that, as an
+administrator: the system's account has every right to the folder of
+the Store's apps, to the 255 folders in it and to the 492 files of the
+two names in them, with no entry that takes one away. That is read,
+and not opened as the service. What Windows said to
+the service folder by folder: the service's answer is that it came to
+the folder, and a refusal would have come with the error that Windows
+gave and not with its number. A signature or a list of a package's
+files checked on this way. A file with more names than one, and a
+package whose folder is a link: CI's Windows was not looked through
+for either, and the review of the layout tried both on a Windows 11.
+And an app of the kind that a person installs: the three packages that
+were tried in the folder of the Store's apps are libraries that apps
+share.
 
 ### What of the service is not tested
 
