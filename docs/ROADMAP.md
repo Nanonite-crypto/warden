@@ -2341,15 +2341,21 @@ way goes by what Windows answers there as well: what is opened as a
 file is the file, a link that is met ends the search, and anything
 else is the fourth row's.
 
-At a link the way and the search by names differ, on purpose. The
-search by names goes through a link and asks what is at its end: it
-takes a file's link that leads to a file for the file, as the review
-saw on that Windows 11, and goes on past one that leads to a folder or
-to nothing. The way looks at no link's end. At a file's link it ends,
-so in the third row it is the stricter of the two every time, and the
-finding stays. What the search by names makes of a folder's link that
-leads to a file was not tried; the way goes on past it, as the second
-row says.
+In the third row and in the fourth the way and the search by names
+differ, on purpose. The search by names goes through a link and asks
+whether a file is at its end, and its question turns every error into
+a no. The review tried that question on that Windows 11 as well. It
+said no for a folder, for a junction to a folder, and for a symbolic
+link for a folder, whether that leads to a folder, to a file or to
+nothing: there the two agree, and both go on upwards. For a symbolic
+link for a file it said yes where the link leads to a file, and no
+where it leads to a folder; and a link that leads to nothing has
+nothing at its end to say yes to. So the search by names takes a
+file's link to a file for the file and goes on past the other two, and
+the way ends at all three. And a refusal reads to the search by names
+as a name that is not there, so it goes on, where the way ends and
+writes why. In each of these the way is the stricter of the two, and
+the finding stays.
 
 The way asks 32 folders, the file's own included, as the search by
 names does.
