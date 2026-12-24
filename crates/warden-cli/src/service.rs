@@ -34,6 +34,12 @@
 //! rights, and to a terminal with those rights everybody's. Which of the
 //! two an answer is, the service says with it.
 //!
+//! `warden service schedules` shows the scans that are set for a time
+//! of day, to every user: when each runs and how much it scans. Which
+//! folders one names is told to whoever may set one, and `add` and
+//! `remove` are for those callers too. All of that is the service's to
+//! decide and to refuse.
+//!
 //! The program at the other end is taken for a stranger, as the service
 //! takes its callers. What it sends is printed only after it was made
 //! safe to print. The installed service is the one exception to "a
@@ -52,8 +58,8 @@ use clap::{Args, Subcommand};
 use warden_engine::{Progress, REPORT_SCHEMA, ScanObserver, ScanReport};
 use warden_ipc::transport::nobody_listens;
 use warden_ipc::{
-    Asked, By, Client, ClientError, Ending, Endpoint, ErrorCode, Exclusion, PastScan, ScanEvent,
-    Setting, Settings, Stands, Stream,
+    Asked, By, Client, ClientError, Days, Ending, Endpoint, ErrorCode, Exclusion, PastScan,
+    ScanEvent, Scheduled, Setting, Settings, Stands, Stream, TimeOfDay, ToScan,
 };
 
 use crate::render::{self, ProgressLine, shown};
@@ -116,6 +122,19 @@ pub enum ServiceCommand {
     /// of it take an administrator's rights. `warden service status`
     /// tells every user how many folders there are.
     Exclusions(ExclusionsArgs),
+
+    /// Show the scans that are set for a time of day, set one (`add`),
+    /// or take one back (`remove`)
+    ///
+    /// A schedule is a time of day by the clock of the computer that
+    /// the service runs on, every day or on one day of the week, and
+    /// what to scan: everything, or up to 16 folders. Every user is
+    /// shown when each schedule runs and how much it scans. Which
+    /// folders it names is shown to whoever may set one. At a service
+    /// that is installed for all users of a computer, setting one and
+    /// taking one back take an administrator's rights. A schedule is
+    /// not changed: take it back, and set another.
+    Schedules(SchedulesArgs),
 
     /// Install the service for all users of this computer (Windows,
     /// with an administrator's rights)
@@ -329,6 +348,58 @@ enum ExclusionsChange {
     },
 }
 
+#[derive(Debug, Args)]
+#[command(args_conflicts_with_subcommands = true)]
+pub struct SchedulesArgs {
+    #[command(subcommand)]
+    change: Option<SchedulesChange>,
+
+    #[command(flatten)]
+    to: ToTheList,
+}
+
+#[derive(Debug, Subcommand)]
+enum SchedulesChange {
+    /// Set a scan for a time of day: `warden service schedules add
+    /// sunday 03:00 D:\Games`, or `... add daily 03:00 --everything`
+    ///
+    /// The time is by the clock of the computer that the service runs
+    /// on. A folder has to be there. The schedule keeps where the
+    /// folder really is, and a scan at its time reads what is at that
+    /// place then: if the folder is given another name, nothing is at
+    /// its place, and the schedule says so.
+    Add {
+        /// `daily`, or a day of the week: `sunday`
+        #[arg(value_name = "DAYS")]
+        days: Days,
+
+        /// The time of day, with two digits each: `03:00`
+        #[arg(value_name = "TIME")]
+        at: TimeOfDay,
+
+        /// The folders to scan, 16 at the most
+        #[arg(value_name = "FOLDER", conflicts_with = "everything")]
+        folders: Vec<PathBuf>,
+
+        /// Scan every drive that is built into the computer
+        #[arg(long)]
+        everything: bool,
+
+        #[command(flatten)]
+        to: ToTheList,
+    },
+
+    /// Take a schedule back, by its number
+    Remove {
+        /// The number that the schedule has
+        #[arg(value_name = "NUMBER")]
+        number: u64,
+
+        #[command(flatten)]
+        to: ToTheList,
+    },
+}
+
 pub fn run(command: &ServiceCommand) -> anyhow::Result<ExitCode> {
     match command {
         ServiceCommand::Scan(args) => scan(args),
@@ -338,6 +409,7 @@ pub fn run(command: &ServiceCommand) -> anyhow::Result<ExitCode> {
         ServiceCommand::Changes(args) => changes(args),
         ServiceCommand::History(args) => history(args),
         ServiceCommand::Exclusions(args) => exclusions(args),
+        ServiceCommand::Schedules(args) => schedules(args),
         ServiceCommand::Install(args) => install(args),
         ServiceCommand::Uninstall(args) => uninstall(args),
     }
@@ -752,8 +824,25 @@ fn status(args: &StatusArgs) -> anyhow::Result<ExitCode> {
             )
         )?;
     }
+    // And a service older than this nothing about schedules.
+    if let Some(set) = status.schedules {
+        outln!("Scheduled       {}", scheduled_line(set))?;
+    }
     notes(&status.notes)?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// What the status says about the scans that are set for a time of
+/// day: how many there are, which every caller is told.
+fn scheduled_line(set: u64) -> String {
+    match set {
+        0 => "nothing: no scan is set for a time of day".to_owned(),
+        1 => "1 scan is set for a time of day. `warden service schedules` shows it.".to_owned(),
+        more => format!(
+            "{} scans are set for a time of day. `warden service schedules` shows them.",
+            render::group_digits(more)
+        ),
+    }
 }
 
 /// What the status says about the list of folders that scans leave
@@ -1120,6 +1209,158 @@ fn exclusions(args: &ExclusionsArgs) -> anyhow::Result<ExitCode> {
         outln!()?;
     }
     notes(&list.notes)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// When a schedule runs and how much it scans, in one line: "sunday at
+/// 03:00: 2 folders".
+fn when_and_how_much(schedule: &Scheduled) -> String {
+    format!(
+        "{} at {}: {}",
+        schedule.days,
+        schedule.at,
+        if schedule.everything {
+            "everything".to_owned()
+        } else {
+            counted(schedule.folders, "folder", "folders")
+        }
+    )
+}
+
+/// One schedule as lines of text. Every word of it is the service's
+/// and is made safe to print.
+fn schedule_lines(schedule: &Scheduled) -> Vec<String> {
+    let mut lines = vec![format!(
+        "{:>3}  {}",
+        schedule.id,
+        when_and_how_much(schedule)
+    )];
+    // Where a folder really is, if that is not what was written: as
+    // for a folder of the list of what scans leave out.
+    let same = |one: &str, other: &str| {
+        let bare = |text: &str| {
+            text.trim_end_matches(std::path::is_separator)
+                .trim_start_matches(r"\\?\")
+                .to_owned()
+        };
+        bare(one) == bare(other)
+    };
+    for folder in schedule.named.iter().flatten() {
+        lines.push(format!("       {}", shown(&folder.written)));
+        if !same(&folder.written, &folder.place) {
+            lines.push(format!("         really at {}", shown(&folder.place)));
+        }
+    }
+    if let (Some(set), Some(by)) = (&schedule.set, &schedule.by) {
+        lines.push(format!("     set {} by {}", shown(set), shown(by)));
+    }
+    lines
+}
+
+fn schedules(args: &SchedulesArgs) -> anyhow::Result<ExitCode> {
+    let to = match &args.change {
+        Some(SchedulesChange::Add { to, .. } | SchedulesChange::Remove { to, .. }) => to,
+        None => &args.to,
+    };
+    // Said here, and before anybody is called: what the argument
+    // parser says of a schedule that names nothing does not mention
+    // that there is another way.
+    if let Some(SchedulesChange::Add {
+        folders,
+        everything: false,
+        ..
+    }) = &args.change
+        && folders.is_empty()
+    {
+        bail!(
+            "a schedule scans the folders that are named after its time, or everything: name \
+             at least one folder, or say --everything"
+        );
+    }
+    let reached = to.reach.reached()?;
+    let mut client = call(&reached)?;
+    let refused = |doing: &str, error: ClientError| {
+        if error.code() == Some(ErrorCode::NeedsAdministrator) {
+            needs_an_administrator(&reached, doing, &error)
+        } else {
+            from_service(&error)
+        }
+    };
+    let told = match &args.change {
+        None => client.schedules().map_err(|error| from_service(&error))?,
+        Some(SchedulesChange::Add {
+            days,
+            at,
+            folders,
+            everything,
+            ..
+        }) => {
+            let what = if *everything {
+                ToScan::Everything
+            } else {
+                ToScan::Folders(
+                    folders
+                        .iter()
+                        .map(|folder| for_the_service(folder))
+                        .collect::<anyhow::Result<_>>()?,
+                )
+            };
+            client
+                .schedule(*days, *at, what)
+                .map_err(|error| refused("setting a scan for a time of day", error))?
+        }
+        Some(SchedulesChange::Remove { number, .. }) => client
+            .unschedule(*number)
+            .map_err(|error| refused("taking back a scan that is set for a time of day", error))?,
+    };
+    if to.json {
+        outln!("{}", serde_json::to_string_pretty(&told)?)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let Some(number) = told.added {
+        outln!("Set, as number {number}.")?;
+        outln!()?;
+    }
+    if let Some(removed) = &told.removed {
+        outln!(
+            "Taken back: number {}, {}.",
+            removed.id,
+            when_and_how_much(removed)
+        )?;
+        outln!()?;
+    }
+    if told.schedules.is_empty() {
+        outln!("No scan is set for a time of day.")?;
+    } else {
+        outln!(
+            "{} set for a time of day, by the clock of the computer that the service runs on:",
+            if told.schedules.len() == 1 {
+                "This scan is".to_owned()
+            } else {
+                format!("These {} scans are", told.schedules.len())
+            }
+        )?;
+        for schedule in &told.schedules {
+            outln!()?;
+            for line in schedule_lines(schedule) {
+                outln!("{line}")?;
+            }
+        }
+        // A schedule that names folders, shown without them: the
+        // service tells them to whoever may set one.
+        if told
+            .schedules
+            .iter()
+            .any(|schedule| !schedule.everything && schedule.named.is_none())
+        {
+            outln!()?;
+            outln!("Which folders a schedule names is shown to whoever may set one.")?;
+        }
+    }
+    if !told.notes.is_empty() {
+        outln!()?;
+    }
+    notes(&told.notes)?;
     Ok(ExitCode::SUCCESS)
 }
 

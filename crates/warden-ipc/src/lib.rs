@@ -51,7 +51,8 @@ pub use frame::{FrameError, MAX_FRAME};
 pub use message::{
     Asked, By, Change, ClientMessage, Ending, ErrorCode, Exclusion, Exclusions, Found, History,
     Identity, MAX_ENTRY, PART_BYTES, PROTOCOL, PastScan, Progress, ReadAs, Record, ReportList,
-    ScanEnd, ScanStart, ServerMessage, Setting, Settings, Stands, Status,
+    ScanEnd, ScanStart, Scheduled, ScheduledFolder, Schedules, ServerMessage, Setting, Settings,
+    Stands, Status, ToScan,
 };
 pub use schedule::{Days, NotATimeOfDay, NotDays, TimeOfDay};
 #[cfg(windows)]

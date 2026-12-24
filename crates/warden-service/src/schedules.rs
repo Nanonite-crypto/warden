@@ -60,12 +60,14 @@
 //! schedule means what is in that place, and to scan too much is the
 //! safe side.
 
+use std::fs::File;
+
 use serde::{Deserialize, Serialize};
 use time::{Date, Month, OffsetDateTime, Weekday};
 use warden_ipc::{Days, TimeOfDay};
 
 use crate::exclusions::{PLACE_BYTES, WRITTEN_BYTES, is_a_name};
-use crate::places::Place;
+use crate::places::{NotOpened, Place, System};
 use crate::state::Stored;
 
 /// How many schedules there can be.
@@ -256,6 +258,78 @@ pub enum NotSet {
     TooManyFolders,
 }
 
+/// The folders of `named`, each place once: a folder that is named by
+/// two paths which lead to one place is kept under the path that came
+/// first.
+#[must_use]
+pub fn each_once(named: Vec<Folder>) -> Vec<Folder> {
+    let mut folders: Vec<Folder> = Vec::with_capacity(named.len());
+    for folder in named {
+        if !folders.iter().any(|kept| kept.place() == folder.place()) {
+            folders.push(folder);
+        }
+    }
+    folders
+}
+
+/// Looks at a folder that a schedule is to name, and says where it
+/// really is. `asked` is the folder as it was opened by the path that
+/// the caller wrote, with the caller's rights. The place is asked of
+/// that open folder, and then opened with the service's own rights, as
+/// a scan of the schedule will open it.
+///
+/// # Errors
+///
+/// Why a schedule cannot name the folder, as the end of a sentence that
+/// begins with the folder.
+pub fn place_of(system: &dyn System, asked: &File) -> Result<Place, String> {
+    match asked.metadata() {
+        Ok(about) if about.is_dir() => {}
+        Ok(_) => return Err("a schedule names folders, and this is a file".to_owned()),
+        Err(error) => return Err(format!("the system does not say what it is: {error}")),
+    }
+    let place = system.place_of(asked).map_err(|error| {
+        format!(
+            "the system does not say where it really is ({error}), and a scan on a schedule \
+             goes to a place and never by a path"
+        )
+    })?;
+    if place.bytes() > PLACE_BYTES {
+        return Err(format!(
+            "the place where it really is takes {} bytes to write, and a schedule takes a \
+             place of at most {PLACE_BYTES}",
+            place.bytes()
+        ));
+    }
+    // With the service's own rights from here on, and as a scan will
+    // open it: a folder that the service cannot list by its place is
+    // one that no scan on a schedule would read.
+    let open = system
+        .open_to_list(&place)
+        .map_err(|not_opened| match not_opened {
+            NotOpened::NotThere => "it is not there any more".to_owned(),
+            NotOpened::NoVolume => "the drive that it is on is not there any more".to_owned(),
+            NotOpened::NoFolder(what) => format!("there is {what} at its place now"),
+            NotOpened::Failed(error) => format!(
+                "the service itself cannot open it at its place ({error}), so no scan on a \
+                 schedule could read it"
+            ),
+        })?;
+    // The folder that the caller's path led to and the one at its place
+    // are the same folder, unless one was put there between the two
+    // openings. Where both say their number, that is seen. A schedule
+    // keeps no number: it means whatever is at the place when its time
+    // comes.
+    if let (Ok(first), Ok(second)) = (system.number_of(asked), system.number_of(&open))
+        && first != second
+    {
+        return Err(
+            "what is at its place changed while it was looked at; nothing was set".to_owned(),
+        );
+    }
+    Ok(place)
+}
+
 impl Schedules {
     /// The schedules, in the order in which they were set, which is the
     /// order of their numbers.
@@ -292,12 +366,7 @@ impl Schedules {
         let what = match what {
             What::Everything => What::Everything,
             What::Folders(named) => {
-                let mut folders: Vec<Folder> = Vec::with_capacity(named.len());
-                for folder in named {
-                    if !folders.iter().any(|kept| kept.place() == folder.place()) {
-                        folders.push(folder);
-                    }
-                }
+                let folders = each_once(named);
                 if folders.is_empty() {
                     return Err(NotSet::NoFolders);
                 }
@@ -698,6 +767,13 @@ impl Stored for Served {
     const CALLED: &'static str = "the service's notes on its schedules";
     const LAYOUT: u32 = 1;
     const DEFAULTS: &'static str = "every schedule counts as served up to now";
+    // Nobody sets these notes as themselves. An administrator's change
+    // of the schedules writes them anew, and that is what sees to a
+    // file of them.
+    const SAID_UNTIL: Option<&'static str> =
+        Some("an administrator has set a schedule or taken one back");
+    const REPLACED_BY: Option<&'static str> =
+        Some("The next schedule that an administrator sets or takes back");
 }
 
 impl Served {
@@ -1586,6 +1662,41 @@ mod tests {
         assert!(
             notes.contains("the service's notes on its schedules"),
             "{notes}"
+        );
+    }
+
+    #[test]
+    fn notes_that_are_in_the_way_say_in_their_own_words_what_puts_a_new_file_in_their_place() {
+        // A file of the notes that somebody else could have written,
+        // and that cannot be put aside: nobody sets the notes as
+        // themselves, so what is said about the file names the change
+        // that does write them.
+        let dir = tempfile::tempdir().unwrap();
+        let mut part: Part<Served> = Part::load(dir.path());
+        part.set_by_the_service(Served::default().with(remembered(), "0.1.0"))
+            .unwrap();
+        std::fs::write(
+            dir.path().join(format!("served.json.broken-{}", u32::MAX)),
+            "",
+        )
+        .unwrap();
+        let open_to_others = |_: &std::path::Path| -> std::io::Result<Result<(), String>> {
+            Ok(Err("the stand-in says that others can write it".to_owned()))
+        };
+        let part: Part<Served> =
+            Part::load_with(dir.path(), std::time::Duration::ZERO, Some(&open_to_others));
+        assert_eq!(part.get(), &Served::default());
+        let crate::state::Standing::InTheWay(reason) = part.standing().clone() else {
+            panic!("{:?}", part.standing());
+        };
+        assert_eq!(
+            part.notes()[0],
+            format!(
+                "the file of the service's notes on its schedules could not be used \
+                 ({reason}): every schedule counts as served up to now. The next schedule \
+                 that an administrator sets or takes back tries to put a new file in the \
+                 place of served.json, and what that file holds is then gone"
+            )
         );
     }
 

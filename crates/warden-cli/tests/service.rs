@@ -540,9 +540,11 @@ fn a_setting_is_shown_changed_and_kept_through_the_command_line() {
             json!({"settings": {"archives": false}, "notes": []})
         );
         // The status has it too, before what it says about the folders
-        // that scans leave out.
+        // that scans leave out and about the scans that are set for a
+        // time of day.
         assert!(stdout_of(&mut ask(&["status"])).ends_with(&format!(
-            "{off}Left out        nothing: the list of folders that scans leave out is empty\n"
+            "{off}Left out        nothing: the list of folders that scans leave out is empty\n\
+             Scheduled       nothing: no scan is set for a time of day\n"
         )));
 
         // The same scan finds nothing now, and its report says that
@@ -984,6 +986,15 @@ fn a_refusal_for_want_of_an_administrators_rights_is_an_error_with_the_services_
             if cfg!(windows) { "C:\\Games" } else { "/games" },
         ][..],
         &["exclusions", "remove", "1"][..],
+        &[
+            "schedules",
+            "add",
+            "daily",
+            "03:00",
+            if cfg!(windows) { "C:\\Games" } else { "/games" },
+        ][..],
+        &["schedules", "add", "daily", "03:00", "--everything"][..],
+        &["schedules", "remove", "1"][..],
     ] {
         let (at, serving) = stand_in(honest_hello(), |id| {
             vec![ServerMessage::Error {
@@ -1097,7 +1108,7 @@ fn folders_that_scans_leave_out_are_named_shown_and_taken_back_through_the_comma
         };
 
         assert_eq!(stdout_of(&mut ask(&["exclusions"])), none);
-        assert!(stdout_of(&mut ask(&["status"])).ends_with(
+        assert!(stdout_of(&mut ask(&["status"])).contains(
             "Left out        nothing: the list of folders that scans leave out is empty\n"
         ));
         ask(&["scan"]).arg(&fixture.tree).assert().code(1);
@@ -1368,7 +1379,7 @@ fn folders_that_scans_leave_out_are_named_shown_and_taken_back_through_the_comma
     // say about it.
     let status = stdout_of(warden().args(["service", "status", "--endpoint", at]));
     assert!(
-        status.ends_with(
+        status.contains(
             "Left out        nothing: the list of folders that scans leave out is empty\n"
         ),
         "{status}"
@@ -1461,6 +1472,281 @@ fn a_list_of_folders_from_the_other_end_cannot_rewrite_the_terminal() {
     assert!(said.len() < 40_000, "{} bytes", said.len());
 }
 
+/// What a service says while a schedule is set and nothing runs it.
+const NOT_RUN_YET: &str = "Note: scans that are set for a time of day are kept and are not run \
+                           yet: this build of the service has no scheduler, so no scan starts \
+                           at the time that a schedule names\n";
+
+#[test]
+fn scans_are_set_for_a_time_of_day_shown_and_taken_back_through_the_command_line() {
+    let fixture = fixture();
+    let state = tempfile::tempdir().unwrap();
+    let nested = fixture.tree.join("nested");
+    let none = "No scan is set for a time of day.\n";
+    {
+        let service = service_keeping(scanner_with(&fixture.database), state.path());
+        let at = &service.at.name;
+        let ask = |words: &[&str]| {
+            let mut command = warden();
+            command.arg("service").args(words).args(["--endpoint", at]);
+            command
+        };
+
+        assert_eq!(stdout_of(&mut ask(&["schedules"])), none);
+        assert!(
+            stdout_of(&mut ask(&["status"]))
+                .ends_with("Scheduled       nothing: no scan is set for a time of day\n")
+        );
+
+        // Set: the answer says which number it got, and shows the
+        // schedules as they are now. Capitals in the day are a
+        // person's to write.
+        let set = stdout_of(ask(&["schedules", "add", "Sunday", "03:00"]).arg(&nested));
+        let head = format!(
+            "Set, as number 1.\n\nThis scan is set for a time of day, by the clock of the \
+             computer that the service runs on:\n\n  1  sunday at 03:00: 1 folder\n       \
+             {}\n",
+            nested.display()
+        );
+        assert!(set.starts_with(&head), "{set}");
+        assert!(set.contains("\n     set 20"), "{set}");
+        // Nothing runs it yet, and the command says what the service
+        // says about that.
+        assert!(set.ends_with(&format!("\n\n{NOT_RUN_YET}")), "{set}");
+        // The schedules by themselves are the same without the first
+        // line.
+        let listed = stdout_of(&mut ask(&["schedules"]));
+        assert_eq!(
+            listed,
+            set.split_once("\n\n").unwrap().1,
+            "{listed}\n---\n{set}"
+        );
+        let json: Value =
+            serde_json::from_str(&stdout_of(&mut ask(&["schedules", "--json"]))).unwrap();
+        assert_eq!(json["schedules"][0]["id"], 1);
+        assert_eq!(json["schedules"][0]["days"], "sunday");
+        assert_eq!(json["schedules"][0]["at"], "03:00");
+        assert_eq!(json["schedules"][0]["everything"], false);
+        assert_eq!(json["schedules"][0]["folders"], 1);
+        assert_eq!(
+            json["schedules"][0]["named"][0]["as"],
+            nested.to_str().unwrap()
+        );
+        let status = stdout_of(&mut ask(&["status"]));
+        assert!(
+            status.contains(
+                "Scheduled       1 scan is set for a time of day. `warden service schedules` \
+                 shows it.\n"
+            ),
+            "{status}"
+        );
+        assert!(status.ends_with(NOT_RUN_YET), "{status}");
+
+        // Two folders, every day, and then there are two schedules.
+        let set = stdout_of(
+            ask(&["schedules", "add", "daily", "23:59"])
+                .arg(&nested)
+                .arg(&fixture.tree),
+        );
+        assert!(
+            set.starts_with("Set, as number 2.\n\nThese 2 scans are set"),
+            "{set}"
+        );
+        assert!(set.contains("\n  2  daily at 23:59: 2 folders\n"), "{set}");
+        assert!(stdout_of(&mut ask(&["status"])).contains(
+            "Scheduled       2 scans are set for a time of day. `warden service schedules` \
+                 shows them.\n"
+        ));
+
+        // What is no time of day, and what are no days, does not reach
+        // the service: the command says how each is written.
+        for (words, why) in [
+            (
+                &["schedules", "add", "sunday", "3:00", "x"][..],
+                "a time of day is written with two digits each for the hour and the minute",
+            ),
+            (
+                &["schedules", "add", "sunday", "24:00", "x"][..],
+                "a time of day is written with two digits each for the hour and the minute",
+            ),
+            (
+                &["schedules", "add", "someday", "03:00", "x"][..],
+                "the days of a schedule are written as daily, or as one day of the week",
+            ),
+            // Neither folders nor everything, and both.
+            (
+                &["schedules", "add", "daily", "03:00"][..],
+                "name at least one folder, or say --everything",
+            ),
+            (
+                &["schedules", "add", "daily", "03:00", "--everything", "x"][..],
+                "--everything",
+            ),
+            (&["schedules", "remove", "the-first"][..], "NUMBER"),
+        ] {
+            let output = ask(words).assert().code(2).stdout("").get_output().clone();
+            let remarked = String::from_utf8(output.stderr).unwrap();
+            assert!(remarked.contains(why), "{words:?}: {remarked}");
+        }
+        // What the service refuses is an error with its reason: a
+        // folder that is not there, a number that no schedule has.
+        let output = ask(&["schedules", "add", "daily", "03:00"])
+            .arg(fixture.tree.join("not-there"))
+            .assert()
+            .code(2)
+            .stdout("")
+            .get_output()
+            .clone();
+        let remarked = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            remarked.contains("cannot be scanned on a schedule") && remarked.contains("not-there"),
+            "{remarked}"
+        );
+        let output = ask(&["schedules", "remove", "9"])
+            .assert()
+            .code(2)
+            .stdout("")
+            .get_output()
+            .clone();
+        let remarked = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            remarked.contains("no schedule has the number 9"),
+            "{remarked}"
+        );
+        // "Everything" is for a system that has drives to find.
+        let everything = ask(&["schedules", "add", "daily", "04:30", "--everything"])
+            .assert()
+            .get_output()
+            .clone();
+        if cfg!(windows) {
+            let set = String::from_utf8(everything.stdout).unwrap();
+            assert!(set.starts_with("Set, as number 3."), "{set}");
+            assert!(set.contains("\n  3  daily at 04:30: everything\n"), "{set}");
+            ask(&["schedules", "remove", "3"]).assert().success();
+        } else {
+            assert_eq!(everything.status.code(), Some(2));
+            let remarked = String::from_utf8(everything.stderr).unwrap();
+            assert!(
+                remarked.contains("on this system a schedule names the folders that it scans"),
+                "{remarked}"
+            );
+        }
+
+        // Taken back: the answer says what it was, and shows what is
+        // left.
+        let taken = stdout_of(&mut ask(&["schedules", "remove", "1"]));
+        assert!(
+            taken.starts_with(
+                "Taken back: number 1, sunday at 03:00: 1 folder.\n\nThis scan is set for a \
+                 time of day"
+            ),
+            "{taken}"
+        );
+        assert!(
+            taken.contains("\n  2  daily at 23:59: 2 folders\n"),
+            "{taken}"
+        );
+    }
+
+    // The service is stopped and started: what was set is still set.
+    let service = service_keeping(scanner_with(&fixture.database), state.path());
+    let listed = stdout_of(warden().args(["service", "schedules", "--endpoint", &service.at.name]));
+    assert!(
+        listed.starts_with("This scan is set for a time of day")
+            && listed.contains("\n  2  daily at 23:59: 2 folders\n"),
+        "{listed}"
+    );
+    let taken = stdout_of(warden().args([
+        "service",
+        "schedules",
+        "remove",
+        "2",
+        "--endpoint",
+        &service.at.name,
+    ]));
+    assert_eq!(
+        taken,
+        format!("Taken back: number 2, daily at 23:59: 2 folders.\n\n{none}")
+    );
+}
+
+#[test]
+fn schedules_from_the_other_end_cannot_rewrite_the_terminal() {
+    use warden_ipc::{Days, Scheduled, ScheduledFolder, TimeOfDay};
+
+    let schedule = |id: u64, named: bool| Scheduled {
+        id,
+        days: Days::Sunday,
+        at: TimeOfDay::new(3, 0).unwrap(),
+        everything: false,
+        folders: u64::MAX,
+        named: named.then(|| {
+            vec![
+                ScheduledFolder {
+                    written: format!("C:\\Games{ESCAPE}{}", "g".repeat(20_000)),
+                    place: format!("D:\\Elsewhere{ESCAPE}{}", "e".repeat(20_000)),
+                },
+                ScheduledFolder {
+                    written: "D:\\Same".to_owned(),
+                    place: "\\\\?\\D:\\Same".to_owned(),
+                },
+            ]
+        }),
+        set: named.then(|| format!("2026-12-24{ESCAPE}")),
+        by: named.then(|| format!("S-1-5-21{ESCAPE}")),
+    };
+    let (at, serving) = stand_in(honest_hello(), move |id| {
+        vec![ServerMessage::Schedules {
+            id,
+            schedules: warden_ipc::Schedules {
+                schedules: vec![
+                    schedule(u64::MAX, true),
+                    schedule(2, false),
+                    Scheduled {
+                        id: 3,
+                        days: Days::Daily,
+                        at: TimeOfDay::new(23, 59).unwrap(),
+                        everything: true,
+                        folders: 0,
+                        named: None,
+                        set: None,
+                        by: None,
+                    },
+                ],
+                added: Some(u64::MAX),
+                removed: Some(schedule(7, true)),
+                notes: vec![
+                    format!("a file of the schedules was put aside{ESCAPE}"),
+                    "n".repeat(20_000),
+                ],
+            },
+        }]
+    });
+    let said = stdout_of(warden().args(["service", "schedules", "--endpoint", &at.name]));
+    serving.join().unwrap();
+    for expected in [
+        "Set, as number 18446744073709551615.",
+        "Taken back: number 7, sunday at 03:00: 18,446,744,073,709,551,615 folders.",
+        "These 3 scans are set for a time of day, by the clock of the computer that the service \
+         runs on:",
+        "18446744073709551615  sunday at 03:00: 18,446,744,073,709,551,615 folders",
+        "       C:\\Games",
+        "         really at D:\\Elsewhere",
+        "       D:\\Same\n     set 2026-12-24",
+        " by S-1-5-21",
+        "  2  sunday at 03:00: 18,446,744,073,709,551,615 folders\n",
+        "  3  daily at 23:59: everything\n",
+        "Which folders a schedule names is shown to whoever may set one.",
+        "Note: a file of the schedules was put aside",
+    ] {
+        assert!(said.contains(expected), "{expected:?} is missing in {said}");
+    }
+    assert!(!said.contains('\u{1b}'), "{said:?}");
+    // Two texts without an end in the one schedule that names its
+    // folders, and a note without one: each is cut.
+    assert!(said.len() < 20_000, "{} bytes", said.len());
+}
+
 /// A program that has the endpoint and is not the service: it answers
 /// `hello`, and then sends whatever `answer` makes of the next request.
 fn stand_in(
@@ -1486,7 +1772,10 @@ fn stand_in(
                 | ClientMessage::History { id, .. }
                 | ClientMessage::Exclusions { id }
                 | ClientMessage::Exclude { id, .. }
-                | ClientMessage::Include { id, .. },
+                | ClientMessage::Include { id, .. }
+                | ClientMessage::Schedules { id }
+                | ClientMessage::Schedule { id, .. }
+                | ClientMessage::Unschedule { id, .. },
             ) => id,
             // The caller did not like the `hello` and has hung up.
             Err(error) if error.is_closed() => return,
@@ -1642,6 +1931,7 @@ fn an_error_from_the_other_end_cannot_rewrite_the_terminal_either() {
                     exclusions: Some(u64::MAX),
                     exclusions_resting: Some(u64::MAX),
                     exclusions_open: Some(u64::MAX),
+                    schedules: Some(u64::MAX),
                     notes: vec![format!("the settings{ESCAPE} were put aside")],
                     caller: Some(warden_ipc::Identity {
                         user: format!("S-1-5-21{ESCAPE}"),

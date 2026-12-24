@@ -106,9 +106,37 @@
 //! entry of the list says how its folder stands at the moment of the
 //! answer, because only a folder that is there, and is still the one
 //! that was named, is left out.
+//!
+//! # Scans on a schedule
+//!
+//! `schedule` sets a scan for a time of day, every day or on one day of
+//! the week, of everything or of named folders. `unschedule` takes one
+//! back by its number, and `schedules` asks for them. All three are
+//! answered with the schedules as they are after the request. Setting
+//! one and taking one back are for a caller that may change the
+//! service's state.
+//!
+//! ```text
+//!   schedule 11: sunday 03:00,  -->
+//!     D:\Games
+//!                              <--    schedules 11: it is number 2;
+//!                                     the schedules
+//!   unschedule 12: number 2    -->
+//!                              <--    schedules 12: what was taken
+//!                                     back; the schedules
+//! ```
+//!
+//! Any caller may ask for the schedules, and is told when each runs
+//! and how much it scans: everything, or so many folders. Which
+//! folders those are is told to a caller that may set one, and to
+//! nobody else: a path that an administrator wrote can name a folder
+//! that a user may not see. A schedule is not changed. It is taken
+//! back, and another is set.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use crate::schedule::{Days, TimeOfDay};
 
 /// The largest entry of one of a report's lists that is sent, in bytes of
 /// JSON: what a frame holds, less room for the message around the entry.
@@ -142,7 +170,10 @@ pub const PART_BYTES: usize = 256 * 1024;
 /// one back, and the list. `status` says how many there are, a report
 /// has a fifth list that comes in parts, of what a scan left out, and
 /// the history says how much a scan left out.
-pub const PROTOCOL: u32 = 4;
+///
+/// Version 5 has the scans on a schedule: setting one, taking one back,
+/// and the schedules. `status` says how many there are.
+pub const PROTOCOL: u32 = 5;
 
 /// What a caller sends.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -224,6 +255,33 @@ pub enum ClientMessage {
     /// Which folders scans leave out. For a caller that may, as for
     /// `set`.
     Exclusions {
+        /// The caller's number for this request.
+        id: u64,
+    },
+    /// Scan at this time of day from now on, on these days. For a
+    /// caller that may, as for `set`.
+    Schedule {
+        /// The caller's number for this request.
+        id: u64,
+        /// On which days.
+        days: Days,
+        /// At which time of day, by the clock of the computer that the
+        /// service runs on.
+        at: TimeOfDay,
+        /// What to scan.
+        what: ToScan,
+    },
+    /// Take a schedule back, by its number. For a caller that may, as
+    /// for `set`.
+    Unschedule {
+        /// The caller's number for this request.
+        id: u64,
+        /// The number that the schedule has.
+        schedule: u64,
+    },
+    /// Which scans are set for a time of day. Any caller may ask, and
+    /// is told as much as [`Scheduled`] says for that caller.
+    Schedules {
         /// The caller's number for this request.
         id: u64,
     },
@@ -373,6 +431,15 @@ pub enum ServerMessage {
         #[serde(flatten)]
         exclusions: Exclusions,
     },
+    /// The answer to `schedules`, and to a `schedule` or an `unschedule`
+    /// that was carried out, with the schedules as they are after it.
+    Schedules {
+        /// The request this answers.
+        id: u64,
+        /// The answer.
+        #[serde(flatten)]
+        schedules: Schedules,
+    },
     /// The answer to `status`.
     Status {
         /// The request this answers.
@@ -519,6 +586,15 @@ pub enum By {
 /// | `exclusions.seen_to` | a user | As `settings.seen_to`, for files of the list that were put aside: that user's change of the list has seen to them |
 /// | `exclusions.replaced` | a user | To: how many folders the list has since. As `settings.replaced`: that user's change put a new file in the place of one that the service could not use, and no folder was left out while it was there |
 /// | `exclusions` | the service | To: 0, the number of folders that are left out since the file of the list could not be used. `reason` says why and under which name the file was put aside |
+/// | `schedules.added` | a user | To: the number that the schedule got, its days (`days`), its time of day (`at`), and what it scans: `everything`, or how many folders it names (`folders`). A line for each folder follows |
+/// | `schedules.added.folder` | a user | To: the schedule's number, the path by which the folder was named (`as`), and where it really is (`place`). A long path has lost its middle and says so |
+/// | `schedules.removed` | a user | From: the same as `schedules.added`, of the schedule that was taken back. A line for each folder follows, so that what was taken back can be set again from the record |
+/// | `schedules.removed.folder` | a user | From: the same as `schedules.added.folder` |
+/// | `schedules.seen_to` | a user | As `settings.seen_to`, for files of the schedules that were put aside: that user's change of the schedules has seen to them |
+/// | `schedules.replaced` | a user | To: how many schedules there are since. As `settings.replaced`: that user's change put a new file in the place of one that the service could not use, and no scan ran on a schedule while it was there |
+/// | `schedules` | the service | To: 0, the number of schedules since the file of the schedules could not be used. `reason` says why and under which name the file was put aside |
+/// | `served.seen_to` | a user | As `settings.seen_to`, for files of the service's own notes on its schedules that were put aside: that user's setting or taking back of a schedule wrote the notes anew, which has seen to them |
+/// | `served.replaced` | a user | Nothing in `to`. As `settings.replaced`, for the file of those notes: that user's setting or taking back of a schedule put a new file in the place of one that the service could not use, and every schedule had counted as served up to then while it was there |
 /// | `record` | the service | Nothing: a file of the record could not be used and was put aside, and the record goes on in a new one. `reason` has why and the name |
 /// | `record.gap` | the service | Nothing: `reason` says how many changes before this line could not be written here |
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -813,6 +889,11 @@ pub struct Status {
     /// the list, and to nobody else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exclusions_open: Option<u64>,
+    /// How many scans are set for a time of day. Told to every caller;
+    /// `schedules` says when each runs. A service older than this field
+    /// says nothing here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedules: Option<u64>,
     /// What is to be known about the service's state, a sentence for
     /// each thing: a file that could not be read or was put aside.
     /// Empty if all is as it should be.
@@ -887,6 +968,86 @@ pub struct Exclusions {
     /// What is to be known about how the list is kept, a sentence for
     /// each thing: a file that could not be read, for one. Empty if all
     /// is as it should be.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+}
+
+/// What a schedule is to scan, as a caller asks for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToScan {
+    /// Every drive that is built into the computer.
+    Everything,
+    /// These folders, each as a full path. The service opens each path
+    /// once, as the caller, and the schedule keeps where the folder
+    /// really is.
+    Folders(Vec<String>),
+}
+
+/// One folder that a schedule names, as a caller that may know is told
+/// of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduledFolder {
+    /// The folder as it was written when the schedule was set. A long
+    /// path is cut and says so.
+    #[serde(rename = "as")]
+    pub written: String,
+    /// Where the folder really was at that moment, which is where a
+    /// scan of the schedule opens it, as the service writes a place
+    /// for a person. A long one is cut and says so.
+    pub place: String,
+}
+
+/// A scan that is set for a time of day, as a caller is told of it.
+///
+/// Every caller is told when it runs and how much it scans. Which
+/// folders it names, who set it and when, is told to a caller that may
+/// set one, and to nobody else.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Scheduled {
+    /// The number by which it is taken back.
+    pub id: u64,
+    /// On which days it runs.
+    pub days: Days,
+    /// At which time of day, by the clock of the computer that the
+    /// service runs on.
+    pub at: TimeOfDay,
+    /// Whether it scans everything: every drive that is built into the
+    /// computer.
+    pub everything: bool,
+    /// How many folders it names, if it does not scan everything.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub folders: u64,
+    /// The folders that it names, for a caller that may know them.
+    /// Nothing for a caller that may not, and for a schedule that
+    /// scans everything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named: Option<Vec<ScheduledFolder>>,
+    /// When it was set, in UTC, for a caller that may know the
+    /// folders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set: Option<String>,
+    /// Who set it, in the form the system writes a user in, for a
+    /// caller that may know the folders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
+/// The scans that are set for a time of day, as one answer holds them:
+/// the answer to `schedules`, `schedule` and `unschedule`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Schedules {
+    /// The schedules, in the order of their numbers.
+    pub schedules: Vec<Scheduled>,
+    /// In the answer to `schedule`: the number that the schedule got.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added: Option<u64>,
+    /// In the answer to `unschedule`: the schedule that was taken back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed: Option<Scheduled>,
+    /// What is to be known about how the schedules are kept, a sentence
+    /// for each thing: a file that could not be read, for one. Empty if
+    /// all is as it should be.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
 }
@@ -1020,6 +1181,23 @@ mod tests {
             ClientMessage::Changes { id: 6, limit: 20 },
             ClientMessage::History { id: 7, limit: 0 },
             ClientMessage::History { id: 7, limit: 5 },
+            ClientMessage::Schedule {
+                id: 11,
+                days: Days::Daily,
+                at: TimeOfDay::new(3, 0).unwrap(),
+                what: ToScan::Everything,
+            },
+            ClientMessage::Schedule {
+                id: 11,
+                days: Days::Sunday,
+                at: TimeOfDay::new(23, 59).unwrap(),
+                what: ToScan::Folders(vec!["/home/x".to_owned(), "/srv".to_owned()]),
+            },
+            ClientMessage::Unschedule {
+                id: 12,
+                schedule: 2,
+            },
+            ClientMessage::Schedules { id: 13 },
         ];
         for message in client {
             let text = serde_json::to_string(&message).unwrap();
@@ -1083,6 +1261,7 @@ mod tests {
                     exclusions: Some(2),
                     exclusions_resting: Some(1),
                     exclusions_open: None,
+                    schedules: Some(3),
                     notes: vec!["the settings could not be read".to_owned()],
                     caller: Some(Identity {
                         user: "S-1-5-21-1-2-3-1001".to_owned(),
@@ -1572,6 +1751,208 @@ mod tests {
         assert_eq!(ReportList::LeftOut.as_str(), "left_out");
         assert_eq!(ReportList::ALL.len(), 5);
         assert_eq!(ReportList::ALL[4], ReportList::LeftOut);
+    }
+
+    /// What the messages of version 5 look like on the wire.
+    #[test]
+    fn the_schedules_travel_under_the_names_the_document_gives() {
+        assert_eq!(PROTOCOL, 5);
+        assert_eq!(
+            serde_json::to_value(ClientMessage::Schedule {
+                id: 11,
+                days: Days::Sunday,
+                at: TimeOfDay::new(3, 0).unwrap(),
+                what: ToScan::Folders(vec!["D:\\Games".to_owned()]),
+            })
+            .unwrap(),
+            json!({
+                "type": "schedule", "id": 11, "days": "sunday", "at": "03:00",
+                "what": {"folders": ["D:\\Games"]}
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(ClientMessage::Schedule {
+                id: 11,
+                days: Days::Daily,
+                at: TimeOfDay::new(23, 5).unwrap(),
+                what: ToScan::Everything,
+            })
+            .unwrap(),
+            json!({
+                "type": "schedule", "id": 11, "days": "daily", "at": "23:05",
+                "what": "everything"
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(ClientMessage::Unschedule {
+                id: 12,
+                schedule: 2
+            })
+            .unwrap(),
+            json!({"type": "unschedule", "id": 12, "schedule": 2})
+        );
+        assert_eq!(
+            serde_json::to_value(ClientMessage::Schedules { id: 13 }).unwrap(),
+            json!({"type": "schedules", "id": 13})
+        );
+        // What is written as a caller writes it is read as that request.
+        assert_eq!(
+            serde_json::from_str::<ClientMessage>(
+                r#"{"type":"schedule","id":1,"days":"monday","at":"00:00","what":"everything"}"#
+            )
+            .unwrap(),
+            ClientMessage::Schedule {
+                id: 1,
+                days: Days::Monday,
+                at: TimeOfDay::new(0, 0).unwrap(),
+                what: ToScan::Everything,
+            }
+        );
+        // A request that does not say when, or what, or which number,
+        // is none, and neither is one with a time that no clock shows,
+        // days that are none, or something to scan that is neither.
+        for text in [
+            r#"{"type":"schedule","id":1,"days":"daily","what":"everything"}"#,
+            r#"{"type":"schedule","id":1,"at":"03:00","what":"everything"}"#,
+            r#"{"type":"schedule","id":1,"days":"daily","at":"03:00"}"#,
+            r#"{"type":"schedule","id":1,"days":"daily","at":"24:00","what":"everything"}"#,
+            r#"{"type":"schedule","id":1,"days":"daily","at":"3:00","what":"everything"}"#,
+            r#"{"type":"schedule","id":1,"days":"daily","at":300,"what":"everything"}"#,
+            r#"{"type":"schedule","id":1,"days":"Daily","at":"03:00","what":"everything"}"#,
+            r#"{"type":"schedule","id":1,"days":"weekdays","at":"03:00","what":"everything"}"#,
+            r#"{"type":"schedule","id":1,"days":"daily","at":"03:00","what":"nothing"}"#,
+            r#"{"type":"schedule","id":1,"days":"daily","at":"03:00","what":{"folders":"/x"}}"#,
+            r#"{"type":"schedule","id":1,"days":"daily","at":"03:00","what":{"files":["/x"]}}"#,
+            r#"{"type":"unschedule","id":2}"#,
+            r#"{"type":"unschedule","id":2,"schedule":"all"}"#,
+            r#"{"type":"unschedule","id":2,"schedule":-1}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<ClientMessage>(text).is_err(),
+                "{text}"
+            );
+        }
+
+        // The schedules lie flat in their message, and what is empty is
+        // not sent.
+        assert_eq!(
+            serde_json::to_value(ServerMessage::Schedules {
+                id: 13,
+                schedules: Schedules::default(),
+            })
+            .unwrap(),
+            json!({"type": "schedules", "id": 13, "schedules": []})
+        );
+        // A schedule as a caller is told of it who may know which
+        // folders it names, and as one who may not.
+        let whole = Scheduled {
+            id: 2,
+            days: Days::Sunday,
+            at: TimeOfDay::new(3, 0).unwrap(),
+            everything: false,
+            folders: 1,
+            named: Some(vec![ScheduledFolder {
+                written: "D:\\games".to_owned(),
+                place: "D:\\Games".to_owned(),
+            }]),
+            set: Some("2026-12-24T10:00:00Z".to_owned()),
+            by: Some("S-1-5-21-1-2-3-500".to_owned()),
+        };
+        let for_a_user = Scheduled {
+            named: None,
+            set: None,
+            by: None,
+            ..whole.clone()
+        };
+        let everything = Scheduled {
+            id: 1,
+            days: Days::Daily,
+            at: TimeOfDay::new(4, 30).unwrap(),
+            everything: true,
+            folders: 0,
+            named: None,
+            set: None,
+            by: None,
+        };
+        let answer = ServerMessage::Schedules {
+            id: 11,
+            schedules: Schedules {
+                schedules: vec![everything.clone(), whole.clone()],
+                added: Some(2),
+                removed: None,
+                notes: vec!["a file of the schedules was put aside".to_owned()],
+            },
+        };
+        let wire = json!({
+            "type": "schedules", "id": 11,
+            "schedules": [
+                {"id": 1, "days": "daily", "at": "04:30", "everything": true},
+                {
+                    "id": 2, "days": "sunday", "at": "03:00", "everything": false,
+                    "folders": 1,
+                    "named": [{"as": "D:\\games", "place": "D:\\Games"}],
+                    "set": "2026-12-24T10:00:00Z", "by": "S-1-5-21-1-2-3-500"
+                }
+            ],
+            "added": 2,
+            "notes": ["a file of the schedules was put aside"]
+        });
+        assert_eq!(serde_json::to_value(&answer).unwrap(), wire);
+        assert_eq!(
+            serde_json::from_value::<ServerMessage>(wire).unwrap(),
+            answer
+        );
+        let taken_back = Schedules {
+            schedules: vec![everything],
+            added: None,
+            removed: Some(for_a_user.clone()),
+            notes: Vec::new(),
+        };
+        let wire = json!({
+            "schedules": [{"id": 1, "days": "daily", "at": "04:30", "everything": true}],
+            "removed": {
+                "id": 2, "days": "sunday", "at": "03:00", "everything": false, "folders": 1
+            }
+        });
+        assert_eq!(serde_json::to_value(&taken_back).unwrap(), wire);
+        assert_eq!(
+            serde_json::from_value::<Schedules>(wire).unwrap(),
+            taken_back
+        );
+        // What a caller that may not know the folders is told has
+        // nothing of them in it, by any name.
+        let told = serde_json::to_string(&for_a_user).unwrap();
+        assert!(!told.contains("games") && !told.contains("Games"), "{told}");
+        assert!(!told.contains("S-1-5") && !told.contains("2026"), "{told}");
+
+        // How many there are, in the status.
+        let status = |schedules: Option<u64>| Status {
+            service: String::new(),
+            engine: String::new(),
+            uptime_seconds: 0,
+            jobs: Vec::new(),
+            scans_finished: 0,
+            runs_with: None,
+            settings: None,
+            exclusions: None,
+            exclusions_resting: None,
+            exclusions_open: None,
+            schedules,
+            notes: Vec::new(),
+            caller: None,
+        };
+        assert_eq!(
+            serde_json::to_value(status(Some(3))).unwrap()["schedules"],
+            json!(3)
+        );
+        let of_an_older_service = serde_json::to_value(status(None)).unwrap();
+        assert!(of_an_older_service.get("schedules").is_none());
+        assert_eq!(
+            serde_json::from_value::<Status>(of_an_older_service)
+                .unwrap()
+                .schedules,
+            None
+        );
     }
 
     #[test]

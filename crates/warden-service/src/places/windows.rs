@@ -1715,6 +1715,10 @@ impl System for Windows {
         })
     }
 
+    fn has_drives(&self) -> bool {
+        true
+    }
+
     fn named(&self) -> Vec<(Named, Place)> {
         self.named.clone()
     }

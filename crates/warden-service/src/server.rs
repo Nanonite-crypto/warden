@@ -63,17 +63,20 @@ use warden_engine::{
     Recorded, Rights, ScanError, ScanObserver, ScanReport, Scanner, Skipped, Start, Whose,
 };
 use warden_ipc::{
-    Asked, By, Change, ClientMessage, Connection, Error, ErrorCode, Exclusions, Found, MAX_ENTRY,
-    PART_BYTES, PROTOCOL, ReadAs, Record, ReportList, ScanEnd, ScanStart, ServerMessage, Setting,
-    Settings, Status, Timeouts,
+    Asked, By, Change, ClientMessage, Connection, Days, Error, ErrorCode, Exclusions, Found,
+    MAX_ENTRY, PART_BYTES, PROTOCOL, ReadAs, Record, ReportList, ScanEnd, ScanStart, Scheduled,
+    ScheduledFolder, Schedules, ServerMessage, Setting, Settings, Status, TimeOfDay, Timeouts,
+    ToScan,
 };
 
+use crate::clock::{self, Clock};
 use crate::exclusions::{self, NotAdded};
 use crate::history::{self, History, How};
 use crate::jobs::{Jobs, Refusal};
 use crate::log::{CUT, Entered, FileLog, MAX_DATA_LINE, MAX_LINE};
 use crate::places::{self, DEEPEST, Place, Places, Started, System, Tree};
 use crate::request;
+use crate::schedules::{self, Moment, NotSet};
 use crate::state::{self, Cleared, Done, NotChanged, Part, Standing, Stored, Vetting};
 use crate::who::{BelowOrdinary, Identity, Known, Withheld};
 
@@ -345,6 +348,8 @@ pub struct Server {
     /// What is asked where a file really is, and about the folders
     /// that scans leave out.
     system: Arc<dyn System>,
+    /// The clock that the schedules go by.
+    clock: Arc<dyn Clock>,
     started: Instant,
     log: Box<Log>,
 }
@@ -355,6 +360,10 @@ struct Kept {
     settings: Part<Settings>,
     /// The folders that scans leave out.
     exclusions: Part<exclusions::List>,
+    /// The scans that are set for a time of day.
+    schedules: Part<schedules::Schedules>,
+    /// What the service remembers about each of them.
+    served: Part<schedules::Served>,
     /// Who changed what. None at a service that keeps nothing, and if
     /// the file could not be opened.
     record: Option<FileLog>,
@@ -565,13 +574,15 @@ fn by_the_service(what: &str, to: Value, reason: String) -> Change {
 pub const RECORD_FILE: &str = "changes.jsonl";
 
 /// Every file that a service which keeps its state in `folder` may
-/// have left there, for whoever removes it: the settings and the
-/// exclusions, what was put aside of them, the record of changes and
-/// the history of scans.
+/// have left there, for whoever removes it: the settings, the
+/// exclusions, the schedules and the service's notes on them, what was
+/// put aside of each, the record of changes and the history of scans.
 #[must_use]
 pub fn kept_files(folder: &Path) -> Vec<std::path::PathBuf> {
     let mut files = state::files_of::<Settings>(folder);
     files.extend(state::files_of::<exclusions::List>(folder));
+    files.extend(state::files_of::<schedules::Schedules>(folder));
+    files.extend(state::files_of::<schedules::Served>(folder));
     files.extend(state::with_those_put_aside(folder, RECORD_FILE));
     files.extend(state::with_those_put_aside(
         folder,
@@ -628,6 +639,39 @@ const EXCLUSIONS: Called = Called {
     called: "the exclusions",
     done: "changed",
     held: "no folder was left out",
+};
+
+/// What every caller is told for as long as a schedule is set and
+/// nothing runs it: the service keeps schedules before it has a
+/// scheduler, and nobody is to take a schedule that is kept for a scan
+/// that runs.
+const NOT_RUN_YET: &str = "scans that are set for a time of day are kept and are not run yet: \
+                           this build of the service has no scheduler, so no scan starts at \
+                           the time that a schedule names";
+
+/// Why a schedule was not set, once the request itself was in order.
+enum NotScheduled {
+    /// The schedules do not take it.
+    NotSet(NotSet),
+    /// One of the two files could not be written, with what the
+    /// refusal says beyond why.
+    NotChanged(NotChanged, &'static str),
+}
+
+const SCHEDULES: Called = Called {
+    part: "schedules",
+    called: "the schedules",
+    done: "changed",
+    held: "no scan ran on a schedule",
+};
+
+/// The service's own notes on its schedules: a change of the schedules
+/// writes them anew.
+const SERVED: Called = Called {
+    part: "served",
+    called: "the service's notes on its schedules",
+    done: "written anew",
+    held: "every schedule counted as served up to now",
 };
 
 impl std::fmt::Debug for Server {
@@ -702,6 +746,8 @@ impl Server {
             kept: Mutex::new(Kept {
                 settings: Part::not_kept(),
                 exclusions: Part::not_kept(),
+                schedules: Part::not_kept(),
+                served: Part::not_kept(),
                 record: None,
                 record_closed: None,
                 unrecorded: 0,
@@ -710,9 +756,18 @@ impl Server {
             history: History::not_kept(),
             reading_history: Mutex::new(Vec::new()),
             system: places::of_this_computer(),
+            clock: clock::of_this_computer(),
             started: Instant::now(),
             log,
         }
+    }
+
+    /// The same service, going by `clock` in place of the computer's
+    /// own: for a test that turns one.
+    #[must_use]
+    pub fn by_the_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// The same service, asking `system` where files are and about the
@@ -794,6 +849,8 @@ impl Server {
     fn keeping(mut self, folder: &Path, vet: Option<&Vetting<'_>>) -> Self {
         let settings = Part::<Settings>::load_with(folder, state::PAUSE, vet);
         let exclusions = Part::<exclusions::List>::load_with(folder, state::PAUSE, vet);
+        let schedules = Part::<schedules::Schedules>::load_with(folder, state::PAUSE, vet);
+        let served = Part::<schedules::Served>::load_with(folder, state::PAUSE, vet);
 
         // The record of changes, and the one before it. Neither is
         // added to or read back if a caller could have written it: it
@@ -820,6 +877,8 @@ impl Server {
         let mut kept = Kept {
             settings,
             exclusions,
+            schedules,
+            served,
             record,
             record_closed,
             unrecorded: 0,
@@ -829,6 +888,8 @@ impl Server {
             .notes_for_all(&kept)
             .into_iter()
             .chain(kept.exclusions.notes())
+            .chain(kept.schedules.notes())
+            .chain(kept.served.notes())
             .chain(kept.record_notes())
         {
             (self.log)(&printable(&note, SAID_CHARS));
@@ -908,6 +969,50 @@ impl Server {
             kept.write(&line, &self.log);
         }
 
+        // The same for a file of the schedules that could not be used:
+        // from here on no scan runs on a schedule, and the record says
+        // since when.
+        let lost = kept
+            .schedules
+            .just_put_aside()
+            .map(|(name, what)| (name.to_owned(), what.to_owned()));
+        if let Some((name, what)) = lost {
+            (self.log)(&printable(
+                &format!("the schedules that were found could not be used: {what}"),
+                SAID_CHARS,
+            ));
+            let line = by_the_service(
+                SCHEDULES.part,
+                json!(0),
+                format!("the file could not be used ({what}); it was put aside as {name}"),
+            );
+            kept.write(&line, &self.log);
+        }
+        // What the service remembered about them is nobody's setting,
+        // so that it could not be used is for the log and not for the
+        // record: every schedule counts as served up to now.
+        let lost = kept
+            .served
+            .just_put_aside()
+            .map(|(name, what)| (name.to_owned(), what.to_owned()));
+        if let Some((name, what)) = lost {
+            (self.log)(&printable(
+                &format!(
+                    "the service's notes on its schedules could not be used ({what}) and were \
+                     put aside as {name}: every schedule counts as served up to now"
+                ),
+                SAID_CHARS,
+            ));
+        }
+        // The two files are written one after the other, and either
+        // can be lost by itself. What is remembered about a number that
+        // no schedule has is dropped: of a schedule that was taken
+        // back, or of one whose setting was never written. Not where
+        // the schedules themselves could not be read: a file of them
+        // that was merely held by another program, or that a newer
+        // program wrote, says nothing about which numbers there are.
+        self.drop_what_no_schedule_has(&mut kept);
+
         // What is not the default is said at the start: whoever reads
         // the log of a service that found nothing in an archive sees
         // why.
@@ -922,6 +1027,15 @@ impl Server {
                 "exclusions: the list has {left_out} {}",
                 if left_out == 1 { "folder" } else { "folders" }
             ));
+        }
+        // And how many scans are set for a time of day.
+        let set = kept.schedules.get().schedules().len();
+        if set > 0 {
+            (self.log)(&format!(
+                "schedules: {set} {} set",
+                if set == 1 { "scan is" } else { "scans are" }
+            ));
+            (self.log)(NOT_RUN_YET);
         }
         self.kept = Mutex::new(kept);
 
@@ -1307,15 +1421,25 @@ impl Server {
                 self.include(caller, id, exclusion, who)
             }
             Ok(ClientMessage::Exclusions { id }) => self.exclusions(caller, id, who),
+            Ok(ClientMessage::Schedule { id, days, at, what }) => {
+                self.schedule(caller, id, (days, at), &what, who, reading)
+            }
+            Ok(ClientMessage::Unschedule { id, schedule }) => {
+                self.unschedule(caller, id, schedule, who)
+            }
+            Ok(ClientMessage::Schedules { id }) => self.schedules(caller, id, who),
             Ok(ClientMessage::Status { id }) => {
                 let reads_the_list = self.may_read_exclusions(who);
-                let (settings, in_the_list, folders, mut notes) = {
+                let (settings, in_the_list, folders, set, mut notes) = {
                     let kept = self.kept();
                     let mut notes = self.notes_for_all(&kept);
                     // How the list of exclusions is kept is everybody's
                     // to know, as how many folders it has is: it says
                     // whether a scan leaves anything out.
                     notes.extend(kept.exclusions.notes());
+                    // And so is how the schedules are kept: no schedule
+                    // is no scan in the night.
+                    notes.extend(self.schedule_notes(&kept, who));
                     if self.may_change(who) {
                         notes.extend(kept.record_notes());
                     }
@@ -1324,6 +1448,7 @@ impl Server {
                         *kept.settings.get(),
                         folders.len() as u64,
                         reads_the_list.then(|| folders.to_vec()),
+                        kept.schedules.get().schedules().len() as u64,
                         notes,
                     )
                 };
@@ -1351,6 +1476,7 @@ impl Server {
                         exclusions: Some(in_the_list),
                         exclusions_resting: stands.as_ref().map(|held| held.resting as u64),
                         exclusions_open: stands.as_ref().map(|held| held.open as u64),
+                        schedules: Some(set),
                         notes,
                         caller: Some(who.clone()),
                     },
@@ -2053,6 +2179,651 @@ impl Server {
                 ),
             ),
             Err(Some(error)) => self.exclusions_not_changed(caller, id, &error),
+        }
+    }
+
+    /// Whether `who` is told which folders a schedule names, and who
+    /// set it and when.
+    ///
+    /// The phase's table gives the schedules to every user to read.
+    /// As built, every caller is told when each schedule runs and how
+    /// much it scans, and only a caller who may set one is told which
+    /// folders: a path that an administrator wrote can name a folder
+    /// that a user may not see, and a scan of one folder every night
+    /// says where somebody expects something. It is this one function,
+    /// and the author's to say: the roadmap has it among the open
+    /// decisions.
+    fn may_read_what_schedules_name(&self, who: &Identity) -> bool {
+        self.may_change(who)
+    }
+
+    /// What `who` is told about how the schedules are kept. That their
+    /// file could not be used is everybody's to know: no schedule is
+    /// no scan in the night. So is that nothing runs them yet, for as
+    /// long as that is so. What became of the service's own notes on
+    /// them is for whoever looks after the computer.
+    fn schedule_notes(&self, kept: &Kept, who: &Identity) -> Vec<String> {
+        let mut notes = kept.schedules.notes();
+        if !kept.schedules.get().schedules().is_empty() {
+            notes.push(NOT_RUN_YET.to_owned());
+        }
+        if self.may_change(who) {
+            notes.extend(kept.served.notes());
+        }
+        notes
+    }
+
+    /// One schedule as a caller is told of it: `with_names` for a
+    /// caller that may know which folders it names. How a place is
+    /// written is asked of the system here: never while the lock on the
+    /// state is held.
+    fn told(&self, schedule: &schedules::Schedule, with_names: bool) -> Scheduled {
+        let (everything, folders, named) = match &schedule.what {
+            schedules::What::Everything => (true, 0, None),
+            schedules::What::Folders(folders) => (
+                false,
+                folders.len() as u64,
+                with_names.then(|| {
+                    folders
+                        .iter()
+                        .map(|folder| ScheduledFolder {
+                            written: exclusions::shown(&folder.written),
+                            place: exclusions::shown(&self.system.written(&folder.place())),
+                        })
+                        .collect()
+                }),
+            ),
+        };
+        Scheduled {
+            id: schedule.id,
+            days: schedule.days,
+            at: schedule.at,
+            everything,
+            folders,
+            named,
+            set: with_names.then(|| printable(&schedule.set, 64)),
+            by: with_names.then(|| printable(&schedule.by, 512)),
+        }
+    }
+
+    /// The schedules as an answer for `who`.
+    fn schedules_answer(
+        &self,
+        id: u64,
+        set: &[schedules::Schedule],
+        added: Option<u64>,
+        removed: Option<&schedules::Schedule>,
+        notes: Vec<String>,
+        who: &Identity,
+    ) -> ServerMessage {
+        let with_names = self.may_read_what_schedules_name(who);
+        ServerMessage::Schedules {
+            id,
+            schedules: Schedules {
+                schedules: set
+                    .iter()
+                    .map(|schedule| self.told(schedule, with_names))
+                    .collect(),
+                added,
+                removed: removed.map(|schedule| self.told(schedule, with_names)),
+                notes,
+            },
+        }
+    }
+
+    /// Says which scans are set for a time of day, to any caller, and
+    /// to each as much as is that caller's to know.
+    fn schedules<S: Read + Write + Timeouts>(
+        &self,
+        caller: &mut Line<S>,
+        id: u64,
+        who: &Identity,
+    ) -> Result<(), Gone> {
+        let (set, notes) = {
+            let kept = self.kept();
+            (
+                kept.schedules.get().schedules().to_vec(),
+                self.schedule_notes(&kept, who),
+            )
+        };
+        let answer = self.schedules_answer(id, &set, None, None, notes, who);
+        caller.say(&answer)
+    }
+
+    /// Refuses a change of the schedules that could not be written, as
+    /// a change of the settings is refused. `more` is what the refusal
+    /// says beyond why.
+    fn schedules_not_changed<S: Read + Write + Timeouts>(
+        &self,
+        caller: &mut Line<S>,
+        id: u64,
+        error: &NotChanged,
+        more: &str,
+    ) -> Result<(), Gone> {
+        let said = printable(&format!("{error}{more}"), SAID_CHARS);
+        match error {
+            NotChanged::Write { .. } => {
+                (self.log)(&printable(&said, LOGGED_CHARS));
+                caller.refuse(id, ErrorCode::Internal, &said)
+            }
+            NotChanged::InTheWay { .. } => {
+                (self.log)(&said);
+                caller.refuse(id, ErrorCode::Unavailable, &said)
+            }
+            _ => caller.refuse(id, ErrorCode::Unavailable, &said),
+        }
+    }
+
+    /// Writes the service's notes anew for an administrator who took a
+    /// schedule back: without what was remembered about it, and so
+    /// that files of the notes which were put aside are seen to by
+    /// this change, as they are when a schedule is set. If the notes
+    /// cannot be written, the log says so: what they hold about a
+    /// number that no schedule has is not used, and is dropped when
+    /// they next are written.
+    fn write_the_notes_anew(&self, kept: &mut Kept, who: &Identity) {
+        let (agreeing, dropped) = kept.served.get().agreeing_with(kept.schedules.get());
+        match kept.served.set(agreeing) {
+            Ok(noted) => {
+                self.before_the_change(kept, &noted, who, &SERVED, Value::Null);
+                self.after_the_change(kept, &noted, who, &SERVED);
+            }
+            Err(error) if !dropped.is_empty() => (self.log)(&printable(
+                &format!(
+                    "schedules: what the service remembers under {} is about no schedule, \
+                     and could not be dropped ({error}). It is not used, and it is dropped \
+                     when the notes are next written",
+                    exclusions::numbered(&dropped)
+                ),
+                SAID_CHARS,
+            )),
+            Err(_) => {}
+        }
+    }
+
+    /// Drops what the service remembers about numbers that no schedule
+    /// has: of a schedule that was taken back, or of one whose setting
+    /// was not written after what is remembered about it was. Notes
+    /// that could not be read are left as they are.
+    fn drop_what_no_schedule_has(&self, kept: &mut Kept) {
+        // Which numbers there are is known only where the schedules are
+        // what their file says, or where that file is not used at all.
+        if !matches!(
+            kept.schedules.standing(),
+            Standing::Sound | Standing::InTheWay(_)
+        ) {
+            return;
+        }
+        // Notes that could not be read remember nothing here, so there
+        // is nothing of theirs to drop, and they are not written over.
+        let (agreeing, dropped) = kept.served.get().agreeing_with(kept.schedules.get());
+        if dropped.is_empty() {
+            return;
+        }
+        let which = exclusions::numbered(&dropped);
+        match kept.served.set_by_the_service(agreeing) {
+            Ok(done) => {
+                (self.log)(&format!(
+                    "schedules: what the service remembered under {which} was dropped: no \
+                     schedule has {}",
+                    if dropped.len() == 1 {
+                        "that number"
+                    } else {
+                        "those numbers"
+                    }
+                ));
+                if let Some(why) = &done.not_through {
+                    (self.log)(&printable(
+                        &format!(
+                            "the service's notes on its schedules were written, and the \
+                             folder could not be written through to the disk ({why})"
+                        ),
+                        SAID_CHARS,
+                    ));
+                }
+            }
+            Err(error) => (self.log)(&printable(
+                &format!(
+                    "schedules: what the service remembers under {which} is about no \
+                     schedule, and could not be dropped ({error}). It is not used, and it is \
+                     dropped when the notes are next written"
+                ),
+                SAID_CHARS,
+            )),
+        }
+    }
+
+    /// Opens one folder that a schedule is to name, by the path that
+    /// the caller wrote and with the caller's rights, and has the
+    /// system say where it really is: that place is what the schedule
+    /// keeps.
+    fn folder_of_a_schedule(
+        &self,
+        path: &str,
+        rights: Option<&dyn Rights>,
+    ) -> Result<schedules::Folder, (ErrorCode, String)> {
+        let cannot = |why: &str| {
+            format!(
+                "\"{}\" cannot be scanned on a schedule: {why}; nothing was set",
+                printable(path, LOGGED_CHARS)
+            )
+        };
+        let folder = request::folder(path).map_err(|why| (ErrorCode::BadRequest, why))?;
+        // In the form in which every name is taken as it is written, as
+        // a scan opens what it is given.
+        let exact = warden_path::exact(&folder)
+            .map_err(|error| (ErrorCode::BadRequest, cannot(&error.to_string())))?;
+        let asked = match warden_engine::rights::with(rights, || places::open_to_ask(&exact)) {
+            Ok(Ok(asked)) => asked,
+            Ok(Err(error)) => {
+                // As for a path to scan: one that is not there, or that
+                // the caller may not open, is "not found".
+                let code = match error.kind() {
+                    io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied => {
+                        ErrorCode::NotFound
+                    }
+                    _ => ErrorCode::BadRequest,
+                };
+                return Err((
+                    code,
+                    cannot(&format!("it could not be opened as this caller: {error}")),
+                ));
+            }
+            Err(error) => {
+                return Err((
+                    ErrorCode::Internal,
+                    cannot(&format!(
+                        "the caller's rights could not be taken on ({error}), and nothing is \
+                         opened with the service's own instead"
+                    )),
+                ));
+            }
+        };
+        let place = schedules::place_of(&*self.system, &asked)
+            .map_err(|why| (ErrorCode::BadRequest, cannot(&why)))?;
+        Ok(schedules::Folder {
+            volume: place.volume,
+            names: place.names,
+            written: path.to_owned(),
+        })
+    }
+
+    /// How much a schedule scans, in the few words of a line of the
+    /// log.
+    fn how_much(what: &schedules::What) -> String {
+        match what {
+            schedules::What::Everything => "everything".to_owned(),
+            schedules::What::Folders(folders) if folders.len() == 1 => "1 folder".to_owned(),
+            schedules::What::Folders(folders) => format!("{} folders", folders.len()),
+        }
+    }
+
+    /// A schedule as a line of the record has it: its number, when it
+    /// runs, and either that it scans everything or how many folders it
+    /// names. The folders have a line each.
+    fn schedule_in_the_record(schedule: &schedules::Schedule) -> Value {
+        let mut line = json!({
+            "id": schedule.id,
+            "days": schedule.days.word(),
+            "at": schedule.at.to_string(),
+        });
+        match &schedule.what {
+            schedules::What::Everything => line["everything"] = json!(true),
+            schedules::What::Folders(folders) => line["folders"] = json!(folders.len()),
+        }
+        line
+    }
+
+    /// Writes down that `schedule` was set or taken back: a line for
+    /// the schedule and one for each folder that it names, of which
+    /// `places` has how each is written, in their order. `added` says
+    /// which of the two it was.
+    fn record_a_schedule(
+        &self,
+        kept: &mut Kept,
+        schedule: &schedules::Schedule,
+        places: &[String],
+        who: &Identity,
+        added: bool,
+    ) {
+        let what = if added {
+            "schedules.added"
+        } else {
+            "schedules.removed"
+        };
+        let value = Self::schedule_in_the_record(schedule);
+        let (from, to) = if added {
+            (Value::Null, value)
+        } else {
+            (value, Value::Null)
+        };
+        let change = Change {
+            at: now(),
+            by: By::User,
+            who: who.user.clone(),
+            what: what.to_owned(),
+            from,
+            to,
+            reason: None,
+        };
+        (self.log)(&printable(
+            &format!(
+                "schedules: number {} {} by {}: {} at {}, {}",
+                schedule.id,
+                if added { "set" } else { "taken back" },
+                change.who,
+                schedule.days,
+                schedule.at,
+                Self::how_much(&schedule.what)
+            ),
+            SAID_CHARS,
+        ));
+        kept.write(&change, &self.log);
+        let schedules::What::Folders(folders) = &schedule.what else {
+            return;
+        };
+        for (folder, place) in folders.iter().zip(places) {
+            let value = json!({
+                "id": schedule.id,
+                "as": exclusions::in_the_record(&folder.written),
+                "place": place,
+            });
+            let (from, to) = if added {
+                (Value::Null, value)
+            } else {
+                (value, Value::Null)
+            };
+            let line = Change {
+                at: now(),
+                by: By::User,
+                who: who.user.clone(),
+                what: format!("{what}.folder"),
+                from,
+                to,
+                reason: None,
+            };
+            (self.log)(&printable(
+                &format!("schedules: number {} names {place}", schedule.id),
+                SAID_CHARS,
+            ));
+            kept.write(&line, &self.log);
+        }
+    }
+
+    /// How each folder that `schedule` names is written for a person,
+    /// as a line of the record has it, in their order. Asked of the
+    /// system: never while the lock on the state is held.
+    fn places_in_the_record(&self, what: &schedules::What) -> Vec<String> {
+        match what {
+            schedules::What::Everything => Vec::new(),
+            schedules::What::Folders(folders) => folders
+                .iter()
+                .map(|folder| exclusions::in_the_record(&self.system.written(&folder.place())))
+                .collect(),
+        }
+    }
+
+    /// Sets a scan for a time of day, for a caller that may.
+    fn schedule<S: Read + Write + Timeouts>(
+        &self,
+        caller: &mut Line<S>,
+        id: u64,
+        (days, at): (Days, TimeOfDay),
+        what: &ToScan,
+        who: &Identity,
+        reading: &Reading,
+    ) -> Result<(), Gone> {
+        if !self.may_change(who) {
+            return caller.refuse(
+                id,
+                ErrorCode::NeedsAdministrator,
+                "setting a scan for a time of day takes an administrator's rights, and this \
+                 caller has none; nothing was changed",
+            );
+        }
+        // A service whose schedules cannot be changed as they stand
+        // says so before it opens anything: one that keeps nothing, or
+        // whose file of them could not be read. And so does one that
+        // has as many schedules as there can be.
+        {
+            let kept = self.kept();
+            let standing = kept.schedules.can_be_set();
+            let full = kept.schedules.get().schedules().len() >= schedules::MAX_SCHEDULES;
+            drop(kept);
+            if let Err(error) = standing {
+                return self.schedules_not_changed(caller, id, &error, "");
+            }
+            if full {
+                return caller.refuse(id, ErrorCode::BadRequest, &NotSet::Full.to_string());
+            }
+        }
+        let what = match what {
+            ToScan::Everything => {
+                if !self.system.has_drives() {
+                    return caller.refuse(
+                        id,
+                        ErrorCode::BadRequest,
+                        "on this system a schedule names the folders that it scans: the \
+                         service knows of no drives here that \"everything\" could mean; \
+                         nothing was set",
+                    );
+                }
+                schedules::What::Everything
+            }
+            ToScan::Folders(paths) => {
+                // More paths than a schedule has folders are not
+                // opened to see whether some of them are one place.
+                if paths.len() > schedules::MAX_FOLDERS {
+                    return caller.refuse(
+                        id,
+                        ErrorCode::BadRequest,
+                        &NotSet::TooManyFolders.to_string(),
+                    );
+                }
+                // The paths are the caller's, and each is opened as the
+                // caller: a drive letter means what it means to that
+                // user, and nothing is opened that the caller could not
+                // open.
+                let rights: Option<&dyn Rights> = match reading {
+                    Reading::AsItself => None,
+                    Reading::As(rights) => Some(&**rights),
+                    Reading::Refused(code, _) => {
+                        return caller.refuse(
+                            id,
+                            *code,
+                            "the service opens a folder that a schedule is to name with the \
+                             caller's own rights, and this caller's are not to be had; \
+                             nothing was opened with the service's rights instead",
+                        );
+                    }
+                };
+                let mut folders = Vec::with_capacity(paths.len());
+                for path in paths {
+                    match self.folder_of_a_schedule(path, rights) {
+                        Ok(folder) => folders.push(folder),
+                        Err((code, why)) => return caller.refuse(id, code, &why),
+                    }
+                }
+                schedules::What::Folders(schedules::each_once(folders))
+            }
+        };
+        // The schedule counts as served up to this moment: the last one
+        // that it names and that the clock has reached. Its first scan
+        // is at its next time, and one that is set a moment before its
+        // time runs at that time.
+        let Some(served_up_to) = self
+            .clock
+            .look()
+            .and_then(|read| schedules::last_reached(days, at, read.local))
+        else {
+            return caller.refuse(
+                id,
+                ErrorCode::Unavailable,
+                "the clock of this computer shows no time that a schedule could go by; \
+                 nothing was set",
+            );
+        };
+        // How each folder is written, before the lock: that is asked of
+        // the system.
+        let places = self.places_in_the_record(&what);
+        let outcome = {
+            let mut kept = self.kept();
+            self.set_a_schedule(&mut kept, (days, at), what, served_up_to, &places, who)
+                .map(|number| {
+                    (
+                        number,
+                        kept.schedules.get().schedules().to_vec(),
+                        self.schedule_notes(&kept, who),
+                    )
+                })
+        };
+        match outcome {
+            Ok((number, set, notes)) => {
+                let answer = self.schedules_answer(id, &set, Some(number), None, notes, who);
+                caller.say(&answer)
+            }
+            Err(NotScheduled::NotSet(why)) => {
+                caller.refuse(id, ErrorCode::BadRequest, &why.to_string())
+            }
+            Err(NotScheduled::NotChanged(error, more)) => {
+                self.schedules_not_changed(caller, id, &error, more)
+            }
+        }
+    }
+
+    /// The part of setting a schedule that is done while the lock on
+    /// the state is held: the two files are written, the notes first,
+    /// and the record of changes has what was done. Returns the number
+    /// that the schedule got.
+    fn set_a_schedule(
+        &self,
+        kept: &mut Kept,
+        (days, at): (Days, TimeOfDay),
+        what: schedules::What,
+        served_up_to: Moment,
+        places: &[String],
+        who: &Identity,
+    ) -> Result<u64, NotScheduled> {
+        // Looked at again now that nobody else can change them: whether
+        // there is room. That the schedules can be written at all was
+        // looked at before anything was opened, and schedules that can
+        // be changed do not become ones that cannot while the service
+        // runs: so nothing is written about a schedule here that could
+        // not be written itself for how its file stands.
+        let (after, number) = kept
+            .schedules
+            .get()
+            .with(days, at, what, &now(), &who.user)
+            .map_err(NotScheduled::NotSet)?;
+        // What is remembered about the number, first and anew: see
+        // `Served::anew`. A scan on a schedule starts only once its
+        // start is written to these notes, so a schedule is not set
+        // where they cannot be written.
+        let remembered = kept
+            .served
+            .get()
+            .agreeing_with(kept.schedules.get())
+            .0
+            .anew(number, served_up_to, SERVICE_VERSION);
+        let noted = kept.served.set(remembered).map_err(|error| {
+            NotScheduled::NotChanged(
+                error,
+                ". A scan on a schedule starts only once its start is written there, so no \
+                 schedule was set",
+            )
+        })?;
+        // What became of files of the notes by this is written down
+        // now, whatever becomes of the schedule.
+        self.before_the_change(kept, &noted, who, &SERVED, Value::Null);
+        self.after_the_change(kept, &noted, who, &SERVED);
+        let done = match kept.schedules.set(after) {
+            Ok(done) => done,
+            Err(error) => {
+                // What was written about the number is about no
+                // schedule now.
+                self.drop_what_no_schedule_has(kept);
+                return Err(NotScheduled::NotChanged(error, ""));
+            }
+        };
+        let count = kept.schedules.get().schedules().len();
+        self.before_the_change(kept, &done, who, &SCHEDULES, json!(count));
+        if let Some(set) = kept.schedules.get().get(number).cloned() {
+            self.record_a_schedule(kept, &set, places, who, true);
+        }
+        self.after_the_change(kept, &done, who, &SCHEDULES);
+        Ok(number)
+    }
+
+    /// Takes a schedule back, for a caller that may.
+    fn unschedule<S: Read + Write + Timeouts>(
+        &self,
+        caller: &mut Line<S>,
+        id: u64,
+        number: u64,
+        who: &Identity,
+    ) -> Result<(), Gone> {
+        if !self.may_change(who) {
+            return caller.refuse(
+                id,
+                ErrorCode::NeedsAdministrator,
+                "taking back a scan that is set for a time of day takes an administrator's \
+                 rights, and this caller has none; nothing was changed",
+            );
+        }
+        // Schedules that could not be read are not said to lack a
+        // number: what is said is why nothing can be changed.
+        let standing = self.kept().schedules.can_be_set();
+        if let Err(error) = standing {
+            return self.schedules_not_changed(caller, id, &error, "");
+        }
+        let outcome = loop {
+            // The schedule that has the number now, and the lock let
+            // go: how its places are written is asked of the system,
+            // which is not done while everybody else waits for the
+            // state.
+            let looked_up = self.kept().schedules.get().get(number).cloned();
+            let Some(looked_up) = looked_up else {
+                break Err(None);
+            };
+            let places = self.places_in_the_record(&looked_up.what);
+            let mut kept = self.kept();
+            break match kept.schedules.get().without(number) {
+                None => Err(None),
+                // As for a folder of the list: a number is given out
+                // once, so nothing brings this about as the service is
+                // written, and no test comes here.
+                Some((_, schedule)) if schedule != looked_up => continue,
+                Some((after, schedule)) => match kept.schedules.set(after) {
+                    Ok(done) => {
+                        let count = kept.schedules.get().schedules().len();
+                        self.before_the_change(&mut kept, &done, who, &SCHEDULES, json!(count));
+                        self.record_a_schedule(&mut kept, &schedule, &places, who, false);
+                        self.after_the_change(&mut kept, &done, who, &SCHEDULES);
+                        // What the service remembered about it goes
+                        // with it: now if the notes can be written, and
+                        // when they next are otherwise.
+                        self.write_the_notes_anew(&mut kept, who);
+                        Ok((
+                            schedule,
+                            kept.schedules.get().schedules().to_vec(),
+                            self.schedule_notes(&kept, who),
+                        ))
+                    }
+                    Err(error) => Err(Some(error)),
+                },
+            };
+        };
+        match outcome {
+            Ok((schedule, set, notes)) => {
+                let answer = self.schedules_answer(id, &set, None, Some(&schedule), notes, who);
+                caller.say(&answer)
+            }
+            Err(None) => caller.refuse(
+                id,
+                ErrorCode::NotFound,
+                &format!("no schedule has the number {number}; nothing was changed"),
+            ),
+            Err(Some(error)) => self.schedules_not_changed(caller, id, &error, ""),
         }
     }
 

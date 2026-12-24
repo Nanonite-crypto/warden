@@ -362,6 +362,13 @@ pub trait System: Places + Tree {
     /// can then be made to look like it.
     fn can_be_taken_out(&self, place: &Place) -> bool;
 
+    /// Whether this system has drives that the service can find by
+    /// itself, anew each time: what "everything" means to a scan on a
+    /// schedule. Where it has none, a schedule names its folders.
+    fn has_drives(&self) -> bool {
+        false
+    }
+
     /// The places of the folders that have a name here, where the
     /// system has them.
     fn named(&self) -> Vec<(Named, Place)>;

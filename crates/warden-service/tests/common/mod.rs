@@ -898,6 +898,14 @@ pub struct Asked {
     /// What a test does whenever the service asks for a start, with
     /// how many it has asked for by then.
     at_a_start: std::sync::Mutex<Option<AtAStart>>,
+    /// Whether this system has drives that "everything" could mean.
+    drives: std::sync::atomic::AtomicBool,
+    /// Names of folders that are not opened to be listed at their
+    /// place.
+    not_to_be_listed: std::sync::Mutex<Vec<String>>,
+    /// Names of folders at whose place another folder is found when
+    /// the place is opened to be listed: the folder at this path.
+    listed_elsewhere: std::sync::Mutex<Vec<(String, PathBuf)>>,
 }
 
 /// What a test does at a start: see [`Asked::at_each_start`].
@@ -932,7 +940,32 @@ impl Asked {
             starts: std::sync::Mutex::new(Vec::new()),
             held_starts: std::sync::Mutex::new(Vec::new()),
             at_a_start: std::sync::Mutex::new(None),
+            drives: std::sync::atomic::AtomicBool::new(false),
+            not_to_be_listed: std::sync::Mutex::new(Vec::new()),
+            listed_elsewhere: std::sync::Mutex::new(Vec::new()),
         })
+    }
+
+    /// Says that whoever opens the place of a folder called `name` to
+    /// list it finds the folder at `path` there: what a folder is that
+    /// was swapped for another after its place was told.
+    pub fn is_another_folder_when_it_is_listed(&self, name: &str, path: &Path) {
+        self.listed_elsewhere
+            .lock()
+            .unwrap()
+            .push((name.to_owned(), path.to_path_buf()));
+    }
+
+    /// Says that this system has drives that the service can find by
+    /// itself, as Windows has.
+    pub fn has_drives_from_now_on(&self) {
+        self.drives.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Says that a folder called `name` is not opened to be listed at
+    /// its place: what a scan of the service would start at.
+    pub fn is_not_opened_to_be_listed(&self, name: &str) {
+        self.not_to_be_listed.lock().unwrap().push(name.to_owned());
     }
 
     /// Has `does` done whenever the service asks for a start, before
@@ -1263,7 +1296,22 @@ impl System for Asked {
     }
 
     fn open_to_list(&self, place: &Place) -> Result<fs::File, NotOpened> {
-        self.real.open_to_list(&self.on_the_disk(place))
+        let place = &self.on_the_disk(place);
+        let name = place.names.last().cloned().unwrap_or_default();
+        if self.not_to_be_listed.lock().unwrap().contains(&name) {
+            return Err(NotOpened::Failed(io::Error::other(
+                "the stand-in does not open it to be listed",
+            )));
+        }
+        let elsewhere = self.listed_elsewhere.lock().unwrap();
+        if let Some((_, path)) = elsewhere.iter().find(|(folder, _)| *folder == name) {
+            return self.real.open_to_list(&self.place_at(path));
+        }
+        self.real.open_to_list(place)
+    }
+
+    fn has_drives(&self) -> bool {
+        self.drives.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn start(&self, path: &Path) -> Result<Started, NotStarted> {
@@ -1405,6 +1453,73 @@ pub fn server_asking(
     system: Arc<dyn System>,
 ) -> (Arc<Server>, Arc<std::sync::Mutex<Vec<String>>>) {
     let (server, lines) = server_that_has_not_looked(scanner, config, folder, system);
+    server.look_at_the_list();
+    (server, lines)
+}
+
+/// A clock that a test turns: it shows what the test said last, for as
+/// long as the test says nothing else.
+pub struct Turned(std::sync::Mutex<Option<warden_service::clock::Reading>>);
+
+impl Turned {
+    /// A clock that shows `local`, written as a moment is:
+    /// "2026-12-24 02:59".
+    pub fn at(local: &str) -> Arc<Self> {
+        let clock = Arc::new(Self(std::sync::Mutex::new(None)));
+        clock.turn_to(local);
+        clock
+    }
+
+    /// Has the clock show `local` from now on. The time in UTC is the
+    /// same date and time of day, as on a computer whose zone is UTC.
+    pub fn turn_to(&self, local: &str) {
+        let local: warden_service::schedules::Moment = local.parse().unwrap();
+        let utc = time::PrimitiveDateTime::new(
+            local.date(),
+            time::Time::from_hms(local.at().hour(), local.at().minute(), 0).unwrap(),
+        )
+        .assume_utc();
+        *self.0.lock().unwrap() = Some(warden_service::clock::Reading {
+            local,
+            utc,
+            steady: Duration::ZERO,
+            not_local: None,
+        });
+    }
+
+    /// Has the clock show no time that a schedule could go by.
+    pub fn shows_nothing(&self) {
+        *self.0.lock().unwrap() = None;
+    }
+}
+
+impl warden_service::clock::Clock for Turned {
+    fn look(&self) -> Option<warden_service::clock::Reading> {
+        *self.0.lock().unwrap()
+    }
+}
+
+/// [`server_asking`] that goes by `clock` in place of the computer's
+/// own.
+pub fn server_by_the_clock(
+    scanner: Scanner,
+    config: Config,
+    folder: &Path,
+    system: Arc<dyn System>,
+    clock: Arc<dyn warden_service::clock::Clock>,
+) -> (Arc<Server>, Arc<std::sync::Mutex<Vec<String>>>) {
+    let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = Arc::clone(&lines);
+    let server = Arc::new(
+        Server::new(
+            scanner,
+            config,
+            Box::new(move |line| sink.lock().unwrap().push(line.to_owned())),
+        )
+        .asking(system)
+        .by_the_clock(clock)
+        .keeping_state_in(folder),
+    );
     server.look_at_the_list();
     (server, lines)
 }
