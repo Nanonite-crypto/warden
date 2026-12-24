@@ -136,6 +136,13 @@ jobs:
           # service, has Windows start and stop it, lets the second user
           # of the test above call it, and takes everything off again.
           # Under the same condition, and it only exists on Windows.
+          # A trial runs under it as well, for the layout of the
+          # scheduled scans: it installs the service once more, names a
+          # folder below a package of the Store to the service's list
+          # of what scans leave out, prints what the service says of
+          # it, and takes it back. A folder that is named to the list
+          # is given a mark by its file system if it has none, and that
+          # mark stays.
           WARDEN_SERVICE_INSTALL_TESTS: this-machine-may-be-changed
       # What the tests assert, for a person to read: what Warden says about
       # each of the files made above and about a few files of Windows, route

@@ -5095,4 +5095,409 @@ mod tests {
             windows.owner_of(&open)
         ));
     }
+
+    /// The two files that describe a package of the Store, by the names
+    /// that the check of who signed a file looks for.
+    const OF_A_PACKAGE: [&str; 2] = ["AppxBlockMap.xml", "AppxSignature.p7x"];
+
+    /// How many folders above a file's own the search for its package
+    /// goes, as the search by names does.
+    const LEVELS_UP: usize = 32;
+
+    /// What a try at the way to a file's package came to.
+    #[derive(Debug, PartialEq, Eq)]
+    enum Way {
+        /// The nearest folder above the file that has both files of a
+        /// package, by how many folders it is above the file's own.
+        Package(usize),
+        /// No folder on the way has both.
+        NoPackage,
+        /// The way stopped, with what was asked for and what Windows
+        /// said.
+        Stopped(String),
+    }
+
+    /// One try at the way to a file's package by where the open file
+    /// is, as the layout of the scheduled scans has it. Nothing in the
+    /// program goes this way yet, and this is not it either: it is the
+    /// way written down once, to be tried.
+    ///
+    /// The open file is asked where it is. The folders on that way are
+    /// opened from the top of the volume, each by its name from the one
+    /// before it, as what it is, and with the right that is asked for
+    /// on the way to a place and no more. The file's own name is then
+    /// opened from its folder, to see that it is the open file. And the
+    /// two files of a package are asked for from the file's own folder
+    /// upwards, as a scan opens a file, until a folder has both.
+    ///
+    /// Every opening is told to `tell`, with the right that was asked
+    /// for and with what Windows said in its own number.
+    fn the_way_to_a_package(windows: &Windows, open: &File, tell: &mut dyn FnMut(String)) -> Way {
+        let place = match windows.place_of(open) {
+            Ok(place) => place,
+            Err(error) => {
+                return Way::Stopped(format!("the open file was not told where it is: {error}"));
+            }
+        };
+        let (top, names) = match for_the_layer_below(&place) {
+            Ok(names) => names,
+            Err(error) => return Way::Stopped(format!("its place is no way to go: {error}")),
+        };
+        let Some((own, above)) = names.split_last() else {
+            return Way::Stopped("its place is the top of a volume".to_owned());
+        };
+        tell(format!(
+            "the place has {} names below the top of its volume",
+            names.len()
+        ));
+
+        // Down, and each folder kept open.
+        let as_a_folder = FILE_DIRECTORY_FILE
+            | FILE_OPEN_REPARSE_POINT
+            | FILE_SYNCHRONOUS_IO_NONALERT
+            | FILE_OPEN_FOR_BACKUP_INTENT
+            | FILE_COMPLETE_IF_OPLOCKED;
+        let mut chain: Vec<File> = Vec::with_capacity(names.len());
+        for (level, name) in std::iter::once(&top).chain(above).enumerate() {
+            let from = chain
+                .last()
+                .map_or(ptr::null_mut(), |folder| folder.as_raw_handle());
+            let said =
+                in_the_layer_below(from, name, ON_THE_WAY, as_a_folder, OBJ_CASE_INSENSITIVE);
+            let status = match &said {
+                Ok((_, status)) | Err(status) => *status,
+            };
+            tell(format!(
+                "down, folder {level}: asked for {ON_THE_WAY:#010x}, Windows said {status:#010x}"
+            ));
+            let folder = match said {
+                Ok((_, STATUS_OPLOCK_BREAK_IN_PROGRESS)) => {
+                    return Way::Stopped(format!("folder {level} is held by another program"));
+                }
+                Ok((folder, _)) => folder,
+                Err(status) => {
+                    return Way::Stopped(format!("folder {level} was not opened: {status:#010x}"));
+                }
+            };
+            match what_it_is(folder.as_raw_handle()) {
+                Ok((attributes, mark)) if is_a_link(attributes, mark) => {
+                    return Way::Stopped(format!("folder {level} is a link"));
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    return Way::Stopped(format!("folder {level} did not say what it is: {error}"));
+                }
+            }
+            chain.push(folder);
+        }
+        let Some(its_folder) = chain.last() else {
+            return Way::Stopped("no folder was opened".to_owned());
+        };
+
+        // The file's own name from its folder: the open file, or
+        // another one that has its name by now.
+        let to_be_told = FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+        let said = in_the_layer_below(
+            its_folder.as_raw_handle(),
+            own,
+            to_be_told,
+            FILE_NON_DIRECTORY_FILE
+                | FILE_OPEN_REPARSE_POINT
+                | FILE_SYNCHRONOUS_IO_NONALERT
+                | FILE_COMPLETE_IF_OPLOCKED,
+            OBJ_CASE_INSENSITIVE,
+        );
+        let status = match &said {
+            Ok((_, status)) | Err(status) => *status,
+        };
+        let the_same = match &said {
+            Ok((by_its_name, _)) => {
+                match (windows.number_of(by_its_name), windows.number_of(open)) {
+                    (Ok(one), Ok(other)) => format!("{}", one == other),
+                    (one, other) => format!("not told ({one:?}, {other:?})"),
+                }
+            }
+            Err(_) => "not opened".to_owned(),
+        };
+        tell(format!(
+            "the file's own name from its folder: asked for {to_be_told:#010x}, Windows said \
+             {status:#010x}; the same file as the open one: {the_same}"
+        ));
+
+        // Up, from the file's own folder: the nearest folder that has
+        // both files is the package, and nothing above it is asked.
+        let as_a_file = FILE_NON_DIRECTORY_FILE
+            | FILE_SYNCHRONOUS_IO_NONALERT
+            | FILE_SEQUENTIAL_ONLY
+            | FILE_COMPLETE_IF_OPLOCKED;
+        for (up, folder) in chain.iter().rev().enumerate().take(LEVELS_UP + 1) {
+            let mut both = true;
+            for name in OF_A_PACKAGE {
+                let wide: Vec<u16> = name.encode_utf16().collect();
+                let said = in_the_layer_below(
+                    folder.as_raw_handle(),
+                    &wide,
+                    TO_READ,
+                    as_a_file,
+                    OBJ_DONT_REPARSE,
+                );
+                let status = match &said {
+                    Ok((_, status)) | Err(status) => *status,
+                };
+                tell(format!(
+                    "up, {up} above the file's folder, {name}: asked for {TO_READ:#010x}, \
+                     Windows said {status:#010x}"
+                ));
+                match said {
+                    Ok((_, STATUS_OPLOCK_BREAK_IN_PROGRESS)) => {
+                        return Way::Stopped(format!(
+                            "{name}, {up} above the file's folder, is held by another program"
+                        ));
+                    }
+                    Ok(_) => {}
+                    Err(STATUS_OBJECT_NAME_NOT_FOUND | STATUS_OBJECT_PATH_NOT_FOUND) => {
+                        both = false;
+                    }
+                    Err(status) => {
+                        return Way::Stopped(format!(
+                            "{name}, {up} above the file's folder, was not opened: {status:#010x}"
+                        ));
+                    }
+                }
+            }
+            if both {
+                return Way::Package(up);
+            }
+        }
+        Way::NoPackage
+    }
+
+    /// The folders of the packages of the Store that this Windows
+    /// has, as Windows' own command tells them, and what the command
+    /// said if it told none. Asked only on a machine for tests: on a
+    /// person's computer the list says what is installed there.
+    fn folders_of_packages() -> (Vec<PathBuf>, String) {
+        let asked = Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$all = Get-AppxPackage -AllUsers -ErrorAction SilentlyContinue; \
+                 if (-not $all) { $all = Get-AppxPackage -ErrorAction SilentlyContinue }; \
+                 $all | ForEach-Object { $_.InstallLocation }",
+            ])
+            .output();
+        match asked {
+            Ok(said) => {
+                let folders = String::from_utf8_lossy(&said.stdout)
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .map(PathBuf::from)
+                    .collect();
+                (
+                    folders,
+                    format!(
+                        "exit code {:?}; {}",
+                        said.status.code(),
+                        String::from_utf8_lossy(&said.stderr).trim()
+                    ),
+                )
+            }
+            Err(error) => (Vec::new(), format!("the command did not run: {error}")),
+        }
+    }
+
+    /// A file in `folder` or below it that is not in `folder` itself,
+    /// with how many folders its own is below `folder`: the first that
+    /// a look three folders down comes to.
+    fn a_file_below(folder: &Path, deeper: usize) -> Option<(PathBuf, usize)> {
+        let entries: Vec<_> = fs::read_dir(folder).ok()?.flatten().collect();
+        if deeper > 0
+            && let Some(file) = entries
+                .iter()
+                .find(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        {
+            return Some((file.path(), deeper));
+        }
+        if deeper == 3 {
+            return None;
+        }
+        entries
+            .iter()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .find_map(|entry| a_file_below(&entry.path(), deeper + 1))
+    }
+
+    /// A trial for the layout of the scheduled scans, and no test of
+    /// anything that is built: whether a file's package is found by
+    /// where the open file is, with no path that anybody wrote. The
+    /// layout says what is not known about that, and this is run to
+    /// know it for whoever runs the tests. The half with the rights of
+    /// the installed service is the service's own test,
+    /// `tests/way_to_a_package.rs`.
+    ///
+    /// The way is first held against folders of the test's own, on
+    /// every Windows, and those are asserted: they are the controls
+    /// that the review of the layout asked for. A file in no package,
+    /// and a file in a folder that is named like a package's and has
+    /// neither of the two files, end in "no package" and not in an
+    /// error. A folder that has both files is found from two folders
+    /// below it, the nearer of two such folders is the one, and a
+    /// folder with one of the two files is no package.
+    ///
+    /// Then the packages that this Windows has, on a machine for tests
+    /// only. That half prints and asserts nothing: what Windows answers
+    /// is what the trial is there to learn. That there is no package at
+    /// all is an answer of its own, and is said as one.
+    #[test]
+    fn a_trial_of_the_way_to_a_files_package_by_where_the_open_file_is() {
+        let windows = Windows::new();
+        let dir = folder();
+        let root = dir.path();
+        let quiet = &mut |_: String| {};
+
+        // A file in no package.
+        fs::create_dir_all(root.join("plain").join("deeper")).unwrap();
+        let plain = root.join("plain").join("deeper").join("file.bin");
+        fs::write(&plain, b"in no package").unwrap();
+        assert_eq!(
+            the_way_to_a_package(&windows, &File::open(&plain).unwrap(), quiet),
+            Way::NoPackage
+        );
+
+        // A folder that is named like a package's, with neither of the
+        // two files: the name says nothing.
+        let named_like_one = root.join("Contoso.Trial_1.0.0.0_x64__0000000000000");
+        fs::create_dir_all(named_like_one.join("bin")).unwrap();
+        let in_it = named_like_one.join("bin").join("app.bin");
+        fs::write(&in_it, b"in a folder that is named like a package's").unwrap();
+        assert_eq!(
+            the_way_to_a_package(&windows, &File::open(&in_it).unwrap(), quiet),
+            Way::NoPackage
+        );
+
+        // One of the two files is no package.
+        fs::write(
+            named_like_one.join(OF_A_PACKAGE[0]),
+            b"a list and no signature",
+        )
+        .unwrap();
+        assert_eq!(
+            the_way_to_a_package(&windows, &File::open(&in_it).unwrap(), quiet),
+            Way::NoPackage
+        );
+
+        // Both: found from the folder itself and from two folders
+        // below it. What the two files say is nothing that Windows
+        // would accept, and this way does not read them.
+        fs::write(named_like_one.join(OF_A_PACKAGE[1]), b"no signature").unwrap();
+        assert_eq!(
+            the_way_to_a_package(&windows, &File::open(&in_it).unwrap(), quiet),
+            Way::Package(1)
+        );
+        let beside_them = named_like_one.join("beside.bin");
+        fs::write(&beside_them, b"beside the two files").unwrap();
+        assert_eq!(
+            the_way_to_a_package(&windows, &File::open(&beside_them).unwrap(), quiet),
+            Way::Package(0)
+        );
+        fs::create_dir_all(named_like_one.join("bin").join("deeper")).unwrap();
+        let two_below = named_like_one.join("bin").join("deeper").join("app.bin");
+        fs::write(&two_below, b"two folders below the two files").unwrap();
+        assert_eq!(
+            the_way_to_a_package(&windows, &File::open(&two_below).unwrap(), quiet),
+            Way::Package(2)
+        );
+
+        // The nearer of two folders that have both.
+        for name in OF_A_PACKAGE {
+            fs::write(named_like_one.join("bin").join(name), b"nearer").unwrap();
+        }
+        assert_eq!(
+            the_way_to_a_package(&windows, &File::open(&two_below).unwrap(), quiet),
+            Way::Package(1)
+        );
+
+        if !on_a_machine_for_tests() {
+            return;
+        }
+        // What is told of the folders of the test's own, once, for the
+        // documents: the rights that are asked for and what Windows
+        // says where nothing stands in the way.
+        let mut told = Vec::new();
+        let way = the_way_to_a_package(&windows, &File::open(&two_below).unwrap(), &mut |line| {
+            told.push(line);
+        });
+        println!("TRIAL way to a package, a folder of the test's own with both files: {way:?}");
+        for line in &told {
+            println!("TRIAL    {line}");
+        }
+
+        let (named, said) = folders_of_packages();
+        let with_both: Vec<&PathBuf> = named
+            .iter()
+            .filter(|folder| OF_A_PACKAGE.iter().all(|name| folder.join(name).is_file()))
+            .collect();
+        println!(
+            "TRIAL way to a package, as whoever runs the tests: Windows names {} folders of \
+             packages ({said}); {} of them have both files as the test sees them by their paths",
+            named.len(),
+            with_both.len()
+        );
+        if with_both.is_empty() {
+            println!(
+                "TRIAL RESULT, as whoever runs the tests: NO PACKAGE OF THE STORE with both \
+                 files on this Windows. Nothing was tried about a real package, which says \
+                 nothing for the way and nothing against it"
+            );
+            return;
+        }
+        let (mut tried, mut found, mut where_expected) = (0, 0, 0);
+        for (number, package) in with_both.iter().take(3).enumerate() {
+            println!("TRIAL package {}: {}", number + 1, package.display());
+            let beside = fs::read_dir(package).ok().and_then(|entries| {
+                entries
+                    .flatten()
+                    .find(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+                    .map(|entry| (entry.path(), 0))
+            });
+            for (file, expected) in beside.into_iter().chain(a_file_below(package, 0)) {
+                let shown = file
+                    .strip_prefix(package)
+                    .unwrap_or(&file)
+                    .display()
+                    .to_string();
+                let open = match File::open(&file) {
+                    Ok(open) => open,
+                    Err(error) => {
+                        println!("TRIAL    {shown}: not opened by its path: {error}");
+                        continue;
+                    }
+                };
+                tried += 1;
+                let mut told = Vec::new();
+                let way = the_way_to_a_package(&windows, &open, &mut |line| told.push(line));
+                println!(
+                    "TRIAL    {shown}: {way:?}; by its path the two files are {expected} above \
+                     its folder"
+                );
+                for line in &told {
+                    println!("TRIAL       {line}");
+                }
+                if matches!(way, Way::Package(_)) {
+                    found += 1;
+                }
+                if way == Way::Package(expected) {
+                    where_expected += 1;
+                }
+            }
+        }
+        println!(
+            "TRIAL RESULT, as whoever runs the tests: of {tried} files in {} packages the way \
+             came to a package for {found}, and for {where_expected} to the folder that the \
+             path says",
+            with_both.len().min(3)
+        );
+    }
 }
