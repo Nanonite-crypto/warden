@@ -3645,10 +3645,10 @@ folders above the file's path. The service has another way to one,
 by where the open file is
 ([TRUST.md](TRUST.md#package), and
 [ROADMAP.md](ROADMAP.md#the-third-part-of-it-so-far) for how it was
-built). **No scan goes this way yet**: no scan is made with the
-service's own rights, and the service's program does not hand the way
-to its check. These are the tests of the way by itself, and of the
-check with it.
+built). A scan on a schedule goes this way since
+[the scheduler's first cut](#the-schedulers-first-cut), with which the
+service's programs hand the way to their check. These are the tests of
+the way by itself, and of the check with it.
 
 | Where | What is tested |
 |---|---|
@@ -3753,10 +3753,10 @@ on Linux.
 
 What is built of the scans on a schedule is what an administrator sets
 and what the service keeps of it
-([ROADMAP.md](ROADMAP.md#the-third-part-of-it-so-far)). **Nothing runs
-a schedule yet**, so nothing here is about a scan that starts at its
-time: these are the tests of the two files, of the rule's one question
-of a clock, and of the three requests.
+([ROADMAP.md](ROADMAP.md#the-third-part-of-it-so-far)). These are the
+tests of the two files, of the rule's one question of a clock, and of
+the three requests. Those of a scan that starts at its time are
+[below](#the-schedulers-first-cut).
 
 | Where | What is tested |
 |---|---|
@@ -3784,12 +3784,100 @@ changed, after a first one that settles it for as long as the service
 runs, and a check that the notes can be written where there was
 nothing of theirs to write.
 
-**Not shown.** A schedule that runs. A zone that is set while the
+**Not shown**, by these tests. A schedule that runs: see
+[below](#the-schedulers-first-cut). A zone that is set while the
 service runs: the computer's own clock is read by one test, in the one
 zone of the machine that runs it. The installed service and two real
 users of a Windows: the requests were tried with callers that the test
 names. And Windows' side of the changes to the code: those are run on
 Linux.
+
+### The scheduler's first cut
+
+A schedule runs when its time comes
+([ROADMAP.md](ROADMAP.md#the-schedulers-first-cut-as-built)). What is
+built is the rule by which a schedule is due and a scan that goes
+well, and these are its tests. What becomes of a scan that does not
+end is not built, so nothing here is about one: no scan is run again,
+no schedule rests, and nothing watches a scan.
+
+| Where | What is tested |
+|---|---|
+| The rule: 5 unit tests in `schedules.rs` | Whether a schedule is due, as a function of the schedule, of the moment that it remembers as served and of what a clock shows, with every reading written by the test. The layout's table row by row: a moment that came, one that has not, several that passed, an hour that comes twice and one that does not come, a clock set forward and one set back. A served moment that lies exactly one turn and 26 hours ahead is left, and one a minute further is a wrong clock's, for a daily schedule and for a weekly one. A clock of the test's own over a month, whose zone moves at random, 40 times over; the zone moved every second day, every day and every third; and a zone that moves at every look for an hour, under which a scan that is due still starts |
+| The wait: 5 unit tests in `clock.rs` | Three minutes after the first look, to the second. A look that comes late and a clock whose time in UTC moved by other than the time that passed each begin one, a change of zone does not, and a wait that runs is not begun again. Whether the wait runs can be asked between two looks, which begins nothing |
+| What is remembered: 2 unit tests in `schedules.rs` | A scan is counted among those without an end before it starts. Its end is written to that scan and to no other: not to one that started at another time, not over an end, not where no scan is remembered. A scan that ran to its end sets the count back, any other end takes that one scan out of it, and only a scan that ran to its end and scanned every place moves the date of when all were scanned. The rests of notes are lifted, and nothing else in them is changed |
+| The registry of scans, a folder that is held, the history's lines, the scheduler's own small functions: 9 unit tests in `jobs.rs`, `places/mod.rs`, `history.rs` and `server/scheduled.rs` | A scheduled scan has a place of its own, takes no caller's place and counts in nobody's share, there is one at a time, and only a caller with an administrator's rights sees and stops it. That a folder is held is told apart from every other failure. The two lines of a scheduled scan in the history, and that the end line fits its bound whatever the places and the paths are: paths of what was passed over go first, then a place and a file in turn. A place that lies in another. Each kind of thing that a scan passed over, counted from a report that the test fills. And a fault in the scheduler's thread, which does not leave the service as one in which a scan runs for ever |
+| The protocol's crate: 2 unit tests in `message.rs` | The start and the end of a scheduled scan, and how the scans of a schedule have gone, each under the names that travel, with what is empty not sent and a word of a later version read as "other". A scan that passed all its places over and read nothing is no clean result, and one that passed something over does not read as one that found nothing |
+| The engine's second try: 1 test in `tests/walks.rs` | A scanner that is given another time than the engine's half second tries a file and a folder again no sooner than that, and keeps the time when it is given other options |
+| The real service in memory, with a stand-in for the system's answers about folders and a clock that the test turns: `tests/scheduled.rs`, 27 tests on every system and 1 more on Windows | The look at the clock is a call, which every one of these makes. A schedule runs at its time, not a minute before it and once, and again a day later; what the history, the log, the notes on the disk, a user and an administrator each have of it. A moment that passed while the computer was off, and one that passed before the service started: one scan, after the wait. Two schedules at one moment, in turn. A moment that comes while its own scan runs. Each place by itself: one that is gone, one that is a file, one that is a link, one that a stand-in holds at both tries and one that it lets go of; when each was tried; and what the history, the log and a user's `status` say of them. None of the places. A place that is held every second night, and the date of the last night in which all were scanned. A place inside another. Who may stop the scan. A schedule that is taken back while its scan runs. A start that cannot be written. "Everything", with the stand-in's drives. A service that is stopped under a scan. What a scan passed over inside a place. Notes that are lost; a clock that is set forward by a year and back; a clock that shows nothing; a clock whose local time is not gone by. The hourly look at the list, and the look at it when a scan has ended. A rest that another version left. The settings and the list of the moment. A wait that begins while a scan runs. A scan under which the service ended. A service that is put together as the programs put theirs together, in which a scheduled scan clears a file of a signed package by where it is. And on Windows a place that a program really holds without sharing it, which is tried twice and named |
+| The service's program with the computer's own clock: 1 test in `tests/console.rs`, where the environment switches it on | The program is started, a schedule is set for the minute after next, and the scan comes when the three minutes are over for which a service that has just started does nothing about a schedule: not before, once, and with what it read and found in the log of the terminal. The test finds out which minute the service's clock shows from the service's own answers, so it needs no local time of its own |
+| The command line: 3 unit tests in its `service.rs`, and three tests in its `tests/service.rs` that have more to print | How the scans of a schedule have gone, case by case, as sentences. A line for each kind of thing that a scan passed over. A scan that nobody asked for. And all of it from a service that sends text which would rewrite a terminal, texts without an end and counts as large as a count gets: nothing of that reaches the terminal as it came |
+
+A test of `tests/scheduled.rs` turns its clock a minute at a time and
+makes the call that a program makes once a minute, so a night of the
+test's clock is 1,440 looks and takes a moment. The clock's count of
+time that no setting moves goes on with it, which is what the wait is
+measured by.
+
+The places of a schedule that a test takes away are real: a folder
+that is removed, a file under its name, and a link to a folder, which
+is a symbolic link on Linux and a junction on Windows. That a program
+holds a place is a stand-in's to say.
+
+**The program by the real clock**, on Linux, on the machine that these
+documents were written on: the service's clock showed minute 909 of
+the day, the schedule was set for 15:11, and its scan started 185
+seconds after the service had been started, which is the first look
+after the wait.
+
+**Changes to the code.** 125 were made on Linux to see whether a test
+fails: to the look at the clock, to what is due, to the start and the
+end of a scan, to the places, to what is written and what is told, to
+the registry, the wait, the history's lines, the protocol, the
+engine's second try and the command line. 124 make a test fail, and
+one cannot.
+
+116 did when the list was first run. Four did not, and each showed a
+test that was wanting:
+
+- That the clock's local time is not gone by was said with every
+  look, and no test noticed. The clock of the tests forgot what it had
+  been told about its local time whenever it was turned, so no test
+  had two looks at such a clock. It keeps it now.
+- Nothing tested that the folders of the list are looked at again when
+  a scheduled scan has ended. A test replaces such a folder while the
+  scan runs.
+- A scan that ran to its end and scanned nothing, with no place passed
+  over, moved the date of when all places were last scanned: all of it
+  can be left out by the list. The test of what is remembered has the
+  case.
+- That a line of the history names the first eight places and no more
+  was shown only with places so long that fewer fit anyway. It is
+  shown with sixteen short ones.
+
+Three were no changes as they were written, since the program did not
+build with them, and were written again. Two were added after the
+run. One showed that nothing tested whether a service which is
+stopping still looks at its clock, and a test does now. The other is
+the one that cannot fail: a look does not count a moment as served by
+a scan whose end is in the notes already. That is for the moment
+between the end of a scan and the next thing that its thread does,
+which no test can open, and the line stays.
+
+With these, 334 changes were made to the code of the scans on a
+schedule.
+
+**Not shown.** Anything on a Windows, when this was written: the
+tests above are the same there but for the one with a folder that a
+program really holds without sharing it, which exists on Windows only
+and was written from Linux, and the question which drives "everything"
+means, whose code for Windows no test calls with a real drive. The
+installed service running a schedule, which is the fifth step. A
+second user of a computer: who is told what was tried with callers
+that the test names. A real package of the Store under a scheduled
+scan. A computer that sleeps: what a look sees after it was tried with
+a clock that the test turns. And everything about a scan that does not
+end, which is not built.
 
 ### What of the service is not tested
 

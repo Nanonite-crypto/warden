@@ -1486,10 +1486,14 @@ has both.
 #### Scans that are set for a time of day
 
 An administrator sets a scan for a time of day, every day or on one
-day of the week, of everything or of up to 16 folders. **The service
-keeps a schedule and does not run it yet**, and tells every caller so
-for as long as one is set. What is here is what is kept, and what was
-decided about it before anything runs.
+day of the week, of everything or of up to 16 folders. When its time
+comes, the service starts the scan itself: with its own rights, since
+nobody is there whose rights it could read with, and so by no name.
+What is here is what follows from that. The part that deals with a
+scan which does not end is not built yet: a scan that the end of the
+service cut off is not run again, no schedule rests, and nothing
+watches a scan that does not move
+([ROADMAP.md](ROADMAP.md#the-schedulers-first-cut-as-built)).
 
 **Two files.** `schedules.json` is what an administrator set, and
 changes only when an administrator changes it. `served.json` is what
@@ -1505,20 +1509,67 @@ has is dropped, and a schedule that is set has what is remembered
 about its number written anew and written first.
 
 **A schedule names a place, and a moment is what the clock shows.**
-A scan on a schedule will read with the service's own rights, so it
-must not go where a user sends it. The path that an administrator
-wrote is opened once, as that caller, and the schedule keeps where the
-folder really is: [the same seam](#the-folders-that-scans-leave-out)
-that says where a folder of the list is. And a schedule for 03:00
-means the 03:00 that the computer's clock shows, so the service keeps
-"the 03:00 of the 24th was served" as a date and a time of day, and
-never as a point in time: a point in time has to be compared with a
-time of day that depends on the zone, and a user may set the zone.
+A scan on a schedule reads with the service's own rights, so it must
+not go where a user sends it. The path that an administrator wrote is
+opened once, as that caller, and the schedule keeps where the folder
+really is: [the same seam](#the-folders-that-scans-leave-out) that
+says where a folder of the list is. And a schedule for 03:00 means the
+03:00 that the computer's clock shows, so the service keeps "the 03:00
+of the 24th was served" as a date and a time of day, and never as a
+point in time: a point in time has to be compared with a time of day
+that depends on the zone, and a user may set the zone.
 
-**Who is told what.** Every caller is told when each schedule runs and
-how much it scans. Which folders it names, who set it and when, is told
-to a caller that may set one. That is less than the phase's table
-gives a user, it is one function, and it is
+**The look at the clock is a call.** `Server::look_at_the_clock` is
+all that makes a schedule run. The two programs call it from a thread
+once a minute, and a test calls it after it has turned a clock of its
+own, which is how every row of the rule is tested without waiting for
+a night. For each schedule, in the order of their numbers, one
+function says whether it is due: the last moment that the schedule
+names and the clock has reached is later than the one that is
+remembered as served. A computer that was off makes one moment due,
+however many passed; a clock that is set back makes none due; and a
+served moment that lies further ahead than any schedule can be served
+was left by a wrong clock, and is taken back. For three minutes after
+its first look, and after a jump of the clock, a look does nothing
+about a schedule.
+
+**One scan at a time, on a thread of its own.** A look that finds
+something due starts a thread, which runs what is due one scan after
+the other and ends when nothing is. Such a scan has a place of its own
+beside the callers' scans: no caller is told "busy" for a scan that
+the caller cannot see, and callers who hold every place cannot hold up
+the night. It is for a caller with an administrator's rights to see
+and to stop.
+
+**What is written, and when.** Before a scan starts, `served.json`
+says that it starts: the moment counts as served, the scan has no end,
+and it is counted among the scans without one. If that cannot be
+written, the scan does not start, because a scan whose start is not on
+the disk could be started again after every end of the service. When
+the scan has ended, its end is written to the same notes, if they are
+still about that scan. The history has the scan like any other, among
+the administrators' scans and as nobody's: its start line says which
+schedule started it.
+
+**Each place by itself, and said when it was not scanned.** A caller's
+scan fails as a whole when one of its paths cannot be opened, because
+the caller is there to be told. A scan on a schedule opens each place
+by itself, from the top of its volume and through no link, and scans
+what it could open. A place that another program holds is tried once
+more when the others are open. To keep a folder from being scanned is
+what somebody with something to hide in it would do, so a place that
+was not scanned is said as loudly as a finding: a line of the log for
+each, the history names each with why, and every caller is told how
+many there were and when a scan last scanned them all. What the scan
+passed over inside a place, a file that was held back or a folder that
+lay too deep, is kept in the history too, since nobody has its report.
+
+**Who is told what.** Every caller is told when each schedule runs,
+how much it scans, when its last scan ran, how that ended, and how
+many places it did not scan. Which folders a schedule names, who set
+it and when, is told to a caller that may set one, and what a scan
+found is in the administrators' history. That is less than the phase's
+table gives a user, it is one function, and it is
 [the author's to say](ROADMAP.md#open-decisions).
 
 **The clock is a seam.** The service is given its clock as it is given
@@ -1526,24 +1577,27 @@ the system that it asks about folders, and a test turns one. A reading
 is the local date and time of day, the same instant in UTC, and a
 count of time that no setting of a clock moves. A local time that no
 zone of the world has, more than 14 hours ahead of UTC or more than 12
-behind, is not believed.
+behind, is not believed, and whoever sets a schedule then is told that
+the schedules go by UTC.
 
-**A file's package, without a name.** A scan on a schedule will go by
-no name, and the check of who signed a file finds a file's package by
+**A file's package, without a name.** A scan on a schedule goes by no
+name, and the check of who signed a file finds a file's package by
 names. So the service has a second way to a package, `packages.rs`,
-which it hands to the check: the open file is asked where it is, every
-folder on that way is opened from the top of the volume and kept open,
-and the two files of a package are asked for in them from the file's
-own folder upwards. It is the third thing that goes
+which its program hands to the check when it builds its scanner: the
+open file is asked where it is, every folder on that way is opened
+from the top of the volume and kept open, and the two files of a
+package are asked for in them from the file's own folder upwards. It
+is the third thing that goes
 [one name at a time from the top of a volume](#the-folders-that-scans-leave-out),
 after a folder of the list and a place that a schedule names, and the
 one that keeps every folder on the way: each is opened to be told
 about it and for no more, so that a program which holds a folder above
 a package cannot take the package from the files in it. What the
 search does with what it finds under one of the two names is in
-[TRUST.md](TRUST.md#package). No scan of the service is made with its
-own rights yet, so nothing goes this way but its tests, and the
-installed service is not given it before a review has read it.
+[TRUST.md](TRUST.md#package). Only a scan with the service's own
+rights goes this way, and a scan on a schedule is the only such scan.
+When one has ended, the service takes the way's count and says in its
+log for how many files the search ended before it came to a package.
 
 #### A file that is in the way
 
@@ -2236,7 +2290,7 @@ Implemented in `warden-trust`, behind the engine's `TrustCheck` trait.
   through the service with its caller's rights, and one through the
   service in a terminal, whose rights are its user's. A scan that
   reads with more rights than the people who can write where it scans,
-  which a scan on a schedule will be, goes by no name. It comes to a
+  which a scan on a schedule is, goes by no name. It comes to a
   package by where the open file is, if the program hands the check a
   way to: the service has one, `packages.rs`, which opens the folders
   on the real way from the top of the volume to the file and asks in

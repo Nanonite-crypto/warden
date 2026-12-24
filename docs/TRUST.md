@@ -141,12 +141,13 @@ files' names in one of them. The check goes there only where the scan
 that asks says that it may, which is every scan that reads with the
 rights of whoever asked for it. A scan that reads with more rights than
 the people who can write where it scans goes by no name, since whoever
-may write there could lead a name elsewhere. No scan is of that kind
-yet; a scan on a schedule will be.
+may write there could lead a name elsewhere. A scan that the service
+starts on a schedule is of that kind, and no other scan is.
 
 For such a scan there is a second way to a package, which a program
 hands to the check if it has one: **by where the open file is.** The
-service has it, and nothing but its tests goes that way so far. The
+service has it, and its programs hand it to the check: a scan on a
+schedule goes that way, and no scan that a caller asks for does. The
 open file is asked where it is, which is the system's answer and nobody's
 text. The folders on that way are opened from the top of the volume,
 each by its name from the one before it, as what it is and through no
@@ -526,8 +527,8 @@ file is part of Windows. It leaves such a file where it is
   it is not checked, and its finding is reported.
 - **Packages, in a scan that goes by no name.** See
   [above](#package): such a scan comes to a package only by where the
-  open file is, in a program that has that way, and the service's is
-  used by no scan yet. Where the search ends early, at a link, at a
+  open file is, in a program that has that way: the service has it,
+  for its scans on a schedule. Where the search ends early, at a link, at a
   refusal or at a file that is held, a file of an app from the Store
   that a rule matches is reported.
 - **Machines that are offline.** Without stored answers about revocation,
