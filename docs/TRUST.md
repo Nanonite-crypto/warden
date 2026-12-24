@@ -169,11 +169,32 @@ have to be in it under those names.
 | Something that the system refuses, or a file that another program holds | The search ends with no package |
 | A file whose content is not on this disk | The search ends with no package, and nothing is read through what was opened |
 
+Before either name is asked for in a folder, the folder itself is
+asked whether its content is kept elsewhere, as a folder is that a
+cloud service fills in. At such a folder the search ends, and no name
+is asked for in it: a name that is not there can be a question to that
+service, which answers when it likes. A scan does not go into such a
+folder, so this is about the folders above where a scan starts, which
+no listing has shown it.
+
 Where the search ends, the finding stays, and its reason says where
 the search ended and why: "the search for the file's package ended
 before it came to one", and then the name, how many folders above the
 file's it was asked for, and what was found there. No name of a folder
 is in it.
+
+The two names are asked for as they are written, in a layer of Windows
+that can tell upper and lower case apart. As Windows is set up unless
+somebody changed it, it takes the two for the same there as well: a
+review opened both files so in each of 177 packages that a person had
+installed, and 9 of them write the names in other letters. On a
+Windows that was told to tell the two apart, such a package is
+probably not found on this way, and a finding in it stays: that was
+not tried.
+
+Between the question whether a file's content is on this disk and the
+reading of it, the content can be moved away, and the reading would
+then fetch it. The scan of any file has the same moment.
 
 In two of the rows this way is stricter than the search by names, on
 purpose. That one goes through a link and asks whether a file is at

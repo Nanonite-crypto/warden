@@ -3774,7 +3774,7 @@ tests: no scan is made with the service's own rights yet.
 |---|---|---|
 | 1. A schedule as data, and its two files | `schedules.json` and `served.json` are parts of the service's state. The rule's one question of a clock is a function | Built |
 | 2. The requests, who is told what, the command line | An administrator sets a schedule and takes it back, every caller is told when each runs, and `warden service schedules` does all three | Built, and reviewed: what the review found is at the end of this part |
-| 3. The way to a file's package by where the open file is | A scan with the service's own rights clears a file of a signed package without going by a name | Built, after it was [tried on CI's Windows](TESTING.md#the-way-to-a-files-package-tried) before any of it was written. The service's program is not given it yet: a review reads it first |
+| 3. The way to a file's package by where the open file is | A scan with the service's own rights clears a file of a signed package without going by a name | Built, after it was [tried on CI's Windows](TESTING.md#the-way-to-a-files-package-tried) before any of it was written, and reviewed: what the review found is at the end of this part. The service's program is given the way with the scheduler, which is what makes a scan that goes it |
 | 4. The scheduler | A scan starts at its time, each place of its schedule by itself, and a scan that does not end is counted and stopped as the layout has it | Not built |
 | 5. On CI's Windows | The installed service runs a schedule a minute ahead, with the real clock | Not built. That Windows starts the service again by itself is not part of it: that is the registration, which waits for the run in the virtual machine |
 
@@ -3815,7 +3815,7 @@ tests: no scan is made with the service's own rights yet.
 | What stands under one of the two names: nothing, and a folder, and the search goes on; a file's link, a refusal, a file that is held, and the search ends | So. On Windows the rows are cut as the layout has them, by what a link was made as. On other systems every link ends the search | A test for each row. A refusal and a held file come from a stand-in. The rows about a symbolic link on Windows say that they were not run where the right to make one is missing |
 | The two files are not opened at all if their content is not on this disk | Not so: such a file is opened, asked, and not read, and the search ends. See below | On Windows, a file that is marked so by the test |
 | What the two files say is held against the bytes that were scanned, as today | The two files are handed over open and read with the bounds of the other way, and from there on it is the same code. Nothing is remembered: what a package is worth is read anew for every file | The check's tests: a name that the block map does not have, other bytes, a signature that does not hold or is somebody else's, the files that describe the package, the two files the wrong way round. A scan with the program's own rights and a stand-in for what Windows says. And Windows itself, on the signed package that CI makes |
-| Where the search ends, the log says why | The reason goes to the check and so into the report, beside the finding: which of the two names, how many folders above the file's, and what was there. No name of a folder is in it. A log can be handed to the way, and is told the same with where the file is | The log's lines, and that a search which comes to a package or to none writes nothing |
+| Where the search ends, the log says why | The reason goes to the check and so into the report, beside the finding: which of the two names, how many folders above the file's, and what was there. No name of a folder is in it. A log can be handed to the way, and is told the same with where the file is: for the first eight searches that end, after which they are counted, until whoever runs the scan takes the count | The log's lines, and that a search which comes to a package or to none writes nothing. The ninth search, which is not written, and the count |
 | When the way is built, the trial calls it in place of its own copy | The copy and its test are gone. On a machine for tests the way itself is run on the packages that Windows names, and prints what it came to and what Windows said of each signature. The other half of the trial, with the installed service, stands as it was | [TESTING.md](TESTING.md#the-way-to-a-files-package) |
 
 **Decided while it was built**, by the agent, and open to the review
@@ -3886,13 +3886,14 @@ whether a test fails, 74 for the first step and 64 for the second, and
 each makes one fail. One of the 64 did not at first: a place of exactly
 as many bytes as a schedule keeps had no test, and has one.
 
-The third step: 16 tests on Linux and 19 on Windows. 5 are in the
-check's crate. The others are in `tests/packages.rs`, 11 on Linux and
-14 on Windows, 9 of them the same on both.
+The third step: 18 tests on Linux and 21 on Windows. 5 are in the
+check's crate. The others are in `tests/packages.rs`, 13 on Linux and
+16 on Windows, 10 of them the same on both.
 [TESTING.md](TESTING.md#the-way-to-a-files-package) has which is where,
-and what CI's Windows said. 51 changes were made to the step's code on
-Linux, which makes 189 with those before. 48 made a test fail when the
-list was first run. One showed that the search by names never had a
+and what CI's Windows said. 71 changes were made to the step's code on
+Linux, which makes 209 with those before: 51 when it was built, and 20
+to what its review asked for, each of which makes a test fail. Of the
+51, 48 made a test fail when the list was first run. One showed that the search by names never had a
 test of how many folders it asks, and it has one. One cannot fail for
 whoever may list every folder, as the user may that the list is run
 as: it fails for a user who may not, since the test closes the file's
@@ -3911,9 +3912,11 @@ before they were tried so.
 Of the third step: the way with the rights of the installed service.
 No scan has them yet, so the two files of a package were not opened as
 the service, which is what the trial left open as well; whoever runs
-the tests went the way. A package of the kind that a person installs.
-A file whose content really is kept elsewhere: the test marks one so.
-And Windows' side of the changes to the code, as before.
+the tests went the way. A package of the kind that a person installs, gone the whole way: the
+review opened the two files of such packages, see below. A file or a
+folder whose content really is kept elsewhere: the test marks one so,
+or a stand-in says so. What it costs that a package is read anew for
+every file. And Windows' side of the changes to the code, as before.
 
 **The review of the first two steps**, of `73d48f1`. It read the three
 new files, the changes to the server, to the state and to the protocol,
@@ -3950,6 +3953,39 @@ put them aside and starts no scan until that works; and a scan whose
 schedule is taken back runs on to its end in the history, nothing of
 it is written into the notes, and whoever takes the schedule back is
 told that a scan of it still runs and how to stop it.
+
+**The review of the third step**, of `ed7e228`. It read the way, the
+changes to the questions that the system is asked, the check's side,
+the tests and the documents. It did not build or run the program, and
+did not repeat the changes to the code. Its word on the way: right as
+built, and no way found for a user to have a finding cleared that
+should stay, since whatever the search comes to, the bytes that were
+scanned still have to be in a block map that a publisher of the list
+signed. The service's program may be given the way, with the first
+two rows of the table in place.
+
+What it tried, on a Windows 11, with an administrator's rights
+switched on, not as the service and with a small program of its own
+that makes the same call for the two files: of 198 packages there, 177
+have both files, and both names opened in all 177. Those are packages
+that a person installed, which CI's Windows does not have. It is the
+opening of the two files and no more: not the way from the top of the
+volume, and not the check. 9 of the 177 write the two names in other
+letters, and all 9 opened. The largest block map among them has 4.2 MB
+and 32,369 blocks, the one in the middle 0.02 MB, and 6 have more than
+1 MB; to read and hash the largest took 95 thousandths of a second,
+and to read it as XML 1.3 seconds, with a reader that is not this
+program's.
+
+| What the review found | What is done about it |
+|---|---|
+| A folder on the way whose content is kept elsewhere. A scan does not go into such a folder, but the folders above where a scan starts were listed by nobody, and the search asks for two names in each. By Microsoft's description of such a folder, a name that is not there can call the program that fills it in, and wait for it. Not tried: no such folder was at hand | Mended: each folder is asked before a name is asked for in it, and at such a folder the search ends, with a sentence of its own. The question is the system's to answer now, so a stand-in can |
+| The log gets a line for every search that ends, and whoever can write files can make as many end as there are files with a finding that gives way. The log has a size at which its oldest lines go, so one scan could push everything else out. And the line had the place before the reason, with nothing done to what a file is called | Mended: the first eight are written, the rest are counted until the count is taken, which the scheduler will do when a scan is over. The reason stands first, the place has lost its middle if it is long, and the line is made fit to print as a whole |
+| The comparison with the search by names on the packages of CI's Windows was only printed: if the two ways ever differed, the test would pass | Mended: asserted for every file for which the way comes to the package that the path says |
+| No test has the two names in other letters, and 9 real packages depend on it | A test on Windows has. That a Windows which was told to tell upper and lower case apart probably does not find such a package on this way is in [TRUST.md](TRUST.md#package): not tried |
+| What it costs that nothing is remembered about a package. A scan of everything meets every app, the largest block map takes over a second to read, and a package with many findings that give way is read once for each | Open: to be measured before scans on a schedule are on for anybody, on a real package with a few hundred such files. The review's way out, if it is needed: remember what a package is worth by the digest of the two files' bytes, for one scan and no longer, so that a certificate which was revoked is seen by the next |
+| A file of the two that opens and then cannot be read makes the answer "invalid", which reads as if somebody had changed something. "Not checked" would be true | Left, and the search by names says the same. To the check that keeps a file of the system from being quarantined, "not checked" means that it does not know, and it then holds back: whoever can keep one of the two files from being read beside a finding could keep that finding from being put away. The words of the answer say that the file could not be read |
+| Between the question whether a file's content is on this disk and the reading, the content can be moved away | Said in [TRUST.md](TRUST.md#package). The scan of any file has the same moment, and a scheduled scan that does not move is given up |
 
 ## Decisions
 
