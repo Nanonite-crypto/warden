@@ -791,7 +791,8 @@ pub struct ScanEnd {
     /// What a scheduled scan passed over inside the places that it
     /// scanned, a kind each with its number and a path or two: folders
     /// that lay too deep, files and folders that another program held,
-    /// and what is not on this disk. A caller's scan says these in its
+    /// what is not on this disk, and files that are larger than a scan
+    /// reads. A caller's scan says these in its
     /// report, which its caller has; a scheduled scan has nobody to
     /// send one to, so they are kept here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -808,7 +809,7 @@ pub struct ScanEnd {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PassedOver {
     /// Why, in the engine's word for it: `too_deep`, `held_back`,
-    /// `in_use`, `cloud_placeholder`.
+    /// `in_use`, `cloud_placeholder`, `too_large`.
     pub why: String,
     /// Whether these are folders. Files otherwise.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -1192,6 +1193,11 @@ pub struct Runs {
     /// months shows here, where the last scan alone would not show it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub all_scanned: Option<String>,
+    /// Until when the schedule rests, in UTC, if it rests at this
+    /// moment: the service ended under two of its scans in a row, and
+    /// it gets no scan before this time, whatever moment of it comes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rests_until: Option<String>,
 }
 
 /// The scans that are set for a time of day, as one answer holds them:
@@ -1899,6 +1905,7 @@ mod tests {
                     nothing_scanned: false,
                 }),
                 all_scanned: Some("2026-12-23T02:41:00Z".to_owned()),
+                rests_until: None,
             }),
         };
         let wire = json!({
@@ -1923,11 +1930,20 @@ mod tests {
             running: false,
             last: None,
             all_scanned: None,
+            rests_until: None,
         };
         assert_eq!(
             serde_json::to_value(&never).unwrap(),
             json!({"served": "2026-12-24 03:00"})
         );
+        // A schedule that rests says until when.
+        let rests = Runs {
+            rests_until: Some("2026-12-31T03:05:00Z".to_owned()),
+            ..never.clone()
+        };
+        let wire = json!({"served": "2026-12-24 03:00", "rests_until": "2026-12-31T03:05:00Z"});
+        assert_eq!(serde_json::to_value(&rests).unwrap(), wire);
+        assert_eq!(serde_json::from_value::<Runs>(wire).unwrap(), rests);
         let cut_off = LastRun {
             started: "2026-12-24T02:03:00Z".to_owned(),
             ended: None,
@@ -2320,6 +2336,7 @@ mod tests {
                     running: false,
                     last: None,
                     all_scanned: Some("2026-12-23T02:41:00Z".to_owned()),
+                    rests_until: None,
                 },
             }],
             ..status(Some(1))

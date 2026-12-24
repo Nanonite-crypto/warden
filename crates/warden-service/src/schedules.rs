@@ -49,6 +49,27 @@
 //! zone cannot make 03:00 come twice. [`last_reached`] is the one
 //! question that the rule asks of a schedule and a clock.
 //!
+//! # A scan that does not end
+//!
+//! The service writes down that a scan starts before it starts it, and
+//! counts it among the scans without an end at that moment. So after
+//! any end of the service, the notes say what was going on, and
+//! [`turn`] is what follows from them for one schedule: a scan that was
+//! stopped with the service, or under which the service ended, is run
+//! once more for its moment, and no moment gets a third scan. After the
+//! second scan in a row under which the service ended, the schedule
+//! rests for [`REST`] and has one try after that
+//! ([`Remembered::found_cut_off`]). And after two such scans within
+//! [`A_DAY`], of whatever schedules, no scan on a schedule starts for
+//! as long again ([`Served::none_until`]): that is as often as Windows
+//! starts a service again in a day.
+//!
+//! A rest and a day without scans are times in UTC, and a clock can be
+//! wrong when one is written. Neither holds for longer than it was
+//! meant to from any look at a clock: one that lies further ahead than
+//! that, with a day to spare, was left by a wrong clock and counts as
+//! none.
+//!
 //! # What a schedule names is a place
 //!
 //! A scheduled scan reads with the service's own rights, so it must not
@@ -63,7 +84,7 @@
 use std::fs::File;
 
 use serde::{Deserialize, Serialize};
-use time::{Date, Month, OffsetDateTime, Weekday};
+use time::{Date, Duration, Month, OffsetDateTime, Weekday};
 use warden_ipc::{Days, TimeOfDay};
 
 use crate::exclusions::{PLACE_BYTES, WRITTEN_BYTES, is_a_name};
@@ -80,6 +101,19 @@ pub const MAX_FOLDERS: usize = 16;
 /// can know of more than there are, for a moment: of one that is being
 /// set, and of those that were taken back since it was last written.
 pub const MAX_REMEMBERED: usize = 4 * MAX_SCHEDULES;
+
+/// How long a schedule rests after the second scan in a row under
+/// which the service ended. A rest is for a file that ends the
+/// service: a week is within what Windows starts again, a power cut
+/// heals by itself, and so does a file that a later version can read.
+pub const REST: Duration = Duration::days(7);
+
+/// A day, for the two things that are counted by one: two scans on a
+/// schedule under which the service ended within a day keep every
+/// scheduled scan from starting until a day has passed since the
+/// second; and neither that day nor a rest holds if it lies more than
+/// a day further ahead of the clock than it can have been set.
+pub const A_DAY: Duration = Duration::days(1);
 
 /// One folder that a schedule names, as the file has it.
 ///
@@ -690,6 +724,100 @@ pub struct Scan {
     /// service ended under it: that is a scan without an end.
     #[serde(deserialize_with = "said")]
     pub ended: Option<End>,
+    /// When the service found that the scan has no end, in UTC: at the
+    /// first look at the clock at which it could say so, in a later run
+    /// than the one that started the scan. None while the scan runs,
+    /// and for a scan that has an end.
+    ///
+    /// It is what counts such a scan once: the look that finds it
+    /// writes this, the time among those at which scans had no end
+    /// ([`Served::no_end`]) and a rest if one is due, all in one file,
+    /// and no later look finds the same scan again.
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub cut_off: Option<OffsetDateTime>,
+}
+
+/// Why a scan is run once more for a moment that was served.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Again {
+    /// The scan for it was stopped because the service was stopped or
+    /// the computer shut down.
+    StoppedWithTheService,
+    /// The service ended under the scan for it.
+    CutOff,
+}
+
+/// What a look at a clock does about one schedule: the answer of
+/// [`turn`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Turn {
+    /// Nothing.
+    Nothing,
+    /// Nothing, because the schedule rests until this time, in UTC.
+    Rests(OffsetDateTime),
+    /// A scan for this moment, which has come: the first for it.
+    Scan(Moment),
+    /// A scan for this moment once more, which was served by a scan
+    /// that did not come to its end.
+    OnceMore(Moment, Again),
+    /// As [`Due::ServedByAWrongClock`]: the schedule counts as served
+    /// up to this moment from here on.
+    ServedByAWrongClock(Moment),
+    /// The schedule is remembered to rest until this time, which lies
+    /// further ahead than a rest can ([`Remembered::rests_at`]): a
+    /// clock that was wrong left it, or the clock is wrong now. The
+    /// rest is thrown away, and the log says so.
+    RestOfAWrongClock(OffsetDateTime),
+}
+
+/// The whole rule for one schedule and one look at a clock: what is to
+/// be done about a schedule for `days` at `at`, about which
+/// `remembered` is remembered, when the clock shows `local` and the
+/// time in UTC is `utc`.
+///
+/// One rule stands above the rows, so that none of them is read alone:
+/// **no moment gets more than two scans**, whatever ended the first of
+/// them and whatever ended the second. A scan is run once more only if
+/// it was the first for its moment.
+///
+/// | What is remembered | What the look does |
+/// |---|---|
+/// | The schedule rests, and the rest holds at `utc` | Nothing, whatever moment has come. The moment is due when the rest is over: one scan, however many were missed |
+/// | It is remembered to rest until a time that lies further ahead than a rest can | The rest is thrown away ([`Turn::RestOfAWrongClock`]), and the look after this one goes by the rows below |
+/// | A moment has come that is later than the one that was served | A scan for it ([`due`]) |
+/// | No such moment. The last scan was the first for its moment, and it was stopped with the service | That moment once more. A second one that is stopped as well is left |
+/// | No such moment. The last scan was the first for its moment, the service ended under it, and it is the first scan in a row without an end | That moment once more |
+/// | Anything else: a scan that ran to its end, failed, was stopped by an administrator or was given up; a second scan for one moment, however it ended; a scan without an end that nobody has found to be one yet | Nothing until the next moment |
+///
+/// A schedule that has rested gets one scan, for the moment that came
+/// while it rested: the count of scans without an end is still two or
+/// more then, and that one is not run once more.
+#[must_use]
+pub fn turn(
+    days: Days,
+    at: TimeOfDay,
+    remembered: &Remembered,
+    local: Moment,
+    utc: OffsetDateTime,
+) -> Turn {
+    if let Some(until) = remembered.rests_at(utc) {
+        return Turn::Rests(until);
+    }
+    // A rest that lies ahead and does not hold lies too far ahead. One
+    // that is over is left where it is until a scan starts.
+    if let Some(until) = remembered.rests_until
+        && until > utc
+    {
+        return Turn::RestOfAWrongClock(until);
+    }
+    match due(days, at, remembered.moment, local) {
+        Due::Moment(moment) => Turn::Scan(moment),
+        Due::ServedByAWrongClock(reached) => Turn::ServedByAWrongClock(reached),
+        Due::Nothing => match remembered.again() {
+            Some(why) => Turn::OnceMore(remembered.moment, why),
+            None => Turn::Nothing,
+        },
+    }
 }
 
 /// Reads a field that may say "none" and has to say it: without this,
@@ -755,6 +883,9 @@ impl Remembered {
     /// one and has no end, and it is counted among the scans without
     /// an end. This is what is written before the scan starts, so that
     /// nothing which ends the service under the scan can lose it.
+    ///
+    /// A scan starts for a schedule that does not rest, so a rest that
+    /// is remembered is over, and is not remembered after this.
     #[must_use]
     pub fn with_a_scan_started(&self, moment: Moment, started: OffsetDateTime) -> Self {
         Self {
@@ -767,16 +898,19 @@ impl Remembered {
             last: Some(Scan {
                 started,
                 ended: None,
+                cut_off: None,
             }),
             without_end: self.without_end.saturating_add(1),
+            rests_until: None,
             ..self.clone()
         }
     }
 
     /// The same once the scan that started at `started` has ended as
     /// `end` says. `None` if the last scan that is remembered is not
-    /// that scan, or has an end already: then this end is about
-    /// nothing that is remembered, and is not to be written.
+    /// that scan, has an end already, or was found to have none: then
+    /// this end is about nothing that is remembered, and is not to be
+    /// written.
     ///
     /// A scan that ran to its end sets the count of scans without an
     /// end back to none, and nothing else does: any other end takes
@@ -787,7 +921,7 @@ impl Remembered {
     #[must_use]
     pub fn with_its_end(&self, started: OffsetDateTime, end: End) -> Option<Self> {
         let last = self.last.as_ref()?;
-        if last.started != started || last.ended.is_some() {
+        if last.started != started || last.ended.is_some() || last.cut_off.is_some() {
             return None;
         }
         let finished = end.how == How::Finished;
@@ -802,9 +936,81 @@ impl Remembered {
             last: Some(Scan {
                 started,
                 ended: Some(end),
+                cut_off: None,
             }),
             ..self.clone()
         })
+    }
+
+    /// The same once the service has found, at `at`, that the last
+    /// scan has no end: the service ended under it. `None` if there is
+    /// no last scan, if it has an end, or if it was found so before.
+    ///
+    /// Whoever calls this knows that the scan does not run: a scan
+    /// that runs has no end either.
+    ///
+    /// The scan was counted among those without an end before it
+    /// started. If it is the second in a row or a later one, the
+    /// schedule rests from `at` for [`REST`].
+    #[must_use]
+    pub fn found_cut_off(&self, at: OffsetDateTime) -> Option<Self> {
+        let last = self.last.as_ref()?;
+        if last.ended.is_some() || last.cut_off.is_some() {
+            return None;
+        }
+        Some(Self {
+            last: Some(Scan {
+                cut_off: Some(at),
+                ..last.clone()
+            }),
+            rests_until: if self.without_end >= 2 {
+                Some(at + REST)
+            } else {
+                self.rests_until
+            },
+            ..self.clone()
+        })
+    }
+
+    /// Until when the schedule rests, if it rests at `now`.
+    ///
+    /// A rest is written as the time of a look and [`REST`], so it
+    /// lies no further ahead of a right clock than that. One that lies
+    /// more than [`A_DAY`] further ahead was left by a clock that was
+    /// wrong, or is read by one, and is none: a rest never holds for
+    /// longer than a week and a day from any look.
+    #[must_use]
+    pub fn rests_at(&self, now: OffsetDateTime) -> Option<OffsetDateTime> {
+        let until = self.rests_until?;
+        (now < until && until - now <= REST + A_DAY).then_some(until)
+    }
+
+    /// The same with no rest remembered: for a rest that a wrong clock
+    /// left ([`Turn::RestOfAWrongClock`]).
+    #[must_use]
+    pub fn without_its_rest(&self) -> Self {
+        Self {
+            rests_until: None,
+            ..self.clone()
+        }
+    }
+
+    /// Why the last scan is to be run once more for its moment, if it
+    /// is: it was the first scan for that moment, and it was stopped
+    /// with the service, or the service ended under it and it is the
+    /// first scan in a row without an end. See [`turn`].
+    #[must_use]
+    pub fn again(&self) -> Option<Again> {
+        let last = self.last.as_ref()?;
+        if self.scans != 1 {
+            return None;
+        }
+        match &last.ended {
+            Some(end) if end.how == How::WithTheService => Some(Again::StoppedWithTheService),
+            Some(_) => None,
+            None if last.cut_off.is_some() && self.without_end < 2 => Some(Again::CutOff),
+            None => None,
+        }
     }
 
     /// The same with `moment` as the last that was served, and nothing
@@ -923,7 +1129,15 @@ impl Stored for Served {
     const FILE: &'static str = "served.json";
     const CALLED: &'static str = "the service's notes on its schedules";
     const LAYOUT: u32 = 1;
-    const DEFAULTS: &'static str = "every schedule counts as served up to now";
+    // A scan on a schedule starts only once its start is written to
+    // these notes, so where their file cannot be used, none starts.
+    // Once it is gone or put aside, every schedule counts as served up
+    // to then.
+    const DEFAULTS: &'static str = "no scan on a schedule starts";
+    const WHILE_UNREAD: Option<&'static str> = Some(
+        "no scan on a schedule starts until they could be, the service reads them again with \
+         every look at its clock",
+    );
     // Nobody sets these notes as themselves. An administrator's change
     // of the schedules writes them anew, and that is what sees to a
     // file of them.
@@ -1029,6 +1243,33 @@ impl Served {
             one.rests_until = None;
         }
         Some(after)
+    }
+
+    /// Until when no scan on a schedule starts, if none does at `now`:
+    /// the last two times at which a scan was found to have had no end
+    /// lie no more than [`A_DAY`] apart, and a day has not passed since
+    /// the second.
+    ///
+    /// The registration is laid out to have Windows start a service
+    /// that ended by itself twice in a day and not a third time. It
+    /// does not say so yet. Once it does, a third scan that ends the
+    /// service would leave the computer without the service until
+    /// somebody starts it. Two schedules over one file would each end
+    /// it twice, which is why this counts over all of them.
+    ///
+    /// As with a rest, a time that lies more than a day ahead of `now`
+    /// was left by a wrong clock and holds nothing back: no scan waits
+    /// for longer than two days from any look.
+    #[must_use]
+    pub fn none_until(&self, now: OffsetDateTime) -> Option<OffsetDateTime> {
+        let [first, second] = self.no_end[..] else {
+            return None;
+        };
+        if second - first > A_DAY || second - now > A_DAY {
+            return None;
+        }
+        let until = second + A_DAY;
+        (now < until).then_some(until)
     }
 
     /// The same with one more time at which a scan was found to have
@@ -2071,6 +2312,7 @@ mod tests {
                     not_scanned: 1,
                     nothing_scanned: false,
                 }),
+                cut_off: None,
             }),
             without_end: 0,
             rests_until: None,
@@ -2093,7 +2335,8 @@ mod tests {
                         "how": "finished",
                         "not_scanned": 1,
                         "nothing_scanned": false
-                    }
+                    },
+                    "cut_off": null
                 },
                 "without_end": 0,
                 "rests_until": null,
@@ -2132,11 +2375,19 @@ mod tests {
         running.rests_until = Some(utc(1_798_686_000));
         let value = serde_json::to_value(&running).unwrap();
         assert_eq!(value["last"]["ended"], Value::Null);
+        assert_eq!(value["last"]["cut_off"], Value::Null);
         assert_eq!(value["rests_until"], json!("2026-12-31T03:00:00Z"));
         assert_eq!(
             serde_json::from_value::<Remembered>(value).unwrap(),
             running
         );
+        // And one that the service found to have none says when it
+        // found that.
+        let found = running.found_cut_off(utc(1_798_081_500)).unwrap();
+        let value = serde_json::to_value(&found).unwrap();
+        assert_eq!(value["last"]["ended"], Value::Null);
+        assert_eq!(value["last"]["cut_off"], json!("2026-12-24T03:05:00Z"));
+        assert_eq!(serde_json::from_value::<Remembered>(value).unwrap(), found);
         let set = Remembered::served_up_to(5, moment("2026-12-23 03:00"));
         assert_eq!(
             serde_json::to_value(&set).unwrap(),
@@ -2214,11 +2465,134 @@ mod tests {
             part.notes()[0],
             format!(
                 "the file of the service's notes on its schedules could not be used \
-                 ({reason}): every schedule counts as served up to now. The next schedule \
+                 ({reason}): no scan on a schedule starts. The next schedule \
                  that an administrator sets or takes back tries to put a new file in the \
                  place of served.json, and what that file holds is then gone"
             )
         );
+    }
+
+    #[test]
+    fn notes_without_the_mark_of_a_scan_that_was_cut_off_go_the_way_of_a_file_that_cannot_be_used()
+    {
+        // A file as a build wrote it that did not have the mark yet.
+        // No such build was given to anybody, and the layout's number
+        // is the same: the file is not read as one whose scans were
+        // never found cut off. It is put aside, and nothing is
+        // remembered.
+        let dir = tempfile::tempdir().unwrap();
+        let mut file = a_file_of_notes();
+        file["layout"] = json!(1);
+        file["of"][0]["last"]
+            .as_object_mut()
+            .unwrap()
+            .remove("cut_off");
+        std::fs::write(
+            dir.path().join("served.json"),
+            serde_json::to_string_pretty(&file).unwrap(),
+        )
+        .unwrap();
+        let part: Part<Served> = Part::load(dir.path());
+        assert_eq!(part.get(), &Served::default());
+        assert_eq!(part.standing(), &crate::state::Standing::Sound);
+        let (name, what) = part.just_put_aside().unwrap();
+        assert_eq!(name, "served.json.broken-1");
+        assert!(what.contains("cut_off"), "{what}");
+        // With the mark it is read.
+        file["of"][0]["last"]["cut_off"] = json!(null);
+        std::fs::write(
+            dir.path().join("served.json"),
+            serde_json::to_string_pretty(&file).unwrap(),
+        )
+        .unwrap();
+        let part: Part<Served> = Part::load(dir.path());
+        assert_eq!(part.get().of(2), Some(&remembered()));
+    }
+
+    #[test]
+    fn notes_that_could_not_be_read_say_that_they_are_read_again_and_are() {
+        // A file of the notes that the look could not look at when the
+        // service started, as one that another program holds: nothing
+        // of it is used, it is left as it is, and what is said of it
+        // says what the service does about it by itself.
+        let dir = tempfile::tempdir().unwrap();
+        let mut part: Part<Served> = Part::load(dir.path());
+        let noted = Served::default().with(remembered(), "0.1.0");
+        part.set_by_the_service(noted.clone()).unwrap();
+        let held = |_: &std::path::Path| -> std::io::Result<Result<(), String>> {
+            Err(std::io::Error::other("the stand-in holds it"))
+        };
+        let passes = |_: &std::path::Path| -> std::io::Result<Result<(), String>> { Ok(Ok(())) };
+        let mut part: Part<Served> =
+            Part::load_with(dir.path(), std::time::Duration::ZERO, Some(&held));
+        assert_eq!(part.get(), &Served::default());
+        assert_eq!(
+            part.notes(),
+            [
+                "the service's notes on its schedules could not be read (the stand-in holds \
+                 it): no scan on a schedule starts until they could be, the service reads \
+                 them again with every look at its clock, and the file served.json is left \
+                 as it is"
+            ]
+        );
+        // Read again while it is held: nothing changes.
+        assert!(!part.read_again(Some(&held)));
+        assert_eq!(part.get(), &Served::default());
+        assert!(part.can_be_set().is_err());
+        // And once it can be read, it is what was written.
+        assert!(part.read_again(Some(&passes)));
+        assert_eq!(part.get(), &noted);
+        assert_eq!(part.standing(), &crate::state::Standing::Sound);
+        assert_eq!(part.notes(), [""; 0]);
+        // A part that is as it should be is not read again: what the
+        // service holds is what it wrote.
+        std::fs::remove_file(dir.path().join("served.json")).unwrap();
+        assert!(!part.read_again(Some(&passes)));
+        assert_eq!(part.get(), &noted);
+        // Nor where its file could not be looked at now: nothing asks.
+        part.set_by_the_service(noted.clone()).unwrap();
+        assert!(!part.read_again(Some(&held)));
+        assert_eq!(part.get(), &noted);
+        assert_eq!(part.standing(), &crate::state::Standing::Sound);
+        assert_eq!(part.notes(), [""; 0]);
+    }
+
+    #[test]
+    fn notes_that_are_in_the_way_are_tried_to_be_put_aside_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut part: Part<Served> = Part::load(dir.path());
+        part.set_by_the_service(Served::default().with(remembered(), "0.1.0"))
+            .unwrap();
+        // The last number that a file put aside can have is taken, so
+        // the file cannot be put aside.
+        let taken = dir.path().join(format!("served.json.broken-{}", u32::MAX));
+        std::fs::write(&taken, "").unwrap();
+        let open_to_others = |_: &std::path::Path| -> std::io::Result<Result<(), String>> {
+            Ok(Err("the stand-in says that others can write it".to_owned()))
+        };
+        let mut part: Part<Served> =
+            Part::load_with(dir.path(), std::time::Duration::ZERO, Some(&open_to_others));
+        assert!(matches!(
+            part.standing(),
+            crate::state::Standing::InTheWay(_)
+        ));
+        // Tried again, and still not to be put aside: as before.
+        assert!(!part.read_again(Some(&open_to_others)));
+        assert!(matches!(
+            part.standing(),
+            crate::state::Standing::InTheWay(_)
+        ));
+        assert!(dir.path().join("served.json").exists());
+        // Once it can be put aside, it is, and nothing of it is used.
+        std::fs::remove_file(&taken).unwrap();
+        assert!(part.read_again(Some(&open_to_others)));
+        assert_eq!(part.standing(), &crate::state::Standing::Sound);
+        assert_eq!(part.get(), &Served::default());
+        let (name, what) = part.just_put_aside().unwrap();
+        assert_eq!(name, "served.json.broken-1");
+        assert!(what.contains("the stand-in says that others can write it"));
+        assert!(!dir.path().join("served.json").exists());
+        assert!(dir.path().join("served.json.broken-1").exists());
     }
 
     #[test]
@@ -2309,6 +2683,10 @@ mod tests {
         );
         refused(&|file| file["of"][0]["rests_until"] = json!("never"), "");
         refused(
+            &|file| file["of"][0]["last"]["cut_off"] = json!("in the night"),
+            "",
+        );
+        refused(
             &|file| file["of"][0]["last"]["ended"]["how"] = json!("well"),
             "",
         );
@@ -2334,15 +2712,14 @@ mod tests {
                 field,
             );
         }
-        refused(
-            &|file| {
-                file["of"][0]["last"]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("ended");
-            },
-            "ended",
-        );
+        for field in ["started", "ended", "cut_off"] {
+            refused(
+                &|file| {
+                    file["of"][0]["last"].as_object_mut().unwrap().remove(field);
+                },
+                field,
+            );
+        }
         refused(
             &|file| {
                 file.as_object_mut().unwrap().remove("no_end");
@@ -2387,6 +2764,7 @@ mod tests {
                 last: Some(Scan {
                     started: utc(100),
                     ended: None,
+                    cut_off: None,
                 }),
                 without_end: 1,
                 rests_until: None,
@@ -2420,6 +2798,7 @@ mod tests {
             Some(Scan {
                 started: utc(100),
                 ended: Some(end(How::Finished, 0, false)),
+                cut_off: None,
             })
         );
         assert_eq!(finished.moment, started.moment);
@@ -2466,6 +2845,31 @@ mod tests {
             before.with_its_end(utc(100), end(How::Finished, 0, false)),
             None
         );
+        // And not to a scan that the service has found to have none: no
+        // end comes after that.
+        assert_eq!(
+            started
+                .found_cut_off(utc(400))
+                .unwrap()
+                .with_its_end(utc(100), end(How::Finished, 0, false)),
+            None
+        );
+        // A scan that starts ends a rest that was remembered, and has
+        // no mark of its own.
+        let rested = Remembered {
+            rests_until: Some(utc(90)),
+            ..started.found_cut_off(utc(80)).unwrap()
+        };
+        let after = rested.with_a_scan_started(moment("2026-12-31 03:00"), utc(500));
+        assert_eq!(after.rests_until, None);
+        assert_eq!(
+            after.last,
+            Some(Scan {
+                started: utc(500),
+                ended: None,
+                cut_off: None,
+            })
+        );
 
         // A moment that the scan which runs serves as well changes the
         // moment, and nothing else.
@@ -2475,6 +2879,369 @@ mod tests {
                 moment: moment("2026-12-25 03:00"),
                 ..started.clone()
             }
+        );
+    }
+
+    /// What is remembered about a schedule whose first scan for
+    /// 2026-12-24 03:00 started at `utc(100)` and has no end, counted
+    /// as the `without_end`th in a row.
+    fn cut(without_end: u32) -> Remembered {
+        Remembered {
+            id: 3,
+            moment: moment("2026-12-24 03:00"),
+            scans: 1,
+            last: Some(Scan {
+                started: utc(100),
+                ended: None,
+                cut_off: None,
+            }),
+            without_end,
+            rests_until: None,
+            all_scanned: None,
+        }
+    }
+
+    #[test]
+    fn a_scan_without_an_end_is_found_once_and_the_second_in_a_row_begins_a_rest() {
+        // The first in a row: it is marked, and nothing rests.
+        let first = cut(1).found_cut_off(utc(1_000)).unwrap();
+        assert_eq!(
+            first,
+            Remembered {
+                last: Some(Scan {
+                    started: utc(100),
+                    ended: None,
+                    cut_off: Some(utc(1_000)),
+                }),
+                ..cut(1)
+            }
+        );
+        // Found once: a later look finds nothing to find.
+        assert_eq!(first.found_cut_off(utc(2_000)), None);
+        // The second in a row, and every one after it: the schedule
+        // rests for a week from when it was found.
+        for count in [2, 3, 40] {
+            let found = cut(count).found_cut_off(utc(1_000)).unwrap();
+            assert_eq!(
+                found.rests_until,
+                Some(utc(1_000 + 7 * 24 * 3600)),
+                "{count}"
+            );
+            assert_eq!(found.without_end, count);
+            assert_eq!(
+                found.last.unwrap().cut_off,
+                Some(utc(1_000)),
+                "the mark of {count}"
+            );
+        }
+        // A rest that was there is left by a scan that begins none.
+        let rested = Remembered {
+            rests_until: Some(utc(7)),
+            ..cut(1)
+        };
+        assert_eq!(
+            rested.found_cut_off(utc(1_000)).unwrap().rests_until,
+            Some(utc(7))
+        );
+        // Nothing is found where a scan has its end, and where there
+        // is no scan.
+        assert_eq!(remembered().found_cut_off(utc(1_000)), None);
+        assert_eq!(
+            Remembered::served_up_to(3, moment("2026-12-24 03:00")).found_cut_off(utc(1_000)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_rest_holds_until_its_time_and_never_longer_than_a_week_and_a_day() {
+        let week = 7 * 24 * 3600;
+        let day = 24 * 3600;
+        let rests = |until: i64| Remembered {
+            rests_until: Some(utc(until)),
+            ..cut(2)
+        };
+        let set_at = 1_000_000;
+        let one = rests(set_at + week);
+        // From the look that wrote it to the second before it is over.
+        assert_eq!(one.rests_at(utc(set_at)), Some(utc(set_at + week)));
+        assert_eq!(
+            one.rests_at(utc(set_at + week - 1)),
+            Some(utc(set_at + week))
+        );
+        assert_eq!(one.rests_at(utc(set_at + week)), None);
+        assert_eq!(one.rests_at(utc(set_at + week + 1)), None);
+        // A clock that was set back by up to a day leaves it standing.
+        assert_eq!(one.rests_at(utc(set_at - day)), Some(utc(set_at + week)));
+        // One that lies further ahead than a week and a day is none: a
+        // wrong clock left it, or reads it.
+        assert_eq!(one.rests_at(utc(set_at - day - 1)), None);
+        assert_eq!(rests(4_000_000_000).rests_at(utc(set_at)), None);
+        // And without one, nothing rests.
+        assert_eq!(cut(2).rests_at(utc(set_at)), None);
+    }
+
+    #[test]
+    fn after_two_scans_without_an_end_within_a_day_none_starts_for_a_day() {
+        let day = 24 * 3600;
+        let at = |first: i64, second: i64| {
+            Served::default()
+                .with_no_end_at(utc(first), "0.1.0")
+                .with_no_end_at(utc(second), "0.1.0")
+        };
+        // None and one hold nothing back.
+        assert_eq!(Served::default().none_until(utc(5_000)), None);
+        assert_eq!(
+            Served::default()
+                .with_no_end_at(utc(4_000), "0.1.0")
+                .none_until(utc(5_000)),
+            None
+        );
+        // Two within a day: from the second, for a day.
+        let two = at(1_000_000, 1_000_000 + day);
+        assert_eq!(
+            two.none_until(utc(1_000_000 + day)),
+            Some(utc(1_000_000 + 2 * day))
+        );
+        assert_eq!(
+            two.none_until(utc(1_000_000 + 2 * day - 1)),
+            Some(utc(1_000_000 + 2 * day))
+        );
+        assert_eq!(two.none_until(utc(1_000_000 + 2 * day)), None);
+        // Two at one look count as two.
+        assert_eq!(
+            at(1_000_000, 1_000_000).none_until(utc(1_000_060)),
+            Some(utc(1_000_000 + day))
+        );
+        // A second further apart than a day.
+        assert_eq!(
+            at(1_000_000, 1_000_001 + day).none_until(utc(1_000_002 + day)),
+            None
+        );
+        // A clock that was set back by up to a day leaves it standing,
+        // and the wait is then that much longer.
+        assert_eq!(
+            two.none_until(utc(1_000_000)),
+            Some(utc(1_000_000 + 2 * day))
+        );
+        // Times that lie more than a day ahead were left by a wrong
+        // clock, and hold nothing back.
+        assert_eq!(two.none_until(utc(999_999)), None);
+        assert_eq!(
+            at(4_000_000_000, 4_000_000_060).none_until(utc(1_000_000)),
+            None
+        );
+        // The last two count: a third that comes more than a day after
+        // the second ends the day without scans that the first two
+        // began.
+        let three = two.with_no_end_at(utc(1_000_002 + 2 * day), "0.1.0");
+        assert_eq!(three.none_until(utc(1_000_003 + 2 * day)), None);
+    }
+
+    /// What a clock shows whose local time is its time in UTC, at
+    /// `seconds` of the latter.
+    fn shown_at(seconds: i64) -> Moment {
+        let time = utc(seconds);
+        Moment::new(
+            time.year(),
+            u8::from(time.month()),
+            time.day(),
+            TimeOfDay::new(time.hour(), time.minute()).unwrap(),
+        )
+        .unwrap()
+    }
+
+    /// 2026-12-24 03:00 in UTC, in seconds.
+    const THAT_NIGHT: i64 = 1_798_081_200;
+
+    /// What `turn` gives for a daily schedule at 03:00 about which
+    /// `remembered` is remembered, at `seconds` in UTC, on a clock
+    /// whose local time is that.
+    fn turn_at(remembered: &Remembered, seconds: i64) -> Turn {
+        turn(
+            Days::Daily,
+            at("03:00"),
+            remembered,
+            shown_at(seconds),
+            utc(seconds),
+        )
+    }
+
+    #[test]
+    fn what_a_look_does_about_a_schedule_row_by_row() {
+        let m = moment("2026-12-24 03:00");
+        let ended = |how: How, scans: u32, without_end: u32| Remembered {
+            scans,
+            without_end,
+            last: Some(Scan {
+                started: utc(100),
+                ended: Some(End {
+                    at: utc(160),
+                    how,
+                    not_scanned: 0,
+                    nothing_scanned: false,
+                }),
+                cut_off: None,
+            }),
+            ..cut(0)
+        };
+        // Found five minutes after the moment.
+        let found = |scans: u32, without_end: u32| Remembered {
+            scans,
+            ..cut(without_end)
+                .found_cut_off(utc(THAT_NIGHT + 300))
+                .unwrap()
+        };
+        let five_past = THAT_NIGHT + 300;
+        let a_day = 24 * 3600;
+        let next_night = moment("2026-12-25 03:00");
+        assert_eq!(shown_at(five_past), moment("2026-12-24 03:05"));
+
+        // A scan that ended, in whichever way but with the service:
+        // nothing until the next moment, and then that moment.
+        for how in [How::Finished, How::Failed, How::Stopped, How::GivenUp] {
+            let one = ended(how, 1, 0);
+            assert_eq!(turn_at(&one, five_past), Turn::Nothing, "{how:?}");
+            assert_eq!(
+                turn_at(&one, THAT_NIGHT + a_day - 60),
+                Turn::Nothing,
+                "{how:?}"
+            );
+            assert_eq!(
+                turn_at(&one, THAT_NIGHT + a_day),
+                Turn::Scan(next_night),
+                "{how:?}"
+            );
+        }
+
+        // Stopped with the service, and the first scan for its moment:
+        // once more for the same moment.
+        let stopped = ended(How::WithTheService, 1, 0);
+        assert_eq!(
+            turn_at(&stopped, five_past),
+            Turn::OnceMore(m, Again::StoppedWithTheService)
+        );
+        // If the next moment has come by then, that one is due, and is
+        // the first scan for it.
+        assert_eq!(
+            turn_at(&stopped, THAT_NIGHT + a_day),
+            Turn::Scan(next_night)
+        );
+        // A second one that was stopped as well is left.
+        assert_eq!(
+            turn_at(&ended(How::WithTheService, 2, 0), five_past),
+            Turn::Nothing
+        );
+
+        // The service ended under it, for the first time in a row:
+        // once more for the same moment.
+        assert_eq!(
+            turn_at(&found(1, 1), five_past),
+            Turn::OnceMore(m, Again::CutOff)
+        );
+        // Nobody has found yet that it has no end: nothing. It may be
+        // the scan that runs.
+        assert_eq!(turn_at(&cut(1), five_past), Turn::Nothing);
+
+        // No moment gets a third scan, whichever way the first two
+        // went: stopped with the service and then cut off, cut off and
+        // then stopped with the service.
+        assert_eq!(turn_at(&found(2, 1), five_past), Turn::Nothing);
+        assert_eq!(
+            turn_at(&ended(How::WithTheService, 2, 1), five_past),
+            Turn::Nothing
+        );
+
+        // For the second time in a row: the schedule rests for a week
+        // from when that was found, whatever moment comes meanwhile.
+        let rests = found(2, 2);
+        let a_week = 7 * a_day;
+        let until = utc(five_past + a_week);
+        assert_eq!(rests.rests_until, Some(until));
+        assert_eq!(turn_at(&rests, five_past), Turn::Rests(until));
+        assert_eq!(turn_at(&rests, THAT_NIGHT + a_day), Turn::Rests(until));
+        assert_eq!(turn_at(&rests, five_past + a_week - 60), Turn::Rests(until));
+        // Then it has one try, for the last moment that came while it
+        // rested: a scan, and not one "once more".
+        assert_eq!(
+            turn_at(&rests, five_past + a_week),
+            Turn::Scan(moment("2026-12-31 03:00"))
+        );
+        // That one has no end either: the count was three before it
+        // started, so the schedule rests again, and the scan is not
+        // run once more.
+        let third = rests
+            .with_a_scan_started(moment("2026-12-31 03:00"), utc(five_past + a_week))
+            .found_cut_off(utc(five_past + a_week + 600))
+            .unwrap();
+        assert_eq!((third.scans, third.without_end), (1, 3));
+        assert_eq!(third.rests_until, Some(utc(five_past + 2 * a_week + 600)));
+        assert_eq!(third.again(), None);
+        assert_eq!(
+            turn_at(&third, five_past + a_week + 600),
+            Turn::Rests(utc(five_past + 2 * a_week + 600))
+        );
+
+        // Where a rest was lifted, for one that another version left,
+        // the count still keeps the scan from being run once more.
+        let lifted = Remembered {
+            rests_until: None,
+            ..found(2, 2)
+        };
+        assert_eq!(turn_at(&lifted, five_past), Turn::Nothing);
+        assert_eq!(turn_at(&lifted, THAT_NIGHT + a_day), Turn::Scan(next_night));
+        // And a rest that a wrong clock left far ahead is none: it is
+        // thrown away, and after that the next moment is due as if
+        // nothing had rested.
+        let far = Remembered {
+            rests_until: Some(utc(4_000_000_000)),
+            ..found(2, 2)
+        };
+        assert_eq!(
+            turn_at(&far, five_past),
+            Turn::RestOfAWrongClock(utc(4_000_000_000))
+        );
+        // By a second: a week and a day ahead holds, and more does not.
+        let edge = |ahead: i64| Remembered {
+            rests_until: Some(utc(five_past + a_week + a_day + ahead)),
+            ..found(2, 2)
+        };
+        assert_eq!(
+            turn_at(&edge(0), five_past),
+            Turn::Rests(utc(five_past + a_week + a_day))
+        );
+        assert_eq!(
+            turn_at(&edge(1), five_past),
+            Turn::RestOfAWrongClock(utc(five_past + a_week + a_day + 1))
+        );
+        let thrown = far.without_its_rest();
+        assert_eq!(
+            thrown,
+            Remembered {
+                rests_until: None,
+                ..far.clone()
+            }
+        );
+        assert_eq!(turn_at(&thrown, five_past), Turn::Nothing);
+        assert_eq!(turn_at(&thrown, THAT_NIGHT + a_day), Turn::Scan(next_night));
+        // A rest that is over is not thrown away by a look: it is left
+        // until a scan starts.
+        let over = Remembered {
+            rests_until: Some(utc(five_past - 1)),
+            ..found(2, 2)
+        };
+        assert_eq!(turn_at(&over, five_past), Turn::Nothing);
+
+        // A served moment that a wrong clock left far ahead comes
+        // first, as in the rule for moments.
+        let ahead = Remembered {
+            moment: moment("2027-12-24 03:00"),
+            ..ended(How::WithTheService, 1, 0)
+        };
+        assert_eq!(turn_at(&ahead, five_past), Turn::ServedByAWrongClock(m));
+        // And a schedule that was only set has nothing to run again.
+        assert_eq!(
+            turn_at(&Remembered::served_up_to(3, m), five_past),
+            Turn::Nothing
         );
     }
 

@@ -26,6 +26,7 @@ use warden_ipc::{
     By, Change, Client, ClientError, ClientMessage, ErrorCode, PROTOCOL, ScanEvent, ServerMessage,
     Setting, Settings, memory,
 };
+use warden_service::state::KeptVetting;
 use warden_service::{Config, RECORD_FILE, kept_files};
 
 use common::{
@@ -474,18 +475,16 @@ fn a_file_of_settings_that_cannot_be_understood_is_put_aside_and_that_is_said_un
 /// A look at the files of the state that finds those whose names are on
 /// a list open to the users of the computer, in the words of Windows'
 /// own look, and passes every other.
-fn refusing(
-    names: &Arc<Mutex<Vec<&'static str>>>,
-) -> impl Fn(&Path) -> std::io::Result<Result<(), String>> + Sync + use<> {
+fn refusing(names: &Arc<Mutex<Vec<&'static str>>>) -> KeptVetting {
     let names = Arc::clone(names);
-    move |file: &Path| {
+    Arc::new(move |file: &Path| {
         let name = file.file_name().unwrap().to_string_lossy().into_owned();
         Ok(if names.lock().unwrap().contains(&name.as_str()) {
             Err("its access rights give S-1-5-32-545 the rights 0x1301bf".to_owned())
         } else {
             Ok(())
         })
-    }
+    })
 }
 
 #[test]
@@ -647,13 +646,13 @@ fn a_file_that_cannot_be_looked_at_is_neither_read_nor_written_over() {
     let (_keep, state) = folder();
     let there = "{\"archives\": false, \"layout\": 1}\n";
     fs::write(state.join(SETTINGS_FILE), there).unwrap();
-    let vet = |file: &Path| -> std::io::Result<Result<(), String>> {
+    let vet: KeptVetting = Arc::new(|file: &Path| {
         if file.ends_with(SETTINGS_FILE) {
             Err(std::io::Error::other("the stand-in cannot look"))
         } else {
             Ok(Ok(()))
         }
-    };
+    });
     let (server, _log) =
         common::server_keeping_closed(scanner(), Config::installed(), &state, &vet);
     let (mut admin, service) = caller_from(&server, administrator(ADMINISTRATOR));
@@ -900,13 +899,13 @@ fn a_record_that_cannot_be_looked_at_is_not_kept_for_this_run() {
     let (_keep, state) = folder();
     let there = "a line that nobody has looked at\n";
     fs::write(state.join(RECORD_FILE), there).unwrap();
-    let vet = |file: &Path| -> std::io::Result<Result<(), String>> {
+    let vet: KeptVetting = Arc::new(|file: &Path| {
         if file.ends_with(RECORD_FILE) {
             Err(std::io::Error::other("the stand-in cannot look"))
         } else {
             Ok(Ok(()))
         }
-    };
+    });
     let (server, log) = common::server_keeping_closed(scanner(), Config::installed(), &state, &vet);
     let (mut user_, user_service) = caller_from(&server, user(USER));
     let (mut admin, admin_service) = caller_from(&server, administrator(ADMINISTRATOR));
@@ -1230,16 +1229,14 @@ fn the_line_about_files_that_were_seen_to_names_the_newest_and_counts_the_older(
 /// A look that the service is refused for the file of this name, as
 /// Windows refuses it a file whose access rights give the system
 /// nothing, and that passes every other file.
-fn refused_the_look_at(
-    name: &'static str,
-) -> impl Fn(&Path) -> std::io::Result<Result<(), String>> + Sync {
-    move |file: &Path| {
+fn refused_the_look_at(name: &'static str) -> KeptVetting {
+    Arc::new(move |file: &Path| {
         if file.file_name().unwrap().to_string_lossy() == name {
             Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
         } else {
             Ok(Ok(()))
         }
-    }
+    })
 }
 
 /// Makes the file `name` in `state` one that cannot be put aside: the
@@ -1390,7 +1387,7 @@ fn settings_that_are_in_the_way_are_replaced_by_an_administrators_change_and_by_
 
     // The next start, which may look at the file that the service wrote,
     // reads it.
-    let passes = |_: &Path| -> std::io::Result<Result<(), String>> { Ok(Ok(())) };
+    let passes: KeptVetting = Arc::new(|_: &Path| Ok(Ok(())));
     let (server, _log) =
         common::server_keeping_closed(scanner(), Config::installed(), &state, &passes);
     let (mut user_, service) = caller_from(&server, user(USER));

@@ -1773,6 +1773,7 @@ fn schedules_from_the_other_end_cannot_rewrite_the_terminal() {
             nothing_scanned: true,
         }),
         all_scanned: Some(format!("2026-12-01T03:00:00Z{ESCAPE}")),
+        rests_until: None,
     };
     let schedule = move |id: u64, named: bool| Scheduled {
         id,
@@ -2061,6 +2062,7 @@ fn an_error_from_the_other_end_cannot_rewrite_the_terminal_either() {
                                 nothing_scanned: false,
                             }),
                             all_scanned: None,
+                            rests_until: None,
                         },
                     }],
                     notes: vec![format!("the settings{ESCAPE} were put aside")],

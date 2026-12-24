@@ -47,7 +47,7 @@
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
@@ -83,7 +83,7 @@ use crate::who::{BelowOrdinary, Identity, Known, Withheld};
 
 mod scheduled;
 
-pub use scheduled::{LIST_EVERY, LOOK_EVERY, SECOND_TRY};
+pub use scheduled::{LEFT_BEHIND_AT_MOST, LIST_EVERY, LOOK_EVERY, SECOND_TRY, WATCH_LOOKS};
 
 /// The service's version, as it names it in `hello` and `status`.
 pub const SERVICE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -377,13 +377,36 @@ pub struct Server {
     /// How often the service's notes on its schedules could not be
     /// written since the service started.
     notes_not_written: AtomicU64,
+    /// How many scans on a schedule were given up as scans that did
+    /// not move and have not come back: each is a thread that waits
+    /// somewhere.
+    left_behind: AtomicU32,
     /// The way by which a scan with the service's own rights comes to
     /// a file's package, if the program that runs the service handed
     /// one to its scanner: see [`packages`]. The service takes its
     /// count when a scan on a schedule has ended.
     way: Option<Arc<packages::ByWhereItIs>>,
+    /// The look at a file of the state, where the state is kept in a
+    /// folder that the users of the computer are kept out of: for the
+    /// part that the service reads again while it runs.
+    vet: Option<state::KeptVetting>,
     started: Instant,
     log: Box<Log>,
+}
+
+/// The end of a scan on a schedule that could not be written to the
+/// service's notes when the scan ended. It is written at a later look
+/// at the clock, if the notes still are about that scan.
+#[derive(Debug, Clone)]
+struct KeptEnd {
+    /// The schedule's number.
+    id: u64,
+    /// The scan's number, for the log.
+    scan: u64,
+    /// When the scan started, as the notes have it.
+    started: OffsetDateTime,
+    /// How it ended.
+    end: schedules::End,
 }
 
 /// What the service keeps from one run to the next: see
@@ -410,9 +433,49 @@ struct Kept {
     /// yet: the next line that can be written is preceded by one that
     /// says so, because this count is gone with the next start.
     unmarked: u64,
+    /// The ends of scans on a schedule that are not in the service's
+    /// notes yet: at most one for a schedule. This is not kept from
+    /// one run to the next. If the service ends before such an end is
+    /// written, the scan reads as one without an end, and is treated
+    /// as one.
+    ends_kept: Vec<KeptEnd>,
 }
 
 impl Kept {
+    /// What the service remembers about the schedule with the number
+    /// `id`, as it is at this moment: what the notes say, with the end
+    /// of its last scan if that end is not in the notes yet.
+    /// Everything that is decided about a schedule is decided from
+    /// this, and whatever is written about it next is written from
+    /// this, so that such an end gets into the notes with the next
+    /// thing that does.
+    fn remembered(&self, id: u64) -> Option<schedules::Remembered> {
+        let noted = self.served.get().of(id)?;
+        let with_its_end = self
+            .ends_kept
+            .iter()
+            .find(|kept| kept.id == id)
+            .and_then(|kept| noted.with_its_end(kept.started, kept.end.clone()));
+        Some(with_its_end.unwrap_or_else(|| noted.clone()))
+    }
+
+    /// The service's notes as they are at this moment: as
+    /// [`remembered`](Self::remembered) for every schedule. What a
+    /// caller is told is told from this.
+    fn served_now(&self) -> schedules::Served {
+        let mut now = self.served.get().clone();
+        let by = now.written_by().to_owned();
+        for kept in &self.ends_kept {
+            if let Some(with_its_end) = now
+                .of(kept.id)
+                .and_then(|noted| noted.with_its_end(kept.started, kept.end.clone()))
+            {
+                now = now.with(with_its_end, &by);
+            }
+        }
+        now
+    }
+
     /// What a caller who may read the record of changes is told about
     /// the record itself.
     fn record_notes(&self) -> Vec<String> {
@@ -776,6 +839,7 @@ impl Server {
                 record_closed: None,
                 unrecorded: 0,
                 unmarked: 0,
+                ends_kept: Vec::new(),
             }),
             history: History::not_kept(),
             reading_history: Mutex::new(Vec::new()),
@@ -786,7 +850,9 @@ impl Server {
             running_schedule: AtomicU64::new(0),
             not_started: AtomicU64::new(0),
             notes_not_written: AtomicU64::new(0),
+            left_behind: AtomicU32::new(0),
             way: None,
+            vet: None,
             started: Instant::now(),
             log,
         }
@@ -893,9 +959,14 @@ impl Server {
     /// before it is read or added to, and one that a caller could have
     /// changed is put aside and not used: see
     /// [`Vetting`](crate::state::Vetting).
+    ///
+    /// The service keeps the look: its notes on its schedules are read
+    /// again while it runs, if they could not be read when it started,
+    /// and are shown to the same look then.
     #[must_use]
-    pub fn keeping_closed_state_in(self, folder: &Path, vet: &Vetting<'_>) -> Self {
-        self.keeping(folder, Some(vet))
+    pub fn keeping_closed_state_in(mut self, folder: &Path, vet: state::KeptVetting) -> Self {
+        self.vet = Some(Arc::clone(&vet));
+        self.keeping(folder, Some(&*vet))
     }
 
     fn keeping(mut self, folder: &Path, vet: Option<&Vetting<'_>>) -> Self {
@@ -935,6 +1006,7 @@ impl Server {
             record_closed,
             unrecorded: 0,
             unmarked: 0,
+            ends_kept: Vec::new(),
         };
         for note in self
             .notes_for_all(&kept)
@@ -1042,64 +1114,8 @@ impl Server {
         }
         // What the service remembered about them is nobody's setting,
         // so that it could not be used is for the log and not for the
-        // record: every schedule counts as served up to now.
-        let lost = kept
-            .served
-            .just_put_aside()
-            .map(|(name, what)| (name.to_owned(), what.to_owned()));
-        if let Some((name, what)) = lost {
-            (self.log)(&printable(
-                &format!(
-                    "the service's notes on its schedules could not be used ({what}) and were \
-                     put aside as {name}: every schedule counts as served up to now"
-                ),
-                SAID_CHARS,
-            ));
-        }
-        // The two files are written one after the other, and either
-        // can be lost by itself. What is remembered about a number that
-        // no schedule has is dropped: of a schedule that was taken
-        // back, or of one whose setting was never written. Not where
-        // the schedules themselves could not be read: a file of them
-        // that was merely held by another program, or that a newer
-        // program wrote, says nothing about which numbers there are.
-        self.drop_what_no_schedule_has(&mut kept);
-        // A rest is for the program that ran into it. Notes that
-        // another version wrote are written anew with no schedule
-        // resting, now: before a caller sets a schedule, which would
-        // write the whole file as this version's, the old rests with
-        // it.
-        // Not where the schedules themselves could not be read: then
-        // this program runs none of them, and the notes on them are
-        // left as they are, for the program that can.
-        let by = kept.served.get().written_by().to_owned();
-        if by != SERVICE_VERSION
-            && matches!(
-                kept.schedules.standing(),
-                Standing::Sound | Standing::InTheWay(_)
-            )
-            && let Some(lifted) = kept.served.get().without_rests(SERVICE_VERSION)
-        {
-            let by = if by.is_empty() {
-                "no version that they name".to_owned()
-            } else {
-                format!("version {}", printable(&by, 64))
-            };
-            match kept.served.set_by_the_service(lifted) {
-                Ok(_) => (self.log)(&format!(
-                    "schedules: the service's notes on its schedules were written by {by}, \
-                     and this is version {SERVICE_VERSION}: a schedule that rested under the \
-                     other one does not rest any more"
-                )),
-                Err(error) => (self.log)(&printable(
-                    &format!(
-                        "schedules: the service's notes on its schedules were written by \
-                         {by}, and the rests in them could not be lifted ({error})"
-                    ),
-                    SAID_CHARS,
-                )),
-            }
-        }
+        // record.
+        self.settle_the_notes(&mut kept);
 
         // What is not the default is said at the start: whoever reads
         // the log of a service that found nothing in an archive sees
@@ -2294,10 +2310,12 @@ impl Server {
     fn schedule_notes(&self, kept: &Kept, who: &Identity) -> Vec<String> {
         let mut notes = kept.schedules.notes();
         // A scan that was due and did not start is no scan in the
-        // night, which is everybody's to know.
+        // night, which is everybody's to know. So is that none starts.
         notes.extend(self.not_started_note());
+        notes.extend(self.none_starts_note(kept));
         if self.may_change(who) {
             notes.extend(kept.served.notes());
+            notes.extend(Self::ends_kept_note(kept));
         }
         notes
     }
@@ -2384,7 +2402,7 @@ impl Server {
             let kept = self.kept();
             (
                 kept.schedules.get().schedules().to_vec(),
-                kept.served.get().clone(),
+                kept.served_now(),
                 self.schedule_notes(&kept, who),
             )
         };
@@ -2440,6 +2458,75 @@ impl Server {
                 SAID_CHARS,
             )),
             Err(_) => {}
+        }
+    }
+
+    /// What is done about the service's notes on its schedules when
+    /// they have been read: when the service starts, and when a later
+    /// look at the clock could read notes that could not be read
+    /// before ([`Part::read_again`]).
+    ///
+    /// The log says if a file of them was put aside just now. What
+    /// they remember about a number that no schedule has is dropped.
+    /// And the rests that another version of the program left in them
+    /// are lifted.
+    fn settle_the_notes(&self, kept: &mut Kept) {
+        let lost = kept
+            .served
+            .just_put_aside()
+            .map(|(name, what)| (name.to_owned(), what.to_owned()));
+        if let Some((name, what)) = lost {
+            (self.log)(&printable(
+                &format!(
+                    "the service's notes on its schedules could not be used ({what}) and were \
+                     put aside as {name}: every schedule counts as served up to now"
+                ),
+                SAID_CHARS,
+            ));
+        }
+        // The two files are written one after the other, and either
+        // can be lost by itself. What is remembered about a number that
+        // no schedule has is dropped: of a schedule that was taken
+        // back, or of one whose setting was never written. Not where
+        // the schedules themselves could not be read: a file of them
+        // that was merely held by another program, or that a newer
+        // program wrote, says nothing about which numbers there are.
+        self.drop_what_no_schedule_has(kept);
+        // A rest is for the program that ran into it. Notes that
+        // another version wrote are written anew with no schedule
+        // resting, now: before a caller sets a schedule, which would
+        // write the whole file as this version's, the old rests with
+        // it.
+        // Not where the schedules themselves could not be read: then
+        // this program runs none of them, and the notes on them are
+        // left as they are, for the program that can.
+        let by = kept.served.get().written_by().to_owned();
+        if by != SERVICE_VERSION
+            && matches!(
+                kept.schedules.standing(),
+                Standing::Sound | Standing::InTheWay(_)
+            )
+            && let Some(lifted) = kept.served.get().without_rests(SERVICE_VERSION)
+        {
+            let by = if by.is_empty() {
+                "no version that they name".to_owned()
+            } else {
+                format!("version {}", printable(&by, 64))
+            };
+            match kept.served.set_by_the_service(lifted) {
+                Ok(_) => (self.log)(&format!(
+                    "schedules: the service's notes on its schedules were written by {by}, \
+                     and this is version {SERVICE_VERSION}: a schedule that rested under the \
+                     other one does not rest any more"
+                )),
+                Err(error) => (self.log)(&printable(
+                    &format!(
+                        "schedules: the service's notes on its schedules were written by \
+                         {by}, and the rests in them could not be lifted ({error})"
+                    ),
+                    SAID_CHARS,
+                )),
+            }
         }
     }
 
@@ -2775,7 +2862,7 @@ impl Server {
                     (
                         number,
                         kept.schedules.get().schedules().to_vec(),
-                        kept.served.get().clone(),
+                        kept.served_now(),
                         self.schedule_notes(&kept, who),
                     )
                 })
@@ -2918,7 +3005,7 @@ impl Server {
                         Ok((
                             schedule,
                             kept.schedules.get().schedules().to_vec(),
-                            kept.served.get().clone(),
+                            kept.served_now(),
                             self.schedule_notes(&kept, who),
                         ))
                     }
@@ -3103,10 +3190,37 @@ impl Server {
         held: &exclusions::Held,
         taken_out: &mut u64,
     ) -> Vec<u64> {
-        if held.folders.is_empty() {
+        let at_the_end = self.list_at_the_end(list, held);
+        self.settle_the_list_after(number, list, held, at_the_end, taken_out)
+    }
+
+    /// The first half of
+    /// [`look_at_the_list_after`](Self::look_at_the_list_after): what
+    /// the system says of the folders of the list when a scan has
+    /// ended, if the scan left any out. Nothing is changed by this. It
+    /// asks the system about folders, as a scan does, so it can wait
+    /// as long as a scan can.
+    fn list_at_the_end(
+        &self,
+        list: &[exclusions::Folder],
+        held: &exclusions::Held,
+    ) -> Option<exclusions::Held> {
+        (!held.folders.is_empty()).then(|| exclusions::held(&*self.system, list))
+    }
+
+    /// The second half: what is over leaves the list, and what moved
+    /// is returned.
+    fn settle_the_list_after(
+        &self,
+        number: u64,
+        list: &[exclusions::Folder],
+        held: &exclusions::Held,
+        at_the_end: Option<exclusions::Held>,
+        taken_out: &mut u64,
+    ) -> Vec<u64> {
+        let Some(at_the_end) = at_the_end else {
             return Vec::new();
-        }
-        let at_the_end = exclusions::held(&*self.system, list);
+        };
         *taken_out += self.take_out(list, &at_the_end.over, &format!("scan {number} ended"));
         held.not_as_in(&at_the_end)
     }

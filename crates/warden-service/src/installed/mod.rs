@@ -290,11 +290,13 @@ fn as_the_manager_runs_it(running: &control::Running) -> Result<(), u32> {
     let endpoint = Endpoint::installed();
     // What the service keeps is in the folder that was looked at above:
     // nobody but the system and the administrators can write there, so
-    // what is read from it is what one of them put there.
+    // what is read from it is what one of them put there. The service
+    // keeps the look at a file: its notes on its schedules are read
+    // again while it runs, if they could not be read now.
     let server = Arc::new(
         Server::new(scanner, Config::installed(), Box::new(say.clone()))
             .counting_on(way)
-            .keeping_closed_state_in(&layout.state, &closed),
+            .keeping_closed_state_in(&layout.state, Arc::new(closed)),
     );
     let listener = Listener::bind_for(&endpoint, Callers::Users).map_err(|error| {
         say(&format!("cannot listen at {endpoint}: {error}"));

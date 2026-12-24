@@ -212,6 +212,15 @@ fn run(args: &RunArgs) -> anyhow::Result<()> {
     say(
         "Warden's service runs in this terminal, with the rights of the user who started it. Ctrl-C stops it.",
     );
+    if args.state.is_some() {
+        // A scan on a schedule is nobody's, so it is among the scans of
+        // the administrators in the history, also at this service:
+        // whoever runs it without an administrator's rights reads such
+        // a scan here.
+        say(
+            "Scans that it runs on a schedule are written here, and to the history among the scans of the administrators.",
+        );
+    }
 
     // Beside the callers, and not before them: the look at the list,
     // and the looks at the clock that the schedules go by.

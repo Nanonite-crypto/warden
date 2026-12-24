@@ -130,6 +130,48 @@ impl Session for FindsNothing {
     }
 }
 
+/// A detector that finds nothing and has something done before every
+/// file that it is shown, with the path that the file is shown under:
+/// where a test lets a scan go on file by file.
+pub struct BeforeEveryFile {
+    does: Box<dyn Fn(&Path) + Send + Sync>,
+}
+
+impl Detector for BeforeEveryFile {
+    fn id(&self) -> &'static str {
+        "before-every-file"
+    }
+
+    fn session(&self) -> Box<dyn Session + '_> {
+        Box::new(self)
+    }
+}
+
+impl Session for &BeforeEveryFile {
+    fn inspect(&mut self, file: &FileView<'_>) -> Result<Vec<Finding>, DetectorError> {
+        (self.does)(file.path());
+        Ok(Vec::new())
+    }
+}
+
+/// A scanner that knows the threats, with one reader, and with `does`
+/// done before every file that the reader checks, with the path that
+/// the file is shown under.
+pub fn scanner_that_steps_in_before_every_file(
+    does: impl Fn(&Path) + Send + Sync + 'static,
+) -> Scanner {
+    Scanner::builder()
+        .detector(hash_detector())
+        .detector(BeforeEveryFile {
+            does: Box::new(does),
+        })
+        .options(ScanOptions {
+            threads: 1,
+            ..ScanOptions::default()
+        })
+        .build()
+}
+
 /// A scanner that knows the threats, with one reader, and with `does`
 /// done before that reader takes its first file.
 pub fn scanner_that_steps_in_before_its_first_file(
@@ -292,7 +334,7 @@ pub fn server_keeping_closed(
     scanner: Scanner,
     config: Config,
     folder: &Path,
-    vet: &warden_service::state::Vetting<'_>,
+    vet: &warden_service::state::KeptVetting,
 ) -> (Arc<Server>, Arc<std::sync::Mutex<Vec<String>>>) {
     let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
     let sink = Arc::clone(&lines);
@@ -302,7 +344,7 @@ pub fn server_keeping_closed(
             config,
             Box::new(move |line| sink.lock().unwrap().push(line.to_owned())),
         )
-        .keeping_closed_state_in(folder, vet),
+        .keeping_closed_state_in(folder, Arc::clone(vet)),
     );
     (server, lines)
 }
@@ -898,6 +940,11 @@ pub struct Asked {
     /// What a test does whenever the service asks for a start, with
     /// how many it has asked for by then.
     at_a_start: std::sync::Mutex<Option<AtAStart>>,
+    /// What a test has done before the service is answered: before it
+    /// is told which drives there are, under the name "drives", and
+    /// before a folder is opened to be listed, under that folder's
+    /// name.
+    before: std::sync::Mutex<Vec<(String, Waits)>>,
     /// Whether this system has drives that "everything" could mean.
     drives: std::sync::atomic::AtomicBool,
     /// Names of folders that are not opened to be listed at their
@@ -933,6 +980,10 @@ pub struct Asked {
     the_drives: std::sync::Mutex<Option<Vec<Place>>>,
 }
 
+/// What a test has done before an answer: see
+/// [`Asked::waits_before_it_names_the_drives`].
+type Waits = Arc<dyn Fn() + Send + Sync>;
+
 /// What a test does at a start: see [`Asked::at_each_start`].
 type AtAStart = Box<dyn Fn(usize) + Send + Sync>;
 
@@ -965,6 +1016,7 @@ impl Asked {
             starts: std::sync::Mutex::new(Vec::new()),
             held_starts: std::sync::Mutex::new(Vec::new()),
             at_a_start: std::sync::Mutex::new(None),
+            before: std::sync::Mutex::new(Vec::new()),
             drives: std::sync::atomic::AtomicBool::new(false),
             not_to_be_listed: std::sync::Mutex::new(Vec::new()),
             listed_elsewhere: std::sync::Mutex::new(Vec::new()),
@@ -1104,6 +1156,56 @@ impl Asked {
     /// its place: what a scan of the service would start at.
     pub fn is_not_opened_to_be_listed(&self, name: &str) {
         self.not_to_be_listed.lock().unwrap().push(name.to_owned());
+    }
+
+    /// Has `does` done before the service is told which drives this
+    /// computer has: a question that waits, for as long as `does`
+    /// does.
+    pub fn waits_before_it_names_the_drives(&self, does: impl Fn() + Send + Sync + 'static) {
+        self.before
+            .lock()
+            .unwrap()
+            .push(("drives".to_owned(), Arc::new(does)));
+    }
+
+    /// Has `does` done before a folder called `name` is opened to be
+    /// listed at its place: an opening that waits, for as long as
+    /// `does` does.
+    pub fn waits_where_it_is_opened_to_be_listed(
+        &self,
+        name: &str,
+        does: impl Fn() + Send + Sync + 'static,
+    ) {
+        self.before
+            .lock()
+            .unwrap()
+            .push((name.to_owned(), Arc::new(does)));
+    }
+
+    /// Has `does` done before a folder called `name` is opened at its
+    /// place, as a look at the list of folders to leave out opens one:
+    /// an opening that waits, for as long as `does` does.
+    pub fn waits_where_it_is_opened(&self, name: &str, does: impl Fn() + Send + Sync + 'static) {
+        self.before
+            .lock()
+            .unwrap()
+            .push((format!("opened: {name}"), Arc::new(does)));
+    }
+
+    /// What a test has done before the answer to `what`, done now.
+    /// Nothing of the stand-in is held while it is.
+    fn does_before(&self, what: &str) {
+        let does: Vec<Waits> = self
+            .before
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(before, _)| before == what)
+            .map(|(_, does)| Arc::clone(does))
+            .collect();
+        for does in does {
+            does();
+        }
     }
 
     /// Has `does` done whenever the service asks for a start, before
@@ -1435,6 +1537,7 @@ impl System for Asked {
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let place = &self.on_the_disk(place);
         let name = place.names.last().cloned().unwrap_or_default();
+        self.does_before(&format!("opened: {name}"));
         if self.volumes_gone.lock().unwrap().contains(&name) {
             return Err(NotOpened::NoVolume);
         }
@@ -1469,6 +1572,7 @@ impl System for Asked {
             .lock()
             .unwrap()
             .push((name.clone(), std::time::Instant::now()));
+        self.does_before(&name);
         {
             let mut held = self.held_to_be_listed.lock().unwrap();
             if let Some(at) = held.iter().position(|(folder, _)| *folder == name) {
@@ -1515,6 +1619,7 @@ impl System for Asked {
     }
 
     fn drives(&self) -> io::Result<Vec<Place>> {
+        self.does_before("drives");
         match &*self.the_drives.lock().unwrap() {
             Some(drives) => Ok(drives.clone()),
             None if self.has_drives() => Err(io::Error::other(
@@ -1797,6 +1902,34 @@ pub fn server_by_the_clock(
         .asking(system)
         .by_the_clock(clock)
         .keeping_state_in(folder),
+    );
+    server.look_at_the_list();
+    (server, lines)
+}
+
+/// [`server_by_the_clock`] for a service that keeps its state as one
+/// does that runs with more rights than its callers: every file of the
+/// state is shown to `vet` before it is used, and the service keeps
+/// the look for the part that it reads again while it runs.
+pub fn server_by_the_clock_keeping_closed(
+    scanner: Scanner,
+    config: Config,
+    folder: &Path,
+    system: Arc<dyn System>,
+    clock: Arc<dyn warden_service::clock::Clock>,
+    vet: &warden_service::state::KeptVetting,
+) -> (Arc<Server>, Arc<std::sync::Mutex<Vec<String>>>) {
+    let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = Arc::clone(&lines);
+    let server = Arc::new(
+        Server::new(
+            scanner,
+            config,
+            Box::new(move |line| sink.lock().unwrap().push(line.to_owned())),
+        )
+        .asking(system)
+        .by_the_clock(clock)
+        .keeping_closed_state_in(folder, Arc::clone(vet)),
     );
     server.look_at_the_list();
     (server, lines)

@@ -899,6 +899,15 @@ fn runs_in_words(runs: &Runs) -> Vec<String> {
             }
         }
     }];
+    // A schedule that rests gets no scan, whatever its time says: that
+    // is said before anything else about the scan that was.
+    if let Some(until) = &runs.rests_until {
+        said.push(format!(
+            "The schedule rests until {}: the service ended under two of its scans in a row. \
+             It has one scan after that.",
+            shown(until)
+        ));
+    }
     if last.nothing_scanned {
         said.push("That scan scanned nothing.".to_owned());
     }
@@ -1692,6 +1701,8 @@ fn passed_over_line(kind: &PassedOver) -> String {
         ("in_use", false) => "files that are in use".to_owned(),
         ("cloud_placeholder", true) if one => "folder that is not on this disk".to_owned(),
         ("cloud_placeholder", true) => "folders that are not on this disk".to_owned(),
+        ("too_large", false) if one => "file that is larger than a scan reads".to_owned(),
+        ("too_large", false) => "files that are larger than a scan reads".to_owned(),
         // A kind of a later version: its own word for it.
         (other, true) => format!(
             "{} ({})",
@@ -1920,6 +1931,7 @@ mod tests {
             running,
             last,
             all_scanned: all.map(str::to_owned),
+            rests_until: None,
         };
         let ended = |how: Option<RunEnd>, not_scanned: u64, nothing_scanned: bool| LastRun {
             started: "T1".to_owned(),
@@ -2007,11 +2019,36 @@ mod tests {
             ]
         );
         assert_eq!(
-            runs_in_words(&runs(Some(no_end), false, None)),
+            runs_in_words(&runs(Some(no_end.clone()), false, None)),
             [
                 "Its last scan started T1 and has no end: the service ended while it ran.",
                 "No scan has scanned all that the schedule names yet.",
             ]
+        );
+        // A schedule that rests says so, and until when, in the
+        // service's own words made safe to print.
+        let rests = Runs {
+            rests_until: Some("T9\u{1b}[2J".to_owned()),
+            ..runs(Some(no_end), false, Some("T0"))
+        };
+        let said = runs_in_words(&rests);
+        assert_eq!(said.len(), 3, "{said:?}");
+        assert_eq!(
+            said[0],
+            "Its last scan started T1 and has no end: the service ended while it ran."
+        );
+        assert!(
+            said[1].starts_with("The schedule rests until T9")
+                && said[1].ends_with(
+                    ": the service ended under two of its scans in a row. It has one scan \
+                     after that."
+                )
+                && !said[1].contains('\u{1b}'),
+            "{said:?}"
+        );
+        assert_eq!(
+            said[2],
+            "A scan last scanned all that the schedule names T0."
         );
     }
 
@@ -2057,6 +2094,14 @@ mod tests {
             (
                 kind("cloud_placeholder", true, 2, &[]),
                 "2 folders that are not on this disk",
+            ),
+            (
+                kind("too_large", false, 1, &["D:\\image.vhdx"]),
+                "1 file that is larger than a scan reads: D:\\image.vhdx",
+            ),
+            (
+                kind("too_large", false, 2, &[]),
+                "2 files that are larger than a scan reads",
             ),
             // A kind that this program does not know keeps its word.
             (

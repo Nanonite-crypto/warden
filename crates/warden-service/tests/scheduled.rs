@@ -24,12 +24,13 @@ use warden_ipc::{
     Asked as AskedBy, Client, Days, Ending, History, LastRun, PastScan, ReadAs, RunEnd, Runs,
     ScheduleRuns, TimeOfDay, ToScan, memory,
 };
+use warden_service::state::KeptVetting;
 use warden_service::{Config, Server};
 
 use common::{
     Asked, GivesWay, PUBLISHED, Turned, administrator, caller_from, folder, scanner,
-    scanner_that_steps_in_before_its_first_file, server_by_the_clock, text, threat, tree, user,
-    zip_of,
+    scanner_that_steps_in_before_every_file, scanner_that_steps_in_before_its_first_file,
+    server_by_the_clock, server_by_the_clock_keeping_closed, text, threat, tree, user, zip_of,
 };
 
 /// The file of the notes on the schedules.
@@ -60,6 +61,21 @@ fn lines(log: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
 /// What a file of the state holds.
 fn on_disk(state: &Path, file: &str) -> Value {
     serde_json::from_str(&fs::read_to_string(state.join(file)).unwrap()).unwrap()
+}
+
+/// Every file in `folder` and below it, with what it holds.
+fn files_of(folder: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(files_of(&path));
+        } else {
+            let bytes = fs::read(&path).unwrap();
+            files.push((path, bytes));
+        }
+    }
+    files
 }
 
 /// A new folder called `name` in `dir`, and its path.
@@ -141,9 +157,15 @@ impl Service {
     /// The same service after it was stopped and started: a new one
     /// with the same folder, the same stand-in and the same clock.
     fn started_again(&mut self) {
+        self.started_again_with(scanner());
+    }
+
+    /// [`started_again`](Self::started_again), with a scanner that the
+    /// test names.
+    fn started_again_with(&mut self, scanner: Scanner) {
         self.server.stop();
         let (server, log) = server_by_the_clock(
-            scanner(),
+            scanner,
             config(),
             &self.state,
             self.system.clone(),
@@ -151,6 +173,125 @@ impl Service {
         );
         self.server = server;
         self.log = log;
+    }
+
+    /// The service ends under the scan that `held` holds, as a program
+    /// does that is ended from outside or loses its power, and is
+    /// started again with the scanner `next`.
+    ///
+    /// What such an end leaves is the folder of the state as it is at
+    /// that moment, and nothing else. So that folder is kept as it is
+    /// now, the service of the test is let go to its end, and the
+    /// folder is put back before the new service reads it: every file
+    /// in it is then what the service wrote before it ended, to the
+    /// byte.
+    fn ends_under_its_scan(&mut self, held: &HeldScan, next: Scanner) {
+        let left = files_of(&self.state);
+        self.server.stop();
+        held.goes_on();
+        self.is_idle();
+        // Written over where they are: the service that was let go may
+        // still have a file of its own open, and Windows gives a name
+        // back only when the last of those is closed.
+        for (path, _) in files_of(&self.state) {
+            if !left.iter().any(|(there, _)| *there == path) {
+                fs::remove_file(path).unwrap();
+            }
+        }
+        for (path, bytes) in left {
+            fs::write(path, bytes).unwrap();
+        }
+        let (server, log) = server_by_the_clock(
+            next,
+            config(),
+            &self.state,
+            self.system.clone(),
+            self.clock.clone(),
+        );
+        self.server = server;
+        self.log = log;
+    }
+
+    /// [`minutes_pass_until`](Self::minutes_pass_until) under a scan
+    /// that the test lets go file by file: every twentieth minute the
+    /// scan reads one file and comes to the next, as a scan does that
+    /// is slow and moves.
+    fn minutes_pass_under_a_slow_scan_until(&self, local: &str, held: &HeldScan) {
+        let mut shown = self.clock.shown();
+        assert!(shown.as_str() <= local, "{shown} is after {local}");
+        let mut minutes = 0;
+        while shown != local {
+            shown = the_minute_after(&shown);
+            self.clock.turn_to(&shown);
+            minutes += 1;
+            if minutes % 20 == 0 {
+                held.one_file_on();
+            }
+            self.server.look_at_the_clock();
+        }
+    }
+
+    /// Waits until the scan with the number `number` stands still: its
+    /// reader has come to where the test holds it, and its other
+    /// threads have done what they had to do. The looks of a test come
+    /// as fast as the test makes them, and the first of them would
+    /// otherwise see a scan that is still listing its last names.
+    fn stands_still(&self, number: u64) {
+        let until = Instant::now() + PATIENCE;
+        let mut seen = self.server.jobs().steps_of(number);
+        let mut quiet = 0;
+        while quiet < 4 {
+            assert!(Instant::now() < until, "scan {number} goes on moving");
+            std::thread::sleep(Duration::from_millis(10));
+            let now = self.server.jobs().steps_of(number);
+            assert!(now.is_some(), "scan {number} does not run");
+            quiet = if now == seen { quiet + 1 } else { 0 };
+            seen = now;
+        }
+    }
+
+    /// A look a minute until the scan with the number `number` is
+    /// given up as one that does not move, and what the clock shows
+    /// then.
+    ///
+    /// The watch gives a scan up at the thirtieth look in a row that
+    /// finds it where the look before left it. `first` is when that is
+    /// for a scan that stood still when the test began to look
+    /// ([`stands_still`](Self::stands_still)). That is found out by
+    /// waiting, which a computer that has other things to do can make
+    /// too short: so the scan may be given up at one of the two looks
+    /// after `first`, and never before it.
+    fn looks_until_it_gives_up(&self, number: u64, first: &str) -> String {
+        let given_up = format!("scan {number}: given up");
+        let mut shown = self.clock.shown();
+        assert!(shown.as_str() < first, "{shown} is not before {first}");
+        loop {
+            assert!(
+                self.logged(&given_up).is_empty(),
+                "given up at {shown}, before {first}: {:#?}",
+                lines(&self.log)
+            );
+            shown = the_minute_after(&shown);
+            self.clock.turn_to(&shown);
+            self.server.look_at_the_clock();
+            if shown.as_str() >= first && !self.logged(&given_up).is_empty() {
+                return shown;
+            }
+            assert!(
+                shown.as_str() < the_minute_after(&the_minute_after(first)).as_str(),
+                "not given up two looks after {first}: {:#?}",
+                lines(&self.log)
+            );
+        }
+    }
+
+    /// The first look of a service that has just started, and a look a
+    /// minute until the clock shows `local`. The wait that the first
+    /// look begins is over with the look three minutes after it. What
+    /// a look started is not waited for.
+    fn looks_from_its_start_until(&self, local: &str) {
+        self.server.look_at_the_clock();
+        self.minutes_pass_until(local);
     }
 
     fn administrator(&self) -> Client<memory::Stream> {
@@ -286,6 +427,7 @@ fn a_schedule_runs_at_its_time_not_before_it_and_once() {
             running: false,
             last: None,
             all_scanned: None,
+            rests_until: None,
         }
     );
 
@@ -345,6 +487,7 @@ fn a_schedule_runs_at_its_time_not_before_it_and_once() {
         running: false,
         last: Some(finished("2026-12-24 03:00", "2026-12-24 03:00")),
         all_scanned: Some(in_utc("2026-12-24 03:00")),
+        rests_until: None,
     };
     assert_eq!(service.runs_of(1), ran);
     let mut a_user = service.user();
@@ -379,7 +522,8 @@ fn a_schedule_runs_at_its_time_not_before_it_and_once() {
                     "how": "finished",
                     "not_scanned": 0,
                     "nothing_scanned": false
-                }
+                },
+                "cut_off": null
             },
             "without_end": 0,
             "rests_until": null,
@@ -407,6 +551,7 @@ fn a_schedule_runs_at_its_time_not_before_it_and_once() {
             running: false,
             last: Some(finished("2026-12-25 03:00", "2026-12-25 03:00")),
             all_scanned: Some(in_utc("2026-12-25 03:00")),
+            rests_until: None,
         }
     );
     assert_eq!(
@@ -467,6 +612,7 @@ fn a_moment_that_was_missed_is_made_up_once_after_the_wait() {
             running: false,
             last: Some(finished("2026-12-27 10:03", "2026-12-27 10:03")),
             all_scanned: Some(in_utc("2026-12-27 10:03")),
+            rests_until: None,
         }
     );
     // And no second one for the nights before it.
@@ -554,22 +700,55 @@ struct HeldScan {
     go_on: mpsc::Sender<()>,
 }
 
-/// A scanner whose first scan waits before its first file until the
-/// test lets it go on.
-fn a_scanner_that_waits() -> (Scanner, HeldScan) {
+/// Something that waits where it is done until the test lets it go
+/// on, and the test's end of it. Whatever comes there after the test
+/// has dropped its end goes on at once.
+fn a_wait() -> (impl Fn() + Send + Sync + 'static, HeldScan) {
     let (has_come, came) = mpsc::channel();
     let (go_on, may_go_on) = mpsc::channel();
     let has_come = Mutex::new(has_come);
     let may_go_on = Mutex::new(may_go_on);
-    let scanner = scanner_that_steps_in_before_its_first_file(move || {
-        has_come.lock().unwrap().send(()).unwrap();
-        may_go_on
-            .lock()
-            .unwrap()
-            .recv_timeout(PATIENCE)
-            .expect("the test never let the scan go on");
-    });
-    (scanner, HeldScan { came, go_on })
+    let waits = move || {
+        // Nobody may be listening any more.
+        let _ = has_come.lock().unwrap().send(());
+        match may_go_on.lock().unwrap().recv_timeout(PATIENCE) {
+            Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => {}
+            Err(mpsc::RecvTimeoutError::Timeout) => panic!("the test never let it go on"),
+        }
+    };
+    (waits, HeldScan { came, go_on })
+}
+
+/// A scanner whose first scan waits before its first file until the
+/// test lets it go on.
+fn a_scanner_that_waits() -> (Scanner, HeldScan) {
+    let (waits, held) = a_wait();
+    (scanner_that_steps_in_before_its_first_file(waits), held)
+}
+
+/// A scanner every scan of which waits before every file until the
+/// test lets it go on: a scan that the test lets go file by file, and
+/// that does not move in between.
+fn a_scanner_that_waits_at_every_file() -> (Scanner, HeldScan) {
+    let (waits, held) = a_wait();
+    (
+        scanner_that_steps_in_before_every_file(move |_| waits()),
+        held,
+    )
+}
+
+/// A scanner that waits at every file below a folder called `folder`
+/// until the test lets it go on, and at no other file.
+fn a_scanner_that_waits_at_the_files_of(folder: &'static str) -> (Scanner, HeldScan) {
+    let (waits, held) = a_wait();
+    (
+        scanner_that_steps_in_before_every_file(move |path| {
+            if path.components().any(|part| part.as_os_str() == folder) {
+                waits();
+            }
+        }),
+        held,
+    )
 }
 
 impl HeldScan {
@@ -583,6 +762,18 @@ impl HeldScan {
     fn goes_on(&self) {
         self.go_on.send(()).unwrap();
     }
+
+    /// Lets the scan read the file that it waits at, and waits until
+    /// it has come to the next.
+    fn one_file_on(&self) {
+        self.goes_on();
+        self.has_come();
+    }
+
+    /// Lets everything go on that waits here or comes here from now.
+    fn goes_on_for_good(self) {
+        drop(self);
+    }
 }
 
 /// A schedule whose moment comes while its own scan for the moment
@@ -592,11 +783,13 @@ impl HeldScan {
 /// administrator's to see among the scans and nobody else's.
 #[test]
 fn a_moment_that_comes_while_its_schedules_scan_runs_is_served_by_that_scan() {
-    let (scanner, held) = a_scanner_that_waits();
+    // A scan that takes more than a day and moves all the while: the
+    // test lets it read a file every twenty minutes.
+    let (scanner, held) = a_scanner_that_waits_at_every_file();
     let service = Service::scanning_with(scanner);
     let (_keep, dir) = folder();
     let games = a_folder(&dir, "games");
-    tree(&games, 2, 1);
+    tree(&games, 100, 1);
     let mut admin = service.administrator();
     admin
         .schedule(Days::Daily, at("03:00"), folders(&[&games]))
@@ -619,6 +812,7 @@ fn a_moment_that_comes_while_its_schedules_scan_runs_is_served_by_that_scan() {
                 nothing_scanned: false,
             }),
             all_scanned: None,
+            rests_until: None,
         }
     );
     // The scan is an administrator's to see, and no user's.
@@ -631,9 +825,11 @@ fn a_moment_that_comes_while_its_schedules_scan_runs_is_served_by_that_scan() {
     assert_eq!(notes["of"][0]["last"]["ended"], json!(null));
     assert_eq!(notes["of"][0]["without_end"], json!(1));
 
-    // A day passes, and it still runs.
-    service.minutes_pass_until("2026-12-25 02:59");
+    // A day passes, and it still runs: slowly, and it moves, so the
+    // watch over it has nothing to give up.
+    service.minutes_pass_under_a_slow_scan_until("2026-12-25 02:59", &held);
     assert!(service.logged("schedules: the moment ").is_empty());
+    assert!(service.logged("scan 1: given up").is_empty());
     service.minutes_pass_until("2026-12-25 03:00");
     assert_eq!(
         service.logged("schedules: the moment "),
@@ -653,7 +849,7 @@ fn a_moment_that_comes_while_its_schedules_scan_runs_is_served_by_that_scan() {
     );
 
     // It ends, and nothing is started for the moment that it served.
-    held.goes_on();
+    held.goes_on_for_good();
     service.is_idle();
     service.minutes_pass_until("2026-12-25 03:10");
     service.is_idle();
@@ -667,6 +863,7 @@ fn a_moment_that_comes_while_its_schedules_scan_runs_is_served_by_that_scan() {
             running: false,
             last: Some(finished("2026-12-24 03:00", "2026-12-25 03:05")),
             all_scanned: Some(in_utc("2026-12-25 03:05")),
+            rests_until: None,
         }
     );
     let notes = on_disk(&service.state, SERVED_FILE);
@@ -1446,6 +1643,7 @@ fn a_schedule_about_which_nothing_is_remembered_counts_as_served_up_to_now() {
             running: false,
             last: None,
             all_scanned: None,
+            rests_until: None,
         }
     );
     service.minutes_pass_until("2026-12-27 02:59");
@@ -1588,6 +1786,35 @@ fn a_clock_whose_local_time_is_not_gone_by_is_said_when_that_changes() {
         .schedule(Days::Daily, at("05:00"), folders(&[&games]))
         .unwrap();
     assert!(set.notes.is_empty(), "{:?}", set.notes);
+}
+
+/// A scan that left no folder of the list out does not look at the
+/// list again when it has ended: nothing was left out with a place, so
+/// there is nothing that could have stood at one in between.
+#[test]
+fn a_scan_that_left_nothing_out_does_not_look_at_the_list_after_it() {
+    let service = Service::new();
+    let (_keep, dir) = folder();
+    let games = a_folder(&dir, "games");
+    tree(&games, 2, 0);
+    let apart = a_folder(&dir, "apart");
+    let mut admin = service.administrator();
+    admin.exclude(text(&apart)).unwrap();
+    admin
+        .schedule(Days::Daily, at("03:00"), folders(&[&games]))
+        .unwrap();
+    // The service cannot open the folder of the list at its place, so
+    // its entry rests, and the scan leaves nothing out.
+    service.system.cannot_be_opened("apart");
+    service.has_waited();
+    service.minutes_pass_until("2026-12-24 03:00");
+    service.is_idle();
+    let told = service.history();
+    let end = told.scans[0].end.as_ref().unwrap();
+    assert_eq!((end.list_resting, end.list_taken_out), (1, 0), "{end:#?}");
+    assert_eq!((end.files, end.folders_left_out), (2, 0), "{end:#?}");
+    // It was asked about once, when the scan started.
+    assert_eq!(service.system.refused_to_open(), 1);
 }
 
 /// Once an hour the service looks at the folders that scans leave out,
@@ -2069,7 +2296,8 @@ fn a_scan_under_which_the_service_ended_is_told_as_one_without_an_end() {
     let mut notes = on_disk(&service.state, SERVED_FILE);
     notes["of"][0]["scans"] = json!(1);
     notes["of"][0]["without_end"] = json!(1);
-    notes["of"][0]["last"] = json!({"started": "2026-12-24T03:00:00Z", "ended": null});
+    notes["of"][0]["last"] =
+        json!({"started": "2026-12-24T03:00:00Z", "ended": null, "cut_off": null});
     fs::write(
         service.state.join(SERVED_FILE),
         serde_json::to_string_pretty(&notes).unwrap(),
@@ -2089,6 +2317,7 @@ fn a_scan_under_which_the_service_ended_is_told_as_one_without_an_end() {
                 nothing_scanned: false,
             }),
             all_scanned: None,
+            rests_until: None,
         }
     );
 }
@@ -2139,6 +2368,1996 @@ fn the_list_is_looked_at_again_when_a_scan_on_a_schedule_has_ended() {
                 .to_owned()
         ),
         "{log:#?}"
+    );
+}
+
+/// The lines of a log that are about scans without an end.
+fn no_end_lines(service: &Service) -> Vec<String> {
+    service
+        .logged("schedules: the scan of number ")
+        .into_iter()
+        .filter(|line| line.contains(" has no end: "))
+        .collect()
+}
+
+/// A scan that was stopped because the service was stopped is run once
+/// more for its moment when the service has started again and waited,
+/// and its start says so. A second one that is stopped as well is
+/// left: the schedule's next scan is at its next time.
+#[test]
+fn a_scan_that_is_stopped_with_the_service_is_run_once_more_and_not_twice() {
+    let (scanner_1, held_1) = a_scanner_that_waits();
+    let mut service = Service::scanning_with(scanner_1);
+    let (_keep, dir) = folder();
+    let games = a_folder(&dir, "games");
+    tree(&games, 2, 1);
+    service
+        .administrator()
+        .schedule(Days::Daily, at("03:00"), folders(&[&games]))
+        .unwrap();
+    service.has_waited();
+    service.minutes_pass_until("2026-12-24 03:00");
+    held_1.has_come();
+    service.server.stop();
+    held_1.goes_on();
+    service.is_idle();
+    let notes = on_disk(&service.state, SERVED_FILE);
+    assert_eq!(
+        notes["of"][0]["last"]["ended"]["how"],
+        json!("with_the_service")
+    );
+    assert_eq!(
+        (&notes["of"][0]["scans"], &notes["of"][0]["without_end"]),
+        (&json!(1), &json!(0))
+    );
+
+    // Started again: nothing for three minutes, then once more for the
+    // same moment.
+    let (scanner_2, held_2) = a_scanner_that_waits();
+    service.started_again_with(scanner_2);
+    service.looks_from_its_start_until("2026-12-24 03:02");
+    service.is_idle();
+    assert!(service.logged("scan ").is_empty());
+    service.minutes_pass_until("2026-12-24 03:03");
+    held_2.has_come();
+    assert_eq!(
+        service.logged("scan 1: started"),
+        [
+            "scan 1: started by schedule 1 for 2026-12-24 03:00 once more (the scan before it \
+             was stopped with the service), 1 place, with the service's own rights"
+        ]
+    );
+    let notes = on_disk(&service.state, SERVED_FILE);
+    assert_eq!(notes["of"][0]["moment"], json!("2026-12-24 03:00"));
+    assert_eq!(notes["of"][0]["scans"], json!(2));
+    assert_eq!(
+        notes["of"][0]["last"],
+        json!({"started": "2026-12-24T03:03:00Z", "ended": null, "cut_off": null})
+    );
+    assert!(service.runs_of(1).running);
+
+    // That one is stopped with the service as well, and is left.
+    service.server.stop();
+    held_2.goes_on();
+    service.is_idle();
+    service.started_again();
+    service.looks_from_its_start_until("2026-12-24 03:30");
+    service.is_idle();
+    assert!(
+        service.logged("scan ").is_empty(),
+        "{:#?}",
+        lines(&service.log)
+    );
+    let notes = on_disk(&service.state, SERVED_FILE);
+    assert_eq!(notes["of"][0]["scans"], json!(2));
+    assert_eq!(
+        notes["of"][0]["last"]["ended"]["how"],
+        json!("with_the_service")
+    );
+    // Neither was a scan under which the service ended.
+    assert_eq!(notes["no_end"], json!([]));
+    assert_eq!(notes["of"][0]["without_end"], json!(0));
+    assert!(no_end_lines(&service).is_empty());
+
+    // The next night, the schedule has its scan as on any night.
+    service.minutes_pass_until("2026-12-25 03:00");
+    service.is_idle();
+    assert_eq!(
+        service.logged("scan 1: started"),
+        [
+            "scan 1: started by schedule 1 for 2026-12-25 03:00, 1 place, with the service's \
+             own rights"
+        ]
+    );
+    assert_eq!(
+        service.runs_of(1).last,
+        Some(finished("2026-12-25 03:00", "2026-12-25 03:00"))
+    );
+    // The history has the three of them.
+    let how: Vec<Ending> = service
+        .history()
+        .scans
+        .iter()
+        .map(|scan| scan.ending)
+        .collect();
+    assert_eq!(how, [Ending::Stopped, Ending::Stopped, Ending::Finished]);
+}
+
+/// A scan under which the service ended is found at the first look
+/// after the wait of the service that was started after it, once: the
+/// notes have when it was found, and the time is among those at which
+/// scans had no end. The first in a row is run once more for its
+/// moment. After the second, the schedule rests for a week, whatever
+/// moment of it comes, and every caller is told until when. Then it
+/// has one scan and not two: if the service ends under that one as
+/// well, the schedule rests for another week.
+#[test]
+fn a_scan_under_which_the_service_ended_is_run_once_more_and_then_its_schedule_rests() {
+    let (scanner_1, held_1) = a_scanner_that_waits();
+    let mut service = Service::scanning_with(scanner_1);
+    let (_keep, dir) = folder();
+    let games = a_folder(&dir, "games");
+    tree(&games, 2, 1);
+    service
+        .administrator()
+        .schedule(Days::Daily, at("03:00"), folders(&[&games]))
+        .unwrap();
+    service.has_waited();
+    service.minutes_pass_until("2026-12-24 03:00");
+    held_1.has_come();
+    let notes = on_disk(&service.state, SERVED_FILE);
+    assert_eq!(notes["of"][0]["without_end"], json!(1));
+
+    // The service ends under it and is started again. For three
+    // minutes nothing is done, and nothing is found.
+    let (scanner_2, held_2) = a_scanner_that_waits();
+    service.ends_under_its_scan(&held_1, scanner_2);
+    assert_eq!(
+        on_disk(&service.state, SERVED_FILE)["of"][0]["last"],
+        json!({"started": "2026-12-24T03:00:00Z", "ended": null, "cut_off": null})
+    );
+    service.looks_from_its_start_until("2026-12-24 03:02");
+    service.is_idle();
+    assert!(no_end_lines(&service).is_empty());
+    assert!(!service.runs_of(1).running);
+    // Then it is found, and run once more for the same moment.
+    service.minutes_pass_until("2026-12-24 03:03");
+    held_2.has_come();
+    assert_eq!(
+        no_end_lines(&service),
+        [
+            "schedules: the scan of number 1 that started 2026-12-24T03:00:00Z has no end: \
+             the service ended under it. It is run once more for 2026-12-24 03:00"
+        ]
+    );
+    assert_eq!(
+        service.logged("scan 1: started"),
+        [
+            "scan 1: started by schedule 1 for 2026-12-24 03:00 once more (the scan before it \
+             has no end), 1 place, with the service's own rights"
+        ]
+    );
+    let notes = on_disk(&service.state, SERVED_FILE);
+    assert_eq!(notes["no_end"], json!(["2026-12-24T03:03:00Z"]));
+    assert_eq!(
+        notes["of"][0],
+        json!({
+            "id": 1,
+            "moment": "2026-12-24 03:00",
+            "scans": 2,
+            "last": {"started": "2026-12-24T03:03:00Z", "ended": null, "cut_off": null},
+            "without_end": 2,
+            "rests_until": null,
+            "all_scanned": null
+        })
+    );
+
+    // The service ends under that one too. It is found, the schedule
+    // rests for a week from then, and since these were two within a
+    // day, no scan on a schedule starts for a day.
+    service.ends_under_its_scan(&held_2, a_scanner_that_waits().0);
+    service.looks_from_its_start_until("2026-12-24 03:06");
+    service.is_idle();
+    assert_eq!(
+        no_end_lines(&service),
+        [
+            "schedules: the scan of number 1 that started 2026-12-24T03:03:00Z has no end: \
+             the service ended under it. It is the second scan of that schedule in a row \
+             without an end: the schedule rests until 2026-12-31T03:06:00Z, and has one scan \
+             after that"
+        ]
+    );
+    assert_eq!(
+        service.logged("schedules: two scans on a schedule had no end within a day"),
+        [
+            "schedules: two scans on a schedule had no end within a day: no scan on a \
+             schedule starts until 2026-12-25T03:06:00Z"
+        ]
+    );
+    assert!(service.logged("scan ").is_empty());
+    let notes = on_disk(&service.state, SERVED_FILE);
+    assert_eq!(
+        notes["no_end"],
+        json!(["2026-12-24T03:03:00Z", "2026-12-24T03:06:00Z"])
+    );
+    assert_eq!(
+        notes["of"][0]["last"],
+        json!({
+            "started": "2026-12-24T03:03:00Z",
+            "ended": null,
+            "cut_off": "2026-12-24T03:06:00Z"
+        })
+    );
+    assert_eq!(notes["of"][0]["rests_until"], json!("2026-12-31T03:06:00Z"));
+    // Every caller is told that it rests and until when, and that no
+    // scan on a schedule starts today.
+    let rests = Runs {
+        served: "2026-12-24 03:00".to_owned(),
+        running: false,
+        last: Some(LastRun {
+            started: in_utc("2026-12-24 03:03"),
+            ended: None,
+            how: None,
+            not_scanned: 0,
+            nothing_scanned: false,
+        }),
+        all_scanned: None,
+        rests_until: Some(in_utc("2026-12-31 03:06")),
+    };
+    assert_eq!(service.runs_of(1), rests);
+    let none_today = "no scan on a schedule starts until 2026-12-25T03:06:00Z: the service \
+                      ended under two such scans within a day";
+    let mut a_user = service.user();
+    assert_eq!(a_user.status().unwrap().notes, [none_today]);
+    assert_eq!(a_user.schedules().unwrap().notes, [none_today]);
+
+    // A scan is found once. A service that is started again, with no
+    // scan in between, finds nothing, and the notes are as they were.
+    service.started_again_with(a_scanner_that_waits().0);
+    service.looks_from_its_start_until("2026-12-24 03:20");
+    service.is_idle();
+    assert!(no_end_lines(&service).is_empty());
+    assert_eq!(on_disk(&service.state, SERVED_FILE), notes);
+    // It says again that no scan starts today: that is this run's to
+    // say.
+    assert_eq!(
+        service
+            .logged("schedules: two scans on a schedule had no end within a day")
+            .len(),
+        1
+    );
+
+    // The day passes, and the schedule's next moments with it: it
+    // rests, and nothing starts.
+    service.minutes_pass_until("2026-12-25 03:06");
+    assert_eq!(
+        service.logged("schedules: a day has passed"),
+        [
+            "schedules: a day has passed since the second of two scans on a schedule that had \
+             no end: such scans start again"
+        ]
+    );
+    assert_eq!(service.user().status().unwrap().notes, [""; 0]);
+    service.minutes_pass_until("2026-12-31 03:05");
+    service.is_idle();
+    assert!(service.logged("scan ").is_empty());
+    assert_eq!(service.runs_of(1), rests);
+
+    // A week after it was found the rest is over, and the schedule
+    // has one scan, for the last moment that came while it rested.
+    let (scanner_4, held_4) = a_scanner_that_waits();
+    service.started_again_with(scanner_4);
+    service.looks_from_its_start_until("2026-12-31 03:07");
+    service.is_idle();
+    assert!(service.logged("scan ").is_empty());
+    service.minutes_pass_until("2026-12-31 03:08");
+    held_4.has_come();
+    assert_eq!(
+        service.logged("scan 1: started"),
+        [
+            "scan 1: started by schedule 1 for 2026-12-31 03:00, 1 place, with the service's \
+             own rights"
+        ]
+    );
+    let notes = on_disk(&service.state, SERVED_FILE);
+    assert_eq!(
+        (
+            &notes["of"][0]["scans"],
+            &notes["of"][0]["without_end"],
+            &notes["of"][0]["rests_until"]
+        ),
+        (&json!(1), &json!(3), &json!(null))
+    );
+    assert_eq!(service.runs_of(1).rests_until, None);
+
+    // The service ends under that one as well: it is not run once
+    // more, and the schedule rests for another week. These two were
+    // more than a day apart, so other schedules would go on.
+    service.ends_under_its_scan(&held_4, scanner());
+    service.looks_from_its_start_until("2026-12-31 03:11");
+    service.is_idle();
+    assert_eq!(
+        no_end_lines(&service),
+        [
+            "schedules: the scan of number 1 that started 2026-12-31T03:08:00Z has no end: \
+             the service ended under it. It is the third scan of that schedule in a row \
+             without an end: the schedule rests until 2027-01-07T03:11:00Z, and has one scan \
+             after that"
+        ]
+    );
+    assert!(service.logged("scan ").is_empty());
+    assert!(
+        service
+            .logged("schedules: two scans on a schedule had no end within a day")
+            .is_empty()
+    );
+    assert_eq!(service.user().status().unwrap().notes, [""; 0]);
+    assert_eq!(
+        service.runs_of(1).rests_until,
+        Some(in_utc("2027-01-07 03:11"))
+    );
+
+    // A scan that runs to its end sets the count back: the schedule is
+    // as one that never had a scan without an end.
+    service.minutes_pass_until("2027-01-07 03:10");
+    service.is_idle();
+    assert!(service.logged("scan ").is_empty());
+    service.minutes_pass_until("2027-01-07 03:11");
+    service.is_idle();
+    assert_eq!(
+        service.logged("scan 1: started"),
+        [
+            "scan 1: started by schedule 1 for 2027-01-07 03:00, 1 place, with the service's \
+             own rights"
+        ]
+    );
+    let notes = on_disk(&service.state, SERVED_FILE);
+    assert_eq!(
+        (
+            &notes["of"][0]["without_end"],
+            &notes["of"][0]["rests_until"]
+        ),
+        (&json!(0), &json!(null))
+    );
+    assert_eq!(
+        service.runs_of(1).last,
+        Some(finished("2027-01-07 03:11", "2027-01-07 03:11"))
+    );
+}
+
+/// No moment gets more than two scans, whatever ended the first and
+/// whatever ended the second. A scan that was stopped with the service
+/// is run once more; if the service ends under that one, it is found
+/// and counted, and no third scan is run for the moment.
+#[test]
+fn a_moment_gets_no_third_scan_after_one_stopped_and_one_cut_off() {
+    let (scanner_1, held_1) = a_scanner_that_waits();
+    let mut service = Service::scanning_with(scanner_1);
+    let (_keep, dir) = folder();
+    let games = a_folder(&dir, "games");
+    tree(&games, 2, 1);
+    service
+        .administrator()
+        .schedule(Days::Daily, at("03:00"), folders(&[&games]))
+        .unwrap();
+    service.has_waited();
+    service.minutes_pass_until("2026-12-24 03:00");
+    held_1.has_come();
+    service.server.stop();
+    held_1.goes_on();
+    service.is_idle();
+
+    let (scanner_2, held_2) = a_scanner_that_waits();
+    service.started_again_with(scanner_2);
+    service.looks_from_its_start_until("2026-12-24 03:03");
+    held_2.has_come();
+    service.ends_under_its_scan(&held_2, scanner());
+    service.looks_from_its_start_until("2026-12-24 03:30");
+    service.is_idle();
+    assert_eq!(
+        no_end_lines(&service),
+        [
+            "schedules: the scan of number 1 that started 2026-12-24T03:03:00Z has no end: \
+             the service ended under it. It was the second scan for 2026-12-24 03:00, and no \
+             third is run for a moment"
+        ]
+    );
+    assert!(service.logged("scan ").is_empty());
+    let notes = on_disk(&service.state, SERVED_FILE);
+    assert_eq!(notes["no_end"], json!(["2026-12-24T03:06:00Z"]));
+    assert_eq!(
+        (
+            &notes["of"][0]["scans"],
+            &notes["of"][0]["without_end"],
+            &notes["of"][0]["rests_until"]
+        ),
+        (&json!(2), &json!(1), &json!(null))
+    );
+    // The next night it has its scan, the first for that moment.
+    service.minutes_pass_until("2026-12-25 03:00");
+    service.is_idle();
+    assert_eq!(
+        service.logged("scan 1: started"),
+        [
+            "scan 1: started by schedule 1 for 2026-12-25 03:00, 1 place, with the service's \
+             own rights"
+        ]
+    );
+}
+
+/// The same in the other order: the service ends under the first scan
+/// for a moment, the scan is run once more, and that one is stopped
+/// with the service. No third scan is run for the moment.
+#[test]
+fn a_moment_gets_no_third_scan_after_one_cut_off_and_one_stopped() {
+    let (scanner_1, held_1) = a_scanner_that_waits();
+    let mut service = Service::scanning_with(scanner_1);
+    let (_keep, dir) = folder();
+    let games = a_folder(&dir, "games");
+    tree(&games, 2, 1);
+    service
+        .administrator()
+        .schedule(Days::Daily, at("03:00"), folders(&[&games]))
+        .unwrap();
+    service.has_waited();
+    service.minutes_pass_until("2026-12-24 03:00");
+    held_1.has_come();
+    let (scanner_2, held_2) = a_scanner_that_waits();
+    service.ends_under_its_scan(&held_1, scanner_2);
+    service.looks_from_its_start_until("2026-12-24 03:03");
+    held_2.has_come();
+    assert_eq!(no_end_lines(&service).len(), 1);
+    service.server.stop();
+    held_2.goes_on();
+    service.is_idle();
+
+    service.started_again();
+    service.looks_from_its_start_until("2026-12-24 03:30");
+    service.is_idle();
+    assert!(service.logged("scan ").is_empty());
+    assert!(no_end_lines(&service).is_empty());
+    let notes = on_disk(&service.state, SERVED_FILE);
+    assert_eq!(
+        notes["of"][0]["last"]["ended"]["how"],
+        json!("with_the_service")
+    );
+    // The scan that was cut off is still counted: the one that was
+    // stopped has an end, and only a scan that runs to its end sets
+    // the count back.
+    assert_eq!(
+        (&notes["of"][0]["scans"], &notes["of"][0]["without_end"]),
+        (&json!(2), &json!(1))
+    );
+    assert_eq!(notes["no_end"], json!(["2026-12-24T03:03:00Z"]));
+    service.minutes_pass_until("2026-12-25 03:00");
+    service.is_idle();
+    assert_eq!(service.logged("scan 1: started").len(), 1);
+    assert_eq!(
+        on_disk(&service.state, SERVED_FILE)["of"][0]["without_end"],
+        json!(0)
+    );
+}
+
+/// A rest is a time in UTC, and a clock can be wrong when one is
+/// written. A rest that lies further ahead than a rest lasts, with a
+/// day to spare, is thrown away at the first look that sees it, and
+/// the log says so once. The schedule then goes by its times again.
+#[test]
+fn a_rest_that_a_wrong_clock_left_is_thrown_away_and_the_log_says_so_once() {
+    let mut service = Service::at("2026-12-24 12:00", scanner());
+    let (_keep, dir) = folder();
+    let games = a_folder(&dir, "games");
+    tree(&games, 2, 1);
+    service
+        .administrator()
+        .schedule(Days::Daily, at("03:00"), folders(&[&games]))
+        .unwrap();
+    service.server.stop();
+    let mut notes = on_disk(&service.state, SERVED_FILE);
+    notes["of"][0]["rests_until"] = json!("2031-01-01T00:00:00Z");
+    notes["of"][0]["without_end"] = json!(2);
+    fs::write(
+        service.state.join(SERVED_FILE),
+        serde_json::to_string_pretty(&notes).unwrap(),
+    )
+    .unwrap();
+    service.started_again();
+    // No caller is told that it rests: it does not.
+    assert_eq!(service.runs_of(1).rests_until, None);
+    service.has_waited();
+    service.minutes_pass_one_by_one_until("2026-12-24 12:30");
+    assert_eq!(
+        service.logged("schedules: number 1 was to rest"),
+        [
+            "schedules: number 1 was to rest until 2031-01-01T00:00:00Z, which lies further \
+             ahead of the clock than a rest lasts: a clock that was wrong left that, or the \
+             clock is wrong now. The schedule does not rest any more"
+        ]
+    );
+    assert_eq!(
+        on_disk(&service.state, SERVED_FILE)["of"][0]["rests_until"],
+        json!(null)
+    );
+    service.minutes_pass_until("2026-12-25 03:00");
+    service.is_idle();
+    assert_eq!(service.logged("scan 1: started").len(), 1);
+}
+
+/// Windows is to start a service that ended by itself twice in a day,
+/// and not a third time. So after two scans on a schedule under which
+/// the service ended within a day, of whatever schedules, no such scan
+/// starts until a day has passed since the second was found: not the
+/// one that would be run once more, and not one whose time comes.
+/// Every caller is told so. When the day is over, what is due runs, a
+/// scan for each schedule.
+#[test]
+fn after_two_scans_without_an_end_within_a_day_none_starts_for_a_day() {
+    let (scanner_1, held_1) = a_scanner_that_waits();
+    let mut service = Service::scanning_with(scanner_1);
+    let (_keep, dir) = folder();
+    let games = a_folder(&dir, "games");
+    tree(&games, 2, 1);
+    // Two schedules over one folder, half an hour apart.
+    let mut admin = service.administrator();
+    admin
+        .schedule(Days::Daily, at("03:00"), folders(&[&games]))
+        .unwrap();
+    admin
+        .schedule(Days::Daily, at("03:30"), folders(&[&games]))
+        .unwrap();
+    drop(admin);
+    service.has_waited();
+    service.minutes_pass_until("2026-12-24 03:00");
+    held_1.has_come();
+
+    // The service ends under the first schedule's scan. That one is
+    // found, run once more, and comes to its end this time.
+    service.ends_under_its_scan(&held_1, scanner());
+    service.looks_from_its_start_until("2026-12-24 03:03");
+    service.is_idle();
+    assert_eq!(no_end_lines(&service).len(), 1);
+    assert_eq!(
+        service.runs_of(1).last,
+        Some(finished("2026-12-24 03:03", "2026-12-24 03:03"))
+    );
+    let notes = on_disk(&service.state, SERVED_FILE);
+    assert_eq!(notes["no_end"], json!(["2026-12-24T03:03:00Z"]));
+    assert_eq!(notes["of"][0]["without_end"], json!(0));
+    // One such scan holds nothing back.
+    assert_eq!(service.user().status().unwrap().notes, [""; 0]);
+
+    // Half an hour later the service ends under the second schedule's
+    // scan.
+    let (scanner_2, held_2) = a_scanner_that_waits();
+    service.started_again_with(scanner_2);
+    service.looks_from_its_start_until("2026-12-24 03:29");
+    service.is_idle();
+    assert!(no_end_lines(&service).is_empty());
+    service.minutes_pass_until("2026-12-24 03:30");
+    held_2.has_come();
+    service.ends_under_its_scan(&held_2, scanner());
+    service.looks_from_its_start_until("2026-12-24 03:33");
+    service.is_idle();
+    // It is found, and it would be run once more: but it is the second
+    // in a day, and no scan on a schedule starts for a day.
+    assert_eq!(
+        no_end_lines(&service),
+        [
+            "schedules: the scan of number 2 that started 2026-12-24T03:30:00Z has no end: \
+             the service ended under it. It is run once more for 2026-12-24 03:30"
+        ]
+    );
+    assert_eq!(
+        service.logged("schedules: two scans on a schedule had no end within a day"),
+        [
+            "schedules: two scans on a schedule had no end within a day: no scan on a \
+             schedule starts until 2026-12-25T03:33:00Z"
+        ]
+    );
+    assert!(service.logged("scan ").is_empty());
+    let notes = on_disk(&service.state, SERVED_FILE);
+    assert_eq!(
+        notes["no_end"],
+        json!(["2026-12-24T03:03:00Z", "2026-12-24T03:33:00Z"])
+    );
+    // Neither schedule rests: each had one such scan.
+    assert_eq!(notes["of"][0]["rests_until"], json!(null));
+    assert_eq!(notes["of"][1]["rests_until"], json!(null));
+    let none_today = "no scan on a schedule starts until 2026-12-25T03:33:00Z: the service \
+                      ended under two such scans within a day";
+    let mut a_user = service.user();
+    assert_eq!(a_user.status().unwrap().notes, [none_today]);
+    assert_eq!(a_user.schedules().unwrap().notes, [none_today]);
+    assert_eq!(
+        service.runs_of(2),
+        Runs {
+            served: "2026-12-24 03:30".to_owned(),
+            running: false,
+            last: Some(LastRun {
+                started: in_utc("2026-12-24 03:30"),
+                ended: None,
+                how: None,
+                not_scanned: 0,
+                nothing_scanned: false,
+            }),
+            all_scanned: None,
+            rests_until: None,
+        }
+    );
+
+    // The night after, both schedules' times come and go, and nothing
+    // starts until the day is over.
+    service.minutes_pass_until("2026-12-25 03:32");
+    service.is_idle();
+    assert!(
+        service.logged("scan ").is_empty(),
+        "{:#?}",
+        lines(&service.log)
+    );
+    assert_eq!(a_user.status().unwrap().notes, [none_today]);
+    // Then what is due runs: a scan for each schedule, in turn, for
+    // the last moment of each.
+    service.minutes_pass_until("2026-12-25 03:33");
+    service.is_idle();
+    let log = lines(&service.log);
+    let line = |begins: &str| {
+        log.iter()
+            .position(|line| line.starts_with(begins))
+            .unwrap_or_else(|| panic!("no line begins with {begins:?}: {log:#?}"))
+    };
+    assert!(
+        line("schedules: a day has passed since the second of two scans")
+            < line("scan 1: started by schedule 1 for 2026-12-25 03:00, 1 place")
+    );
+    assert!(
+        line("scan 1: finished")
+            < line("scan 2: started by schedule 2 for 2026-12-25 03:30, 1 place")
+    );
+    assert!(line("scan 2: started by schedule 2") < line("scan 2: finished"));
+    assert_eq!(a_user.status().unwrap().notes, [""; 0]);
+    for id in [1, 2] {
+        assert_eq!(
+            service.runs_of(id).last,
+            Some(finished("2026-12-25 03:33", "2026-12-25 03:33")),
+            "{id}"
+        );
+    }
+    // The two times stay in the notes until a later one takes the
+    // place of the first.
+    assert_eq!(
+        on_disk(&service.state, SERVED_FILE)["no_end"],
+        json!(["2026-12-24T03:03:00Z", "2026-12-24T03:33:00Z"])
+    );
+}
+
+/// An end that cannot be written to the service's notes when its scan
+/// has ended is kept, and written at a later look at the clock. Until
+/// then the service goes by the notes as they would be with it: every
+/// caller is told how the scan ended, the scan is not found to be one
+/// without an end, and whoever looks after the computer is told that
+/// its end is not written yet.
+#[test]
+fn an_end_that_cannot_be_written_is_kept_and_written_at_a_later_look() {
+    let (scanner_1, held) = a_scanner_that_waits();
+    let service = Service::scanning_with(scanner_1);
+    let (_keep, dir) = folder();
+    let games = a_folder(&dir, "games");
+    tree(&games, 2, 1);
+    service
+        .administrator()
+        .schedule(Days::Daily, at("03:00"), folders(&[&games]))
+        .unwrap();
+    service.has_waited();
+    service.minutes_pass_until("2026-12-24 03:00");
+    held.has_come();
+    // While the scan runs, a folder comes to be where the new file of
+    // the notes is to be.
+    let in_the_way = service.state.join(format!("{SERVED_FILE}.new"));
+    fs::create_dir(&in_the_way).unwrap();
+    held.goes_on();
+    service.is_idle();
+
+    let said = service.logged("scan 1: its end could not be written");
+    assert_eq!(said.len(), 1, "{:#?}", lines(&service.log));
+    assert!(
+        said[0].starts_with(
+            "scan 1: its end could not be written to the service's notes on its schedules ("
+        ) && said[0].ends_with(
+            "). It is kept, and written at a later look at the clock; if the service ends \
+             before that, the scan reads as one without an end"
+        ),
+        "{said:?}"
+    );
+    // The file still has the scan as one that has no end.
+    assert_eq!(
+        on_disk(&service.state, SERVED_FILE)["of"][0]["last"]["ended"],
+        json!(null)
+    );
+    // What every caller is told is how it ended.
+    let ran = Runs {
+        served: "2026-12-24 03:00".to_owned(),
+        running: false,
+        last: Some(finished("2026-12-24 03:00", "2026-12-24 03:00")),
+        all_scanned: Some(in_utc("2026-12-24 03:00")),
+        rests_until: None,
+    };
+    assert_eq!(service.runs_of(1), ran);
+    assert_eq!(
+        service.user().status().unwrap().scheduled,
+        [ScheduleRuns {
+            id: 1,
+            runs: ran.clone()
+        }]
+    );
+    // And whoever looks after the computer is told that its end is
+    // not in the notes. A user is not.
+    let kept = "the end of scan 1 could not be written to the service's notes on its \
+                schedules, and is written at a later look at the clock. If the service ends \
+                before that, such a scan reads as one without an end";
+    assert_eq!(service.administrator().schedules().unwrap().notes, [kept]);
+    assert_eq!(service.administrator().status().unwrap().notes, [kept]);
+    assert_eq!(service.user().schedules().unwrap().notes, [""; 0]);
+
+    // The next looks cannot write it either. The scan is not found to
+    // be one without an end, and nothing is run once more.
+    service.minutes_pass_one_by_one_until("2026-12-24 03:05");
+    assert!(no_end_lines(&service).is_empty());
+    assert_eq!(service.history().scans.len(), 1);
+    assert_eq!(service.runs_of(1), ran);
+    assert_eq!(
+        on_disk(&service.state, SERVED_FILE)["of"][0]["last"]["ended"],
+        json!(null)
+    );
+
+    // Once the notes can be written, the look that comes writes it.
+    fs::remove_dir(&in_the_way).unwrap();
+    service.minutes_pass_one_by_one_until("2026-12-24 03:06");
+    assert_eq!(
+        service.logged("scan 1: its end is in"),
+        ["scan 1: its end is in the service's notes on its schedules now"]
+    );
+    let notes = on_disk(&service.state, SERVED_FILE);
+    assert_eq!(
+        notes["of"][0]["last"],
+        json!({
+            "started": "2026-12-24T03:00:00Z",
+            "ended": {
+                "at": "2026-12-24T03:00:00Z",
+                "how": "finished",
+                "not_scanned": 0,
+                "nothing_scanned": false
+            },
+            "cut_off": null
+        })
+    );
+    assert_eq!(notes["of"][0]["without_end"], json!(0));
+    assert_eq!(service.administrator().schedules().unwrap().notes, [""; 0]);
+    assert_eq!(service.runs_of(1), ran);
+    // It is written once.
+    service.minutes_pass_one_by_one_until("2026-12-24 03:10");
+    assert_eq!(service.logged("scan 1: its end is in").len(), 1);
+    // And the next night is a night like any other.
+    service.minutes_pass_until("2026-12-25 03:00");
+    service.is_idle();
+    assert_eq!(service.history().scans.len(), 2);
+    assert_eq!(on_disk(&service.state, SERVED_FILE)["no_end"], json!([]));
+}
+
+/// A scan without an end is found when that can be written down, and
+/// not before: the mark in the notes is what keeps a scan from being
+/// found a second time. While the notes cannot be written, nothing is
+/// said of the scan and nothing is run once more. The first look that
+/// can write finds it, once.
+#[test]
+fn a_scan_without_an_end_is_not_found_until_that_can_be_written_down() {
+    let (scanner_1, held) = a_scanner_that_waits();
+    let mut service = Service::scanning_with(scanner_1);
+    let (_keep, dir) = folder();
+    let games = a_folder(&dir, "games");
+    tree(&games, 2, 1);
+    service
+        .administrator()
+        .schedule(Days::Daily, at("03:00"), folders(&[&games]))
+        .unwrap();
+    service.has_waited();
+    service.minutes_pass_until("2026-12-24 03:00");
+    held.has_come();
+    service.ends_under_its_scan(&held, scanner());
+    // The service that starts after it cannot write its notes.
+    let in_the_way = service.state.join(format!("{SERVED_FILE}.new"));
+    fs::create_dir(&in_the_way).unwrap();
+    let left = fs::read(service.state.join(SERVED_FILE)).unwrap();
+    service.looks_from_its_start_until("2026-12-24 03:08");
+    service.is_idle();
+    assert!(
+        no_end_lines(&service).is_empty(),
+        "{:#?}",
+        lines(&service.log)
+    );
+    assert!(service.logged("scan ").is_empty());
+    assert_eq!(fs::read(service.state.join(SERVED_FILE)).unwrap(), left);
+
+    // Once they can be written, the look that comes finds the scan,
+    // and it is run once more for its moment.
+    fs::remove_dir(&in_the_way).unwrap();
+    service.minutes_pass_one_by_one_until("2026-12-24 03:10");
+    assert_eq!(
+        no_end_lines(&service),
+        [
+            "schedules: the scan of number 1 that started 2026-12-24T03:00:00Z has no end: \
+             the service ended under it. It is run once more for 2026-12-24 03:00"
+        ]
+    );
+    assert_eq!(service.logged("scan 1: started").len(), 1);
+    let notes = on_disk(&service.state, SERVED_FILE);
+    assert_eq!(notes["of"][0]["scans"], json!(2));
+    assert_eq!(notes["of"][0]["without_end"], json!(0));
+    assert_eq!(notes["no_end"], json!(["2026-12-24T03:09:00Z"]));
+}
+
+/// An end that was kept is in the notes before the next scan of its
+/// schedule starts, also where the look that can write it is the one
+/// at which that scan is due: the count of scans without an end is
+/// then what it would be if the end had been written when the scan
+/// ended.
+#[test]
+fn an_end_that_was_kept_is_written_before_the_next_scan_of_its_schedule_starts() {
+    let (scanner_1, held) = a_scanner_that_waits();
+    let service = Service::scanning_with(scanner_1);
+    let (_keep, dir) = folder();
+    let games = a_folder(&dir, "games");
+    tree(&games, 2, 1);
+    service
+        .administrator()
+        .schedule(Days::Daily, at("03:00"), folders(&[&games]))
+        .unwrap();
+    service.has_waited();
+    service.minutes_pass_until("2026-12-24 03:00");
+    held.has_come();
+    let in_the_way = service.state.join(format!("{SERVED_FILE}.new"));
+    fs::create_dir(&in_the_way).unwrap();
+    held.goes_on();
+    service.is_idle();
+    assert_eq!(
+        service.logged("scan 1: its end could not be written").len(),
+        1
+    );
+
+    // Nothing looks at the clock for a day. The notes can be written
+    // again, and the first look that comes is the one at which the
+    // schedule is due.
+    fs::remove_dir(&in_the_way).unwrap();
+    service.clock.turn_to("2026-12-25 03:00");
+    service.looks();
+    // That look begins a wait, as after a sleep of the computer.
+    service.minutes_pass_one_by_one_until("2026-12-25 03:03");
+    assert_eq!(service.history().scans.len(), 2);
+    let log = lines(&service.log);
+    let line = |begins: &str| {
+        log.iter()
+            .position(|line| line.starts_with(begins))
+            .unwrap_or_else(|| panic!("no line begins with {begins:?}: {log:#?}"))
+    };
+    assert!(
+        line("scan 1: its end is in the service's notes on its schedules now")
+            < line("scan 2: started by schedule 1 for 2026-12-25 03:00")
+    );
+    let notes = on_disk(&service.state, SERVED_FILE);
+    // One scan was counted for each start, and each end that came set
+    // the count back: it is none, and not two.
+    assert_eq!(notes["of"][0]["without_end"], json!(0));
+    assert_eq!(notes["of"][0]["moment"], json!("2026-12-25 03:00"));
+    assert!(no_end_lines(&service).is_empty());
+    assert_eq!(service.administrator().schedules().unwrap().notes, [""; 0]);
+}
+
+/// If the service ends before an end that was kept is written, the
+/// scan reads as one without an end, and is treated as one: the notes
+/// are all that a service that starts has to go by.
+#[test]
+fn an_end_that_was_kept_is_lost_with_the_service_and_the_scan_reads_as_cut_off() {
+    let (scanner_1, held) = a_scanner_that_waits();
+    let mut service = Service::scanning_with(scanner_1);
+    let (_keep, dir) = folder();
+    let games = a_folder(&dir, "games");
+    tree(&games, 2, 1);
+    service
+        .administrator()
+        .schedule(Days::Daily, at("03:00"), folders(&[&games]))
+        .unwrap();
+    service.has_waited();
+    service.minutes_pass_until("2026-12-24 03:00");
+    held.has_come();
+    let in_the_way = service.state.join(format!("{SERVED_FILE}.new"));
+    fs::create_dir(&in_the_way).unwrap();
+    held.goes_on();
+    service.is_idle();
+    assert_eq!(
+        service.logged("scan 1: its end could not be written").len(),
+        1
+    );
+
+    service.started_again();
+    fs::remove_dir(&in_the_way).unwrap();
+    service.looks_from_its_start_until("2026-12-24 03:03");
+    service.is_idle();
+    assert_eq!(
+        no_end_lines(&service),
+        [
+            "schedules: the scan of number 1 that started 2026-12-24T03:00:00Z has no end: \
+             the service ended under it. It is run once more for 2026-12-24 03:00"
+        ]
+    );
+    assert_eq!(service.logged("scan 1: started").len(), 1);
+    let notes = on_disk(&service.state, SERVED_FILE);
+    assert_eq!(notes["of"][0]["scans"], json!(2));
+    assert_eq!(notes["of"][0]["without_end"], json!(0));
+    assert_eq!(notes["no_end"], json!(["2026-12-24T03:03:00Z"]));
+}
+
+/// Notes that could not be read when the service started are read
+/// again with every look at the clock. Until they could be, no scan on
+/// a schedule starts, nothing is written over them, and every caller
+/// is told. Once they are read, what they say holds: a moment that
+/// came meanwhile is due.
+#[test]
+fn notes_that_could_not_be_read_are_read_again_and_no_scan_starts_until_then() {
+    let mut service = Service::new();
+    let (_keep, dir) = folder();
+    let games = a_folder(&dir, "games");
+    tree(&games, 2, 1);
+    service
+        .administrator()
+        .schedule(Days::Daily, at("03:00"), folders(&[&games]))
+        .unwrap();
+    // The service is started again, and its notes cannot be read: a
+    // folder is where their file was.
+    service.server.stop();
+    let file = service.state.join(SERVED_FILE);
+    let notes = fs::read(&file).unwrap();
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    service.started_again();
+    let said = service.logged("the service's notes on its schedules could not be read (");
+    assert_eq!(said.len(), 1, "{:#?}", lines(&service.log));
+    assert!(
+        said[0].ends_with(
+            "): no scan on a schedule starts until they could be, the service reads them \
+             again with every look at its clock, and the file served.json is left as it is"
+        ),
+        "{said:?}"
+    );
+
+    // The schedule's time comes, and nothing starts. Nothing counts a
+    // scan that did not start either: none was tried.
+    service.looks_from_its_start_until("2026-12-24 03:02");
+    service.is_idle();
+    assert!(service.history().scans.is_empty());
+    assert!(service.logged("scan ").is_empty());
+    assert!(file.is_dir());
+    let none = "no scan on a schedule starts at present: the service could not read its notes \
+                on its schedules, in which the start of every such scan is written down first. \
+                It reads them again with every look at its clock";
+    let mut a_user = service.user();
+    assert_eq!(a_user.status().unwrap().notes, [none]);
+    assert_eq!(a_user.schedules().unwrap().notes, [none]);
+    // Whoever looks after the computer is told why as well.
+    let told = service.administrator().schedules().unwrap().notes;
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert_eq!(told[0], none);
+    assert_eq!(told[1], said[0]);
+    // What a caller is told of the schedule itself is that nothing is
+    // known of its scans.
+    assert_eq!(a_user.schedules().unwrap().schedules[0].runs, None);
+
+    // The file is back, as another version of the program left it:
+    // with a rest. The next look reads it, and does with it what a
+    // start of the service does with notes that it has read: a rest of
+    // another version is lifted. Then the moment that came meanwhile
+    // is due: the notes say that the night before was the last that
+    // was served.
+    let mut of_another_version: Value = serde_json::from_slice(&notes).unwrap();
+    of_another_version["by"] = json!("0.0.1");
+    of_another_version["of"][0]["rests_until"] = json!("2026-12-30T00:00:00Z");
+    fs::remove_dir(&file).unwrap();
+    fs::write(
+        &file,
+        serde_json::to_string_pretty(&of_another_version).unwrap(),
+    )
+    .unwrap();
+    service.minutes_pass_until("2026-12-24 03:03");
+    service.is_idle();
+    assert_eq!(
+        service.logged("schedules: the service's notes on its schedules could be read"),
+        [
+            "schedules: the service's notes on its schedules could be read now; scans on a \
+             schedule start again"
+        ]
+    );
+    assert_eq!(
+        service
+            .logged("schedules: the service's notes on its schedules were written by version 0.0.1")
+            .len(),
+        1,
+        "{:#?}",
+        lines(&service.log)
+    );
+    assert_eq!(
+        service.logged("scan 1: started"),
+        [
+            "scan 1: started by schedule 1 for 2026-12-24 03:00, 1 place, with the service's \
+             own rights"
+        ]
+    );
+    assert_eq!(a_user.status().unwrap().notes, [""; 0]);
+    assert_eq!(service.administrator().schedules().unwrap().notes, [""; 0]);
+    assert_eq!(
+        service.runs_of(1).last,
+        Some(finished("2026-12-24 03:03", "2026-12-24 03:03"))
+    );
+}
+
+/// A file of the notes that the service can neither use nor put aside
+/// is not written over by a scan on a schedule: nothing in it is the
+/// service's to go by, and it may be what somebody wants to look at.
+/// The service tries to put it aside with every look, no scan starts
+/// until that worked, and every caller is told. Once it is aside,
+/// every schedule counts as served up to then.
+#[test]
+fn notes_that_are_in_the_way_are_not_written_over_by_a_scan_on_a_schedule() {
+    let (_keep_state, state) = folder();
+    let system = Asked::new();
+    let clock = Turned::at("2026-12-24 02:40");
+    // A look that finds the notes' file open to the users of the
+    // computer for as long as the test says so.
+    let open = Arc::new(Mutex::new(false));
+    let vet: KeptVetting = {
+        let open = Arc::clone(&open);
+        Arc::new(move |file: &Path| {
+            Ok(
+                if *open.lock().unwrap() && file.file_name().unwrap() == SERVED_FILE {
+                    Err("the stand-in says that others can write it".to_owned())
+                } else {
+                    Ok(())
+                },
+            )
+        })
+    };
+    let start = || {
+        server_by_the_clock_keeping_closed(
+            scanner(),
+            config(),
+            &state,
+            system.clone(),
+            clock.clone(),
+            &vet,
+        )
+    };
+    let (_keep, dir) = folder();
+    let games = a_folder(&dir, "games");
+    tree(&games, 2, 1);
+    let (server, _log) = start();
+    caller_from(&server, administrator(ADMINISTRATOR))
+        .0
+        .schedule(Days::Daily, at("03:00"), folders(&[&games]))
+        .unwrap();
+    server.stop();
+    drop(server);
+
+    // The service is started again, finds the file of its notes open
+    // to others, and cannot put it aside: the last number that a file
+    // put aside can have is taken.
+    *open.lock().unwrap() = true;
+    let taken = state.join(format!("{SERVED_FILE}.broken-{}", u32::MAX));
+    fs::write(&taken, "").unwrap();
+    let there = fs::read(state.join(SERVED_FILE)).unwrap();
+    let (server, log) = start();
+    let logged = |begins: &str| -> Vec<String> {
+        lines(&log)
+            .into_iter()
+            .filter(|line| line.starts_with(begins))
+            .collect()
+    };
+    let minutes_pass_until = |local: &str| {
+        let mut shown = clock.shown();
+        while shown != local {
+            shown = the_minute_after(&shown);
+            clock.turn_to(&shown);
+            server.look_at_the_clock();
+            assert!(server.wait_for_the_schedules(PATIENCE));
+        }
+    };
+    assert_eq!(
+        logged("the file of the service's notes on its schedules could not be used (").len(),
+        1,
+        "{:#?}",
+        lines(&log)
+    );
+
+    // The schedule's time comes. Nothing starts, and the file is what
+    // it was, to the byte.
+    server.look_at_the_clock();
+    minutes_pass_until("2026-12-24 03:05");
+    assert!(logged("scan ").is_empty());
+    assert_eq!(fs::read(state.join(SERVED_FILE)).unwrap(), there);
+    let none = "no scan on a schedule starts at present: a file is in the place of the \
+                service's notes on its schedules that the service can neither use nor put \
+                aside, and the start of every such scan is written down there first. The \
+                service tries to put it aside with every look at its clock";
+    let mut a_user = caller_from(&server, user(USER)).0;
+    assert_eq!(a_user.status().unwrap().notes, [none]);
+    assert_eq!(a_user.schedules().unwrap().notes, [none]);
+    let told = caller_from(&server, administrator(ADMINISTRATOR))
+        .0
+        .schedules()
+        .unwrap()
+        .notes;
+    // The third thing that it is told is of the file that the test put
+    // where the last number is.
+    assert_eq!(told.len(), 3, "{told:?}");
+    assert_eq!(told[0], none);
+    assert!(
+        told[1].starts_with("the file of the service's notes on its schedules could not be used (")
+            && told[1].contains("the stand-in says that others can write it")
+            && told[1].ends_with(
+                "): no scan on a schedule starts. The next schedule that an administrator \
+                 sets or takes back tries to put a new file in the place of served.json, and \
+                 what that file holds is then gone"
+            ),
+        "{told:?}"
+    );
+
+    // The file can be put aside now, and the next look does that.
+    // Every schedule counts as served up to then: the moment that came
+    // while the file was in the way is not made up.
+    fs::remove_file(&taken).unwrap();
+    minutes_pass_until("2026-12-24 03:06");
+    assert_eq!(
+        logged("the service's notes on its schedules could not be used ("),
+        [
+            "the service's notes on its schedules could not be used (it is not closed to the \
+             users of this computer: the stand-in says that others can write it) and were put \
+             aside as served.json.broken-1: every schedule counts as served up to now"
+        ]
+    );
+    assert_eq!(
+        logged("schedules: nothing was remembered about number 1"),
+        [
+            "schedules: nothing was remembered about number 1; it counts as served up to \
+             2026-12-24 03:00, and its next scan is at its next time"
+        ]
+    );
+    assert_eq!(
+        fs::read(state.join(format!("{SERVED_FILE}.broken-1"))).unwrap(),
+        there
+    );
+    assert!(logged("scan ").is_empty());
+    // A user has nothing more to be told. Whoever looks after the
+    // computer is told that a file was put aside, as after any start
+    // of the service that found one.
+    assert_eq!(a_user.status().unwrap().notes, [""; 0]);
+    let told = caller_from(&server, administrator(ADMINISTRATOR))
+        .0
+        .schedules()
+        .unwrap()
+        .notes;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(
+        told[0].starts_with(
+            "a file of the service's notes on its schedules that could not be used was put \
+             aside as served.json.broken-1:"
+        ),
+        "{told:?}"
+    );
+    // The next night the schedule has its scan.
+    *open.lock().unwrap() = false;
+    minutes_pass_until("2026-12-25 03:00");
+    assert_eq!(logged("scan 1: started").len(), 1);
+    assert_eq!(logged("scan 1: finished").len(), 1);
+}
+
+/// Waits until the log has a line that begins with `begins`, and
+/// returns it.
+fn at_last_logged(service: &Service, begins: &str) -> String {
+    let until = Instant::now() + PATIENCE;
+    loop {
+        if let Some(line) = service.logged(begins).into_iter().next() {
+            return line;
+        }
+        assert!(
+            Instant::now() < until,
+            "no line begins with {begins:?}: {:#?}",
+            lines(&service.log)
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A scan on a schedule that does not move is given up: thirty looks
+/// at the clock in a row find its count of steps where the look before
+/// left it. Its threads are told to stop, its end is in the history and
+/// in the notes as that of a scan that was given up, with the file that
+/// it was at, and the next schedule has its turn. Its thread is left
+/// where it waits, and holds nothing that anybody needs: no place
+/// among the scans, and the end of the service does not wait for it.
+/// When it comes back, nothing of it is used.
+#[test]
+fn a_scan_that_does_not_move_is_given_up_and_the_next_schedule_has_its_turn() {
+    // A scan that comes to a file in "games" and does not come back
+    // from it.
+    let (scanner, held) = a_scanner_that_waits_at_the_files_of("games");
+    let service = Service::scanning_with(scanner);
+    let (_keep, dir) = folder();
+    let games = a_folder(&dir, "games");
+    tree(&games, 1, 0);
+    let other = a_folder(&dir, "other");
+    tree(&other, 3, 0);
+    let mut admin = service.administrator();
+    admin
+        .schedule(Days::Daily, at("03:00"), folders(&[&games]))
+        .unwrap();
+    admin
+        .schedule(Days::Daily, at("03:10"), folders(&[&other]))
+        .unwrap();
+    service.has_waited();
+    service.minutes_pass_until("2026-12-24 03:00");
+    held.has_come();
+    service.stands_still(1);
+
+    // Half an hour of looks: the first sees what the scan did before
+    // it came to where it waits, and each of the twenty-nine after it
+    // sees that nothing came of it since. The second schedule's time
+    // comes and goes.
+    service.minutes_pass_until("2026-12-24 03:30");
+    assert!(service.logged("scan 1: given up").is_empty());
+    assert!(service.runs_of(1).running);
+    assert_eq!(admin.status().unwrap().jobs, [1]);
+    assert!(service.logged("scan 2").is_empty());
+
+    // The thirtieth look in a row that finds it there gives it up.
+    let when = service.looks_until_it_gives_up(1, "2026-12-24 03:31");
+    let was_at = format!(
+        "It was at {}",
+        Path::new(&service.written(&games))
+            .join("clean")
+            .join("00000.bin")
+            .display()
+    );
+    assert_eq!(
+        service.logged("scan 1: given up"),
+        [format!(
+            "scan 1: given up as a scan that does not move: 30 looks at the clock in a row \
+             found it where the look before had left it. Its threads were told to stop. It \
+             had read 0 files and reported 0. {was_at}"
+        )]
+    );
+    assert_eq!(
+        service.logged("schedules: the thread of scan 1"),
+        [
+            "schedules: the thread of scan 1 is left where it waits, until it comes back or \
+             the service ends. It holds no place among the scans, and what is due next has \
+             its turn"
+        ]
+    );
+    // In the history it has an end, which says why and where.
+    let told = service.history();
+    assert_eq!(told.scans.len(), 1, "{told:#?}");
+    assert_eq!(told.scans[0].ending, Ending::Failed);
+    let end = told.scans[0].end.as_ref().unwrap();
+    assert_eq!(
+        end.why.as_deref(),
+        Some(
+            format!(
+                "it was given up: 30 looks at the clock in a row, a minute apart, found that \
+                 it had not moved. {was_at}"
+            )
+            .as_str()
+        )
+    );
+    assert_eq!((end.files, end.detected), (0, 0));
+    // In the notes too: that is an end, so the scan is not counted
+    // among those without one, and the schedule does not rest.
+    let notes = on_disk(&service.state, SERVED_FILE);
+    assert_eq!(
+        notes["of"][0]["last"],
+        json!({
+            "started": "2026-12-24T03:00:00Z",
+            "ended": {
+                "at": in_utc(&when),
+                "how": "given_up",
+                "not_scanned": 0,
+                "nothing_scanned": true
+            },
+            "cut_off": null
+        })
+    );
+    assert_eq!(notes["of"][0]["without_end"], json!(0));
+    assert_eq!(notes["no_end"], json!([]));
+    // Every caller is told how it ended.
+    assert_eq!(
+        service.runs_of(1),
+        Runs {
+            served: "2026-12-24 03:00".to_owned(),
+            running: false,
+            last: Some(LastRun {
+                started: in_utc("2026-12-24 03:00"),
+                ended: Some(in_utc(&when)),
+                how: Some(RunEnd::GivenUp),
+                not_scanned: 0,
+                nothing_scanned: true,
+            }),
+            all_scanned: None,
+            rests_until: None,
+        }
+    );
+    // The thread that is left behind holds nothing that anybody needs:
+    // the scan has no place among the scans, and a service that is
+    // told to stop would not wait for it.
+    assert!(admin.status().unwrap().jobs.is_empty());
+    assert!(service.server.jobs().wait_until_idle(Duration::ZERO));
+    assert_eq!(service.user().status().unwrap().notes, [""; 0]);
+
+    // The next look starts what is due: the second schedule's scan,
+    // which reads its files to the end while the first one's thread is
+    // still where it was.
+    let next = the_minute_after(&when);
+    service.minutes_pass_until(&next);
+    service.is_idle();
+    assert_eq!(
+        service.logged("scan 2: started"),
+        [
+            "scan 2: started by schedule 2 for 2026-12-24 03:10, 1 place, with the service's \
+             own rights"
+        ]
+    );
+    assert_eq!(service.runs_of(2).last, Some(finished(&next, &next)));
+    assert!(
+        service
+            .logged("scan 1: it was given up, and its thread has come back")
+            .is_empty()
+    );
+
+    // Then the thread comes back. Nothing of it is used: the history
+    // and the notes are what they were, to the byte, and the log says
+    // that it came.
+    let before = files_of(&service.state);
+    held.goes_on_for_good();
+    assert_eq!(
+        at_last_logged(
+            &service,
+            "scan 1: it was given up, and its thread has come back"
+        ),
+        "scan 1: it was given up, and its thread has come back now from where it waited. \
+         Nothing of it is used: its end is written, and it changes nothing. No thread of a \
+         scan that was given up is left behind"
+    );
+    service.is_idle();
+    assert_eq!(files_of(&service.state), before);
+    assert_eq!(service.logged("scan 1: finished").len(), 0);
+    assert_eq!(service.logged("scan 1: stopped").len(), 0);
+    assert_eq!(service.history().scans.len(), 2);
+
+    // The next night the schedule has its scan, like any other.
+    service.minutes_pass_until("2026-12-25 03:00");
+    service.is_idle();
+    assert_eq!(
+        service.runs_of(1).last,
+        Some(finished("2026-12-25 03:00", "2026-12-25 03:00"))
+    );
+}
+
+/// The watch counts looks, and not the time between them. A computer
+/// that sleeps makes no look, and the first look after it wakes is
+/// one: a scan that waited for five looks before the night has waited
+/// for six after it, and is not given up for the hours in between.
+#[test]
+fn a_scan_is_not_given_up_for_the_time_that_the_computer_slept() {
+    let (scanner, held) = a_scanner_that_waits();
+    let service = Service::scanning_with(scanner);
+    let (_keep, dir) = folder();
+    let games = a_folder(&dir, "games");
+    tree(&games, 2, 1);
+    service
+        .administrator()
+        .schedule(Days::Daily, at("03:00"), folders(&[&games]))
+        .unwrap();
+    service.has_waited();
+    service.minutes_pass_until("2026-12-24 03:00");
+    held.has_come();
+    service.stands_still(1);
+    // Six looks, five of which found that it had not moved.
+    service.minutes_pass_until("2026-12-24 03:06");
+
+    // The computer sleeps for eight hours, and looks again.
+    service.clock.turn_to("2026-12-24 11:06");
+    service.server.look_at_the_clock();
+    assert_eq!(
+        service.logged("schedules: this look at the clock comes"),
+        [
+            "schedules: this look at the clock comes 28800 s after the one before it, as after \
+             a sleep of the computer; nothing is done about a schedule for 3 minutes"
+        ]
+    );
+    assert!(service.logged("scan 1: given up").is_empty());
+    assert!(service.runs_of(1).running);
+    // For the three minutes after it nothing is done about a schedule,
+    // and the watch counts none of those looks. With the look that
+    // ends the wait it counts on from five: the scan is given up at
+    // the twenty-fifth look from that one, and not before.
+    service.minutes_pass_until("2026-12-24 11:08");
+    assert!(service.logged("scan 1: given up").is_empty());
+    let when = service.looks_until_it_gives_up(1, "2026-12-24 11:33");
+    assert_eq!(service.logged("scan 1: given up").len(), 1);
+    assert_eq!(
+        on_disk(&service.state, SERVED_FILE)["of"][0]["last"]["ended"]["at"],
+        json!(in_utc(&when))
+    );
+    held.goes_on();
+    at_last_logged(
+        &service,
+        "scan 1: it was given up, and its thread has come back",
+    );
+}
+
+/// A scan can wait before it has read anything: where the service asks
+/// which drives there are, and where it opens a place. A scan that is
+/// given up there is given up like any other, and when its thread
+/// comes back it writes nothing: not that the scan started, and not
+/// what became of its places.
+#[test]
+fn a_scan_that_waits_before_its_first_file_is_given_up_too() {
+    for waits_at in ["the drives", "a place"] {
+        let service = Service::new();
+        let (_keep, dir) = folder();
+        let games = a_folder(&dir, "games");
+        tree(&games, 2, 1);
+        // A second place, which is gone when the scan starts: something
+        // that a scan says of its places once they are opened.
+        let gone = a_folder(&dir, "gone");
+        let (waits, held) = a_wait();
+        let what = if waits_at == "the drives" {
+            service
+                .system
+                .has_the_drives(vec![service.system.place_at(&games)]);
+            service.system.waits_before_it_names_the_drives(waits);
+            ToScan::Everything
+        } else {
+            service
+                .system
+                .waits_where_it_is_opened_to_be_listed("games", waits);
+            folders(&[&games, &gone])
+        };
+        // Setting the schedule opens the place once, where a place is
+        // named: let that one go.
+        let setting = std::thread::scope(|scope| {
+            let set = scope.spawn(|| {
+                service
+                    .administrator()
+                    .schedule(Days::Daily, at("03:00"), what)
+            });
+            if waits_at == "a place" {
+                held.has_come();
+                held.goes_on();
+            }
+            set.join().unwrap()
+        });
+        setting.unwrap();
+        fs::remove_dir(&gone).unwrap();
+        service.has_waited();
+        service.minutes_pass_until("2026-12-24 03:00");
+        held.has_come();
+        // Nothing of this scan moves but its one thread, which waits:
+        // the count is exact. The first look after its start has no
+        // look before it, and the thirtieth after that one gives it
+        // up: not the twenty-ninth.
+        service.minutes_pass_until("2026-12-24 03:30");
+        assert!(service.logged("scan 1: given up").is_empty(), "{waits_at}");
+        // The end of this one cannot be written to the notes when it
+        // is given up, where it waits for the drives.
+        let in_the_way = service.state.join(format!("{SERVED_FILE}.new"));
+        if waits_at == "the drives" {
+            fs::create_dir(&in_the_way).unwrap();
+        }
+        service.minutes_pass_until("2026-12-24 03:31");
+        assert_eq!(
+            service.logged("scan 1: given up"),
+            [
+                "scan 1: given up as a scan that does not move: 30 looks at the clock in a \
+                 row found it where the look before had left it. Its threads were told to \
+                 stop. It had read 0 files and reported 0. It was at no file when it stopped \
+                 moving"
+            ],
+            "{waits_at}"
+        );
+        if waits_at == "the drives" {
+            // It is kept, and written at the look after the notes can
+            // be written again. Every caller is told how the scan
+            // ended in the meantime.
+            let kept = service.logged("scan 1: its end could not be written");
+            assert_eq!(kept.len(), 1, "{:#?}", lines(&service.log));
+            assert!(
+                kept[0].ends_with("). It is kept, and written at a later look at the clock"),
+                "{kept:?}"
+            );
+            assert_eq!(
+                on_disk(&service.state, SERVED_FILE)["of"][0]["last"]["ended"],
+                json!(null)
+            );
+            assert_eq!(service.runs_of(1).last.unwrap().how, Some(RunEnd::GivenUp));
+            fs::remove_dir(&in_the_way).unwrap();
+            service.minutes_pass_one_by_one_until("2026-12-24 03:32");
+            assert_eq!(service.logged("scan 1: its end is in").len(), 1);
+        }
+        assert_eq!(
+            on_disk(&service.state, SERVED_FILE)["of"][0]["last"]["ended"]["how"],
+            json!("given_up"),
+            "{waits_at}"
+        );
+        // Where it waited before it had written that it started, the
+        // history has its end and no start.
+        let told = service.history();
+        assert_eq!(told.scans.len(), 1, "{waits_at}: {told:#?}");
+        assert_eq!(told.scans[0].ending, Ending::Failed, "{waits_at}");
+        assert_eq!(
+            told.scans[0].start.is_some(),
+            waits_at == "a place",
+            "{waits_at}"
+        );
+        let before = files_of(&service.state);
+        let log_before = lines(&service.log).len();
+        held.goes_on();
+        at_last_logged(
+            &service,
+            "scan 1: it was given up, and its thread has come back",
+        );
+        service.is_idle();
+        // It wrote nothing, and said nothing but that it came back:
+        // not what became of the place that is gone either.
+        assert_eq!(files_of(&service.state), before, "{waits_at}");
+        assert_eq!(
+            lines(&service.log).len(),
+            log_before + 1,
+            "{waits_at}: {:#?}",
+            lines(&service.log)
+        );
+    }
+}
+
+/// When a scan on a schedule has read what it reads, the folders of
+/// the list are asked about once more, and that asks the system as the
+/// scan did. A scan that waits there is watched like one that waits at
+/// a file: it is given up, and when its thread comes back nothing is
+/// changed by what it was told, the list included.
+#[test]
+fn a_scan_that_waits_where_the_list_is_looked_at_after_it_is_given_up_too() {
+    let (scanner_1, held) = a_scanner_that_waits();
+    let service = Service::scanning_with(scanner_1);
+    let (_keep, dir) = folder();
+    let games = a_folder(&dir, "games");
+    tree(&games, 2, 0);
+    let left_out = a_folder(&games, "left out");
+    let mut admin = service.administrator();
+    admin.exclude(text(&left_out)).unwrap();
+    admin
+        .schedule(Days::Daily, at("03:00"), folders(&[&games]))
+        .unwrap();
+    service.has_waited();
+    service.minutes_pass_until("2026-12-24 03:00");
+    held.has_come();
+    // The scan has started, and leaves the folder out. From here the
+    // folder waits where it is opened at its place, which is what the
+    // look at the list after the scan does.
+    let (waits, at_the_list) = a_wait();
+    service.system.waits_where_it_is_opened("left out", waits);
+    held.goes_on();
+    at_the_list.has_come();
+    // While it waits, the folder goes: a look that came back would
+    // take its entry out of the list.
+    fs::remove_dir(&left_out).unwrap();
+
+    // The scan has read its files, and nothing of it moves any more.
+    // The first look after its start has no look before it, and the
+    // thirtieth after that one gives it up.
+    service.minutes_pass_until("2026-12-24 03:30");
+    assert!(service.logged("scan 1: given up").is_empty());
+    service.minutes_pass_until("2026-12-24 03:31");
+    assert_eq!(
+        service.logged("scan 1: given up"),
+        [
+            "scan 1: given up as a scan that does not move: 30 looks at the clock in a row \
+             found it where the look before had left it. Its threads were told to stop. It \
+             had read 2 files and reported 0. It was at no file when it stopped moving"
+        ]
+    );
+    assert_eq!(
+        on_disk(&service.state, SERVED_FILE)["of"][0]["last"]["ended"]["how"],
+        json!("given_up")
+    );
+    let told = service.history();
+    assert_eq!(told.scans.len(), 1, "{told:#?}");
+    assert_eq!(told.scans[0].ending, Ending::Failed);
+    assert_eq!(service.server.jobs().scheduled(), None);
+
+    let before = files_of(&service.state);
+    let log_before = lines(&service.log).len();
+    at_the_list.goes_on_for_good();
+    at_last_logged(
+        &service,
+        "scan 1: it was given up, and its thread has come back",
+    );
+    service.is_idle();
+    // What it was told about the list is not used: the entry is
+    // there, no file of the state has changed, and nothing was said
+    // but that it came back.
+    assert_eq!(files_of(&service.state), before);
+    assert_eq!(
+        lines(&service.log).len(),
+        log_before + 1,
+        "{:#?}",
+        lines(&service.log)
+    );
+    assert_eq!(admin.status().unwrap().exclusions, Some(1));
+}
+
+/// A scan that is given up keeps what it had come to: the files that
+/// it had read, and what it had found in them, are in the line about
+/// its end, which is all that anybody gets of such a scan.
+#[test]
+fn a_scan_that_is_given_up_keeps_what_it_had_found() {
+    // The first place is read to its end, and the scan does not come
+    // back from a file in the second.
+    let (scanner, held) = a_scanner_that_waits_at_the_files_of("held");
+    let service = Service::scanning_with(scanner);
+    let (_keep, dir) = folder();
+    let found = a_folder(&dir, "first");
+    tree(&found, 2, 1);
+    let waits = a_folder(&dir, "held");
+    tree(&waits, 1, 0);
+    // And a third place, which is gone when the scan starts.
+    let gone = a_folder(&dir, "gone");
+    service
+        .administrator()
+        .schedule(Days::Daily, at("03:00"), folders(&[&found, &waits, &gone]))
+        .unwrap();
+    fs::remove_dir(&gone).unwrap();
+    service.has_waited();
+    service.minutes_pass_until("2026-12-24 03:00");
+    held.has_come();
+    service.stands_still(1);
+    // A scan says how many files it has read a few times a second.
+    std::thread::sleep(Duration::from_millis(600));
+    let when = service.looks_until_it_gives_up(1, "2026-12-24 03:31");
+    let given_up = service.logged("scan 1: given up");
+    assert!(
+        given_up[0].contains(" It had read 3 files and reported 1. It was at "),
+        "{given_up:?}"
+    );
+    let told = service.history();
+    let end = told.scans[0].end.as_ref().unwrap();
+    assert_eq!((end.files, end.detected), (3, 1), "{end:#?}");
+    // The place that it had not scanned is counted with its end.
+    assert_eq!(end.places_not_scanned, 1, "{end:#?}");
+    assert_eq!(end.found.len(), 1, "{end:#?}");
+    assert!(end.found[0].path.ends_with("00000.bin"), "{end:#?}");
+    assert_eq!(end.found[0].name, "Test.Service");
+    assert_eq!(end.found_more, 0);
+    // It had read something, so it is no scan that scanned nothing.
+    assert_eq!(
+        on_disk(&service.state, SERVED_FILE)["of"][0]["last"]["ended"],
+        json!({
+            "at": in_utc(&when),
+            "how": "given_up",
+            "not_scanned": 1,
+            "nothing_scanned": false
+        })
+    );
+    assert_eq!(
+        service.user().status().unwrap().scheduled[0]
+            .runs
+            .last
+            .as_ref()
+            .unwrap()
+            .not_scanned,
+        1
+    );
+    held.goes_on_for_good();
+    at_last_logged(
+        &service,
+        "scan 1: it was given up, and its thread has come back",
+    );
+}
+
+/// Notes that a newer Warden wrote are not written over, by a scan on
+/// a schedule or by anything else of this program, and that does not
+/// change while the service runs. No scan on a schedule starts, none
+/// is counted as one that did not start, and every caller is told why
+/// there is none.
+#[test]
+fn notes_that_a_newer_warden_wrote_are_left_as_they_are_and_no_scan_starts() {
+    let mut service = Service::new();
+    let (_keep, dir) = folder();
+    let games = a_folder(&dir, "games");
+    tree(&games, 2, 1);
+    service
+        .administrator()
+        .schedule(Days::Daily, at("03:00"), folders(&[&games]))
+        .unwrap();
+    service.server.stop();
+    let file = service.state.join(SERVED_FILE);
+    let mut notes = on_disk(&service.state, SERVED_FILE);
+    notes["layout"] = json!(99);
+    fs::write(&file, serde_json::to_string_pretty(&notes).unwrap()).unwrap();
+    let there = fs::read(&file).unwrap();
+    service.started_again();
+    service.looks_from_its_start_until("2026-12-24 03:10");
+    service.is_idle();
+    assert!(service.logged("scan ").is_empty());
+    assert_eq!(fs::read(&file).unwrap(), there);
+    let none = "no scan on a schedule starts: the service's notes on its schedules were \
+                written by a newer Warden, and this one does not write over them";
+    let mut a_user = service.user();
+    assert_eq!(a_user.status().unwrap().notes, [none]);
+    assert_eq!(a_user.schedules().unwrap().notes, [none]);
+    // Nothing was tried, so nothing is said to have been tried.
+    assert!(
+        service
+            .logged("schedules: the service's notes on its schedules could not be written")
+            .is_empty()
+    );
+    assert!(service.logged("schedules: the scan of number 1").is_empty());
+}
+
+/// The end of a scan that could not be written when the scan ended is
+/// written to the scan that it is the end of, and to nothing else. If
+/// its schedule was taken back before the notes could be written
+/// again, nothing is remembered about that scan any more, and the end
+/// is dropped: the log says so, once.
+#[test]
+fn an_end_that_was_kept_for_a_schedule_that_was_taken_back_is_dropped() {
+    let (scanner_1, held) = a_scanner_that_waits();
+    let service = Service::scanning_with(scanner_1);
+    let (_keep, dir) = folder();
+    let games = a_folder(&dir, "games");
+    tree(&games, 2, 1);
+    let mut admin = service.administrator();
+    admin
+        .schedule(Days::Daily, at("03:00"), folders(&[&games]))
+        .unwrap();
+    admin
+        .schedule(Days::Daily, at("05:00"), folders(&[&games]))
+        .unwrap();
+    service.has_waited();
+    service.minutes_pass_until("2026-12-24 03:00");
+    held.has_come();
+    let in_the_way = service.state.join(format!("{SERVED_FILE}.new"));
+    fs::create_dir(&in_the_way).unwrap();
+    held.goes_on();
+    service.is_idle();
+    assert_eq!(
+        service.logged("scan 1: its end could not be written").len(),
+        1
+    );
+
+    // The notes can be written again, and the schedule is taken back
+    // before the next look: what was remembered about it goes with it.
+    fs::remove_dir(&in_the_way).unwrap();
+    admin.unschedule(1).unwrap();
+    assert_eq!(
+        on_disk(&service.state, SERVED_FILE)["of"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    service.minutes_pass_one_by_one_until("2026-12-24 03:05");
+    assert_eq!(
+        service.logged("scan 1: its end, which could not be written"),
+        [
+            "scan 1: its end, which could not be written to the service's notes when it \
+             ended, is about no scan that they remember any more"
+        ]
+    );
+    assert!(service.logged("scan 1: its end is in").is_empty());
+    // The other schedule's notes are what they were, and whoever looks
+    // after the computer has nothing more to be told.
+    let notes = on_disk(&service.state, SERVED_FILE);
+    assert_eq!(notes["of"][0]["id"], json!(2));
+    assert_eq!(notes["of"][0]["last"], json!(null));
+    assert_eq!(admin.schedules().unwrap().notes, [""; 0]);
+}
+
+/// A scan whose start is written down and that gets no place among the
+/// scans, because the service is on its way out at that moment, is
+/// written down as stopped with the service: it is, and without that
+/// it would read as a scan under which the service ended, and count
+/// towards a day without scans. It is run once more when the service
+/// has started again.
+#[test]
+fn a_scan_that_gets_no_place_because_the_service_is_on_its_way_out_is_stopped_with_it() {
+    let mut service = Service::new();
+    let (_keep, dir) = folder();
+    let games = a_folder(&dir, "games");
+    tree(&games, 2, 1);
+    service
+        .administrator()
+        .schedule(Days::Daily, at("03:00"), folders(&[&games]))
+        .unwrap();
+    service.has_waited();
+    service.minutes_pass_until("2026-12-24 02:59");
+    // The registry of scans takes none from here on, as it does when
+    // the service is told to stop, and the service has not said yet
+    // that it is stopping: the moment between the two.
+    service.server.jobs().close();
+    service.minutes_pass_until("2026-12-24 03:00");
+    service.is_idle();
+    assert!(service.logged("scan ").is_empty());
+    let notes = on_disk(&service.state, SERVED_FILE);
+    assert_eq!(
+        notes["of"][0],
+        json!({
+            "id": 1,
+            "moment": "2026-12-24 03:00",
+            "scans": 1,
+            "last": {
+                "started": "2026-12-24T03:00:00Z",
+                "ended": {
+                    "at": "2026-12-24T03:00:00Z",
+                    "how": "with_the_service",
+                    "not_scanned": 0,
+                    "nothing_scanned": true
+                },
+                "cut_off": null
+            },
+            "without_end": 0,
+            "rests_until": null,
+            "all_scanned": null
+        })
+    );
+
+    service.started_again();
+    service.looks_from_its_start_until("2026-12-24 03:03");
+    service.is_idle();
+    assert!(no_end_lines(&service).is_empty());
+    assert_eq!(
+        service.logged("scan 1: started"),
+        [
+            "scan 1: started by schedule 1 for 2026-12-24 03:00 once more (the scan before it \
+             was stopped with the service), 1 place, with the service's own rights"
+        ]
+    );
+    assert_eq!(on_disk(&service.state, SERVED_FILE)["no_end"], json!([]));
+}
+
+/// No more than two scans that were given up are left behind. After
+/// the second, no scan on a schedule starts until one of them comes
+/// back or the service is started anew, and every caller is told: a
+/// service that left a thread behind every night would run out of
+/// something.
+#[test]
+fn no_more_than_two_scans_that_were_given_up_are_left_behind() {
+    let (scanner, held) = a_scanner_that_waits_at_every_file();
+    let service = Service::scanning_with(scanner);
+    let (_keep, dir) = folder();
+    let games = a_folder(&dir, "games");
+    tree(&games, 2, 1);
+    let mut admin = service.administrator();
+    for time in ["03:00", "03:10", "03:20"] {
+        admin
+            .schedule(Days::Daily, at(time), folders(&[&games]))
+            .unwrap();
+    }
+    service.has_waited();
+    service.minutes_pass_until("2026-12-24 03:00");
+    held.has_come();
+    service.stands_still(1);
+    let first = service.looks_until_it_gives_up(1, "2026-12-24 03:31");
+    // The second schedule's scan starts at the next look, and waits at
+    // its first file as the first did.
+    let started = the_minute_after(&first);
+    service.minutes_pass_until(&started);
+    held.has_come();
+    service.stands_still(2);
+    assert_eq!(service.logged("scan 2: started by schedule 2").len(), 1);
+    assert_eq!(service.user().status().unwrap().notes, [""; 0]);
+    // Thirty-one looks after the one that started it, at the earliest.
+    let mut at_the_earliest = started.clone();
+    for _ in 0..31 {
+        at_the_earliest = the_minute_after(&at_the_earliest);
+    }
+    service.looks_until_it_gives_up(2, &at_the_earliest);
+    assert_eq!(
+        service.logged("schedules: 2 scans that were given up"),
+        [
+            "schedules: 2 scans that were given up have not come back, and each holds a \
+             thread of the service where it waits. No scan on a schedule starts until one of \
+             them comes back or the service is started anew"
+        ]
+    );
+    // The third schedule is due, and gets no scan.
+    service.minutes_pass_until("2026-12-24 04:40");
+    service.is_idle();
+    assert!(service.logged("scan 3").is_empty());
+    let none = "no scan on a schedule starts at present: 2 such scans were given up as scans \
+                that did not move, and have not come back from where they wait. Scans start \
+                again when one of them comes back, or when the service is started anew";
+    let mut a_user = service.user();
+    assert_eq!(a_user.status().unwrap().notes, [none]);
+    assert_eq!(a_user.schedules().unwrap().notes, [none]);
+    assert_eq!(service.runs_of(3).last, None);
+
+    // They come back, and the third has its scan at the next look.
+    held.goes_on_for_good();
+    let until = Instant::now() + PATIENCE;
+    while service
+        .logged("scan ")
+        .iter()
+        .filter(|line| line.contains("its thread has come back"))
+        .count()
+        < 2
+    {
+        assert!(Instant::now() < until, "{:#?}", lines(&service.log));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(a_user.status().unwrap().notes, [""; 0]);
+    service.minutes_pass_until("2026-12-24 04:41");
+    service.is_idle();
+    assert_eq!(
+        service.logged("scan 3: started"),
+        [
+            "scan 3: started by schedule 3 for 2026-12-24 03:20, 1 place, with the service's \
+             own rights"
+        ]
+    );
+    assert_eq!(
+        service.runs_of(3).last,
+        Some(finished("2026-12-24 04:41", "2026-12-24 04:41"))
+    );
+}
+
+/// A file that is larger than a scan reads is passed over by a scan on
+/// a schedule like by any other, and the scan goes on. Nobody is sent
+/// its report, so the history has it among what the scan passed over,
+/// and the entry does not read as clean.
+#[test]
+fn a_file_that_is_larger_than_a_scan_reads_is_in_the_history_of_a_scan_on_a_schedule() {
+    let bounded = scanner().with_options(warden_engine::ScanOptions {
+        threads: 1,
+        max_file_bytes: 1000,
+        ..warden_engine::ScanOptions::default()
+    });
+    let service = Service::scanning_with(bounded);
+    let (_keep, dir) = folder();
+    let games = a_folder(&dir, "games");
+    tree(&games, 3, 1);
+    fs::write(games.join("image of a disk.bin"), vec![7u8; 1001]).unwrap();
+    service
+        .administrator()
+        .schedule(Days::Daily, at("03:00"), folders(&[&games]))
+        .unwrap();
+    service.has_waited();
+    service.minutes_pass_until("2026-12-24 03:00");
+    service.is_idle();
+    let told = service.history();
+    let end = told.scans[0].end.as_ref().unwrap();
+    assert_eq!((end.files, end.detected), (4, 1), "{end:#?}");
+    assert_eq!(end.passed_over.len(), 1, "{end:#?}");
+    assert_eq!(
+        (
+            end.passed_over[0].why.as_str(),
+            end.passed_over[0].folders,
+            end.passed_over[0].count
+        ),
+        ("too_large", false, 1)
+    );
+    assert!(
+        end.passed_over[0].paths[0].ends_with("image of a disk.bin"),
+        "{end:#?}"
+    );
+    assert!(end.passed_something_over());
+    let finished = service.logged("scan 1: finished");
+    assert!(
+        finished[0].contains(", passed over: 1 file that is larger than a scan reads"),
+        "{finished:?}"
     );
 }
 
@@ -2222,4 +4441,59 @@ fn on_windows_a_place_that_a_program_holds_without_sharing_it_is_tried_twice_and
     let told = service.history();
     let end = told.scans[1].end.as_ref().unwrap();
     assert_eq!((end.detected, end.places_not_scanned), (2, 0));
+}
+
+/// Which drives "everything" means is asked of the computer itself
+/// when a scan starts, and every other test of it asks a stand-in.
+/// Here Windows is asked: it names at least one drive, the one that
+/// this test's folder is on is among them, each is the top of a
+/// volume and can be opened to be listed, and each is written as a
+/// drive. Nothing is read from any of them.
+#[cfg(windows)]
+#[test]
+fn on_windows_everything_is_drives_that_windows_names_and_this_tests_own_is_among_them() {
+    let system = warden_service::places::of_this_computer();
+    let drives = system.drives().unwrap();
+    let written: Vec<String> = drives.iter().map(|drive| system.written(drive)).collect();
+    println!(
+        "\"everything\" means {} here: {written:?}",
+        if drives.len() == 1 {
+            "1 drive".to_owned()
+        } else {
+            format!("{} drives", drives.len())
+        }
+    );
+    assert!(!drives.is_empty());
+    for (drive, written) in drives.iter().zip(&written) {
+        // The top of a volume, which is a folder and can be listed.
+        assert!(drive.names.is_empty(), "{drive:?}");
+        system
+            .open_to_list(drive)
+            .unwrap_or_else(|why| panic!("{written} is not opened to be listed: {why:?}"));
+        // Written as a letter, a colon and a backslash.
+        let letters: Vec<char> = written.chars().collect();
+        assert!(
+            letters.len() == 3
+                && letters[0].is_ascii_alphabetic()
+                && letters[1] == ':'
+                && letters[2] == '\\',
+            "{written:?}"
+        );
+    }
+    // No drive is there twice.
+    let mut volumes: Vec<&str> = drives.iter().map(|drive| drive.volume.as_str()).collect();
+    volumes.sort_unstable();
+    volumes.dedup();
+    assert_eq!(volumes.len(), drives.len(), "{written:?}");
+    // The folder of this test is on one of them: a disk that is built
+    // in, with a letter.
+    let (_keep, dir) = folder();
+    let here = system
+        .place_of(&warden_service::places::open_to_ask(&dir).unwrap())
+        .unwrap();
+    assert!(
+        drives.iter().any(|drive| drive.volume == here.volume),
+        "{} is on none of {written:?}",
+        dir.display()
+    );
 }

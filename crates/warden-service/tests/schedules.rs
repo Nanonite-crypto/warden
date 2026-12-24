@@ -53,6 +53,7 @@ fn never_run(served: &str) -> Runs {
         running: false,
         last: None,
         all_scanned: None,
+        rests_until: None,
     }
 }
 
@@ -877,7 +878,7 @@ fn troubled(id: u64) -> Value {
         "id": id,
         "moment": "2026-12-20 03:00",
         "scans": 2,
-        "last": {"started": "2026-12-20T03:00:00Z", "ended": null},
+        "last": {"started": "2026-12-20T03:00:00Z", "ended": null, "cut_off": null},
         "without_end": 2,
         "rests_until": "2026-12-27T03:10:00Z",
         "all_scanned": null

@@ -44,33 +44,89 @@
 //! in the log, in the history, and to every caller who asks how the
 //! schedules stand.
 //!
+//! # A scan that does not end
+//!
+//! After any end of the service, the notes say what was going on, and
+//! the rule of [`schedules::turn`] says what follows. What this module
+//! adds is the finding: at a look at which no scan on a schedule runs,
+//! a last scan without an end is one under which the service ended.
+//! The look writes that down once, with the time, and the rule goes on
+//! from there: the scan is run once more, or its schedule rests, and
+//! after two such scans within a day no scan on a schedule starts for
+//! a day.
+//!
+//! An end that cannot be written to the notes when its scan has ended
+//! is kept and written with the next thing that is. Until then the
+//! service goes by the notes as they would be with it, so nothing is
+//! found or started that the end would have kept from being so.
+//!
+//! # A scan that does not move
+//!
+//! A scan can come to a call of the system that does not come back:
+//! every later moment of its schedule would count as served by it, and
+//! every other schedule would wait behind it. So a watch is kept over
+//! a scan on a schedule, by the looks at the clock. The scan counts its
+//! steps ([`CancelToken::steps`](warden_engine::CancelToken::steps)): a
+//! name listed, a file begun, a piece read, a result counted. A look
+//! that finds the count where the look before left it counts one, and
+//! after [`WATCH_LOOKS`] of them in a row the scan is given up. Looks
+//! are counted and not time: a computer that slept for a night has
+//! made one look when it wakes, and a scan that went on is not given up
+//! for the night.
+//!
+//! A scan that is given up is told to stop, has its end in the history
+//! and in the notes, with the files that it was at, and has no place
+//! any more: the next schedule has its turn. Nothing reaches into the
+//! call that it waits in. If its thread never comes back, it is left
+//! behind until the service ends, holding nothing that anybody else
+//! needs, and the log says so. If it does come back, nothing of it is
+//! used: it writes no second end, and changes neither the notes nor the
+//! history. After [`LEFT_BEHIND_AT_MOST`] scans that were left behind
+//! and have not come back, no scan on a schedule starts until one of
+//! them does or the service is started anew.
+//!
+//! Who has a scan is settled by one word that both sides change in one
+//! step each ([`Run`]): the thread of the scan takes it before
+//! everything that it writes, and the look takes it to give the scan
+//! up. Whichever of the two is second finds that it is.
+//!
+//! Nothing here writes to notes that cannot be used as they stand.
+//! Notes that could not be read when the service started are read
+//! again with every look, a file of them that is in the way is tried
+//! to be put aside again with every look, and until one of the two has
+//! worked no scan on a schedule starts.
+//!
 //! [`schedules`]: crate::schedules
 
 use std::fs::File;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use warden_engine::text::printable;
-use warden_engine::{CancelToken, LeaveOut, NoObserver, ScanReport, SkipReason, Start, Whose};
+use warden_engine::{
+    CancelToken, Detection, LeaveOut, Progress, ScanObserver, ScanReport, SkipReason, Start, Whose,
+};
 use warden_ipc::{
-    Asked, LastRun, NotScanned, PassedOver, ReadAs, RunEnd, Runs, ScanEnd, ScanStart, ScheduleRuns,
+    Asked, Found, LastRun, NotScanned, PassedOver, ReadAs, RunEnd, Runs, ScanEnd, ScanStart,
+    ScheduleRuns,
 };
 
 use super::{
-    InHistory, Kept, SAID_CHARS, SERVICE_VERSION, Server, as_an_end, chain, is_a_power_of_ten,
-    left_out_in_words, nothing_ran, now, resting_in_words,
+    InHistory, Kept, KeptEnd, SAID_CHARS, SERVICE_VERSION, Server, as_an_end, chain,
+    is_a_power_of_ten, left_out_in_words, nothing_ran, now, resting_in_words,
 };
 use crate::clock::{self, Began, NotLocal, Wait};
 use crate::exclusions;
 use crate::history::{self, PASSED_OVER_NAMED};
 use crate::jobs::Job;
 use crate::places::{DEEPEST, NotOpened, Place, Places, Tree};
-use crate::schedules::{self, Due, End, Moment, Remembered, Schedule, What};
+use crate::schedules::{self, Again, End, Moment, Remembered, Schedule, Served, Turn, What};
+use crate::state::{Standing, Vetting};
 use crate::who::Identity;
 
 /// How long after its first try a scan on a schedule tries what another
@@ -90,6 +146,122 @@ pub const LOOK_EVERY: Duration = Duration::from_secs(60);
 /// on it is woken as often.
 pub const LIST_EVERY: Duration = Duration::from_secs(60 * 60);
 
+/// How many looks at the clock in a row may find that a scan on a
+/// schedule has taken no step before the scan is given up: half an
+/// hour of a computer that is awake. Counted in looks and not in time,
+/// so that a computer which slept has not given a scan up by sleeping.
+pub const WATCH_LOOKS: u32 = 30;
+
+/// How many of the files that a scan was at when it was given up are
+/// named.
+const AT_WORK_NAMED: usize = 3;
+
+/// How many scans that were given up may be left behind, their threads
+/// waiting in a call that has not come back, before no scan on a
+/// schedule starts any more: until one of them comes back, or the
+/// service is started anew. Each holds a thread or two and what a scan
+/// has open, and a service that left one behind every night would run
+/// out of something.
+pub const LEFT_BEHIND_AT_MOST: u32 = 2;
+
+/// Where a scan on a schedule stands, as its own thread and the looks
+/// at the clock both see it: the word by which the two settle whose
+/// the scan is.
+mod phase {
+    /// Its thread reads what it needs: the settings, the drives, the
+    /// list. Nothing was written yet but that it starts. A look may
+    /// give it up.
+    pub(super) const PREPARING: u8 = 0;
+    /// Its thread writes that it has started. No look gives it up.
+    pub(super) const WRITING: u8 = 1;
+    /// Its places are opened and read. A look may give it up.
+    pub(super) const RUNNING: u8 = 2;
+    /// It has come back, and its thread writes how it ended. No look
+    /// gives it up.
+    pub(super) const ENDING: u8 = 3;
+    /// A look gave it up. Its thread writes nothing from here on.
+    pub(super) const GIVEN_UP: u8 = 4;
+}
+
+/// A scan on a schedule that runs, as its own thread and the looks at
+/// the clock share it.
+#[derive(Debug)]
+pub(super) struct Run {
+    /// Its schedule's number.
+    id: u64,
+    /// Its own number.
+    number: u64,
+    /// When it started, as the notes have it.
+    started: OffsetDateTime,
+    /// What it is told to stop by, and what counts its steps.
+    cancel: CancelToken,
+    /// Where it stands: one of [`phase`].
+    phase: AtomicU8,
+    /// What it has come to so far, for the line about its end if it is
+    /// given up.
+    so_far: Mutex<SoFar>,
+}
+
+/// What a scan has come to so far.
+#[derive(Debug, Default)]
+struct SoFar {
+    /// Files read and checked.
+    files: u64,
+    /// Files that it reported.
+    detected: u64,
+    /// The first few of them, in the order in which they came.
+    found: Vec<Found>,
+    /// How many of the places that its schedule names it did not
+    /// scan, once that is known.
+    places_not_scanned: u64,
+}
+
+impl Run {
+    /// Takes the scan from `from` to `to`, if it stands at `from`.
+    fn takes(&self, from: u8, to: u8) -> bool {
+        self.phase
+            .compare_exchange(from, to, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
+
+    fn is_given_up(&self) -> bool {
+        self.phase.load(Ordering::SeqCst) == phase::GIVEN_UP
+    }
+
+    fn so_far(&self) -> MutexGuard<'_, SoFar> {
+        self.so_far.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// What a scan on a schedule tells of itself while it runs: kept for
+/// the line about its end, should it be given up.
+struct Counting<'a>(&'a Run);
+
+impl ScanObserver for Counting<'_> {
+    fn on_detection(&mut self, detection: &Detection) {
+        let mut so_far = self.0.so_far();
+        so_far.detected += 1;
+        if so_far.found.len() < history::NAMED {
+            so_far.found.push(Found {
+                path: detection.path.to_string_lossy().into_owned(),
+                verdict: serde_json::to_value(detection.verdict)
+                    .ok()
+                    .and_then(|word| word.as_str().map(str::to_owned))
+                    .unwrap_or_default(),
+                name: detection
+                    .findings
+                    .first()
+                    .map(|finding| finding.name.clone())
+                    .unwrap_or_default(),
+            });
+        }
+    }
+
+    fn on_progress(&mut self, progress: &Progress) {
+        self.0.so_far().files = progress.files_scanned;
+    }
+}
+
 /// What the looks at the clock keep between them.
 #[derive(Debug, Default)]
 pub(super) struct Scheduler {
@@ -107,6 +279,16 @@ pub(super) struct Scheduler {
     /// The count of time at which the folders of the list were last
     /// looked at for no scan, or at which the first look was made.
     list_looked_at: Option<Duration>,
+    /// Until when no scan on a schedule starts, as the log last said
+    /// it: after two scans without an end within a day.
+    none_until: Option<OffsetDateTime>,
+    /// The scan on a schedule that runs, if one does.
+    running: Option<Arc<Run>>,
+    /// How many steps that scan had taken at the last look, if a look
+    /// was made since it started, and how many looks in a row have
+    /// found it there.
+    steps_seen: Option<u64>,
+    looks_without_a_step: u32,
 }
 
 /// A scan on a schedule that is about to run: its start is in the
@@ -114,10 +296,22 @@ pub(super) struct Scheduler {
 struct Next<'a> {
     schedule: Schedule,
     moment: Moment,
+    /// Why it is run once more for a moment that was served, if it is.
+    again: Option<Again>,
     /// When it started, as the notes have it: what its end is written
     /// to.
     started: OffsetDateTime,
     job: Job<'a>,
+    /// The same scan, as the looks at the clock see it.
+    run: Arc<Run>,
+}
+
+/// Why a scan is run once more, as the words after "once more: ".
+const fn again_in_words(why: Again) -> &'static str {
+    match why {
+        Again::StoppedWithTheService => "the scan before it was stopped with the service",
+        Again::CutOff => "the scan before it has no end",
+    }
 }
 
 /// The thread that runs what is due, for as long as it does. If it
@@ -133,7 +327,11 @@ impl Drop for Through<'_> {
         if self.in_order {
             return;
         }
-        self.server.scheduler().busy = false;
+        {
+            let mut scheduler = self.server.scheduler();
+            scheduler.busy = false;
+            scheduler.running = None;
+        }
         self.server.running_schedule.store(0, Ordering::SeqCst);
         self.server.scheduler_idle.notify_all();
         (self.server.log)(
@@ -166,6 +364,15 @@ fn nobody() -> Identity {
 fn in_utc(at: OffsetDateTime) -> String {
     at.format(&Rfc3339)
         .unwrap_or_else(|_| "at an unknown time".to_owned())
+}
+
+/// The place in a row as a word: the second, the third, the 4th.
+fn nth(count: u32) -> String {
+    match count {
+        2 => "second".to_owned(),
+        3 => "third".to_owned(),
+        other => format!("{other}th"),
+    }
 }
 
 /// Why a wait began, as a line of the log.
@@ -239,9 +446,9 @@ fn lies_in(inner: &Place, outer: &Place) -> bool {
 
 /// What a scan on a schedule passed over inside the places that it
 /// scanned, a kind each: folders that lay too deep, files that another
-/// program held back, folders and files that are in use, and folders
-/// whose content is not on this disk. Each with its number and the
-/// first path or two.
+/// program held back, folders and files that are in use, folders
+/// whose content is not on this disk, and files that are larger than
+/// a scan reads. Each with its number and the first path or two.
 ///
 /// The numbers are the report's own counts where it has one for the
 /// kind. Where it counts files and folders together, the folders are
@@ -274,6 +481,7 @@ fn passed_over(report: &ScanReport) -> Vec<PassedOver> {
             true,
             listed(SkipReason::CloudPlaceholder, true).count() as u64,
         ),
+        (SkipReason::TooLarge, false, by_reason(SkipReason::TooLarge)),
     ];
     kinds
         .into_iter()
@@ -308,6 +516,8 @@ fn passed_over_in_words(kinds: &[PassedOver]) -> String {
                 ("in_use", true, false) => "folders that another program held",
                 ("in_use", false, true) => "file that is in use",
                 ("in_use", false, false) => "files that are in use",
+                ("too_large", _, true) => "file that is larger than a scan reads",
+                ("too_large", _, false) => "files that are larger than a scan reads",
                 (_, true, true) => "folder that is not on this disk",
                 (_, true, false) => "folders that are not on this disk",
                 (_, false, true) => "file",
@@ -417,12 +627,21 @@ impl Server {
         }
         if scheduler.busy {
             // One scan on a schedule at a time. Whatever else is due
-            // has its turn when the thread that runs is through.
+            // has its turn when the thread that runs is through, or
+            // when the scan that runs is given up.
             self.served_by_the_scan_that_runs(reading);
+            self.watch_the_scan_that_runs(&mut scheduler, reading);
             return list_is_due;
         }
-        if self.first_due(&mut self.kept(), reading).is_none() {
-            return list_is_due;
+        {
+            let mut kept = self.kept();
+            // No scan on a schedule runs: a last scan without an end
+            // is one under which the service ended.
+            if !self.settle(&mut scheduler, &mut kept, reading)
+                || self.first_due(&mut kept, reading).is_none()
+            {
+                return list_is_due;
+            }
         }
         scheduler.busy = true;
         let server = Arc::clone(self);
@@ -490,15 +709,37 @@ impl Server {
     }
 
     /// Writes `one` into the service's notes, in the place of whatever
-    /// they had about its schedule.
+    /// they had about its schedule. `one` is made from what is
+    /// remembered at this moment ([`Kept::remembered`]), so an end of
+    /// its schedule's last scan that was kept is in the notes with
+    /// this, and is kept no longer.
     ///
     /// # Errors
     ///
-    /// If the notes could not be written, with why. It is counted, and
-    /// the log says it the first time, the tenth, the hundredth: a look
-    /// comes once a minute.
+    /// As [`write_the_notes`](Self::write_the_notes).
     fn remember(&self, kept: &mut Kept, one: Remembered) -> Result<(), String> {
+        let id = one.id;
         let after = kept.served.get().with(one, SERVICE_VERSION);
+        self.write_the_notes(kept, after)?;
+        kept.ends_kept.retain(|end| end.id != id);
+        Ok(())
+    }
+
+    /// Makes `after` the service's notes on its schedules, on the disk
+    /// first.
+    ///
+    /// # Errors
+    ///
+    /// If the notes cannot be used as they stand, which nothing here
+    /// writes over; or if they could not be written, with why. That is
+    /// counted, and the log says it the first time, the tenth, the
+    /// hundredth: a look comes once a minute.
+    fn write_the_notes(&self, kept: &mut Kept, after: Served) -> Result<(), String> {
+        if !matches!(kept.served.standing(), Standing::Sound) {
+            return Err(
+                "the service's notes on its schedules cannot be used as they stand".to_owned(),
+            );
+        }
         match kept.served.set_by_the_service(after) {
             Ok(done) => {
                 if let Some(why) = &done.not_through {
@@ -530,11 +771,191 @@ impl Server {
         }
     }
 
-    /// The first schedule, in the order of their numbers, that is due
-    /// at `reading`: with its moment, and with what is remembered about
-    /// it. Nothing is started by this.
+    /// What a look does before it asks what is due, and what the
+    /// thread of the scheduler does before it starts its next scan.
+    /// Returns whether a scan on a schedule may start now.
     ///
-    /// On the way, what a look does about a schedule that is not due:
+    /// Whoever calls this holds the lock on what the looks keep, and
+    /// no scan on a schedule runs.
+    fn settle(&self, scheduler: &mut Scheduler, kept: &mut Kept, reading: &clock::Reading) -> bool {
+        if !self.the_notes_can_be_used(kept) {
+            return false;
+        }
+        self.write_the_ends_that_were_kept(kept);
+        self.find_the_scans_without_an_end(kept, reading);
+        // No more threads are left behind than that: see
+        // `LEFT_BEHIND_AT_MOST`. Every caller is told.
+        !self.none_starts(scheduler, kept, reading)
+            && self.left_behind.load(Ordering::SeqCst) < LEFT_BEHIND_AT_MOST
+    }
+
+    /// Whether the service's notes on its schedules can be used: read,
+    /// and written. Notes that could not be read when the service
+    /// started are read again by this, and a file of them that is in
+    /// the way is tried to be put aside again. Nothing here writes over
+    /// such a file: until it is read or gone, no scan on a schedule
+    /// starts, and every caller is told so.
+    fn the_notes_can_be_used(&self, kept: &mut Kept) -> bool {
+        match kept.served.standing() {
+            Standing::Sound => return true,
+            // Kept nowhere, or a newer program's: neither changes
+            // while the service runs.
+            Standing::NotKept | Standing::Newer(_) => return false,
+            Standing::Unreadable(_) | Standing::InTheWay(_) => {}
+        }
+        let was_in_the_way = matches!(kept.served.standing(), Standing::InTheWay(_));
+        let vet = self.vet.as_deref().map(|vet| vet as &Vetting<'_>);
+        if !kept.served.read_again(vet) {
+            return false;
+        }
+        if !matches!(kept.served.standing(), Standing::Sound) {
+            // It stands otherwise, and is no more to be used: what is
+            // said of it to whoever looks after the computer is said
+            // anew.
+            for note in kept.served.notes() {
+                (self.log)(&printable(&note, SAID_CHARS));
+            }
+            return false;
+        }
+        if kept.served.just_put_aside().is_none() {
+            (self.log)(if was_in_the_way {
+                "schedules: the file that was in the way of the service's notes on its \
+                 schedules is gone; scans on a schedule start again"
+            } else {
+                "schedules: the service's notes on its schedules could be read now; scans on \
+                 a schedule start again"
+            });
+        }
+        // As when the service starts: what they say about no schedule
+        // is dropped, and the rests of another version are lifted.
+        self.settle_the_notes(kept);
+        true
+    }
+
+    /// Writes the ends of scans that could not be written when the
+    /// scans ended, where the notes still are about those scans.
+    fn write_the_ends_that_were_kept(&self, kept: &mut Kept) {
+        for end in std::mem::take(&mut kept.ends_kept) {
+            let (id, scan, started) = (end.id, end.scan, end.started);
+            let with_its_end = kept
+                .served
+                .get()
+                .of(id)
+                .and_then(|noted| noted.with_its_end(started, end.end.clone()));
+            match with_its_end {
+                // The schedule was taken back or set anew meanwhile,
+                // or its notes were: this end is about nothing that is
+                // remembered.
+                None => (self.log)(&format!(
+                    "scan {scan}: its end, which could not be written to the service's notes \
+                     when it ended, is about no scan that they remember any more"
+                )),
+                Some(with_its_end) => {
+                    // Back first: `remember` takes it out when the
+                    // notes are written.
+                    kept.ends_kept.push(end);
+                    if self.remember(kept, with_its_end).is_ok() {
+                        (self.log)(&format!(
+                            "scan {scan}: its end is in the service's notes on its schedules \
+                             now"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Finds the scans under which the service ended: at a look at
+    /// which no scan on a schedule runs, a last scan without an end is
+    /// such a one. It is marked as found, the time is among those at
+    /// which scans had no end, and a schedule whose second scan in a
+    /// row it is rests, all in one writing of the notes. So a scan is
+    /// found once, whatever becomes of the service after this.
+    fn find_the_scans_without_an_end(&self, kept: &mut Kept, reading: &clock::Reading) {
+        let numbers: Vec<u64> = kept
+            .schedules
+            .get()
+            .schedules()
+            .iter()
+            .map(|schedule| schedule.id)
+            .collect();
+        for id in numbers {
+            let Some(remembered) = kept.remembered(id) else {
+                continue;
+            };
+            let Some(found) = remembered.found_cut_off(reading.utc) else {
+                continue;
+            };
+            let Some(started) = remembered.last.as_ref().map(|scan| scan.started) else {
+                continue;
+            };
+            let after = kept
+                .served
+                .get()
+                .with(found.clone(), SERVICE_VERSION)
+                .with_no_end_at(reading.utc, SERVICE_VERSION);
+            // If this cannot be written, nothing was found: the next
+            // look finds it. No scan starts meanwhile, since its start
+            // could not be written either.
+            if self.write_the_notes(kept, after).is_err() {
+                continue;
+            }
+            kept.ends_kept.retain(|end| end.id != id);
+            let follows = match (found.rests_at(reading.utc), found.again()) {
+                (Some(until), _) if remembered.without_end >= 2 => format!(
+                    "It is the {} scan of that schedule in a row without an end: the schedule \
+                     rests until {}, and has one scan after that",
+                    nth(remembered.without_end),
+                    in_utc(until)
+                ),
+                (_, Some(_)) => format!("It is run once more for {}", found.moment),
+                _ => format!(
+                    "It was the second scan for {}, and no third is run for a moment",
+                    found.moment
+                ),
+            };
+            (self.log)(&format!(
+                "schedules: the scan of number {id} that started {} has no end: the service \
+                 ended under it. {follows}",
+                in_utc(started)
+            ));
+        }
+    }
+
+    /// Whether no scan on a schedule starts at this look because two
+    /// such scans had no end within a day ([`Served::none_until`]).
+    /// The log says when that begins and when it is over.
+    fn none_starts(
+        &self,
+        scheduler: &mut Scheduler,
+        kept: &Kept,
+        reading: &clock::Reading,
+    ) -> bool {
+        let until = kept.served.get().none_until(reading.utc);
+        if until != scheduler.none_until {
+            match until {
+                Some(until) => (self.log)(&format!(
+                    "schedules: two scans on a schedule had no end within a day: no scan on a \
+                     schedule starts until {}",
+                    in_utc(until)
+                )),
+                None => (self.log)(
+                    "schedules: a day has passed since the second of two scans on a schedule \
+                     that had no end: such scans start again",
+                ),
+            }
+            scheduler.none_until = until;
+        }
+        until.is_some()
+    }
+
+    /// The first schedule, in the order of their numbers, that gets a
+    /// scan at `reading`, by the rule of [`schedules::turn`]: with the
+    /// moment that the scan is for, with what is remembered about the
+    /// schedule, and with why if the scan is one "once more". Nothing
+    /// is started by this.
+    ///
+    /// On the way, what a look does about a schedule that gets none:
     /// one about which nothing is remembered counts as served up to
     /// now, and one whose served moment a wrong clock left far ahead
     /// counts as served up to the last moment before now. Both are
@@ -543,15 +964,16 @@ impl Server {
         &self,
         kept: &mut Kept,
         reading: &clock::Reading,
-    ) -> Option<(Schedule, Moment, Remembered)> {
+    ) -> Option<(Schedule, Moment, Remembered, Option<Again>)> {
         let set = kept.schedules.get().schedules().to_vec();
         for schedule in set {
             let id = schedule.id;
-            let Some(reached) = schedules::last_reached(schedule.days, schedule.at, reading.local)
-            else {
-                continue;
-            };
-            let Some(remembered) = kept.served.get().of(id).cloned() else {
+            let Some(remembered) = kept.remembered(id) else {
+                let Some(reached) =
+                    schedules::last_reached(schedule.days, schedule.at, reading.local)
+                else {
+                    continue;
+                };
                 // Nothing is made up, and nothing runs twice.
                 if self
                     .remember(kept, Remembered::served_up_to(id, reached))
@@ -564,9 +986,26 @@ impl Server {
                 }
                 continue;
             };
-            match schedules::due(schedule.days, schedule.at, remembered.moment, reading.local) {
-                Due::Nothing => {}
-                Due::ServedByAWrongClock(reached) => {
+            match schedules::turn(
+                schedule.days,
+                schedule.at,
+                &remembered,
+                reading.local,
+                reading.utc,
+            ) {
+                Turn::Nothing | Turn::Rests(_) => {}
+                Turn::RestOfAWrongClock(until) => {
+                    if self.remember(kept, remembered.without_its_rest()).is_ok() {
+                        (self.log)(&format!(
+                            "schedules: number {id} was to rest until {}, which lies further \
+                             ahead of the clock than a rest lasts: a clock that was wrong \
+                             left that, or the clock is wrong now. The schedule does not rest \
+                             any more",
+                            in_utc(until)
+                        ));
+                    }
+                }
+                Turn::ServedByAWrongClock(reached) => {
                     let before = remembered.moment;
                     if self.remember(kept, remembered.served_also(reached)).is_ok() {
                         (self.log)(&format!(
@@ -577,7 +1016,10 @@ impl Server {
                         ));
                     }
                 }
-                Due::Moment(moment) => return Some((schedule, moment, remembered)),
+                Turn::Scan(moment) => return Some((schedule, moment, remembered, None)),
+                Turn::OnceMore(moment, why) => {
+                    return Some((schedule, moment, remembered, Some(why)));
+                }
             }
         }
         None
@@ -595,11 +1037,11 @@ impl Server {
         let Some(schedule) = kept.schedules.get().get(id).cloned() else {
             return;
         };
-        let Some(remembered) = kept.served.get().of(id).cloned() else {
+        let Some(remembered) = kept.remembered(id) else {
             return;
         };
-        // Only for as long as the notes have its scan as one without
-        // an end: its end is written under the same lock.
+        // Only for as long as its scan is one without an end: its end
+        // is written, or kept, under the same lock.
         if !remembered
             .last
             .as_ref()
@@ -607,7 +1049,7 @@ impl Server {
         {
             return;
         }
-        if let Due::Moment(moment) =
+        if let schedules::Due::Moment(moment) =
             schedules::due(schedule.days, schedule.at, remembered.moment, reading.local)
         {
             let before = remembered.moment;
@@ -638,7 +1080,9 @@ impl Server {
         loop {
             let next = {
                 let mut scheduler = self.scheduler();
-                let Some(next) = self.next_to_start(&scheduler) else {
+                // The scan before this one has ended.
+                scheduler.running = None;
+                let Some(next) = self.next_to_start(&mut scheduler) else {
                     // Found and said under one lock: a look that comes
                     // now either starts a thread of its own, or came
                     // before this one looked.
@@ -650,7 +1094,15 @@ impl Server {
                 };
                 next
             };
-            self.run_scheduled(next);
+            if !self.run_scheduled(next) {
+                // The scan was given up while this thread was in it,
+                // and the thread has come back from where it waited.
+                // It is the scheduler's thread no longer: whatever is
+                // due since has a thread of its own, and nothing that
+                // the looks keep is this thread's to change.
+                through.in_order = true;
+                return;
+            }
             self.running_schedule.store(0, Ordering::SeqCst);
         }
     }
@@ -658,8 +1110,9 @@ impl Server {
     /// The next scan on a schedule, started as far as the notes and the
     /// registry of scans go: its start is written down, and it has its
     /// number. `None` if nothing is due, if the service is stopping, if
-    /// the wait runs, or if the start could not be written down.
-    fn next_to_start(&self, scheduler: &Scheduler) -> Option<Next<'_>> {
+    /// the wait runs, if no scan on a schedule may start now, or if the
+    /// start could not be written down.
+    fn next_to_start(&self, scheduler: &mut Scheduler) -> Option<Next<'_>> {
         if self.is_stopping() {
             return None;
         }
@@ -669,9 +1122,13 @@ impl Server {
         }
         // The choice and the line about the start under one lock: a
         // schedule that is taken back in between is not started.
-        let (schedule, moment, started) = {
+        let (schedule, moment, again, started) = {
             let mut kept = self.kept();
-            let (schedule, moment, remembered) = self.first_due(&mut kept, &reading)?;
+            // The scan before this one has ended, and no other runs.
+            if !self.settle(scheduler, &mut kept, &reading) {
+                return None;
+            }
+            let (schedule, moment, remembered, again) = self.first_due(&mut kept, &reading)?;
             let started = reading.utc;
             // Before the scan starts, and through to the disk: a scan
             // whose start is not written could be started again after
@@ -696,19 +1153,52 @@ impl Server {
                 }
                 return None;
             }
-            (schedule, moment, started)
+            (schedule, moment, again, started)
         };
         // A place of its own beside the callers': see
         // `Jobs::start_scheduled`. A service on its way out starts
-        // none. What the notes say then is a scan without an end, which
-        // is what it is.
-        let job = self.jobs.start_scheduled("").ok()?;
+        // none, and the scan that was written down as started is
+        // written down as stopped with the service: it is, and without
+        // that it would read as one under which the service ended.
+        let Ok(job) = self.jobs.start_scheduled("") else {
+            let mut kept = self.kept();
+            let stopped = kept.remembered(schedule.id).and_then(|remembered| {
+                remembered.with_its_end(
+                    started,
+                    End {
+                        at: started,
+                        how: schedules::How::WithTheService,
+                        not_scanned: 0,
+                        nothing_scanned: true,
+                    },
+                )
+            });
+            if let Some(stopped) = stopped {
+                // If this cannot be written either, the scan reads as
+                // one without an end.
+                let _ = self.remember(&mut kept, stopped);
+            }
+            return None;
+        };
         self.running_schedule.store(schedule.id, Ordering::SeqCst);
+        let run = Arc::new(Run {
+            id: schedule.id,
+            number: job.number(),
+            started,
+            cancel: job.cancel_token().clone(),
+            phase: AtomicU8::new(phase::PREPARING),
+            so_far: Mutex::default(),
+        });
+        scheduler.running = Some(Arc::clone(&run));
+        // The first look at this scan begins the count of the watch.
+        scheduler.steps_seen = None;
         Some(Next {
             schedule,
             moment,
+            again,
             started,
             job,
+            run,
         })
     }
 
@@ -735,6 +1225,9 @@ impl Server {
                 Err(why) if why.is_held() => aside.push((index, Instant::now())),
                 Err(why) => not_opened.push((index, why_not(&why))),
             }
+            // A place that was tried is a step of the scan, for the
+            // watch over it.
+            cancel.step();
         }
         for (index, first_try) in aside {
             if !waited_until(first_try + second_try, cancel) {
@@ -762,19 +1255,50 @@ impl Server {
         Tried { opened, not_opened }
     }
 
+    /// What the thread of a scan does when it finds that the scan was
+    /// given up while the thread waited somewhere: nothing but say so.
+    /// The look that gave the scan up wrote its end. Always `false`,
+    /// which is what [`run_scheduled`](Self::run_scheduled) returns for
+    /// such a scan.
+    fn came_back_given_up(&self, number: u64) -> bool {
+        let left = self
+            .left_behind
+            .fetch_sub(1, Ordering::SeqCst)
+            .saturating_sub(1);
+        (self.log)(&format!(
+            "scan {number}: it was given up, and its thread has come back now from where it \
+             waited. Nothing of it is used: its end is written, and it changes nothing. {}",
+            match left {
+                0 => "No thread of a scan that was given up is left behind".to_owned(),
+                1 => "1 thread of a scan that was given up is still left behind".to_owned(),
+                more => format!("{more} threads of scans that were given up are still left behind"),
+            }
+        ));
+        self.scheduler_idle.notify_all();
+        false
+    }
+
     /// Runs one scan on a schedule, from the line about its start in
     /// the history to the line about its end in the service's notes.
+    ///
+    /// Returns `false` if the scan was given up while this ran
+    /// ([`watch_the_scan_that_runs`](Self::watch_the_scan_that_runs)):
+    /// then the thread that this is called on was left behind, and has
+    /// changed nothing since.
     #[allow(clippy::too_many_lines)]
-    fn run_scheduled(&self, next: Next<'_>) {
+    fn run_scheduled(&self, next: Next<'_>) -> bool {
         let Next {
             schedule,
             moment,
+            again,
             started,
             job,
+            run,
         } = next;
         let number = job.number();
         let id = schedule.id;
         let nobody = nobody();
+        let cancel = job.cancel_token();
         // The settings as they are now, for the whole of this scan, as
         // for a caller's. And whoever holds a file or a folder is given
         // longer to let go of it than in a scan that somebody waits
@@ -813,15 +1337,25 @@ impl Server {
             Ok(places) => (places, None),
             Err(why) => (Vec::new(), Some(why)),
         };
+        cancel.step();
         let written: Vec<String> = places
             .iter()
             .map(|place| self.system.written(place))
             .collect();
+        cancel.step();
         // The folders that scans leave out, as they are now: as for a
         // caller's scan.
         let (list, held) = self.left_out_now();
         let leave_out = held.places();
         let resting = held.resting as u64;
+        cancel.step();
+        // So far the thread has asked and read, each of which can wait
+        // in the system. From here it writes: what the look at the list
+        // found, and that the scan has started. If a look gave the scan
+        // up meanwhile, it writes nothing.
+        if !run.takes(phase::PREPARING, phase::WRITING) {
+            return self.came_back_given_up(number);
+        }
         let mut taken_out = self.take_out(&list, &held.over, &format!("scan {number} started"));
         // The line about its start is in the history, and on the disk,
         // before the scan begins.
@@ -857,8 +1391,12 @@ impl Server {
             ended: false,
         };
         (self.log)(&format!(
-            "scan {number}: started by schedule {id} for {moment}, {}, with the service's own \
-             rights{}{}{}",
+            "scan {number}: started by schedule {id} for {moment}{}, {}, with the service's \
+             own rights{}{}{}",
+            again.map_or_else(String::new, |why| format!(
+                " once more ({})",
+                again_in_words(why)
+            )),
             match (&schedule.what, places.len()) {
                 (What::Everything, 1) => "everything: 1 drive".to_owned(),
                 (What::Everything, drives) => format!("everything: {drives} drives"),
@@ -880,13 +1418,23 @@ impl Server {
             },
             resting_in_words(resting)
         ));
+        // Written. From here until it has come back, a look may give
+        // the scan up.
+        run.phase.store(phase::RUNNING, Ordering::SeqCst);
 
         // Each place by itself.
-        let cancel = job.cancel_token();
         let Tried {
             opened,
             not_opened: mut not_scanned,
         } = self.open_the_places(&places, second_try, cancel);
+        run.so_far().places_not_scanned = not_scanned.len() as u64;
+        // Opening can wait in the system for as long as reading can.
+        // If the scan was given up meanwhile, its end is written, and
+        // this thread says nothing more about its places.
+        if run.is_given_up() {
+            in_history.ended = true;
+            return self.came_back_given_up(number);
+        }
         // A place that lies in another place of the same schedule is
         // scanned with that one, if that one was opened. It was opened
         // all the same: a place that is not there is said, wherever it
@@ -944,7 +1492,7 @@ impl Server {
             Some(scanner.scan_open_folders_as(
                 starts,
                 tree,
-                &mut NoObserver,
+                &mut Counting(&run),
                 cancel,
                 Whose::Own,
                 (!leave_out.is_empty()).then_some(LeaveOut {
@@ -954,12 +1502,27 @@ impl Server {
                 DEEPEST,
             ))
         };
-        let stopped = cancel.is_cancelled();
-        // The folders of the list once more, now that it has ended.
-        let moved = match &outcome {
-            Some(Ok(_)) => self.look_at_the_list_after(number, &list, &held, &mut taken_out),
-            _ => Vec::new(),
+        // The folders of the list once more, now that it has read what
+        // it reads. They are asked about while a look may still give
+        // the scan up: it is the system that is asked, about folders,
+        // and such a call can wait as long as one of the scan's own.
+        // Nothing is changed by the asking.
+        let list_at_the_end = match &outcome {
+            Some(Ok(_)) => self.list_at_the_end(&list, &held),
+            _ => None,
         };
+        // It has come back. From here its thread writes how it ended,
+        // unless a look gave it up while it was away: then the look
+        // wrote that, and nothing of this scan is used.
+        if !run.takes(phase::RUNNING, phase::ENDING) {
+            in_history.ended = true;
+            return self.came_back_given_up(number);
+        }
+        let stopped = cancel.is_cancelled();
+        // What is over leaves the list, now that the scan is this
+        // thread's to end.
+        let moved =
+            self.settle_the_list_after(number, &list, &held, list_at_the_end, &mut taken_out);
 
         // How it ended: for the history, and for the service's notes.
         let places_not_scanned = not_scanned.len() as u64;
@@ -1105,24 +1668,36 @@ impl Server {
         );
         {
             let mut kept = self.kept();
-            let ended = kept.served.get().of(id).and_then(|remembered| {
-                remembered.with_its_end(
-                    started,
-                    End {
-                        at,
-                        how: in_the_notes,
-                        not_scanned: u32::try_from(places_not_scanned).unwrap_or(u32::MAX),
-                        nothing_scanned,
-                    },
-                )
-            });
+            let end = End {
+                at,
+                how: in_the_notes,
+                not_scanned: u32::try_from(places_not_scanned).unwrap_or(u32::MAX),
+                nothing_scanned,
+            };
+            let ended = kept
+                .served
+                .get()
+                .of(id)
+                .and_then(|remembered| remembered.with_its_end(started, end.clone()));
             match ended {
                 Some(ended) => {
                     if let Err(why) = self.remember(&mut kept, ended) {
+                        // Kept, and written with the next thing that
+                        // is written about this schedule, or at a
+                        // later look at the clock.
+                        kept.ends_kept.retain(|kept| kept.id != id);
+                        kept.ends_kept.push(KeptEnd {
+                            id,
+                            scan: number,
+                            started,
+                            end,
+                        });
                         (self.log)(&printable(
                             &format!(
                                 "scan {number}: its end could not be written to the service's \
-                                 notes on its schedules ({why})"
+                                 notes on its schedules ({why}). It is kept, and written at a \
+                                 later look at the clock; if the service ends before that, \
+                                 the scan reads as one without an end"
                             ),
                             SAID_CHARS,
                         ));
@@ -1136,6 +1711,171 @@ impl Server {
         }
         // The scan has ended: its place is free for the next one.
         drop(job);
+        true
+    }
+
+    /// The watch over the scan on a schedule that runs: what a look at
+    /// the clock does about it while it runs.
+    ///
+    /// A look that finds the scan's count of steps where the look
+    /// before left it counts one, and a look that finds it moved
+    /// begins the count anew. Looks are counted, and not the time
+    /// between them: after a sleep of the computer one look has been
+    /// made, however long the sleep was. After [`WATCH_LOOKS`] in a
+    /// row the scan is given up
+    /// ([`give_up`](Self::give_up)).
+    fn watch_the_scan_that_runs(&self, scheduler: &mut Scheduler, reading: &clock::Reading) {
+        let Some(run) = scheduler.running.clone() else {
+            return;
+        };
+        // The first look at a scan has no look before it to compare
+        // with, whatever the scan has done by then. This is the one
+        // place where the count begins anew.
+        let steps = run.cancel.steps();
+        if scheduler.steps_seen != Some(steps) {
+            scheduler.steps_seen = Some(steps);
+            scheduler.looks_without_a_step = 0;
+            return;
+        }
+        scheduler.looks_without_a_step += 1;
+        if scheduler.looks_without_a_step < WATCH_LOOKS {
+            return;
+        }
+        // The word by which the look and the scan's thread settle
+        // whose the scan is. If the thread has it, it writes what the
+        // scan has come to: it has come back, or was never away, and
+        // the scan is not given up by this look.
+        if !run.takes(phase::RUNNING, phase::GIVEN_UP)
+            && !run.takes(phase::PREPARING, phase::GIVEN_UP)
+        {
+            return;
+        }
+        self.give_up(scheduler, &run, reading);
+    }
+
+    /// Gives up a scan on a schedule that did not move, for the look
+    /// that has just taken it from its thread.
+    ///
+    /// Its threads are told to stop. Its end is written to the history,
+    /// with what it had come to and the files that its threads were at,
+    /// and to the service's notes, as a scan that was given up: that
+    /// is an end, and does not count towards a rest. Its place is free,
+    /// and the next look starts what is due. Nothing reaches into the
+    /// call that its thread waits in: the thread is left behind until
+    /// it comes back or the service ends, and holds nothing that
+    /// anybody else needs.
+    fn give_up(&self, scheduler: &mut Scheduler, run: &Run, reading: &clock::Reading) {
+        let (number, id) = (run.number, run.id);
+        // Told to stop, and out of the registry of scans: no caller is
+        // shown it as a scan that runs, and the end of the service
+        // does not wait for it.
+        self.jobs.give_up_scheduled(number);
+        let left_behind = self.left_behind.fetch_add(1, Ordering::SeqCst) + 1;
+        let at = run.cancel.at_work();
+        let was_at = match at.as_slice() {
+            [] => "It was at no file when it stopped moving".to_owned(),
+            files => format!(
+                "It was at {}{}",
+                files
+                    .iter()
+                    .take(AT_WORK_NAMED)
+                    .map(|path| exclusions::shown(&path.to_string_lossy()))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                match files.len().saturating_sub(AT_WORK_NAMED) {
+                    0 => String::new(),
+                    more => format!(" and {more} more"),
+                }
+            ),
+        };
+        let why = format!(
+            "it was given up: {WATCH_LOOKS} looks at the clock in a row, a minute apart, \
+             found that it had not moved. {was_at}"
+        );
+
+        // The line about its end in the history.
+        let (files, detected, places_not_scanned) = {
+            let so_far = run.so_far();
+            let end = ScanEnd {
+                files: so_far.files,
+                detected: so_far.detected,
+                found: so_far.found.clone(),
+                found_more: so_far.detected.saturating_sub(so_far.found.len() as u64),
+                places_not_scanned: so_far.places_not_scanned,
+                ..nothing_ran(&why)
+            };
+            let nobody = nobody();
+            InHistory {
+                server: self,
+                number,
+                who: &nobody,
+                ended: false,
+            }
+            .end(history::How::Failed, &end);
+            (so_far.files, so_far.detected, so_far.places_not_scanned)
+        };
+        (self.log)(&printable(
+            &format!(
+                "scan {number}: given up as a scan that does not move: {WATCH_LOOKS} looks at \
+                 the clock in a row found it where the look before had left it. Its threads \
+                 were told to stop. It had read {files} {} and reported {detected}. {was_at}",
+                if files == 1 { "file" } else { "files" }
+            ),
+            SAID_CHARS,
+        ));
+
+        // And in the service's notes, if they still are about it.
+        {
+            let mut kept = self.kept();
+            let end = End {
+                at: reading.utc,
+                how: schedules::How::GivenUp,
+                not_scanned: u32::try_from(places_not_scanned).unwrap_or(u32::MAX),
+                nothing_scanned: files == 0,
+            };
+            let ended = kept
+                .remembered(id)
+                .and_then(|remembered| remembered.with_its_end(run.started, end.clone()));
+            if let Some(ended) = ended
+                && let Err(why) = self.remember(&mut kept, ended)
+            {
+                kept.ends_kept.retain(|kept| kept.id != id);
+                kept.ends_kept.push(KeptEnd {
+                    id,
+                    scan: number,
+                    started: run.started,
+                    end,
+                });
+                (self.log)(&printable(
+                    &format!(
+                        "scan {number}: its end could not be written to the service's notes \
+                         on its schedules ({why}). It is kept, and written at a later look at \
+                         the clock"
+                    ),
+                    SAID_CHARS,
+                ));
+            }
+        }
+
+        // The scan is nobody's any more, and the next look starts what
+        // is due on a thread of its own.
+        scheduler.running = None;
+        scheduler.busy = false;
+        self.running_schedule.store(0, Ordering::SeqCst);
+        self.scheduler_idle.notify_all();
+        (self.log)(&if left_behind >= LEFT_BEHIND_AT_MOST {
+            format!(
+                "schedules: {left_behind} scans that were given up have not come back, and \
+                 each holds a thread of the service where it waits. No scan on a schedule \
+                 starts until one of them comes back or the service is started anew"
+            )
+        } else {
+            format!(
+                "schedules: the thread of scan {number} is left where it waits, until it \
+                 comes back or the service ends. It holds no place among the scans, and \
+                 what is due next has its turn"
+            )
+        });
     }
 
     /// How the scans of one schedule have gone, as every caller is
@@ -1166,6 +1906,11 @@ impl Server {
                 nothing_scanned: scan.ended.as_ref().is_some_and(|end| end.nothing_scanned),
             }),
             all_scanned: remembered.all_scanned.map(in_utc),
+            rests_until: self
+                .clock
+                .look()
+                .and_then(|reading| remembered.rests_at(reading.utc))
+                .map(in_utc),
         }
     }
 
@@ -1176,12 +1921,88 @@ impl Server {
             .get()
             .schedules()
             .iter()
-            .filter_map(|schedule| kept.served.get().of(schedule.id))
+            .filter_map(|schedule| kept.remembered(schedule.id))
             .map(|remembered| ScheduleRuns {
                 id: remembered.id,
-                runs: self.runs(remembered),
+                runs: self.runs(&remembered),
             })
             .collect()
+    }
+
+    /// What every caller is told where no scan on a schedule starts at
+    /// all, a sentence if that is so and a schedule is set: the notes
+    /// in which a scan's start is written down first cannot be used,
+    /// or two such scans had no end within a day. Why the notes cannot
+    /// be used is told to whoever looks after the computer, by what is
+    /// said of their file.
+    pub(super) fn none_starts_note(&self, kept: &Kept) -> Option<String> {
+        if kept.schedules.get().schedules().is_empty() {
+            return None;
+        }
+        match kept.served.standing() {
+            Standing::Sound => {}
+            // No schedule can be set at such a service.
+            Standing::NotKept => return None,
+            Standing::Unreadable(_) => {
+                return Some(
+                    "no scan on a schedule starts at present: the service could not read its \
+                     notes on its schedules, in which the start of every such scan is \
+                     written down first. It reads them again with every look at its clock"
+                        .to_owned(),
+                );
+            }
+            Standing::InTheWay(_) => {
+                return Some(
+                    "no scan on a schedule starts at present: a file is in the place of the \
+                     service's notes on its schedules that the service can neither use nor \
+                     put aside, and the start of every such scan is written down there \
+                     first. The service tries to put it aside with every look at its clock"
+                        .to_owned(),
+                );
+            }
+            Standing::Newer(_) => {
+                return Some(
+                    "no scan on a schedule starts: the service's notes on its schedules were \
+                     written by a newer Warden, and this one does not write over them"
+                        .to_owned(),
+                );
+            }
+        }
+        let left_behind = self.left_behind.load(Ordering::SeqCst);
+        if left_behind >= LEFT_BEHIND_AT_MOST {
+            return Some(format!(
+                "no scan on a schedule starts at present: {left_behind} such scans were given \
+                 up as scans that did not move, and have not come back from where they wait. \
+                 Scans start again when one of them comes back, or when the service is \
+                 started anew"
+            ));
+        }
+        let until = kept.served.get().none_until(self.clock.look()?.utc)?;
+        Some(format!(
+            "no scan on a schedule starts until {}: the service ended under two such scans \
+             within a day",
+            in_utc(until)
+        ))
+    }
+
+    /// What a caller who looks after the computer is told about ends
+    /// of scans that are not in the service's notes yet.
+    pub(super) fn ends_kept_note(kept: &Kept) -> Option<String> {
+        let scans: Vec<String> = kept
+            .ends_kept
+            .iter()
+            .map(|end| end.scan.to_string())
+            .collect();
+        let (the_end, is) = match scans.as_slice() {
+            [] => return None,
+            [one] => (format!("the end of scan {one}"), "is"),
+            many => (format!("the ends of scans {}", many.join(", ")), "are"),
+        };
+        Some(format!(
+            "{the_end} could not be written to the service's notes on its schedules, and \
+             {is} written at a later look at the clock. If the service ends before that, \
+             such a scan reads as one without an end"
+        ))
     }
 
     /// What every caller is told about scans that were due and did not
@@ -1218,7 +2039,7 @@ mod tests {
     use std::path::Path;
     use std::sync::Mutex;
 
-    use warden_engine::{Scanner, Skipped};
+    use warden_engine::{NoObserver, Scanner, Skipped};
 
     use super::*;
     use crate::places;
@@ -1346,6 +2167,7 @@ mod tests {
             ("/a/file in use 2", false, SkipReason::InUse),
             ("/a/cloud folder", true, SkipReason::CloudPlaceholder),
             ("/a/cloud file", false, SkipReason::CloudPlaceholder),
+            ("/a/image of a disk", false, SkipReason::TooLarge),
         ]);
         let kinds = passed_over(&report);
         let said: Vec<(&str, bool, u64, Vec<&str>)> = kinds
@@ -1376,13 +2198,15 @@ mod tests {
                 // Of what is not on this disk, the folders: a folder
                 // hides whatever is in it.
                 ("cloud_placeholder", true, 1, vec!["/a/cloud folder"]),
+                // A file that is larger than a scan reads.
+                ("too_large", false, 1, vec!["/a/image of a disk"]),
             ]
         );
         assert_eq!(
             passed_over_in_words(&kinds),
             ", passed over: 1 folder that lay too deep, 3 files that another program held \
              back, 1 folder that another program held, 2 files that are in use, 1 folder that \
-             is not on this disk"
+             is not on this disk, 1 file that is larger than a scan reads"
         );
         // One of a kind is one, and many are many.
         let one = passed_over(&a_report_with(&[
@@ -1394,12 +2218,14 @@ mod tests {
             ("/a/f2", true, SkipReason::InUse),
             ("/a/c1", true, SkipReason::CloudPlaceholder),
             ("/a/c2", true, SkipReason::CloudPlaceholder),
+            ("/a/l1", false, SkipReason::TooLarge),
+            ("/a/l2", false, SkipReason::TooLarge),
         ]));
         assert_eq!(
             passed_over_in_words(&one),
             ", passed over: 2 folders that lay too deep, 1 file that another program held \
              back, 2 folders that another program held, 1 file that is in use, 2 folders that \
-             are not on this disk"
+             are not on this disk, 2 files that are larger than a scan reads"
         );
     }
 
@@ -1418,6 +2244,65 @@ mod tests {
             places_in_words(2, 3, 7),
             "; 2 of the 3 places of schedule 7 were not scanned"
         );
+    }
+
+    /// Nothing of the scheduler writes to notes that are not as they
+    /// should be. A look finds that out before it writes, so this is
+    /// the one place where the refusal itself can be seen: a file of
+    /// the notes that is in the way is what it was after a write was
+    /// asked for, and one that is as it should be is written.
+    #[test]
+    fn the_scheduler_does_not_write_over_notes_that_are_in_the_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("served.json");
+        let server = |open_to_others: bool| {
+            Server::new(
+                Scanner::builder().build(),
+                Config::default(),
+                Box::new(|_| {}),
+            )
+            .keeping_closed_state_in(
+                dir.path(),
+                Arc::new(move |path: &Path| {
+                    Ok(
+                        if open_to_others
+                            && path.file_name().is_some_and(|name| name == "served.json")
+                        {
+                            Err("the test says that others can write it".to_owned())
+                        } else {
+                            Ok(())
+                        },
+                    )
+                }),
+            )
+        };
+        let moment = Moment::new(2026, 12, 24, warden_ipc::TimeOfDay::new(3, 0).unwrap()).unwrap();
+        let noted = Served::default().with(Remembered::served_up_to(1, moment), "0.1.0");
+        // As they should be: written.
+        {
+            let sound = server(false);
+            let mut kept = sound.kept();
+            sound.write_the_notes(&mut kept, noted.clone()).unwrap();
+        }
+        let there = std::fs::read(&file).unwrap();
+        // In the way, and not to be put aside: the last number for a
+        // file that is put aside is taken.
+        std::fs::write(
+            dir.path().join(format!("served.json.broken-{}", u32::MAX)),
+            "",
+        )
+        .unwrap();
+        let in_the_way = server(true);
+        let mut kept = in_the_way.kept();
+        assert!(matches!(kept.served.standing(), Standing::InTheWay(_)));
+        let other = noted.with(Remembered::served_up_to(2, moment), "0.1.0");
+        assert_eq!(
+            in_the_way.write_the_notes(&mut kept, other).unwrap_err(),
+            "the service's notes on its schedules cannot be used as they stand"
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), there);
+        // And that was no write that failed: nothing is counted.
+        assert_eq!(in_the_way.notes_not_written.load(Ordering::SeqCst), 0);
     }
 
     /// A fault that takes the scheduler's thread down does not leave
