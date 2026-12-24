@@ -5453,8 +5453,35 @@ mod tests {
             );
             return;
         }
+        // The folder in which Windows keeps the apps of the Store is
+        // the one that is closed in a way of its own, so its packages
+        // come first. That it has none is an answer as well.
+        let (apps, others): (Vec<&PathBuf>, Vec<&PathBuf>) =
+            with_both.iter().copied().partition(|folder| {
+                folder
+                    .components()
+                    .any(|part| part.as_os_str().eq_ignore_ascii_case("WindowsApps"))
+            });
+        println!(
+            "TRIAL    {} of them are in the folder of the Store's apps, {} elsewhere",
+            apps.len(),
+            others.len()
+        );
+        if apps.is_empty() {
+            println!(
+                "TRIAL RESULT, as whoever runs the tests: NO PACKAGE IN THE FOLDER OF THE \
+                 STORE'S APPS on this Windows. What follows was tried on packages elsewhere, \
+                 and says nothing about that folder"
+            );
+        }
+        let chosen: Vec<&PathBuf> = apps
+            .iter()
+            .take(3)
+            .chain(others.iter().take(1))
+            .copied()
+            .collect();
         let (mut tried, mut found, mut where_expected) = (0, 0, 0);
-        for (number, package) in with_both.iter().take(3).enumerate() {
+        for (number, package) in chosen.iter().enumerate() {
             println!("TRIAL package {}: {}", number + 1, package.display());
             let beside = fs::read_dir(package).ok().and_then(|entries| {
                 entries
@@ -5494,10 +5521,11 @@ mod tests {
             }
         }
         println!(
-            "TRIAL RESULT, as whoever runs the tests: of {tried} files in {} packages the way \
-             came to a package for {found}, and for {where_expected} to the folder that the \
-             path says",
-            with_both.len().min(3)
+            "TRIAL RESULT, as whoever runs the tests: of {tried} files in {} packages, {} of \
+             them in the folder of the Store's apps, the way came to a package for {found}, \
+             and for {where_expected} to the folder that the path says",
+            chosen.len(),
+            apps.len().min(3)
         );
     }
 }

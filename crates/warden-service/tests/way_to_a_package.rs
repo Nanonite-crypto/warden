@@ -25,7 +25,7 @@
 //! Naming a folder to the list is not only a look. A folder that has no
 //! mark of its file system is given one, by which the service knows it
 //! again. So this trial leaves a mark on one folder below each of at
-//! most two packages, and on a folder of its own. It installs the
+//! most three packages, and on a folder of its own. It installs the
 //! service besides. Both are done only where `installed.rs` installs
 //! it: on a machine that says that it may be changed, which is CI's
 //! runner. The kit for the virtual machine does not carry this file.
@@ -246,8 +246,42 @@ fn a_trial_of_the_way_to_a_package_with_the_rights_of_the_installed_service() {
         );
         return;
     }
+    // The folder in which Windows keeps the apps of the Store is the one
+    // that is closed in a way of its own, so its packages come first.
+    // That it has none is an answer as well.
+    let (apps, others): (Vec<&PathBuf>, Vec<&PathBuf>) =
+        with_both.iter().copied().partition(|folder| {
+            folder
+                .components()
+                .any(|part| part.as_os_str().eq_ignore_ascii_case("WindowsApps"))
+        });
+    println!(
+        "TRIAL    {} of them are in the folder of the Store's apps, {} elsewhere",
+        apps.len(),
+        others.len()
+    );
+    match apps.first().and_then(|package| package.parent()) {
+        Some(of_the_apps) => println!(
+            "TRIAL    the folder of the Store's apps itself, as the test, by its path: {}",
+            match fs::read_dir(of_the_apps) {
+                Ok(entries) => format!("listed, {} names", entries.count()),
+                Err(error) => format!("not listed: {error}"),
+            }
+        ),
+        None => println!(
+            "TRIAL RESULT, with the rights of the installed service: NO PACKAGE IN THE FOLDER \
+             OF THE STORE'S APPS on this Windows. What follows was tried on packages \
+             elsewhere, and says nothing about that folder"
+        ),
+    }
+    let chosen: Vec<&PathBuf> = apps
+        .iter()
+        .take(2)
+        .chain(others.iter().take(1))
+        .copied()
+        .collect();
     let (mut tried, mut reached) = (0, 0);
-    for (number, package) in with_both.iter().take(2).enumerate() {
+    for (number, package) in chosen.iter().enumerate() {
         // A folder below the package if it has one, so that the
         // package's own folder is one that is passed on the way.
         let below = a_folder_in(package);
@@ -268,7 +302,8 @@ fn a_trial_of_the_way_to_a_package_with_the_rights_of_the_installed_service() {
     }
     println!(
         "TRIAL RESULT, with the rights of the installed service: of {tried} folders in or \
-         below a package, the service came to {reached} one name at a time from the top of \
-         the volume"
+         below a package, {} of them in the folder of the Store's apps, the service came to \
+         {reached} one name at a time from the top of the volume",
+        apps.len().min(2)
     );
 }
