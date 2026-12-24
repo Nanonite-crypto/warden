@@ -24,6 +24,12 @@ use crate::trust::{ByName, TrustAnswer};
 
 /// Read size for files that are hashed without being buffered.
 pub(crate) const STREAM_CHUNK_BYTES: usize = 256 * 1024;
+
+/// How much of the part of a file that is kept for the detectors is
+/// read in one piece. Each piece is a step of the scan for whoever
+/// watches over it, and a scan that was told to stop leaves a file
+/// between two.
+pub(crate) const CONTENT_PIECE_BYTES: u64 = 4 * 1024 * 1024;
 /// Buffers larger than this are released after the file that needed them,
 /// so one huge file does not pin memory for the rest of the scan.
 const RETAINED_BUFFER_BYTES: usize = 8 * 1024 * 1024;
@@ -387,6 +393,11 @@ impl<'s> ScanSession<'s> {
 
     /// Reads a file that is open, once, and checks it. `None` if the
     /// scan was cancelled before the file was done.
+    ///
+    /// No more than [`max_file_bytes`](crate::ScanOptions::max_file_bytes)
+    /// are read from it. A file that the system says is larger is left
+    /// before its first byte, and one from which more comes is left
+    /// where that shows.
     fn read_and_check(
         &mut self,
         path: &Path,
@@ -395,14 +406,55 @@ impl<'s> ScanSession<'s> {
     ) -> Result<Option<FileResult>, (SkipReason, String)> {
         let cancel = self.cancel.clone();
         let stopped = || cancel.as_ref().is_some_and(CancelToken::is_cancelled);
+        // A piece that was read is a step of the scan, for whoever
+        // watches over it: a large file is many, and one that does not
+        // come is none.
+        let step = || {
+            if let Some(cancel) = &cancel {
+                cancel.step();
+            }
+        };
         let failed = |error: io::Error| (file::classify_io_error(&error), error.to_string());
+        let at_most = self.scanner.options.max_file_bytes;
+        let too_large = |said: Option<u64>| {
+            (
+                SkipReason::TooLarge,
+                match said {
+                    Some(bytes) => format!(
+                        "it has {bytes} bytes, and a scan reads no file of more than {at_most}"
+                    ),
+                    None => format!(
+                        "more than {at_most} bytes came from it, which is as many as a scan \
+                         reads of one file: it grew while it was read, or its size is not \
+                         what the system says"
+                    ),
+                },
+            )
+        };
+        // What the system says of the open file, before a byte of it is
+        // read: a file of terabytes that holds nothing is not begun.
+        // What it does not say is found out by reading.
+        if let Ok(about) = file.metadata()
+            && about.len() > at_most
+        {
+            return Err(too_large(Some(about.len())));
+        }
         let mut hasher = sha2::Sha256::new();
 
         if !self.scanner.needs_content {
-            let hashed =
-                hash_stream(&mut file, &mut hasher, &mut self.chunk, &stopped).map_err(failed)?;
-            let Some(size) = hashed else {
-                return Ok(None);
+            let hashed = hash_stream(
+                &mut file,
+                &mut hasher,
+                &mut self.chunk,
+                at_most,
+                &stopped,
+                &step,
+            )
+            .map_err(failed)?;
+            let size = match hashed {
+                Hashed::ToItsEnd(size) => size,
+                Hashed::Stopped => return Ok(None),
+                Hashed::TooLong => return Err(too_large(None)),
             };
             let at_hand = AtHand {
                 open: &file,
@@ -417,17 +469,39 @@ impl<'s> ScanSession<'s> {
             )));
         }
 
-        let limit = self.scanner.options.max_content_bytes;
+        // Kept in memory up to the limit for content, and never more
+        // than is read of a file at all.
+        let limit = self.scanner.options.max_content_bytes.min(at_most);
         let mut content = std::mem::take(&mut self.content);
         content.clear();
         // Reading one byte past the limit tells us whether the file fits
-        // without trusting the size the directory listing reported.
-        let read = (&mut file)
-            .take(limit.saturating_add(1))
-            .read_to_end(&mut content);
-        if let Err(error) = read {
-            self.content = content;
-            return Err(failed(error));
+        // without trusting the size the directory listing reported. It
+        // is read a piece at a time: each piece is a step of the scan,
+        // and a scan that was told to stop leaves the file between two.
+        let read = read_in_pieces(
+            &mut (&mut file).take(limit.saturating_add(1)),
+            &mut content,
+            CONTENT_PIECE_BYTES,
+            &stopped,
+            &step,
+        );
+        match read {
+            Err(error) => {
+                self.content = content;
+                return Err(failed(error));
+            }
+            // Told to stop in the middle of it. The file is neither
+            // scanned nor skipped, like one that the scan never came to.
+            Ok(false) => {
+                if content.capacity() <= RETAINED_BUFFER_BYTES {
+                    self.content = content;
+                }
+                return Ok(None);
+            }
+            Ok(true) => {}
+        }
+        if content.len() as u64 > at_most {
+            return Err(too_large(None));
         }
         hasher.update(&content);
 
@@ -454,10 +528,19 @@ impl<'s> ScanSession<'s> {
         // streaming fashion.
         let already_read = content.len() as u64;
         drop(content);
-        let hashed =
-            hash_stream(&mut file, &mut hasher, &mut self.chunk, &stopped).map_err(failed)?;
-        let Some(rest) = hashed else {
-            return Ok(None);
+        let hashed = hash_stream(
+            &mut file,
+            &mut hasher,
+            &mut self.chunk,
+            at_most - already_read,
+            &stopped,
+            &step,
+        )
+        .map_err(failed)?;
+        let rest = match hashed {
+            Hashed::ToItsEnd(rest) => rest,
+            Hashed::Stopped => return Ok(None),
+            Hashed::TooLong => return Err(too_large(None)),
         };
         let at_hand = AtHand {
             open: &file,
@@ -677,6 +760,10 @@ impl<'s> ScanSession<'s> {
                 collected.cut_short = true;
                 break;
             }
+            // A member of an archive is a step of the scan.
+            if let Some(cancel) = &self.cancel {
+                cancel.step();
+            }
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(error) => {
@@ -847,25 +934,70 @@ impl<'s> ScanSession<'s> {
     }
 }
 
-/// Feeds the rest of `reader` into `hasher`. Returns the number of bytes
-/// read, or `None` if `stopped` said so before the end was reached. It is
-/// asked before every piece that is read.
+/// What became of hashing a stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Hashed {
+    /// It was read to its end, which came after this many bytes.
+    ToItsEnd(u64),
+    /// Whoever asked said to stop before the end was reached.
+    Stopped,
+    /// More bytes came than were to be read.
+    TooLong,
+}
+
+/// Reads `reader` to its end into `content`, `piece` bytes at a time.
+/// `step` is told of every piece that was read, the last one and an
+/// empty one included, and `stopped` is asked after every piece that
+/// was not the last. Returns whether the end was reached: `false` is a
+/// reading that was told to stop, with what it had read in `content`.
+pub(crate) fn read_in_pieces(
+    reader: &mut impl Read,
+    content: &mut Vec<u8>,
+    piece: u64,
+    stopped: &dyn Fn() -> bool,
+    step: &dyn Fn(),
+) -> io::Result<bool> {
+    let piece = piece.max(1);
+    loop {
+        let read = reader.by_ref().take(piece).read_to_end(content)? as u64;
+        step();
+        // A piece that came short was the last one.
+        if read < piece {
+            return Ok(true);
+        }
+        if stopped() {
+            return Ok(false);
+        }
+    }
+}
+
+/// Feeds the rest of `reader` into `hasher`, which is to be no more
+/// than `at_most` bytes. `stopped` is asked before every piece that is
+/// read, and `step` is told of every piece that was.
 pub(crate) fn hash_stream(
     reader: &mut impl Read,
     hasher: &mut sha2::Sha256,
     chunk: &mut [u8],
+    at_most: u64,
     stopped: &dyn Fn() -> bool,
-) -> io::Result<Option<u64>> {
+    step: &dyn Fn(),
+) -> io::Result<Hashed> {
     let mut total = 0u64;
     loop {
         if stopped() {
-            return Ok(None);
+            return Ok(Hashed::Stopped);
         }
         match reader.read(chunk) {
-            Ok(0) => return Ok(Some(total)),
+            Ok(0) => return Ok(Hashed::ToItsEnd(total)),
             Ok(read) => {
-                hasher.update(&chunk[..read]);
                 total += read as u64;
+                // Said before the piece is hashed: what goes over is
+                // not what the hash would be of.
+                if total > at_most {
+                    return Ok(Hashed::TooLong);
+                }
+                hasher.update(&chunk[..read]);
+                step();
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
@@ -894,21 +1026,188 @@ mod tests {
 
         let mut hasher = sha2::Sha256::new();
         let bytes = [7u8; 5000];
-        let read = hash_stream(&mut &bytes[..], &mut hasher, &mut chunk, &|| false).unwrap();
-        assert_eq!(read, Some(5000));
+        let steps = std::cell::Cell::new(0);
+        let step = || steps.set(steps.get() + 1);
+        let read = hash_stream(
+            &mut &bytes[..],
+            &mut hasher,
+            &mut chunk,
+            u64::MAX,
+            &|| false,
+            &step,
+        )
+        .unwrap();
+        assert_eq!(read, Hashed::ToItsEnd(5000));
         let digest: Sha256 = hasher.finalize().into();
         assert_eq!(digest, crate::sha256(&bytes));
+        // A step for each piece that was read: four whole ones and the
+        // rest.
+        assert_eq!(steps.get(), 5);
 
         // A reader without an end, and a stop at the fourth time of asking.
         let asked = std::cell::Cell::new(0);
         let mut hasher = sha2::Sha256::new();
-        let read = hash_stream(&mut io::repeat(0), &mut hasher, &mut chunk, &|| {
-            asked.set(asked.get() + 1);
-            asked.get() > 3
-        })
+        let read = hash_stream(
+            &mut io::repeat(0),
+            &mut hasher,
+            &mut chunk,
+            u64::MAX,
+            &|| {
+                asked.set(asked.get() + 1);
+                asked.get() > 3
+            },
+            &|| {},
+        )
         .unwrap();
-        assert_eq!(read, None);
+        assert_eq!(read, Hashed::Stopped);
         assert_eq!(asked.get(), 4);
+    }
+
+    #[test]
+    fn content_is_read_a_piece_at_a_time_and_left_between_two_when_told_to_stop() {
+        let bytes: Vec<u8> = (0..2500_u32)
+            .map(|number| u8::try_from(number % 251).unwrap())
+            .collect();
+        let steps = std::cell::Cell::new(0_u32);
+        let read = |from: &[u8], piece: u64, stop_after: u32| {
+            steps.set(0);
+            let mut content = vec![9_u8; 3];
+            let mut reader = from;
+            let to_its_end = read_in_pieces(
+                &mut reader,
+                &mut content,
+                piece,
+                &|| steps.get() >= stop_after,
+                &|| steps.set(steps.get() + 1),
+            )
+            .unwrap();
+            // What was in the buffer before stays in front of it.
+            assert_eq!(content[..3], [9, 9, 9]);
+            (to_its_end, content.split_off(3), steps.get())
+        };
+        let never = u32::MAX;
+        // Two whole pieces and a short one: three steps, and the bytes
+        // as they are.
+        assert_eq!(read(&bytes, 1000, never), (true, bytes.clone(), 3));
+        // Whole pieces only: the empty piece after them says that this
+        // was the end.
+        assert_eq!(
+            read(&bytes[..2000], 1000, never),
+            (true, bytes[..2000].to_vec(), 3)
+        );
+        // Less than a piece, and nothing at all: one step each.
+        assert_eq!(
+            read(&bytes[..999], 1000, never),
+            (true, bytes[..999].to_vec(), 1)
+        );
+        assert_eq!(read(&[], 1000, never), (true, Vec::new(), 1));
+        // Told to stop: left after the piece at hand, and no later.
+        assert_eq!(read(&bytes, 1000, 1), (false, bytes[..1000].to_vec(), 1));
+        assert_eq!(read(&bytes, 1000, 2), (false, bytes[..2000].to_vec(), 2));
+        // Nobody is asked after the last piece: what was read to its
+        // end is read.
+        assert_eq!(
+            read(&bytes[..999], 1000, 0),
+            (true, bytes[..999].to_vec(), 1)
+        );
+        assert_eq!(read(&bytes, 1000, 3), (true, bytes.clone(), 3));
+        // A piece of no bytes is read as one of one byte, and comes to
+        // an end.
+        assert_eq!(read(&bytes[..3], 0, never), (true, bytes[..3].to_vec(), 4));
+    }
+
+    /// A scan that is told to stop while it reads what it keeps of a
+    /// file leaves the file: half of a file is not checked as if it
+    /// were the file.
+    #[test]
+    fn a_file_whose_content_is_being_read_when_its_scan_is_told_to_stop_is_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let file_of = |name: &str, bytes: u64| {
+            let path = dir.path().join(name);
+            // Never written: it has its length, and reads as zeros.
+            std::fs::File::create(&path)
+                .unwrap()
+                .set_len(bytes)
+                .unwrap();
+            path
+        };
+        // Archives are unpacked, so the content of every file is kept.
+        let scanner = Scanner::builder().build();
+        // The scan is told to stop before the files are begun. Nobody
+        // is asked after the last piece of a file, so a file of less
+        // than a piece is read and checked all the same.
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let mut session = ScanSession::for_scan(&scanner, &cancel);
+        let small = file_of("small.bin", CONTENT_PIECE_BYTES - 1);
+        match session.scan_file_unless_cancelled(&small) {
+            Ok(Looked::Scanned(result, _)) => assert_eq!(result.size, CONTENT_PIECE_BYTES - 1),
+            _ => panic!("a file of less than a piece was not read to its end"),
+        }
+        // A file of more than a piece is left after its first piece,
+        // and not checked by the piece that was read.
+        let large = file_of("large.bin", CONTENT_PIECE_BYTES + 1);
+        let steps = cancel.steps();
+        assert!(matches!(
+            session.scan_file_unless_cancelled(&large),
+            Ok(Looked::Abandoned)
+        ));
+        assert_eq!(cancel.steps() - steps, 1, "one piece, and no more");
+    }
+
+    #[test]
+    fn hashing_stops_where_more_comes_than_was_to_be_read() {
+        let mut chunk = vec![0u8; 1024];
+        let bytes = [7u8; 5000];
+        let mut hashed = |at_most: u64| {
+            let mut hasher = sha2::Sha256::new();
+            hash_stream(
+                &mut &bytes[..],
+                &mut hasher,
+                &mut chunk,
+                at_most,
+                &|| false,
+                &|| {},
+            )
+            .unwrap()
+        };
+        // As many as there are is not too many, and one fewer is.
+        assert_eq!(hashed(5000), Hashed::ToItsEnd(5000));
+        assert_eq!(hashed(4999), Hashed::TooLong);
+        assert_eq!(hashed(0), Hashed::TooLong);
+        // A reader without an end is left as soon as that shows: with
+        // the piece that goes over, and no later.
+        let read = std::cell::Cell::new(0u64);
+        let mut endless = io::repeat(0);
+        let mut counted = io::Read::by_ref(&mut endless).take(u64::MAX);
+        let mut hasher = sha2::Sha256::new();
+        let outcome = hash_stream(
+            &mut counted,
+            &mut hasher,
+            &mut chunk,
+            3000,
+            &|| false,
+            &|| read.set(read.get() + 1),
+        )
+        .unwrap();
+        assert_eq!(outcome, Hashed::TooLong);
+        // Two pieces fit, and the third went over.
+        assert_eq!(read.get(), 2);
+        assert_eq!(u64::MAX - counted.limit(), 3 * 1024);
+        // An empty stream has its end at once.
+        let mut hasher = sha2::Sha256::new();
+        assert_eq!(
+            hash_stream(
+                &mut io::empty(),
+                &mut hasher,
+                &mut chunk,
+                0,
+                &|| false,
+                &|| {}
+            )
+            .unwrap(),
+            Hashed::ToItsEnd(0)
+        );
     }
 
     #[test]

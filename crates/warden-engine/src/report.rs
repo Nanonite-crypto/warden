@@ -39,6 +39,10 @@ pub enum SkipReason {
     /// holder's to decide. Only a scan that walks on what is open says
     /// so; a scan by paths waits for such a file where it opens it.
     HeldBack,
+    /// Larger than a scan reads: more bytes than the scan's bound for
+    /// one file, by what the system says of it or by what came from it.
+    /// Nothing of it was checked.
+    TooLarge,
     /// Not about the file: a bug in Warden, where a detector panicked
     /// on it, or rights that the scan was to open it with and could not
     /// take on.
@@ -59,6 +63,7 @@ impl SkipReason {
             Self::WalkError => "walk_error",
             Self::TooDeep => "too_deep",
             Self::HeldBack => "held_back",
+            Self::TooLarge => "too_large",
             Self::InternalError => "internal_error",
         }
     }

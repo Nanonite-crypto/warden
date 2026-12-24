@@ -800,3 +800,35 @@ fn an_archive_that_is_being_unpacked_when_the_scan_is_cancelled_is_left() {
     assert_eq!(found.detections.len(), 1);
     assert_eq!(found.stats.archive_members_scanned, 100);
 }
+
+/// Whoever watches over a scan sees that it moves while it unpacks an
+/// archive: every member is a step of the scan, so an archive of many
+/// members is not one long silence.
+#[test]
+fn every_member_of_an_archive_is_a_step_of_the_scan() {
+    let dir = tempfile::tempdir().unwrap();
+    let members: Vec<(String, Vec<u8>)> = (0..50)
+        .map(|number| (format!("member {number}.txt"), vec![b'a'; 10]))
+        .collect();
+    let named: Vec<(&str, &[u8])> = members
+        .iter()
+        .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+        .collect();
+    std::fs::write(dir.path().join("many.zip"), zip_of(&named)).unwrap();
+    std::fs::write(dir.path().join("none.bin"), b"no archive").unwrap();
+    let count = |scanner: &Scanner| {
+        let token = CancelToken::new();
+        let report = scanner
+            .scan(&[dir.path().to_path_buf()], &mut NoObserver, &token)
+            .unwrap();
+        (report.stats.files_scanned, token.steps())
+    };
+    let (files, unpacked) = count(&scanner());
+    let (same_files, not_unpacked) = count(&scanner_with(ArchiveOptions {
+        enabled: false,
+        ..ArchiveOptions::default()
+    }));
+    assert_eq!((files, same_files), (2, 2));
+    // Fifty more with the members than without them.
+    assert_eq!(unpacked - not_unpacked, 50, "{unpacked} and {not_unpacked}");
+}

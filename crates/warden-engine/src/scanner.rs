@@ -550,7 +550,10 @@ impl Scanner {
             let mut last_progress = Instant::now();
             loop {
                 match outcome_receiver.recv_timeout(PROGRESS_INTERVAL) {
-                    Ok(outcome) => tally.record(outcome, observer),
+                    Ok(outcome) => {
+                        cancel.step();
+                        tally.record(outcome, observer);
+                    }
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => break,
                 }
@@ -584,11 +587,15 @@ impl Scanner {
                 // Keep draining so the walker is never blocked on a full queue.
                 continue;
             }
+            // From here until the file is done, this thread is at it,
+            // for whoever watches over the scan.
+            let at = cancel.at(&path);
             // A panic in a detector must not take the scan down with it. The
             // file is reported as skipped and the worker carries on.
             let attempt = panic::catch_unwind(AssertUnwindSafe(|| {
                 session.scan_file_unless_cancelled(&path)
             }));
+            drop(at);
             if attempt.is_err() {
                 // Whatever the detectors were in the middle of is gone;
                 // start them afresh for the next file.
@@ -627,7 +634,15 @@ impl Scanner {
                 // Keep draining so the walker is never blocked on a full queue.
                 continue;
             }
-            match try_one(&mut session, tree, rights, job, Some(aside), outcomes) {
+            match try_one(
+                &mut session,
+                cancel,
+                tree,
+                rights,
+                job,
+                Some(aside),
+                outcomes,
+            ) {
                 After::GoOn => {}
                 After::Panicked => session = a_session(),
                 After::NobodyListens => return,
@@ -644,7 +659,7 @@ impl Scanner {
                 // reached.
                 continue;
             }
-            match try_one(&mut session, tree, rights, job, None, outcomes) {
+            match try_one(&mut session, cancel, tree, rights, job, None, outcomes) {
                 After::GoOn => {}
                 After::Panicked => session = a_session(),
                 After::NobodyListens => return,
@@ -683,6 +698,7 @@ enum Tried {
 /// held back again is named.
 fn try_one(
     session: &mut ScanSession<'_>,
+    cancel: &CancelToken,
     tree: &dyn Tree,
     rights: Option<&dyn Rights>,
     job: OpenJob,
@@ -693,6 +709,10 @@ fn try_one(
     // not carried through the queue.
     let path = job.path();
     let shown = &path;
+    // From its opening until it is done, this thread is at the file,
+    // for whoever watches over the scan: an opening that does not come
+    // back is where a scan stops moving.
+    let _at = cancel.at(shown);
     let attempt = panic::catch_unwind(AssertUnwindSafe(move || {
         let (folder, name) = match job {
             // Open already: there is nothing to open, and nothing that
@@ -1022,7 +1042,10 @@ fn walk(
             }
             let entry = match entries.next() {
                 None => break,
-                Some(Ok(entry)) => entry,
+                Some(Ok(entry)) => {
+                    cancel.step();
+                    entry
+                }
                 Some(Err(error)) => {
                     let reason = error
                         .io_error()
@@ -1469,6 +1492,9 @@ impl OpenWalk<'_> {
             if self.cancel.is_cancelled() {
                 return false;
             }
+            // A name listed, a folder done with or a listing that
+            // broke off: each is a step.
+            self.cancel.step();
             let entry = match level.listing.next(&level.folder.open) {
                 None => {
                     levels.pop();
