@@ -874,6 +874,7 @@ mod tests {
                         exclusions_resting: None,
                         exclusions_open: None,
                         schedules: None,
+                        scheduled: Vec::new(),
                         notes: Vec::new(),
                         caller: None,
                     },
@@ -991,6 +992,7 @@ mod tests {
             named: None,
             set: None,
             by: None,
+            runs: None,
         };
         let (mut client, service) = against(move |mut connection| {
             let answer = |id, schedules| ServerMessage::Schedules { id, schedules };

@@ -843,6 +843,11 @@ fn a_folder_that_is_gone_or_was_replaced_is_scanned_and_its_entry_is_taken_out()
     assert!(report.left_out.is_empty());
     assert_eq!(report.stats.folders_left_out, 0);
     assert_eq!(report.stats.detections, 2);
+    // The history keeps both numbers with the scan: the caller may be
+    // gone before it is told.
+    let told = user_.history(0).unwrap();
+    let end = told.scans.last().unwrap().end.as_ref().unwrap();
+    assert_eq!((end.list_resting, end.list_taken_out), (1, 1));
     assert!(
         report
             .detections
@@ -900,6 +905,9 @@ fn a_folder_that_is_gone_or_was_replaced_is_scanned_and_its_entry_is_taken_out()
     // is scanned when it is asked for by its name, too.
     let (_, resting, taken_out) = scanned(&mut user_);
     assert_eq!((resting, taken_out), (0, 0));
+    let told = user_.history(0).unwrap();
+    let end = told.scans.last().unwrap().end.as_ref().unwrap();
+    assert_eq!((end.list_resting, end.list_taken_out), (0, 0));
     assert_eq!(scan(&mut user_, &games).stats.detections, 1);
 
     // If it is the new folder that is meant, it is named, and gets a

@@ -3,8 +3,8 @@
 //! schedule and what it remembers about it, and what is still there
 //! after the service was stopped and started.
 //!
-//! Nothing runs a schedule yet. These tests are about the requests and
-//! about the two files.
+//! These tests are about the requests and about the two files. How a
+//! schedule comes due and what its scan does is in `scheduled.rs`.
 //!
 //! The service's side is the real one, and the connection is two ends in
 //! the same process. A caller is who the test says it is. Where a folder
@@ -21,7 +21,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
-use warden_ipc::{By, Client, ClientError, Days, ErrorCode, Scheduled, TimeOfDay, ToScan, memory};
+use warden_ipc::{
+    By, Client, ClientError, Days, ErrorCode, Runs, Scheduled, TimeOfDay, ToScan, memory,
+};
 use warden_service::schedules::{MAX_FOLDERS, MAX_SCHEDULES};
 use warden_service::{Config, SERVICE_VERSION, Server, kept_files};
 
@@ -39,11 +41,20 @@ const SERVED_FILE: &str = "served.json";
 const USER: &str = "S-1-5-21-7-7-7-1001";
 const ADMINISTRATOR: &str = "S-1-5-21-7-7-7-500";
 
-/// What every caller is told while a schedule is set, until the
-/// service has a scheduler.
-const NOT_RUN_YET: &str = "scans that are set for a time of day are kept and are not run yet: \
-                           this build of the service has no scheduler, so no scan starts at \
-                           the time that a schedule names";
+/// What a service that is in order has to say about its schedules:
+/// nothing.
+const NOTHING: [&str; 0] = [];
+
+/// What every caller is told about the scans of a schedule that has
+/// never run: up to which moment it counts as served.
+fn never_run(served: &str) -> Runs {
+    Runs {
+        served: served.to_owned(),
+        running: false,
+        last: None,
+        all_scanned: None,
+    }
+}
 
 /// The code and the words of a request that the service refused.
 fn refusal<T>(answer: Result<T, ClientError>) -> (ErrorCode, String) {
@@ -192,11 +203,12 @@ fn an_administrator_sets_a_schedule_and_takes_it_back_and_a_user_is_refused_both
     assert_eq!(one.by.as_deref(), Some(ADMINISTRATOR));
     assert!(one.set.as_deref().is_some_and(|when| when.ends_with('Z')));
     assert!(service.state.join(SCHEDULES_FILE).is_file());
-    // Nothing runs a schedule yet, and every caller is told so for as
-    // long as one is set: with the schedules, and by the status.
-    assert_eq!(set.notes, [NOT_RUN_YET]);
-    assert_eq!(user.schedules().unwrap().notes, [NOT_RUN_YET]);
-    assert_eq!(user.status().unwrap().notes, [NOT_RUN_YET]);
+    // A service whose two files are in order has nothing to say about
+    // how its schedules are kept: not with the schedules, and not in
+    // the status.
+    assert_eq!(set.notes, NOTHING);
+    assert_eq!(user.schedules().unwrap().notes, NOTHING);
+    assert_eq!(user.status().unwrap().notes, NOTHING);
     assert!(lines(&service.log).iter().any(|line| line
         == &format!("schedules: number 1 set by {ADMINISTRATOR}: sunday at 03:00, 1 folder")));
 
@@ -290,6 +302,10 @@ fn every_caller_is_told_when_a_schedule_runs_and_only_one_who_may_set_it_which_f
                 named: None,
                 set: None,
                 by: None,
+                // Up to which moment it counts as served is every
+                // caller's to know, with how its scans have gone: none
+                // has run.
+                runs: Some(never_run("2026-12-24 04:30")),
             },
             Scheduled {
                 id: 2,
@@ -300,6 +316,7 @@ fn every_caller_is_told_when_a_schedule_runs_and_only_one_who_may_set_it_which_f
                 named: None,
                 set: None,
                 by: None,
+                runs: Some(never_run("2026-12-20 03:00")),
             },
         ]
     );
@@ -481,7 +498,7 @@ fn a_place_of_as_many_bytes_as_a_schedule_keeps_is_taken_and_one_more_byte_is_re
     service.started_again();
     let told = service.administrator().schedules().unwrap();
     assert_eq!(told.schedules.len(), 1);
-    assert_eq!(told.notes, [NOT_RUN_YET]);
+    assert_eq!(told.notes, NOTHING);
 }
 
 #[test]
@@ -760,7 +777,6 @@ fn what_was_set_is_there_after_the_service_was_stopped_and_started() {
     // nothing was written anew.
     assert_eq!(on_disk(&service.state, SERVED_FILE), notes);
     assert!(lines(&service.log).contains(&"schedules: 1 scan is set".to_owned()));
-    assert!(lines(&service.log).contains(&NOT_RUN_YET.to_owned()));
     // And a number is not given out twice, also after a start.
     let again = admin
         .schedule(Days::Daily, at("04:30"), ToScan::Everything)
@@ -941,8 +957,8 @@ fn a_file_of_schedules_that_cannot_be_used_is_said_to_every_caller_until_one_is_
         .schedule(Days::Daily, at("03:00"), folders(&[&games]))
         .unwrap();
     assert_eq!(set.added, Some(1));
-    assert_eq!(set.notes, [NOT_RUN_YET]);
-    assert_eq!(user.status().unwrap().notes, [NOT_RUN_YET]);
+    assert_eq!(set.notes, NOTHING);
+    assert_eq!(user.status().unwrap().notes, NOTHING);
     let record = admin.changes(0).unwrap();
     let seen = record
         .changes
@@ -1009,8 +1025,8 @@ fn notes_that_cannot_be_used_are_said_to_administrators_until_a_schedule_is_set_
         "{told}"
     );
     assert!(admin.schedules().unwrap().notes.join(" | ").contains(note));
-    assert_eq!(user.status().unwrap().notes, [NOT_RUN_YET]);
-    assert_eq!(user.schedules().unwrap().notes, [NOT_RUN_YET]);
+    assert_eq!(user.status().unwrap().notes, NOTHING);
+    assert_eq!(user.schedules().unwrap().notes, NOTHING);
     assert_eq!(user.schedules().unwrap().schedules.len(), 1);
     // The record has no line of the service's about it.
     assert!(
@@ -1044,8 +1060,8 @@ fn notes_that_cannot_be_used_are_said_to_administrators_until_a_schedule_is_set_
     let set = admin
         .schedule(Days::Daily, at("03:00"), folders(&[&games]))
         .unwrap();
-    assert_eq!(set.notes, [NOT_RUN_YET]);
-    assert_eq!(admin.status().unwrap().notes, [NOT_RUN_YET]);
+    assert_eq!(set.notes, NOTHING);
+    assert_eq!(admin.status().unwrap().notes, NOTHING);
     let record = admin.changes(0).unwrap();
     let seen: Vec<&Value> = record
         .changes

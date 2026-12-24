@@ -102,6 +102,7 @@ mod win;
 pub use jobs::{Job, Jobs, Refusal};
 pub use listen::{Caller, Callers, Listener, Stopper, serve};
 pub use server::{
-    Config, Log, Patience, RECORD_FILE, SERVICE_VERSION, ScansAs, Server, kept_files,
+    Config, LIST_EVERY, LOOK_EVERY, Log, Patience, RECORD_FILE, SECOND_TRY, SERVICE_VERSION,
+    ScansAs, Server, kept_files,
 };
 pub use who::{BelowOrdinary, Identity, Known, Own, Withheld, this_process};

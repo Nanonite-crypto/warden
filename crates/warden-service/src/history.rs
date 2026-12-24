@@ -118,7 +118,10 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use warden_engine::text::printable;
-use warden_ipc::{Ending, Found, History as Answer, Identity, PastScan, ScanEnd, ScanStart};
+use warden_ipc::{
+    Ending, Found, History as Answer, Identity, NotScanned, PassedOver, PastScan, ScanEnd,
+    ScanStart,
+};
 
 use crate::log::at_the_start_of_a_line;
 use crate::state::{self, Cleared, NotOpened, Vetting};
@@ -167,6 +170,14 @@ const NAME_BYTES: usize = 96;
 
 /// Longest reason in a line.
 const WHY_BYTES: usize = 512;
+
+/// Longest reason why a place was not scanned, of which a line can
+/// have several.
+const REASON_BYTES: usize = 160;
+
+/// How many paths a line names of each kind of thing that a scan
+/// passed over inside the places that it scanned.
+pub const PASSED_OVER_NAMED: usize = 2;
 
 /// What stands for the part of a text that was taken out.
 const MARK: &str = "[...]";
@@ -323,6 +334,7 @@ fn start_line(scan: &str, at: &str, who: &Identity, start: &ScanStart) -> String
                     .map(|root| shortened(root, room))
                     .collect(),
                 roots_more: start.roots_more + (start.roots.len() - named) as u64,
+                schedule: start.schedule,
             },
         }),
     };
@@ -382,6 +394,36 @@ fn end_line(scan: &str, at: &str, who: &Identity, how: How, end: &ScanEnd) -> St
                 files_left_out: end.files_left_out,
                 list_resting: end.list_resting,
                 why: end.why.as_deref().map(|why| shortened(why, WHY_BYTES)),
+                // The count is of all of them, and the first few are
+                // named.
+                places_not_scanned: end.places_not_scanned,
+                not_scanned: end
+                    .not_scanned
+                    .iter()
+                    .take(NAMED)
+                    .map(|passed| NotScanned {
+                        place: shortened(&passed.place, room),
+                        why: shortened(&passed.why, REASON_BYTES),
+                    })
+                    .collect(),
+                // A kind each, with a path or two: there are few kinds.
+                passed_over: end
+                    .passed_over
+                    .iter()
+                    .take(NAMED)
+                    .map(|kind| PassedOver {
+                        why: shortened(&kind.why, NAME_BYTES),
+                        folders: kind.folders,
+                        count: kind.count,
+                        paths: kind
+                            .paths
+                            .iter()
+                            .take(PASSED_OVER_NAMED)
+                            .map(|path| shortened(path, room.min(PATH_BYTES)))
+                            .collect(),
+                    })
+                    .collect(),
+                list_taken_out: end.list_taken_out,
             },
         }),
     };
@@ -400,7 +442,23 @@ fn end_line(scan: &str, at: &str, who: &Identity, how: How, end: &ScanEnd) -> St
         let Kind::End(inner) = &mut line.kind else {
             break;
         };
-        if inner.end.found.pop().is_some() {
+        // A file that was reported outranks a place that was passed
+        // over, so of two lists of one length the places lose a name
+        // first. How many places there were stays in the count.
+        // The paths of what was passed over inside a place go before
+        // either: each kind keeps its number.
+        if let Some(kind) = inner
+            .end
+            .passed_over
+            .iter_mut()
+            .rev()
+            .find(|kind| !kind.paths.is_empty())
+        {
+            kind.paths.pop();
+        } else if inner.end.not_scanned.len() >= inner.end.found.len()
+            && inner.end.not_scanned.pop().is_some()
+        {
+        } else if inner.end.found.pop().is_some() {
             inner.end.found_more += 1;
         } else if let Some(why) = inner.end.why.as_mut().filter(|why| why.len() > MARK.len()) {
             // Half of it, as often as it takes.
@@ -1657,6 +1715,7 @@ mod tests {
             archives: true,
             roots: roots.iter().map(|&root| root.to_owned()).collect(),
             roots_more: 0,
+            schedule: None,
         }
     }
 
@@ -1678,6 +1737,10 @@ mod tests {
             files_left_out: 0,
             list_resting: 0,
             why: None,
+            places_not_scanned: 0,
+            not_scanned: Vec::new(),
+            passed_over: Vec::new(),
+            list_taken_out: 0,
         }
     }
 
@@ -1891,6 +1954,141 @@ mod tests {
         assert!(end.end.found.iter().all(|found| found.path == japanese));
     }
 
+    /// The two lines of a scan on a schedule say which schedule
+    /// started it, which places it did not scan and why, and what it
+    /// passed over inside the others. When a line has no room, paths
+    /// of what was passed over go first, then names of places and of
+    /// files in turn, a place before a file: the numbers stay.
+    #[test]
+    fn the_lines_of_a_scan_on_a_schedule_say_its_schedule_and_what_it_passed_over() {
+        let nobody = Identity {
+            user: String::new(),
+            administrator: true,
+        };
+        let start = ScanStart {
+            asked: Asked::Schedule,
+            read_as: ReadAs::Service,
+            schedule: Some(3),
+            ..asked_for(&["D:\\Games"])
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&start_line("run-7", AT, &nobody, &start)).unwrap(),
+            serde_json::json!({
+                "v": 1, "scan": "run-7", "at": AT,
+                "start": {
+                    "who": "", "administrator": true, "asked": "schedule", "as": "service",
+                    "archives": true, "roots": ["D:\\Games"], "schedule": 3
+                }
+            })
+        );
+
+        let passed = |places: usize, place: &str, why: &str| -> Vec<NotScanned> {
+            (0..places)
+                .map(|_| NotScanned {
+                    place: place.to_owned(),
+                    why: why.to_owned(),
+                })
+                .collect()
+        };
+        let kinds = |path: &str| -> Vec<PassedOver> {
+            ["too_deep", "held_back", "in_use"]
+                .into_iter()
+                .map(|why| PassedOver {
+                    why: why.to_owned(),
+                    folders: why == "too_deep",
+                    count: 40,
+                    paths: vec![path.to_owned(); 5],
+                })
+                .collect()
+        };
+        let end = ScanEnd {
+            places_not_scanned: 2,
+            not_scanned: passed(2, "E:\\", "nothing is there"),
+            passed_over: kinds("D:\\Games\\a.bin"),
+            list_taken_out: 1,
+            ..came_to(10, &[])
+        };
+        let line = end_line("run-7", AT, &nobody, How::Finished, &end);
+        let Kind::End(read) = parsed(&line).kind else {
+            panic!("{line}");
+        };
+        assert_eq!(read.end.places_not_scanned, 2);
+        assert_eq!(read.end.not_scanned, end.not_scanned);
+        assert_eq!(read.end.list_taken_out, 1);
+        // A kind each with its number, and a path or two of each.
+        assert_eq!(read.end.passed_over.len(), 3);
+        for kind in &read.end.passed_over {
+            assert_eq!((kind.count, kind.paths.len()), (40, PASSED_OVER_NAMED));
+        }
+        assert!(read.end.passed_over[0].folders && !read.end.passed_over[1].folders);
+
+        // A line names the first few places, as it names the first few
+        // files, and the number is of all of them.
+        let many = ScanEnd {
+            places_not_scanned: 16,
+            not_scanned: passed(16, "E:\\", "nothing is there"),
+            ..came_to(10, &[])
+        };
+        let line = end_line("run-7", AT, &nobody, How::Finished, &many);
+        let Kind::End(read) = parsed(&line).kind else {
+            panic!("{line}");
+        };
+        assert_eq!(
+            (read.end.places_not_scanned, read.end.not_scanned.len()),
+            (16, NAMED)
+        );
+
+        // Whatever the places and the paths are, the line fits, and
+        // every number is the scan's.
+        for filler in ["\\", "\"", "\u{1}", "x", "\u{1f600}"] {
+            let long = filler.repeat(32_000 / filler.len());
+            let found: Vec<(&str, &str)> =
+                (0..40).map(|_| (long.as_str(), long.as_str())).collect();
+            let end = ScanEnd {
+                places_not_scanned: 16,
+                not_scanned: passed(16, &long, &long),
+                passed_over: kinds(&long),
+                why: Some(long.clone()),
+                ..came_to(9, &found)
+            };
+            let line = end_line("run-7", AT, &nobody, How::Finished, &end);
+            assert!(line.len() <= MAX_LINE, "{filler:?}: {}", line.len());
+            let Kind::End(read) = parsed(&line).kind else {
+                panic!("{line}");
+            };
+            assert_eq!(read.end.places_not_scanned, 16);
+            assert_eq!(read.end.found.len() as u64 + read.end.found_more, 40);
+            assert!(read.end.not_scanned.len() <= NAMED);
+            for place in &read.end.not_scanned {
+                assert!(place.place.len() <= PATH_BYTES && place.why.len() <= REASON_BYTES);
+            }
+            let counts: Vec<u64> = read.end.passed_over.iter().map(|kind| kind.count).collect();
+            assert_eq!(counts, [40, 40, 40]);
+            // Names of places and of files went in turn, a place
+            // first: neither list is more than one longer than the
+            // other, and the files are not the shorter one.
+            let (places, files) = (read.end.not_scanned.len(), read.end.found.len());
+            assert!(
+                files == places || files == places + 1,
+                "{places} and {files}"
+            );
+            if filler == "x" {
+                // Some of each are still named beside the reason.
+                assert!(places >= 2 && files >= 2, "{places} and {files}");
+                // And the paths of what was passed over went before
+                // any of them.
+                assert!(
+                    read.end
+                        .passed_over
+                        .iter()
+                        .all(|kind| kind.paths.is_empty()),
+                    "{:?}",
+                    read.end.passed_over
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_line_that_cannot_be_read_is_one_of_three_things() {
         let good = start_of("run-1", &user(ANN));
@@ -1923,7 +2121,7 @@ mod tests {
         // Of this layout, with words that this program does not know
         // and a field that it does not know: the scan is kept, and the
         // words are "other".
-        let later = r#"{"v":1,"scan":"run-2","at":"x","priority":3,"start":{"who":"a","administrator":false,"asked":"schedule","as":"somebody","archives":true,"roots":[],"note":"new"}}"#;
+        let later = r#"{"v":1,"scan":"run-2","at":"x","priority":3,"start":{"who":"a","administrator":false,"asked":"a_watcher","as":"somebody","archives":true,"roots":[],"note":"new"}}"#;
         let Kind::Start(start) = parsed(later).kind else {
             panic!();
         };

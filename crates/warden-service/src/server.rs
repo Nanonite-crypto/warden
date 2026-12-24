@@ -49,7 +49,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -74,11 +74,16 @@ use crate::exclusions::{self, NotAdded};
 use crate::history::{self, History, How};
 use crate::jobs::{Jobs, Refusal};
 use crate::log::{CUT, Entered, FileLog, MAX_DATA_LINE, MAX_LINE};
+use crate::packages;
 use crate::places::{self, DEEPEST, Place, Places, Started, System, Tree};
 use crate::request;
 use crate::schedules::{self, Moment, NotSet};
 use crate::state::{self, Cleared, Done, NotChanged, Part, Standing, Stored, Vetting};
 use crate::who::{BelowOrdinary, Identity, Known, Withheld};
+
+mod scheduled;
+
+pub use scheduled::{LIST_EVERY, LOOK_EVERY, SECOND_TRY};
 
 /// The service's version, as it names it in `hello` and `status`.
 pub const SERVICE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -193,6 +198,11 @@ pub struct Config {
     /// as one that scans leave out, for one that somebody other than an
     /// administrator can write into.
     pub look_below: u64,
+    /// How long after its first try a scan on a schedule tries what
+    /// another program holds once more: a place of its schedule, and a
+    /// folder or a file in one. [`SECOND_TRY`] unless a test says
+    /// otherwise.
+    pub scheduled_second_try: Duration,
 }
 
 impl Default for Config {
@@ -208,6 +218,7 @@ impl Default for Config {
             patience: Patience::default(),
             history_bytes: history::HISTORY_BYTES,
             look_below: exclusions::LOOK_BELOW,
+            scheduled_second_try: SECOND_TRY,
         }
     }
 }
@@ -237,6 +248,7 @@ impl Config {
             patience: Patience::default(),
             history_bytes: history::HISTORY_BYTES,
             look_below: exclusions::LOOK_BELOW,
+            scheduled_second_try: SECOND_TRY,
         }
     }
 }
@@ -350,6 +362,26 @@ pub struct Server {
     system: Arc<dyn System>,
     /// The clock that the schedules go by.
     clock: Arc<dyn Clock>,
+    /// What the looks at the clock keep between them, and whether a
+    /// scan on a schedule is on its way. Taken before the lock on the
+    /// state where both are, and never while that one is held.
+    scheduler: Mutex<scheduled::Scheduler>,
+    /// Told when no scan on a schedule runs and none is being started.
+    scheduler_idle: Condvar,
+    /// The number of the schedule whose scan runs. Nought for none.
+    running_schedule: AtomicU64,
+    /// How many scans that were due on a schedule did not start since
+    /// the service started, because their start could not be written
+    /// down.
+    not_started: AtomicU64,
+    /// How often the service's notes on its schedules could not be
+    /// written since the service started.
+    notes_not_written: AtomicU64,
+    /// The way by which a scan with the service's own rights comes to
+    /// a file's package, if the program that runs the service handed
+    /// one to its scanner: see [`packages`]. The service takes its
+    /// count when a scan on a schedule has ended.
+    way: Option<Arc<packages::ByWhereItIs>>,
     started: Instant,
     log: Box<Log>,
 }
@@ -641,14 +673,6 @@ const EXCLUSIONS: Called = Called {
     held: "no folder was left out",
 };
 
-/// What every caller is told for as long as a schedule is set and
-/// nothing runs it: the service keeps schedules before it has a
-/// scheduler, and nobody is to take a schedule that is kept for a scan
-/// that runs.
-const NOT_RUN_YET: &str = "scans that are set for a time of day are kept and are not run yet: \
-                           this build of the service has no scheduler, so no scan starts at \
-                           the time that a schedule names";
-
 /// Why a schedule was not set, once the request itself was in order.
 enum NotScheduled {
     /// The schedules do not take it.
@@ -757,9 +781,30 @@ impl Server {
             reading_history: Mutex::new(Vec::new()),
             system: places::of_this_computer(),
             clock: clock::of_this_computer(),
+            scheduler: Mutex::default(),
+            scheduler_idle: Condvar::new(),
+            running_schedule: AtomicU64::new(0),
+            not_started: AtomicU64::new(0),
+            notes_not_written: AtomicU64::new(0),
+            way: None,
             started: Instant::now(),
             log,
         }
+    }
+
+    /// The same service, which takes the count of `way` when a scan on
+    /// a schedule has ended: how many searches for a file's package
+    /// ended before they came to one. It is the way that the scanner
+    /// of this service was built with, by whoever runs the service.
+    ///
+    /// The count is the way's and not a scan's. It is one scan's all
+    /// the same: only a scan with the service's own rights goes this
+    /// way, scans on a schedule are the only such scans, and the
+    /// service runs one of them at a time.
+    #[must_use]
+    pub fn counting_on(mut self, way: Arc<packages::ByWhereItIs>) -> Self {
+        self.way = Some(way);
+        self
     }
 
     /// The same service, going by `clock` in place of the computer's
@@ -795,11 +840,18 @@ impl Server {
     /// is not there yet takes nothing out, and its entries rest until
     /// it is.
     pub fn look_at_the_list(&self) {
+        self.look_at_the_list_when("the service started");
+    }
+
+    /// The same look at another time than a start: `when` says when,
+    /// as the words after "when" in what the record and the log say of
+    /// an entry that was taken out.
+    pub(crate) fn look_at_the_list_when(&self, when: &str) {
         if self.kept().exclusions.get().folders().is_empty() {
             return;
         }
         let (list, held) = self.left_out_now();
-        self.take_out(&list, &held.over, "the service started");
+        self.take_out(&list, &held.over, when);
     }
 
     /// [`look_at_the_list`](Self::look_at_the_list) on a thread of its
@@ -1012,6 +1064,42 @@ impl Server {
         // that was merely held by another program, or that a newer
         // program wrote, says nothing about which numbers there are.
         self.drop_what_no_schedule_has(&mut kept);
+        // A rest is for the program that ran into it. Notes that
+        // another version wrote are written anew with no schedule
+        // resting, now: before a caller sets a schedule, which would
+        // write the whole file as this version's, the old rests with
+        // it.
+        // Not where the schedules themselves could not be read: then
+        // this program runs none of them, and the notes on them are
+        // left as they are, for the program that can.
+        let by = kept.served.get().written_by().to_owned();
+        if by != SERVICE_VERSION
+            && matches!(
+                kept.schedules.standing(),
+                Standing::Sound | Standing::InTheWay(_)
+            )
+            && let Some(lifted) = kept.served.get().without_rests(SERVICE_VERSION)
+        {
+            let by = if by.is_empty() {
+                "no version that they name".to_owned()
+            } else {
+                format!("version {}", printable(&by, 64))
+            };
+            match kept.served.set_by_the_service(lifted) {
+                Ok(_) => (self.log)(&format!(
+                    "schedules: the service's notes on its schedules were written by {by}, \
+                     and this is version {SERVICE_VERSION}: a schedule that rested under the \
+                     other one does not rest any more"
+                )),
+                Err(error) => (self.log)(&printable(
+                    &format!(
+                        "schedules: the service's notes on its schedules were written by \
+                         {by}, and the rests in them could not be lifted ({error})"
+                    ),
+                    SAID_CHARS,
+                )),
+            }
+        }
 
         // What is not the default is said at the start: whoever reads
         // the log of a service that found nothing in an archive sees
@@ -1035,7 +1123,6 @@ impl Server {
                 "schedules: {set} {} set",
                 if set == 1 { "scan is" } else { "scans are" }
             ));
-            (self.log)(NOT_RUN_YET);
         }
         self.kept = Mutex::new(kept);
 
@@ -1430,7 +1517,7 @@ impl Server {
             Ok(ClientMessage::Schedules { id }) => self.schedules(caller, id, who),
             Ok(ClientMessage::Status { id }) => {
                 let reads_the_list = self.may_read_exclusions(who);
-                let (settings, in_the_list, folders, set, mut notes) = {
+                let (settings, in_the_list, folders, set, scheduled, mut notes) = {
                     let kept = self.kept();
                     let mut notes = self.notes_for_all(&kept);
                     // How the list of exclusions is kept is everybody's
@@ -1449,6 +1536,7 @@ impl Server {
                         folders.len() as u64,
                         reads_the_list.then(|| folders.to_vec()),
                         kept.schedules.get().schedules().len() as u64,
+                        self.runs_of_all(&kept),
                         notes,
                     )
                 };
@@ -1477,6 +1565,7 @@ impl Server {
                         exclusions_resting: stands.as_ref().map(|held| held.resting as u64),
                         exclusions_open: stands.as_ref().map(|held| held.open as u64),
                         schedules: Some(set),
+                        scheduled,
                         notes,
                         caller: Some(who.clone()),
                     },
@@ -2204,9 +2293,9 @@ impl Server {
     /// them is for whoever looks after the computer.
     fn schedule_notes(&self, kept: &Kept, who: &Identity) -> Vec<String> {
         let mut notes = kept.schedules.notes();
-        if !kept.schedules.get().schedules().is_empty() {
-            notes.push(NOT_RUN_YET.to_owned());
-        }
+        // A scan that was due and did not start is no scan in the
+        // night, which is everybody's to know.
+        notes.extend(self.not_started_note());
         if self.may_change(who) {
             notes.extend(kept.served.notes());
         }
@@ -2217,7 +2306,12 @@ impl Server {
     /// caller that may know which folders it names. How a place is
     /// written is asked of the system here: never while the lock on the
     /// state is held.
-    fn told(&self, schedule: &schedules::Schedule, with_names: bool) -> Scheduled {
+    fn told(
+        &self,
+        schedule: &schedules::Schedule,
+        served: &schedules::Served,
+        with_names: bool,
+    ) -> Scheduled {
         let (everything, folders, named) = match &schedule.what {
             schedules::What::Everything => (true, 0, None),
             schedules::What::Folders(folders) => (
@@ -2243,14 +2337,21 @@ impl Server {
             named,
             set: with_names.then(|| printable(&schedule.set, 64)),
             by: with_names.then(|| printable(&schedule.by, 512)),
+            // How its scans have gone is every caller's to know.
+            runs: served
+                .of(schedule.id)
+                .map(|remembered| self.runs(remembered)),
         }
     }
 
-    /// The schedules as an answer for `who`.
+    /// The schedules as an answer for `who`: `set` with what the
+    /// service remembers about each, which is `served`.
+    #[allow(clippy::too_many_arguments)]
     fn schedules_answer(
         &self,
         id: u64,
         set: &[schedules::Schedule],
+        served: &schedules::Served,
         added: Option<u64>,
         removed: Option<&schedules::Schedule>,
         notes: Vec<String>,
@@ -2262,10 +2363,10 @@ impl Server {
             schedules: Schedules {
                 schedules: set
                     .iter()
-                    .map(|schedule| self.told(schedule, with_names))
+                    .map(|schedule| self.told(schedule, served, with_names))
                     .collect(),
                 added,
-                removed: removed.map(|schedule| self.told(schedule, with_names)),
+                removed: removed.map(|schedule| self.told(schedule, served, with_names)),
                 notes,
             },
         }
@@ -2279,14 +2380,15 @@ impl Server {
         id: u64,
         who: &Identity,
     ) -> Result<(), Gone> {
-        let (set, notes) = {
+        let (set, served, notes) = {
             let kept = self.kept();
             (
                 kept.schedules.get().schedules().to_vec(),
+                kept.served.get().clone(),
                 self.schedule_notes(&kept, who),
             )
         };
-        let answer = self.schedules_answer(id, &set, None, None, notes, who);
+        let answer = self.schedules_answer(id, &set, &served, None, None, notes, who);
         caller.say(&answer)
     }
 
@@ -2651,10 +2753,10 @@ impl Server {
         // that it names and that the clock has reached. Its first scan
         // is at its next time, and one that is set a moment before its
         // time runs at that time.
-        let Some(served_up_to) = self
-            .clock
-            .look()
-            .and_then(|read| schedules::last_reached(days, at, read.local))
+        let read = self.clock.look();
+        let not_local = read.and_then(|read| read.not_local);
+        let Some(served_up_to) =
+            read.and_then(|read| schedules::last_reached(days, at, read.local))
         else {
             return caller.refuse(
                 id,
@@ -2673,13 +2775,23 @@ impl Server {
                     (
                         number,
                         kept.schedules.get().schedules().to_vec(),
+                        kept.served.get().clone(),
                         self.schedule_notes(&kept, who),
                     )
                 })
         };
         match outcome {
-            Ok((number, set, notes)) => {
-                let answer = self.schedules_answer(id, &set, Some(number), None, notes, who);
+            Ok((number, set, served, mut notes)) => {
+                // A schedule goes by the clock of this computer, and
+                // whoever sets one is told when that clock's local time
+                // is not what the schedules go by.
+                if let Some(why) = not_local {
+                    let said = scheduled::not_local_in_words(why);
+                    (self.log)(&format!("schedules: {said}"));
+                    notes.push(format!("{}{}", said[..1].to_uppercase(), &said[1..]));
+                }
+                let answer =
+                    self.schedules_answer(id, &set, &served, Some(number), None, notes, who);
                 caller.say(&answer)
             }
             Err(NotScheduled::NotSet(why)) => {
@@ -2806,6 +2918,7 @@ impl Server {
                         Ok((
                             schedule,
                             kept.schedules.get().schedules().to_vec(),
+                            kept.served.get().clone(),
                             self.schedule_notes(&kept, who),
                         ))
                     }
@@ -2814,8 +2927,27 @@ impl Server {
             };
         };
         match outcome {
-            Ok((schedule, set, notes)) => {
-                let answer = self.schedules_answer(id, &set, None, Some(&schedule), notes, who);
+            Ok((schedule, set, served, mut notes)) => {
+                // A scan of it that runs is not stopped by this: it
+                // runs on to its end, which is in the history, and
+                // whoever took the schedule back is told so.
+                if self.running_schedule.load(Ordering::SeqCst) == schedule.id
+                    && let Some(scan) = self.jobs.scheduled()
+                {
+                    (self.log)(&format!(
+                        "schedules: number {} was taken back while its scan runs, as scan \
+                         {scan}; that scan runs on to its end",
+                        schedule.id
+                    ));
+                    notes.push(format!(
+                        "A scan of this schedule runs at this moment, as scan {scan}. Taking \
+                         the schedule back does not stop it: it runs on to its end, which the \
+                         history has. A caller with administrator rights stops it by its \
+                         number"
+                    ));
+                }
+                let answer =
+                    self.schedules_answer(id, &set, &served, None, Some(&schedule), notes, who);
                 caller.say(&answer)
             }
             Err(None) => caller.refuse(
@@ -2956,6 +3088,77 @@ impl Server {
         ended.len() as u64
     }
 
+    /// Looks at the folders of the list once more when the scan with
+    /// the number `number` has ended: `list` and `held` are what the
+    /// scan left out, as it was settled when the scan started. What is
+    /// over by now leaves the list at once, and not only when the next
+    /// scan starts; `taken_out` counts those. Returns the entries, by
+    /// their numbers, that were left out and are no longer the folder
+    /// that was named, at the place where it was: what stood at such a
+    /// place while the scan ran was left out with it.
+    fn look_at_the_list_after(
+        &self,
+        number: u64,
+        list: &[exclusions::Folder],
+        held: &exclusions::Held,
+        taken_out: &mut u64,
+    ) -> Vec<u64> {
+        if held.folders.is_empty() {
+            return Vec::new();
+        }
+        let at_the_end = exclusions::held(&*self.system, list);
+        *taken_out += self.take_out(list, &at_the_end.over, &format!("scan {number} ended"));
+        held.not_as_in(&at_the_end)
+    }
+
+    /// Says in the log which entries of the list
+    /// [`look_at_the_list_after`](Self::look_at_the_list_after) found
+    /// moved: whoever set the list finds out here.
+    fn say_what_moved(&self, number: u64, moved: &[u64]) {
+        if moved.is_empty() {
+            return;
+        }
+        (self.log)(&format!(
+            "scan {number}: {} of the list {} left out when the scan started, and when it \
+             ended {} no longer the folder that was named, at the place where it was: what \
+             stood at that place in between was not scanned",
+            exclusions::numbered(moved),
+            if moved.len() == 1 { "was" } else { "were" },
+            if moved.len() == 1 {
+                "it was"
+            } else {
+                "they were"
+            }
+        ));
+    }
+
+    /// Says in the log, once for a scan and however many files it was,
+    /// that the system did not say where files are: folders that were
+    /// to be left out were scanned then, and whoever set them finds out
+    /// here.
+    fn say_what_was_not_told(&self, number: u64, report: &ScanReport) {
+        if report.stats.places_not_told == 0 {
+            return;
+        }
+        (self.log)(&printable(
+            &format!(
+                "scan {number}: the system did not say where {} {}, and nothing of that was \
+                 left out; the first time: {}",
+                report.stats.places_not_told,
+                if report.stats.places_not_told == 1 {
+                    "file or folder is"
+                } else {
+                    "files or folders are"
+                },
+                report
+                    .place_not_told_because
+                    .as_deref()
+                    .unwrap_or("no reason was given")
+            ),
+            SAID_CHARS,
+        ));
+    }
+
     /// Runs one scan for a caller: the request is checked, the scan gets
     /// its number, runs, and its report goes back in parts.
     fn scan<S: Read + Write + Send + Timeouts>(
@@ -3033,6 +3236,7 @@ impl Server {
             archives: scanner.options().archives.unpacks(),
             roots: asked.to_vec(),
             roots_more: 0,
+            schedule: None,
         };
         match self.history.started(number, &now(), who, &asked_for) {
             Ok(None) => {}
@@ -3096,7 +3300,7 @@ impl Server {
         let (events, queue) = mpsc::sync_channel::<(ServerMessage, usize)>(EVENT_QUEUE);
         let queued = AtomicUsize::new(0);
         let cancel = job.cancel_token().clone();
-        let (outcome, caller_is_there) = thread::scope(|scope| {
+        let (outcome, caller_is_there, moved) = thread::scope(|scope| {
             // Writes what the scan says while it runs.
             let writer = scope.spawn(|| {
                 for (message, size) in queue {
@@ -3124,6 +3328,15 @@ impl Server {
                 whose,
                 &leave_out,
             );
+            // What the scan left out was settled when it started. The
+            // folders are looked at once more now that it has ended,
+            // before the line about its end is written: that line says
+            // how many entries the service took out of the list for
+            // this scan.
+            let moved = match &outcome {
+                Ok(_) => self.look_at_the_list_after(number, &list, &held, &mut taken_out),
+                Err(_) => Vec::new(),
+            };
             // The line about its end, while the scan still has its
             // place. A scan that the status counts as ended is then in
             // the history as ended, a caller that has its report and
@@ -3141,7 +3354,13 @@ impl Server {
                 ),
                 Err(error) => (How::Failed, nothing_ran(&chain(error))),
             };
-            in_history.end(how, &ended);
+            in_history.end(
+                how,
+                &ScanEnd {
+                    list_taken_out: taken_out,
+                    ..ended
+                },
+            );
             // The scan has ended, whatever becomes of its report: its
             // place is free for the next one.
             drop(job);
@@ -3149,7 +3368,7 @@ impl Server {
             drop(events);
             // A writer that panicked has not delivered.
             let caller_is_there = writer.join().unwrap_or(false);
-            (outcome, caller_is_there)
+            (outcome, caller_is_there, moved)
         });
 
         match outcome {
@@ -3172,58 +3391,8 @@ impl Server {
                         ", and its caller is gone"
                     }
                 ));
-                // What the scan left out was settled when it started.
-                // The folders are looked at once more now that it has
-                // ended: if one of them is no longer the folder that
-                // was named, at the place where it was, then what stood
-                // at that place while the scan ran was left out with
-                // it, and whoever set the list finds out here.
-                if !held.folders.is_empty() {
-                    let at_the_end = exclusions::held(&*self.system, &list);
-                    let moved = held.not_as_in(&at_the_end);
-                    // What is over by now leaves the list at once, and
-                    // not only when the next scan starts.
-                    taken_out +=
-                        self.take_out(&list, &at_the_end.over, &format!("scan {number} ended"));
-                    if !moved.is_empty() {
-                        (self.log)(&format!(
-                            "scan {number}: {} of the list {} left out when the scan started, \
-                             and when it ended {} no longer the folder that was named, at the \
-                             place where it was: what stood at that place in between was not \
-                             scanned",
-                            exclusions::numbered(&moved),
-                            if moved.len() == 1 { "was" } else { "were" },
-                            if moved.len() == 1 {
-                                "it was"
-                            } else {
-                                "they were"
-                            }
-                        ));
-                    }
-                }
-                // If the system did not say where files are, folders
-                // that were to be left out were scanned, and whoever
-                // set them finds out here: once for a scan, however
-                // many files it was.
-                if report.stats.places_not_told > 0 {
-                    (self.log)(&printable(
-                        &format!(
-                            "scan {number}: the system did not say where {} {}, and nothing \
-                             of that was left out; the first time: {}",
-                            report.stats.places_not_told,
-                            if report.stats.places_not_told == 1 {
-                                "file or folder is"
-                            } else {
-                                "files or folders are"
-                            },
-                            report
-                                .place_not_told_because
-                                .as_deref()
-                                .unwrap_or("no reason was given")
-                        ),
-                        SAID_CHARS,
-                    ));
-                }
+                self.say_what_moved(number, &moved);
+                self.say_what_was_not_told(number, &report);
                 if !caller_is_there {
                     return Err(Gone);
                 }
@@ -3438,6 +3607,10 @@ fn as_an_end(report: &ScanReport, list_resting: u64) -> ScanEnd {
         files_left_out: report.stats.files_left_out,
         list_resting,
         why: None,
+        places_not_scanned: 0,
+        not_scanned: Vec::new(),
+        passed_over: Vec::new(),
+        list_taken_out: 0,
     }
 }
 
@@ -3484,6 +3657,10 @@ fn nothing_ran(why: &str) -> ScanEnd {
         files_left_out: 0,
         list_resting: 0,
         why: Some(why.to_owned()),
+        places_not_scanned: 0,
+        not_scanned: Vec::new(),
+        passed_over: Vec::new(),
+        list_taken_out: 0,
     }
 }
 
@@ -4202,6 +4379,7 @@ mod tests {
             archives: true,
             roots: vec!["/somewhere".to_owned()],
             roots_more: 0,
+            schedule: None,
         };
 
         // A scan whose thread a fault takes down: nobody writes its

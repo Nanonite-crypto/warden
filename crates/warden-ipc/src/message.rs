@@ -505,6 +505,12 @@ fn is_zero(count: &u64) -> bool {
     *count == 0
 }
 
+// As above.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_false(flag: &bool) -> bool {
+    !*flag
+}
+
 /// Where a scan stands.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Progress {
@@ -647,6 +653,9 @@ pub struct Record {
 pub enum Asked {
     /// A caller asked for it.
     User,
+    /// A schedule did: nobody asked for this scan at the time. It read
+    /// with the service's own rights, and so went by no name.
+    Schedule,
     /// In a way that this program does not know: a newer service wrote
     /// the entry.
     #[serde(other)]
@@ -710,6 +719,20 @@ pub struct ScanStart {
     /// How many more paths there were.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub roots_more: u64,
+    /// The number of the schedule that started it, if one did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<u64>,
+}
+
+/// A place that a schedule names and that its scan did not scan, as the
+/// history keeps it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotScanned {
+    /// Where the place is, as the service writes one for a person. A
+    /// long one is cut and says so.
+    pub place: String,
+    /// Why it was not scanned.
+    pub why: String,
 }
 
 /// A file that a scan reported, as the history keeps it.
@@ -756,14 +779,64 @@ pub struct ScanEnd {
     /// Why, for a scan that failed and for one of which nothing ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    /// How many of the places that its schedule names a scheduled scan
+    /// did not scan: nothing was there, something that is no folder, a
+    /// link, or a program that held the place. A scan that passed a
+    /// place over has not come to the end that anybody counts on.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub places_not_scanned: u64,
+    /// The first few of those places, each with why.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_scanned: Vec<NotScanned>,
+    /// What a scheduled scan passed over inside the places that it
+    /// scanned, a kind each with its number and a path or two: folders
+    /// that lay too deep, files and folders that another program held,
+    /// and what is not on this disk. A caller's scan says these in its
+    /// report, which its caller has; a scheduled scan has nobody to
+    /// send one to, so they are kept here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub passed_over: Vec<PassedOver>,
+    /// How many entries the service took out of the list of folders
+    /// that scans leave out when it looked at the list for this scan:
+    /// their folder was gone, or was not the folder that was named.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub list_taken_out: u64,
+}
+
+/// One kind of thing that a scheduled scan passed over inside the
+/// places that it scanned.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PassedOver {
+    /// Why, in the engine's word for it: `too_deep`, `held_back`,
+    /// `in_use`, `cloud_placeholder`.
+    pub why: String,
+    /// Whether these are folders. Files otherwise.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub folders: bool,
+    /// How many.
+    pub count: u64,
+    /// The first one or two, as the scan shows a path. A long one is
+    /// cut and says so.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
 }
 
 impl ScanEnd {
-    /// Whether the scan read no file and left something out: it found
-    /// nothing, and nobody looked. Not a clean result.
+    /// Whether the scan read no file and left something out, or passed
+    /// over places that it was to scan: it found nothing, and nobody
+    /// looked. Not a clean result.
     #[must_use]
     pub fn nothing_was_scanned(&self) -> bool {
-        self.files == 0 && self.folders_left_out + self.files_left_out > 0
+        self.files == 0 && self.folders_left_out + self.files_left_out + self.places_not_scanned > 0
+    }
+
+    /// Whether the scan did not look at all that it was to: it passed
+    /// a place of its schedule over, or something inside the places
+    /// that it scanned. Such a scan does not read as one that found
+    /// nothing, whatever it found.
+    #[must_use]
+    pub fn passed_something_over(&self) -> bool {
+        self.places_not_scanned > 0 || self.passed_over.iter().any(|kind| kind.count > 0)
     }
 }
 
@@ -894,6 +967,15 @@ pub struct Status {
     /// says nothing here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedules: Option<u64>,
+    /// How the scans of each schedule have gone, by the schedule's
+    /// number and in the order of the numbers. Told to every caller:
+    /// when the last one ran, whether it came to its end, how many of
+    /// its places it did not scan, when a scan last scanned them all,
+    /// and whether one runs. Empty from a service that runs no
+    /// schedule, and for a schedule about which nothing is remembered
+    /// yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scheduled: Vec<ScheduleRuns>,
     /// What is to be known about the service's state, a sentence for
     /// each thing: a file that could not be read or was put aside.
     /// Empty if all is as it should be.
@@ -1031,6 +1113,85 @@ pub struct Scheduled {
     /// caller that may know the folders.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
+    /// How its scans have gone, for every caller. Nothing from a
+    /// service that runs no schedules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs: Option<Runs>,
+}
+
+/// How a scan that a schedule started ended, as every caller is told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunEnd {
+    /// It ran to its end.
+    Finished,
+    /// It failed.
+    Failed,
+    /// An administrator stopped it.
+    Stopped,
+    /// It was given up as one that did not move.
+    GivenUp,
+    /// It was stopped because the service was stopped or the computer
+    /// shut down.
+    WithTheService,
+    /// In a way that this program does not know.
+    #[serde(other)]
+    Other,
+}
+
+/// The last scan that a schedule started, as every caller is told of
+/// it: when, how it ended, and how much of what the schedule names it
+/// did not scan. What it found is in the history, for whoever may read
+/// that.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastRun {
+    /// When it started, in UTC.
+    pub started: String,
+    /// When it ended, in UTC. Nothing while it runs, and nothing for a
+    /// scan under which the service ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<String>,
+    /// How it ended, if it has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub how: Option<RunEnd>,
+    /// How many of the places that the schedule names it did not scan.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub not_scanned: u64,
+    /// Whether it scanned nothing at all.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub nothing_scanned: bool,
+}
+
+/// How the scans of one schedule have gone, by the schedule's number:
+/// what `status` tells every caller of each.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduleRuns {
+    /// The schedule's number.
+    pub id: u64,
+    /// How its scans have gone.
+    #[serde(flatten)]
+    pub runs: Runs,
+}
+
+/// How the scans of one schedule have gone, as every caller is told.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Runs {
+    /// The last moment of the schedule that counts as served, as the
+    /// clock of the service's computer names it: `2026-12-24 03:00`.
+    /// The schedule is due again when that clock reaches its next
+    /// moment after this one.
+    pub served: String,
+    /// Whether a scan of it runs at this moment.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub running: bool,
+    /// The last scan that was started for it, if one ever was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<LastRun>,
+    /// When a scan last scanned every place that the schedule names,
+    /// in UTC, if one ever did. A place that has been passed over for
+    /// months shows here, where the last scan alone would not show it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all_scanned: Option<String>,
 }
 
 /// The scans that are set for a time of day, as one answer holds them:
@@ -1262,6 +1423,7 @@ mod tests {
                     exclusions_resting: Some(1),
                     exclusions_open: None,
                     schedules: Some(3),
+                    scheduled: Vec::new(),
                     notes: vec!["the settings could not be read".to_owned()],
                     caller: Some(Identity {
                         user: "S-1-5-21-1-2-3-1001".to_owned(),
@@ -1327,6 +1489,7 @@ mod tests {
                             archives: false,
                             roots: vec!["/home/x".to_owned()],
                             roots_more: 2,
+                            schedule: None,
                         }),
                         end: None,
                     }],
@@ -1498,6 +1661,7 @@ mod tests {
                 archives: true,
                 roots: vec!["C:\\Users\\x\\Downloads".to_owned()],
                 roots_more: 0,
+                schedule: None,
             }),
             end: Some(ScanEnd {
                 files: 1200,
@@ -1513,6 +1677,10 @@ mod tests {
                 files_left_out: 2,
                 list_resting: 3,
                 why: None,
+                places_not_scanned: 0,
+                not_scanned: Vec::new(),
+                passed_over: Vec::new(),
+                list_taken_out: 0,
             }),
         };
         let wire = json!({
@@ -1558,6 +1726,10 @@ mod tests {
                 files_left_out: 0,
                 list_resting: 0,
                 why: Some("no such folder".to_owned()),
+                places_not_scanned: 0,
+                not_scanned: Vec::new(),
+                passed_over: Vec::new(),
+                list_taken_out: 0,
             }),
         };
         let wire = json!({
@@ -1591,13 +1763,203 @@ mod tests {
             Ending::Other
         );
         assert_eq!(
-            serde_json::from_value::<Asked>(json!("schedule")).unwrap(),
+            serde_json::from_value::<Asked>(json!("a_watcher")).unwrap(),
             Asked::Other
         );
         assert_eq!(
             serde_json::from_value::<ReadAs>(json!("somebody")).unwrap(),
             ReadAs::Other
         );
+    }
+
+    /// A scan that a schedule started says so in the history, with the
+    /// schedule's number, and its end names the places that it did not
+    /// scan. A service that runs no schedule sends none of this, and a
+    /// caller that was built before it reads the rest.
+    #[test]
+    fn a_scheduled_scan_travels_with_its_schedule_and_the_places_it_passed_over() {
+        let start = ScanStart {
+            asked: Asked::Schedule,
+            read_as: ReadAs::Service,
+            archives: true,
+            roots: vec!["D:\\Games".to_owned(), "E:\\".to_owned()],
+            roots_more: 0,
+            schedule: Some(3),
+        };
+        let wire = json!({
+            "asked": "schedule", "as": "service", "archives": true,
+            "roots": ["D:\\Games", "E:\\"], "schedule": 3
+        });
+        assert_eq!(serde_json::to_value(&start).unwrap(), wire);
+        assert_eq!(serde_json::from_value::<ScanStart>(wire).unwrap(), start);
+
+        let end = ScanEnd {
+            files: 10,
+            detected: 0,
+            milliseconds: 5,
+            found: Vec::new(),
+            found_more: 0,
+            folders_left_out: 0,
+            files_left_out: 0,
+            list_resting: 0,
+            why: None,
+            places_not_scanned: 2,
+            not_scanned: vec![NotScanned {
+                place: "E:\\".to_owned(),
+                why: "nothing is there".to_owned(),
+            }],
+            passed_over: vec![PassedOver {
+                why: "held_back".to_owned(),
+                folders: false,
+                count: 3,
+                paths: vec!["D:\\Games\\a.bin".to_owned()],
+            }],
+            list_taken_out: 1,
+        };
+        let wire = json!({
+            "files": 10, "detected": 0, "milliseconds": 5,
+            "places_not_scanned": 2,
+            "not_scanned": [{"place": "E:\\", "why": "nothing is there"}],
+            "passed_over": [{"why": "held_back", "count": 3, "paths": ["D:\\Games\\a.bin"]}],
+            "list_taken_out": 1
+        });
+        assert_eq!(serde_json::to_value(&end).unwrap(), wire);
+        assert_eq!(serde_json::from_value::<ScanEnd>(wire).unwrap(), end);
+        // Files were read, so something was scanned.
+        assert!(!end.nothing_was_scanned());
+        // A scan that read no file and passed a place over found
+        // nothing because nobody looked.
+        assert!(
+            ScanEnd {
+                files: 0,
+                ..end.clone()
+            }
+            .nothing_was_scanned()
+        );
+        assert!(
+            !ScanEnd {
+                files: 0,
+                places_not_scanned: 0,
+                not_scanned: Vec::new(),
+                ..end.clone()
+            }
+            .nothing_was_scanned()
+        );
+        // And one that passed something over does not read as clean,
+        // by either of the two.
+        assert!(end.passed_something_over());
+        assert!(
+            ScanEnd {
+                places_not_scanned: 0,
+                not_scanned: Vec::new(),
+                ..end.clone()
+            }
+            .passed_something_over()
+        );
+        assert!(
+            ScanEnd {
+                passed_over: Vec::new(),
+                ..end.clone()
+            }
+            .passed_something_over()
+        );
+        assert!(
+            !ScanEnd {
+                places_not_scanned: 0,
+                not_scanned: Vec::new(),
+                passed_over: Vec::new(),
+                ..end
+            }
+            .passed_something_over()
+        );
+    }
+
+    /// How the scans of a schedule have gone is told to every caller,
+    /// under these names, and a schedule from a service that tells
+    /// none of it is read as one that was never run.
+    #[test]
+    fn how_a_schedules_scans_have_gone_travels_under_the_names_the_document_gives() {
+        let told = Scheduled {
+            id: 2,
+            days: Days::Daily,
+            at: TimeOfDay::new(3, 0).unwrap(),
+            everything: true,
+            folders: 0,
+            named: None,
+            set: None,
+            by: None,
+            runs: Some(Runs {
+                served: "2026-12-24 03:00".to_owned(),
+                running: true,
+                last: Some(LastRun {
+                    started: "2026-12-24T02:03:00Z".to_owned(),
+                    ended: Some("2026-12-24T02:40:00Z".to_owned()),
+                    how: Some(RunEnd::Finished),
+                    not_scanned: 1,
+                    nothing_scanned: false,
+                }),
+                all_scanned: Some("2026-12-23T02:41:00Z".to_owned()),
+            }),
+        };
+        let wire = json!({
+            "id": 2, "days": "daily", "at": "03:00", "everything": true,
+            "runs": {
+                "served": "2026-12-24 03:00",
+                "running": true,
+                "last": {
+                    "started": "2026-12-24T02:03:00Z",
+                    "ended": "2026-12-24T02:40:00Z",
+                    "how": "finished",
+                    "not_scanned": 1
+                },
+                "all_scanned": "2026-12-23T02:41:00Z"
+            }
+        });
+        assert_eq!(serde_json::to_value(&told).unwrap(), wire);
+        assert_eq!(serde_json::from_value::<Scheduled>(wire).unwrap(), told);
+        // What is empty is not sent.
+        let never = Runs {
+            served: "2026-12-24 03:00".to_owned(),
+            running: false,
+            last: None,
+            all_scanned: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&never).unwrap(),
+            json!({"served": "2026-12-24 03:00"})
+        );
+        let cut_off = LastRun {
+            started: "2026-12-24T02:03:00Z".to_owned(),
+            ended: None,
+            how: None,
+            not_scanned: 0,
+            nothing_scanned: true,
+        };
+        assert_eq!(
+            serde_json::to_value(&cut_off).unwrap(),
+            json!({"started": "2026-12-24T02:03:00Z", "nothing_scanned": true})
+        );
+        // The words for how one ended, and a word of a later version.
+        for (how, word) in [
+            (RunEnd::Finished, "finished"),
+            (RunEnd::Failed, "failed"),
+            (RunEnd::Stopped, "stopped"),
+            (RunEnd::GivenUp, "given_up"),
+            (RunEnd::WithTheService, "with_the_service"),
+        ] {
+            assert_eq!(serde_json::to_value(how).unwrap(), json!(word));
+            assert_eq!(serde_json::from_value::<RunEnd>(json!(word)).unwrap(), how);
+        }
+        assert_eq!(
+            serde_json::from_value::<RunEnd>(json!("paused")).unwrap(),
+            RunEnd::Other
+        );
+        // A schedule as an older service tells it.
+        let old: Scheduled = serde_json::from_value(
+            json!({"id": 2, "days": "daily", "at": "03:00", "everything": true}),
+        )
+        .unwrap();
+        assert_eq!(old.runs, None);
     }
 
     /// A setting that this build does not know is refused as a whole and
@@ -1857,6 +2219,7 @@ mod tests {
             }]),
             set: Some("2026-12-24T10:00:00Z".to_owned()),
             by: Some("S-1-5-21-1-2-3-500".to_owned()),
+            runs: None,
         };
         let for_a_user = Scheduled {
             named: None,
@@ -1873,6 +2236,7 @@ mod tests {
             named: None,
             set: None,
             by: None,
+            runs: None,
         };
         let answer = ServerMessage::Schedules {
             id: 11,
@@ -1938,12 +2302,41 @@ mod tests {
             exclusions_resting: None,
             exclusions_open: None,
             schedules,
+            scheduled: Vec::new(),
             notes: Vec::new(),
             caller: None,
         };
         assert_eq!(
             serde_json::to_value(status(Some(3))).unwrap()["schedules"],
             json!(3)
+        );
+        // And how the scans of each have gone, by its number, with what
+        // a schedule's own entry says of them, flat.
+        let with_runs = Status {
+            scheduled: vec![ScheduleRuns {
+                id: 3,
+                runs: Runs {
+                    served: "2026-12-24 03:00".to_owned(),
+                    running: false,
+                    last: None,
+                    all_scanned: Some("2026-12-23T02:41:00Z".to_owned()),
+                },
+            }],
+            ..status(Some(1))
+        };
+        let wire = serde_json::to_value(&with_runs).unwrap();
+        assert_eq!(
+            wire["scheduled"],
+            json!([{
+                "id": 3, "served": "2026-12-24 03:00", "all_scanned": "2026-12-23T02:41:00Z"
+            }])
+        );
+        assert_eq!(serde_json::from_value::<Status>(wire).unwrap(), with_runs);
+        assert!(
+            serde_json::to_value(status(Some(1)))
+                .unwrap()
+                .get("scheduled")
+                .is_none()
         );
         let of_an_older_service = serde_json::to_value(status(None)).unwrap();
         assert!(of_an_older_service.get("schedules").is_none());
@@ -1967,6 +2360,10 @@ mod tests {
             files_left_out,
             list_resting: 0,
             why: None,
+            places_not_scanned: 0,
+            not_scanned: Vec::new(),
+            passed_over: Vec::new(),
+            list_taken_out: 0,
         };
         assert!(end(0, 1, 0).nothing_was_scanned());
         assert!(end(0, 0, 2).nothing_was_scanned());

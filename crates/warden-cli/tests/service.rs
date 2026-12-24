@@ -787,7 +787,9 @@ fn a_service_that_keeps_nothing_has_no_history_and_says_so() {
 
 #[test]
 fn a_history_from_the_other_end_cannot_rewrite_the_terminal() {
-    use warden_ipc::{Asked, Ending, Found, History, PastScan, ReadAs, ScanEnd, ScanStart};
+    use warden_ipc::{
+        Asked, Ending, Found, History, NotScanned, PassedOver, PastScan, ReadAs, ScanEnd, ScanStart,
+    };
     // The escape in every place that takes text, texts without an end,
     // counts that are as large as a count gets, and a scan that has
     // neither a start nor an end.
@@ -811,6 +813,7 @@ fn a_history_from_the_other_end_cannot_rewrite_the_terminal() {
                                 archives: false,
                                 roots: vec![format!("C:\\a folder{ESCAPE}"), "r".repeat(100_000)],
                                 roots_more: u64::MAX,
+                                schedule: None,
                             }),
                             end: Some(ScanEnd {
                                 files: u64::MAX,
@@ -826,6 +829,10 @@ fn a_history_from_the_other_end_cannot_rewrite_the_terminal() {
                                 files_left_out: u64::MAX,
                                 list_resting: u64::MAX,
                                 why: None,
+                                places_not_scanned: 0,
+                                not_scanned: Vec::new(),
+                                passed_over: Vec::new(),
+                                list_taken_out: 0,
                             }),
                         },
                         PastScan {
@@ -846,6 +853,10 @@ fn a_history_from_the_other_end_cannot_rewrite_the_terminal() {
                                 files_left_out: 0,
                                 list_resting: 0,
                                 why: Some(format!("no such folder{ESCAPE}{}", "w".repeat(100_000))),
+                                places_not_scanned: 0,
+                                not_scanned: Vec::new(),
+                                passed_over: Vec::new(),
+                                list_taken_out: 0,
                             }),
                         },
                         PastScan {
@@ -857,6 +868,64 @@ fn a_history_from_the_other_end_cannot_rewrite_the_terminal() {
                             ending: Ending::Other,
                             start: None,
                             end: None,
+                        },
+                        // A scan on a schedule, with all that such a
+                        // scan can say.
+                        PastScan {
+                            scan: "run-9".to_owned(),
+                            started: "2026-12-25".to_owned(),
+                            ended: "2026-12-25".to_owned(),
+                            who: String::new(),
+                            administrator: true,
+                            ending: Ending::Finished,
+                            start: Some(ScanStart {
+                                asked: Asked::Schedule,
+                                read_as: ReadAs::Service,
+                                archives: true,
+                                roots: vec!["D:\\".to_owned()],
+                                roots_more: 0,
+                                schedule: Some(u64::MAX),
+                            }),
+                            end: Some(ScanEnd {
+                                files: 0,
+                                detected: 0,
+                                milliseconds: 5,
+                                found: Vec::new(),
+                                found_more: 0,
+                                folders_left_out: 0,
+                                files_left_out: 0,
+                                list_resting: 0,
+                                why: None,
+                                places_not_scanned: u64::MAX,
+                                not_scanned: vec![NotScanned {
+                                    place: format!("E:\\a place{ESCAPE}{}", "q".repeat(100_000)),
+                                    why: format!("nothing is there{ESCAPE}{}", "y".repeat(100_000)),
+                                }],
+                                passed_over: vec![
+                                    PassedOver {
+                                        why: "held_back".to_owned(),
+                                        folders: false,
+                                        count: u64::MAX,
+                                        paths: vec![
+                                            format!("D:\\held{ESCAPE}{}", "h".repeat(100_000)),
+                                            "D:\\second".to_owned(),
+                                        ],
+                                    },
+                                    PassedOver {
+                                        why: "in_use".to_owned(),
+                                        folders: true,
+                                        count: 1,
+                                        paths: vec!["D:\\one folder".to_owned()],
+                                    },
+                                    PassedOver {
+                                        why: format!("of_a_later_kind{ESCAPE}"),
+                                        folders: false,
+                                        count: 2,
+                                        paths: Vec::new(),
+                                    },
+                                ],
+                                list_taken_out: u64::MAX,
+                            }),
                         },
                     ],
                     omitted: u64::MAX,
@@ -889,12 +958,26 @@ fn a_history_from_the_other_end_cannot_rewrite_the_terminal() {
         "    what was scanned is not known: the line about its start is not in the history\n",
         "2026-12-24  ended in a way that this program does not know\n",
         "    by S-1-5-21-7\n",
+        // The scan on a schedule: nobody's, and what it did not look
+        // at is said as loudly as a finding would be.
+        "2026-12-25  finished  0 files, 0 detected, ",
+        ", 18,446,744,073,709,551,615 places of its schedule not scanned: nothing was scanned\n",
+        "    by schedule 18446744073709551615, with the service's own rights and by no name; \
+         scan run-9\n",
+        "    not scanned  E:\\a place",
+        "    and 18,446,744,073,709,551,614 more places that the history does not name\n",
+        "    passed over  18,446,744,073,709,551,615 files that another program held back, the \
+         first: D:\\held",
+        "    passed over  1 folder that another program held: D:\\one folder\n",
+        "    passed over  2 files (of_a_later_kind",
+        "    the service took 18,446,744,073,709,551,615 folders out of the list of what scans \
+         leave out: each was gone, or was not the folder that was named\n",
         "Note: the history is not whole",
     ] {
         assert!(said.contains(expected), "{expected:?} is missing in {said}");
     }
     assert!(!said.contains('\u{1b}'), "{said:?}");
-    assert!(said.len() < 20_000, "{} bytes", said.len());
+    assert!(said.len() < 30_000, "{} bytes", said.len());
     // An answer about everybody's scans does not end with the words
     // about the caller's own.
     assert!(
@@ -1472,10 +1555,9 @@ fn a_list_of_folders_from_the_other_end_cannot_rewrite_the_terminal() {
     assert!(said.len() < 40_000, "{} bytes", said.len());
 }
 
-/// What a service says while a schedule is set and nothing runs it.
-const NOT_RUN_YET: &str = "Note: scans that are set for a time of day are kept and are not run \
-                           yet: this build of the service has no scheduler, so no scan starts \
-                           at the time that a schedule names\n";
+/// What is said of a schedule whose time has not come since it was
+/// set.
+const NOT_RUN_YET: &str = "No scan of it has run yet.";
 
 #[test]
 fn scans_are_set_for_a_time_of_day_shown_and_taken_back_through_the_command_line() {
@@ -1510,9 +1592,10 @@ fn scans_are_set_for_a_time_of_day_shown_and_taken_back_through_the_command_line
         );
         assert!(set.starts_with(&head), "{set}");
         assert!(set.contains("\n     set 20"), "{set}");
-        // Nothing runs it yet, and the command says what the service
-        // says about that.
-        assert!(set.ends_with(&format!("\n\n{NOT_RUN_YET}")), "{set}");
+        // Its time has not come yet, and the command says so. A
+        // service in order has nothing to add about its schedules.
+        assert!(set.ends_with(&format!("\n     {NOT_RUN_YET}\n")), "{set}");
+        assert!(!set.contains("Note:"), "{set}");
         // The schedules by themselves are the same without the first
         // line.
         let listed = stdout_of(&mut ask(&["schedules"]));
@@ -1540,7 +1623,12 @@ fn scans_are_set_for_a_time_of_day_shown_and_taken_back_through_the_command_line
             ),
             "{status}"
         );
-        assert!(status.ends_with(NOT_RUN_YET), "{status}");
+        // And how the scans of each have gone, which every caller is
+        // told.
+        assert!(
+            status.ends_with(&format!("                Number 1: {NOT_RUN_YET}\n")),
+            "{status}"
+        );
 
         // Two folders, every day, and then there are two schedules.
         let set = stdout_of(
@@ -1672,9 +1760,21 @@ fn scans_are_set_for_a_time_of_day_shown_and_taken_back_through_the_command_line
 
 #[test]
 fn schedules_from_the_other_end_cannot_rewrite_the_terminal() {
-    use warden_ipc::{Days, Scheduled, ScheduledFolder, TimeOfDay};
+    use warden_ipc::{Days, LastRun, RunEnd, Runs, Scheduled, ScheduledFolder, TimeOfDay};
 
-    let schedule = |id: u64, named: bool| Scheduled {
+    let runs = |how: Option<RunEnd>, running: bool| Runs {
+        served: format!("2026-12-24 03:00{ESCAPE}"),
+        running,
+        last: Some(LastRun {
+            started: format!("2026-12-24T03:00:00Z{ESCAPE}{}", "s".repeat(20_000)),
+            ended: how.map(|_| format!("2026-12-24T04:00:00Z{ESCAPE}")),
+            how,
+            not_scanned: u64::MAX,
+            nothing_scanned: true,
+        }),
+        all_scanned: Some(format!("2026-12-01T03:00:00Z{ESCAPE}")),
+    };
+    let schedule = move |id: u64, named: bool| Scheduled {
         id,
         days: Days::Sunday,
         at: TimeOfDay::new(3, 0).unwrap(),
@@ -1694,6 +1794,11 @@ fn schedules_from_the_other_end_cannot_rewrite_the_terminal() {
         }),
         set: named.then(|| format!("2026-12-24{ESCAPE}")),
         by: named.then(|| format!("S-1-5-21{ESCAPE}")),
+        runs: Some(if named {
+            runs(Some(RunEnd::Other), false)
+        } else {
+            runs(None, true)
+        }),
     };
     let (at, serving) = stand_in(honest_hello(), move |id| {
         vec![ServerMessage::Schedules {
@@ -1711,6 +1816,7 @@ fn schedules_from_the_other_end_cannot_rewrite_the_terminal() {
                         named: None,
                         set: None,
                         by: None,
+                        runs: None,
                     },
                 ],
                 added: Some(u64::MAX),
@@ -1735,6 +1841,15 @@ fn schedules_from_the_other_end_cannot_rewrite_the_terminal() {
         "       D:\\Same\n     set 2026-12-24",
         " by S-1-5-21",
         "  2  sunday at 03:00: 18,446,744,073,709,551,615 folders\n",
+        // How the scans of each have gone, in words that are the
+        // command's own, with the service's times made safe.
+        "     Its last scan started 2026-12-24T03:00:00Z",
+        ", in a way that this program does not know.\n",
+        "     That scan scanned nothing.\n",
+        "     That scan did not scan 18,446,744,073,709,551,615 places that the schedule \
+         names.\n",
+        "     A scan last scanned all that the schedule names 2026-12-01T03:00:00Z",
+        "     A scan of it has been running since 2026-12-24T03:00:00Z",
         "  3  daily at 23:59: everything\n",
         "Which folders a schedule names is shown to whoever may set one.",
         "Note: a file of the schedules was put aside",
@@ -1743,8 +1858,9 @@ fn schedules_from_the_other_end_cannot_rewrite_the_terminal() {
     }
     assert!(!said.contains('\u{1b}'), "{said:?}");
     // Two texts without an end in the one schedule that names its
-    // folders, and a note without one: each is cut.
-    assert!(said.len() < 20_000, "{} bytes", said.len());
+    // folders, one in what each schedule says of its last scan, and a
+    // note without one: each is cut.
+    assert!(said.len() < 30_000, "{} bytes", said.len());
 }
 
 /// A program that has the endpoint and is not the service: it answers
@@ -1932,6 +2048,21 @@ fn an_error_from_the_other_end_cannot_rewrite_the_terminal_either() {
                     exclusions_resting: Some(u64::MAX),
                     exclusions_open: Some(u64::MAX),
                     schedules: Some(u64::MAX),
+                    scheduled: vec![warden_ipc::ScheduleRuns {
+                        id: u64::MAX,
+                        runs: warden_ipc::Runs {
+                            served: format!("2026-12-24 03:00{ESCAPE}"),
+                            running: false,
+                            last: Some(warden_ipc::LastRun {
+                                started: format!("2026-12-24T03:00:00Z{ESCAPE}"),
+                                ended: Some(format!("2026-12-24T04:00:00Z{ESCAPE}")),
+                                how: Some(warden_ipc::RunEnd::Finished),
+                                not_scanned: u64::MAX,
+                                nothing_scanned: false,
+                            }),
+                            all_scanned: None,
+                        },
+                    }],
                     notes: vec![format!("the settings{ESCAPE} were put aside")],
                     caller: Some(warden_ipc::Identity {
                         user: format!("S-1-5-21{ESCAPE}"),
@@ -1946,6 +2077,15 @@ fn an_error_from_the_other_end_cannot_rewrite_the_terminal_either() {
     assert!(said.contains("Warden service 1.0"), "{said}");
     assert!(
         said.contains("Calling as      S-1-5-21") && said.contains(", with administrator rights"),
+        "{said}"
+    );
+    // How the scans of a schedule have gone, a line for each schedule.
+    assert!(
+        said.contains("                Number 18446744073709551615: Its last scan started 2026-12-24T03:00:00Z")
+            && said.contains(
+                " That scan did not scan 18,446,744,073,709,551,615 places that the schedule \
+                 names. No scan has scanned all that the schedule names yet.\n"
+            ),
         "{said}"
     );
     assert!(!said.contains('\u{1b}'), "{said:?}");
