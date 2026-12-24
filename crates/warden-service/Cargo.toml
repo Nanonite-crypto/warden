@@ -44,8 +44,10 @@ time.workspace = true
 # below the usual one ("Wdk"). The same layer opens a folder of the list
 # from the folder above it, one name at a time, which the usual layer
 # cannot do: it takes a whole path, and goes through a link in the
-# middle of one. Microsoft's own bindings, and already part of the
-# build.
+# middle of one. And the clock that the schedules go by: the time in
+# UTC ("SystemInformation") and what the zone that Windows is set to
+# makes of it ("Time"). Microsoft's own bindings, and already part of
+# the build.
 # The numbers of two options for opening a file, which the standard
 # library takes and does not name: not through a link, and without
 # reading. No function of it is called. Already part of the build.
@@ -66,7 +68,9 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_System_Ioctl",
     "Win32_System_Pipes",
     "Win32_System_Services",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_System_Time",
     "Win32_UI_Shell",
 ] }
 

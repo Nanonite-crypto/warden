@@ -28,7 +28,8 @@
 //!   [`places`] is what the system is asked about a folder for that.
 //! - [`schedules`] is the scans that an administrator set for a time
 //!   of day, as they are kept, and what the service remembers about
-//!   each. Nothing runs them yet.
+//!   each, and [`clock`] is the clock that they go by. Nothing runs
+//!   them yet.
 //!
 //! # What there is so far
 //!
@@ -77,6 +78,7 @@
 //! - a service that has more rights than a caller reads with the
 //!   caller's, or not at all.
 
+pub mod clock;
 pub mod exclusions;
 pub mod history;
 pub mod installed;
