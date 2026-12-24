@@ -430,6 +430,19 @@ one too many is the smaller mistake.
 is used then, and a certificate it knows nothing about counts as not
 checked.
 
+The service that Windows runs always checks so, and not by anybody's
+wish: the address that Windows would ask comes out of the file that is
+scanned, and the service would call it
+[as the computer](ARCHITECTURE.md#with-the-callers-rights). What that
+costs was seen on CI's Windows, where nothing was stored for the
+account that the service runs as. A scan on a schedule found the
+signature of Microsoft Corporation to hold for 169 files of an app of
+the Store and cleared none of them, each for the reason
+`revocation_unknown`; the same check with the network, asked about
+three of those files by the test's own process, called them trusted. [Whether that stays so](ROADMAP.md#open-decisions) is
+not decided. At the end of a scan on a schedule the service's log says
+how many files the check vouched for, and why not for the others.
+
 ## What a trusted signature changes
 
 One thing: the match of a rule that came with a rule bundle is recorded and

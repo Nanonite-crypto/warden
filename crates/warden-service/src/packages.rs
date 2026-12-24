@@ -187,6 +187,15 @@ impl ByWhereItIs {
     /// How many searches have ended before they came to an answer since
     /// this was last asked, and how many of them were not written to
     /// the log. The count begins anew with the question.
+    ///
+    /// The count is this way's, and not a scan's. The service hands
+    /// one way to its scans on a schedule and to no scan of a caller,
+    /// runs those scans one at a time and asks at the end of each, so
+    /// what was counted between two questions is one scan's. But for
+    /// this: a scan that was given up, whose thread comes back while
+    /// the next scan runs, can end one more search on its way out,
+    /// and that one is counted with the next scan's. It is a number in
+    /// a line of the log, and is left so.
     pub fn take_ended(&self) -> (u64, u64) {
         let ended = self.ended.swap(0, Ordering::SeqCst);
         (ended, ended.saturating_sub(WRITTEN_ONE_BY_ONE))

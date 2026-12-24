@@ -473,7 +473,11 @@ that scans leave out](#the-folders-that-scans-leave-out).
   `warden scan --offline` does. The price is known: a certificate that
   Windows has nothing stored about counts as not checked, its file is
   not trusted, and the match of a published rule in it is reported
-  where it might have been held back.
+  where it might have been held back. A caller's report says so with
+  the finding, and for a scan on a schedule the service's log says
+  [how many files that was](#scans-that-are-set-for-a-time-of-day).
+  On CI's runner it was every signed file of the package that was
+  scanned: [169 of 169](ROADMAP.md#the-fifth-step-as-built).
 
 ### The endpoint
 
@@ -1570,7 +1574,12 @@ registration tells it to, which it does
 [not yet](#what-is-not-there-yet), and a third end would then leave
 the computer without the service. A rest and that day are times in
 UTC, and neither holds for longer than it was meant to from any look:
-a clock can be wrong when one is written.
+a clock can be wrong when one is written. The same goes for the times
+from which the day is reckoned, of which the last two are kept. One
+that lies more than a day after the time that is being written was
+left by a wrong clock and is forgotten then: kept, it would stay the
+later of the two for good, the two would never again be within a day
+of each other, and the rule would never hold again.
 
 **Notes that cannot be written, or cannot be used.** An end that
 cannot be written when its scan has ended is kept and written at a
@@ -1601,20 +1610,40 @@ The watch is over the scan from its first question, which drives
 there are, to the look at the list of folders to leave out that
 follows it: that look asks the system about folders as the scan does,
 so the scan's thread makes it before it claims the scan to write its
-end. The looks at the list that the clock's own thread makes once an
-hour, and that the start of the service makes, are watched by nothing.
+end. It is kept also when no schedule is left: a scan whose schedule
+was taken back runs on to its end, and can wait in a call like any
+other.
+
+The looks at the list that the clock's own thread makes once an hour,
+and that the start of the service makes, are watched by nothing. If
+the clock's thread waited in one of them, no look at the clock would
+be made, and nothing starts a scan but a look. That is said, where it
+cannot be mended from inside: the service keeps when it last looked
+at its clock, in time that no setting of a clock moves, and once that
+is more than five minutes ago while a schedule is set, every caller is
+told that no scan on a schedule starts and for how many minutes the
+service has not looked. Nothing is written about it, since the look
+that would write is the one that does not come.
 
 Nothing reaches into the call that such a scan waits in. Its thread
-is left where it is until it comes back or the service ends, and holds
-nothing that anybody else needs: no lock, no place, and the end of the
-service does not wait for it. Whose the scan is, its thread's or the
-look's, is settled by one word that each side changes in one step. The
-thread takes it before it writes that the scan has started and again
-before it writes how it ended, and the look takes it to give the scan
-up; whichever is second finds that it is, and a thread that comes back
-to a scan which was given up writes nothing. No more than two such
-threads are left behind: after the second, no scan on a schedule
-starts until one of them comes back or the service is started anew.
+is left where it is until it comes back or the service ends. It holds
+no lock and no place among the scans, and the end of the service does
+not wait for it. What it does hold is what it had open: the folders on
+its way and the file that it was at stay open for as long as it waits,
+so a drive that it was reading may not be taken out cleanly before the
+service is started anew, which was not tried. Whose the scan is, its
+thread's or the look's, is settled by one word that each side changes
+in one step. The thread takes it before it writes that the scan has
+started and again before it writes how it ended, and the look takes it
+to give the scan up; whichever is second finds that it is, and a
+thread that comes back to a scan which was given up writes nothing.
+Neither does one that a fault in the service ends where it waited: the
+thread knows which scan it was in, and of a scan that was given up it
+takes back its count among the threads that are left behind and
+nothing else, since what the looks keep is about the next scan by
+then. No more than two such threads are left behind: after the second,
+no scan on a schedule starts until one of them comes back, or the
+service or the computer is started anew.
 
 **Each place by itself, and said when it was not scanned.** A caller's
 scan fails as a whole when one of its paths cannot be opened, because
@@ -1628,6 +1657,24 @@ each, the history names each with why, and every caller is told how
 many there were and when a scan last scanned them all. What the scan
 passed over inside a place, a file that was held back or a folder that
 lay too deep, is kept in the history too, since nobody has its report.
+
+**What the check of who signed a file said.** In a caller's report
+every finding that gives way to a signature says what the check found.
+Nobody is handed the report of a scan on a schedule. Its end in the
+history has counts and a few names, and whoever reads there that a
+night's scan reported the files of a signed program is not told why
+the signature did not count. So the service writes one line about it
+at the end of such a scan, if the check was asked at all: how many
+files it was asked about, how many it vouched for, and for the files
+that are reported why not, by the check's
+[own word for the reason](TRUST.md), the reason of the most files
+first, each with what the check said of the first such file. That
+names who signed a file and no place, and it is cut and made
+printable, since a name in a certificate is somebody else's text. For
+the installed service the line matters more than elsewhere: it
+[asks nothing of the network](#with-the-callers-rights), so
+`revocation_unknown` is what it says of a signature that holds
+wherever Windows has nothing stored about the certificates.
 
 **Who is told what.** Every caller is told when each schedule runs,
 how much it scans, when its last scan ran, how that ended, and how
@@ -1732,17 +1779,21 @@ no settings and no record on its own, and says what it found.
   its numbers, or its program ends, it stays down until the computer
   starts again or an administrator starts it. Windows can be told to
   start a service again, and is not told so yet.
-- **A scan on a schedule, by the service that Windows runs.** A
-  schedule can be set, shown and taken back, the service starts its
-  scan when the time comes, and what becomes of a scan that does not
-  come to its end is built:
+- **Scans on a schedule, for anybody but a test.** A schedule can be
+  set, shown and taken back, the service starts its scan when the time
+  comes, and what becomes of a scan that does not come to its end is
+  built:
   [scans that are set for a time of day](#scans-that-are-set-for-a-time-of-day).
-  All of it was run by the service as a test puts it together and by
-  its program in a terminal. The installed service has run no
-  schedule, which is the last of
-  [that step](ROADMAP.md#the-third-part-of-it-so-far), and that
-  Windows starts the service again after a failure waits for the
-  second piece's run in the virtual machine.
+  The service that Windows runs has run schedules by the computer's
+  clock on CI's Windows, which is
+  [the last step](ROADMAP.md#the-fifth-step-as-built). The branch that
+  all of it is on is not merged, none of it has run in the virtual
+  machine, and that Windows starts the service again after a failure
+  waits for the second piece's run there.
+- **A signature that counts for the installed service** on a computer
+  where Windows has nothing stored about its certificates: there the
+  service clears no file by a signature, as that step found on CI's
+  runner. [Open](ROADMAP.md#open-decisions), and the author's.
 
 ## Design rules
 
@@ -2003,16 +2054,24 @@ the open file before its first byte is read, and the reading holds to
 the bound as well: a file can grow while it is read, and some say
 nothing true of their size, so a file from which more bytes come than
 the bound is left where that shows. Either way the file is in the
-report as skipped, with the reason `too_large`, and the scan goes on.
-Without a bound, a file of terabytes that holds nothing, which takes a
-second to make, keeps a scan at one place for hours. The same word is
-the reason of a file that is larger than the limit for content and so
-was checked by its hash alone: that one is among the files that were
-scanned in part, this one among those that were skipped. No detector
-that reads content loses a file by the bound, since it is larger than
-that limit. What a file over the bound loses is the check of its hash,
-and a list of hashes does not say how large the files are that it
-names.
+report as skipped, with the reason `too_large_to_read`, and the scan
+goes on. Without a bound, a file of terabytes that holds nothing,
+which takes a second to make, keeps a scan at one place for hours. The
+word is another than `too_large`, the reason of a file that is larger
+than the limit for content and so was checked by its hash alone: that
+one is among the files that were scanned in part, this one among those
+that were skipped, and a program that reads a report tells them apart
+by the word. No detector that reads content loses a file by the bound,
+since it is larger than that limit. What a file over the bound loses
+is the check of its hash, and a list of hashes does not say how large
+the files are that it names.
+
+The bound is for one file and not for a scan. A thousand files of just
+under 4 GiB are some four terabytes to hash, and a scan that hashes
+them takes a step with every piece that it reads, so nothing that
+[watches it](#scans-that-are-set-for-a-time-of-day) gives it up.
+Whether a scan on a schedule is to have a longest time as a whole is
+[not decided](ROADMAP.md#open-decisions).
 
 **Steps.** A scan counts its steps on the token that it is cancelled
 by: a name that a walker lists, a file that a worker begins, a piece

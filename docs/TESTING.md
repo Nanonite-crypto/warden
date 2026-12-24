@@ -4054,12 +4054,138 @@ Six cannot fail:
 With these, 468 changes were made to the code of the scans on a
 schedule.
 
+**After the review** of the cut
+([what it found](ROADMAP.md#the-schedulers-second-cut-as-built)), six
+tests more on every system:
+
+| Where | What is tested |
+|---|---|
+| The notes: the unit test of the day without scans in `schedules.rs`, with more in it | One time far ahead and then two real ones an hour apart hold the scans back for a day. A time a day after the one that is written is kept, one a second later is forgotten, and the far time is forgotten whichever of the two it is |
+| The scheduler's own functions: the unit test of a fault in `server/scheduled.rs`, with more in it, and 1 more | A thread that a fault ends leaves the scheduler free if its scan was its own, at each of the four points at which it can be, and leaves a scan that was given up as it is but for the count of the threads that are left behind. The line of the log about what the check of who signed a file said: none for a scan that asked about no file, the reason of the most files first and two of as many by their words, the first file of each, and a name that somebody else wrote cut and made printable |
+| The engine's report: 1 unit test in `report.rs` | The word of every reason why a file was skipped or scanned in part is the one that a report has the reason under, and a file that was not read and one that was only hashed have two words |
+| The real service in memory: 4 more tests in `tests/scheduled.rs`, and one with more in it | A fault that ends the thread of a scan which was given up, while the next schedule's scan runs: nothing of the second scan, the history or the notes changes. A fault that ends the thread of a scan which is its own: the scan has an end in the history that says so, its place is free, and the next look finds it without an end in the notes and runs it once more. A scan whose schedule was taken back, which is watched and given up. A service that has stopped looking at its clock, as every caller is told it. And in the test of a package that a scan on a schedule comes to: the line about the check after each of the three scans |
+
+27 changes to that code were made on Linux: 17 to the mends, and 10 to
+the line about the check. 25 made a test fail when they were first
+run. Two did not: nothing tried a fault in the thread of a scan that
+is the thread's own, which the first cut built, and nothing held the
+word of a reason to what a report says. Each has its test now, in the
+table above, and all 27 make one fail. That is 495 changes to the code
+of the scans on a schedule.
+
 **Not shown.** A scan that waits in a real call of a real system: a
-detector and a stand-in of the test's own wait in its place. A thread that is left behind for good, and what a service does
-that has two of them for a week. A computer that really sleeps. A file
-that grows while it is read, on Windows: the file that says nothing
-true of its size is one of Linux. And the installed service, which has
-run no schedule yet.
+detector and a stand-in of the test's own wait in its place. A thread
+that is left behind for good, and what a service does that has two of
+them for a week. A computer that really sleeps. A file that grows
+while it is read, on Windows: the file that says nothing true of its
+size is one of Linux. And a scan that does not end, with the installed
+service: the next part ran schedules that went well.
+
+### Scans on a schedule, with the installed service
+
+The last step of the scans on a schedule
+([ROADMAP.md](ROADMAP.md#the-fifth-step-as-built)): one test,
+`tests/installed_schedules.rs`, in which nothing stands in for
+anything. It installs the service as `tests/installed.rs` does, with a
+database of signatures and a rule bundle of its own, makes the second
+user, waits for the computer's clock, and takes all of it off again.
+So it runs only where two switches of the environment are set, which
+the test job of CI sets and nothing else does:
+`WARDEN_SERVICE_INSTALL_TESTS`, which says that the machine may be
+changed, and `WARDEN_SCHEDULE_TESTS`. Anywhere else it says that it
+did not run. The kit for the virtual machine does not carry it.
+
+Nothing in it is malware. The "threat" is a few harmless bytes whose
+hash a throwaway database names, and the bundle's one rule matches
+every file there is: it stands in for a published rule that is wrong
+about clean files, which is the kind of finding that gives way to a
+signature.
+
+| What the test does | What it asserts |
+|---|---|
+| Sets three schedules for the minute after next, by the service's own clock. It finds that minute through the service's answers: a schedule that is set counts as served up to the last moment that the clock has reached, so the date that the answer gives says on which side of a time of day the clock is, and a dozen schedules that are set and taken back find the minute | The first scan ends within the seven minutes that the test waits for it, ran to its end, and is in the history as started by a schedule and read as the service |
+| Has the second user ask for a schedule and for taking one back, ask what the schedules are, and start `warden service schedules` | Both are refused for want of an administrator's rights, and nothing was changed. The user is told the three schedules with their times and how much each scans, and for none which folders, who set it or when. When the scans have run: how each ended and how many places it did not scan; no scan of a schedule is in the history that this user is told; and the command line names none of the folders |
+| Has the second user take away one of the two folders of the first schedule and put a junction in its place, to a folder with a threat in it | One place was not scanned, it is named with "there is a link at its place, and no folder", the files that were read and reported are those of the other folder, and nothing that was found lies behind the link |
+| Has a package of the Store scanned that Windows itself names: the largest in the folder of the Store's apps that has the two files of a package and a manifest, and at most 200 files | From the line that the service's log has about the check of who signed a file: the check was asked; no file was passed by for another reason than that the revocation of a certificate is not known or that the signature does not cover the file; and a signature was found to hold for more files than the package has files that begin as a program begins. Where files were cleared and the history names every file that is reported, the manifest is not among them and the signature file is |
+| Sets a schedule for everything, and stops its scan once it runs | Windows named at least one drive, the drive that Windows is on is among them, and the scan is in the history and in what a caller is told as stopped |
+
+What is not known before a run is collected and said at the end, all
+of it together, so that one run tells as much as it can. And the same
+package is then asked about by the test's own process, without the
+network and with it. That is another account than the service's, so it
+is printed to be read beside what the service said, and asserts
+nothing.
+
+**On CI**, where it has run twice.
+
+The first run, of `dc3bff4`: 1,150 tests on Linux, none failed. On
+Windows 1,235 passed and this one failed, in the row of the package
+and in nothing else. The scan had read 170 files in 2,467 ms and
+reported all 170, the manifest among them, and the test said "no file
+of the package was vouched for". Why not, nothing said: the test
+printed the lines of the log that have "schedule" in them, and the
+line about the end of that scan has not.
+
+The second run, of `8b6e8e2`, with the line about the check in the
+log, the test going by it, and the mends after the review: 1,156 tests
+on Linux and 1,243 on Windows, none failed. What the test printed:
+
+- The installed service runs as LocalSystem and keeps
+  `SeChangeNotifyPrivilege` and `SeImpersonatePrivilege`. It scans
+  with the hash layer, the rule bundle, the heuristics and the check
+  of who signed a file, whose list has two publishers.
+- "a schedule for the minute after next: its scan had ended 182 s
+  after the service was installed and started". In the first run it
+  was 181.
+- The second user "puts a link where the folder was (exit code 0)",
+  and the log has "scan 1: a place of schedule 12 was not scanned:
+  ...\swapped: there is a link at its place, and no folder" and "scan
+  1: finished, 2 files, 2 detected, 0.01 s; 1 of the 2 places of
+  schedule 12 was not scanned".
+- Windows names 50 folders of packages, 13 of them in the folder of
+  the Store's apps with the two files and a manifest. The one that was
+  scanned is `Microsoft.SecHealthUI_1000.29700.1004.0_x64__8wekyb3d8bbwe`,
+  with 170 files, 4 of which begin as a program begins. Its two files
+  have 57,960 and 12,274 bytes.
+- "scan 2: finished, 170 files, 170 detected, 2.17 s", and the line
+  that the test goes by: "scan 2: the check of who signed a file was
+  asked about 170 files and vouched for 0. Why not, for those that are
+  reported: 169 revocation_unknown (the first: signed for Microsoft
+  Corporation, which is on the trust list, but it could not be found
+  out whether a certificate of the chain was revoked); 1 invalid (the
+  first: this is the signature file of a package, and a signature does
+  not cover itself)".
+- "a file that its package clears: NOT SHOWN. The signature was found
+  to hold for 169 files, and for none of them Windows knew whether a
+  certificate was revoked: the installed service asks nothing of the
+  network, and Windows had nothing stored about these certificates for
+  the account that the service runs as. Every such file is reported".
+- As the test's own process, about the block map, the manifest and
+  `AppxMetadata\CodeIntegrity.cat` of that package. Without the
+  network: the way comes to the package, the package route finds a
+  signature that holds, of Microsoft Corporation, under Microsoft
+  Marketplace CA G 028, Microsoft MarketPlace PCA 2011 and Microsoft
+  Root Certificate Authority 2011, with the revocation not known, and
+  the check says the same `revocation_unknown` as the service. With
+  the network: the same signature, revocation checked, and "trusted,
+  Microsoft Corporation, by the package" for all three.
+- Everything, as the installed service: Windows named the drives, the
+  scan started at `C:\` and `D:\`, and it had read 36 files when the
+  test stopped it. In the first run it had read 8.
+
+So the way to a file's package was gone with the rights of the
+installed service, on a package of Windows' own, for every file of
+it: 165 files that are no program had a signature found to hold, and
+only the package's does that for them. And no file was cleared by it,
+on a computer where Windows had nothing stored about the
+certificates: [what that means](ROADMAP.md#open-decisions) is the
+author's to decide.
+
+**Not shown.** A file that its package clears, with the installed
+service. The installed service stopped under a scan on a schedule by
+Windows' own service manager: the test stops it when nothing runs. A
+restart of the computer, and a schedule that comes due while it is
+off: those are for the virtual machine.
 
 ### What of the service is not tested
 

@@ -1806,7 +1806,9 @@ impl Server {
         }
         // How many searches for a file's package ended before they came
         // to one: the way's count, which is this scan's, since no other
-        // scan goes that way and one such scan runs at a time.
+        // scan goes that way and one such scan runs at a time. The
+        // thread of a scan that was given up, coming back meanwhile,
+        // can add one of its own: see `ByWhereItIs::take_ended`.
         if let Some(way) = &self.way {
             let (ended, not_written) = way.take_ended();
             if ended > 0 {

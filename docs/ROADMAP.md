@@ -3766,13 +3766,15 @@ control as built and not the first version.
 
 Begun on 2026-12-24, on the branch `phase-6-schedules`, in the order
 that [the layout](#the-third-pieces-fourth-step-as-laid-out) gives at
-its top. Four of five steps are built, the fourth in two cuts: **a
+its top. All five steps are built, the fourth in two cuts: **a
 schedule runs when its time comes**, with the service's own rights,
-and a scan of that kind goes the way to a file's package; and a scan
-that does not come to its end is counted, run once more, rested or
-given up. The fifth step, the installed service on CI's Windows, is
-not built, and the review has not read the second cut. So scans on a
-schedule are still for nobody but a test.
+and a scan of that kind goes the way to a file's package; a scan that
+does not come to its end is counted, run once more, rested or given
+up; and the service as Windows runs it has run its schedules by the
+computer's own clock, on CI's Windows. The review has read the second
+cut, and what it found is mended. It has not read the fifth step, the
+branch is not merged, and nothing of it has run in the virtual
+machine. So scans on a schedule are still for nobody but a test.
 
 | Step | Ends with | Where it stands |
 |---|---|---|
@@ -3780,7 +3782,7 @@ schedule are still for nobody but a test.
 | 2. The requests, who is told what, the command line | An administrator sets a schedule and takes it back, every caller is told when each runs, and `warden service schedules` does all three | Built, and reviewed: what the review found is at the end of this part |
 | 3. The way to a file's package by where the open file is | A scan with the service's own rights clears a file of a signed package without going by a name | Built, after it was [tried on CI's Windows](TESTING.md#the-way-to-a-files-package-tried) before any of it was written, and reviewed: what the review found is at the end of this part. The service's program is given the way with the scheduler's first cut |
 | 4. The scheduler | A scan starts at its time, each place of its schedule by itself, and a scan that does not end is counted and stopped as the layout has it | Built, in two cuts: [the rule for moments, and a scan that goes well](#the-schedulers-first-cut-as-built), and [everything about a scan that does not end](#the-schedulers-second-cut-as-built). The watch over a scan that does not move is not as the layout has it, in two things, and one file has a bound that the layout did not have: both are in the second cut's part |
-| 5. On CI's Windows | The installed service runs a schedule a minute ahead, with the real clock | Not built. That Windows starts the service again by itself is not part of it: that is the registration, which waits for the run in the virtual machine |
+| 5. On CI's Windows | The installed service runs a schedule a minute ahead, with the real clock | [Built](#the-fifth-step-as-built), and run there twice. The first run found what the documents had in one sentence and no test had tried: the installed service asks nothing of the network, and where Windows has nothing stored about a signature's certificates, it clears no file by a signature. That Windows starts the service again by itself is not part of the step: that is the registration, which waits for the run in the virtual machine |
 
 **The first step: what is kept.**
 
@@ -4155,10 +4157,9 @@ when its time came. This one is **what becomes of a scan that does
 not come to its end**: one that the service was stopped under, one
 under which the service ended, one whose end could not be written, and
 one that does not move. With it, the scheduler is built as far as it
-can be without the installed service, which is the fifth step. Scans
-on a schedule are still for nobody but a test: the branch is not
-merged, the review has not read this cut, and the installed service
-has run no schedule.
+can be without the installed service, which is
+[the fifth step](#the-fifth-step-as-built). The review has read this
+cut, and what it found is at the end of this part.
 
 The review was asked six things before this was written, and what it
 answered is in the table and in the list of decisions below.
@@ -4187,7 +4188,7 @@ the night's scan off. So the engine has a bound: **a file of more
 than 4 GiB is not read**. The system is asked for the size of the open
 file before its first byte, and a file from which more comes than the
 bound is left where that shows. It is reported as skipped, with a
-reason of its own, `too_large`, and the scan goes on. The last lines
+reason of its own, `too_large_to_read`, and the scan goes on. The last lines
 of a report say it next to the result, and "No threats found." does
 not stand alone over a scan that passed one over. The history of a
 scheduled scan counts such files among what the scan passed over. The
@@ -4200,6 +4201,12 @@ that it names, so whether one of them is a file of gigabytes is not
 known. The bound is for every scan, a caller's and the command line's
 too, and no option of a program sets it. It is the agent's number, and
 the author's to change.
+
+The bound is for one file, and a scan has none. A thousand files of
+just under 4 GiB are some four terabytes to hash, and such a scan
+moves all the time, so the watch does not give it up: the review said
+so when it read the cut. Whether a scan on a schedule is to have a
+longest time as a whole is [the author's to decide](#open-decisions).
 
 **Decided while it was built**, by the agent and by the review's
 answers, and open to the author:
@@ -4231,9 +4238,9 @@ answers, and open to the author:
   every caller is told so, where the first cut tried and counted a
   scan that did not start with every look.
 - No more than two scans that were given up are left behind. After
-  the second, no scheduled scan starts until one of them comes back or
-  the service is started anew, and every caller is told. The review
-  asked for a bound, and two is its example.
+  the second, no scheduled scan starts until one of them comes back,
+  or the service or the computer is started anew, and every caller is
+  told. The review asked for a bound, and two is its example.
 - When a scan that was given up comes back, nothing of it is used. It
   writes no second end, and the notes and the history are what they
   were. Who has a scan is settled by one word that its thread and the
@@ -4295,6 +4302,30 @@ where it was written. And Windows itself was asked which drives
 on the runner, each the top of a volume and each opened to be listed.
 [TESTING.md](TESTING.md#the-schedulers-second-cut) has the numbers.
 
+**What the review found in it**, when it read the cut at `dc3bff4`.
+Its verdict was that the cut does what it had asked for, point by
+point, with two defects to mend before the last stop. Both were in
+what had been pushed, and neither had a test.
+
+| What the review found | What was done | How it is tested |
+|---|---|---|
+| The times at which scans had no end are kept as the last two, by sorting. One time from a wrong clock, years ahead, stays the later of the two for good; the two are then never within a day of each other, and "after two scans without an end within a day, none starts for a day" never holds again. The reviewer tried it, with the two functions copied into a program of his own | Before a time is written, what lies more than a day after it is forgotten | One far time and then two real ones an hour apart: scans are held back. A time a day ahead is kept, and one a second later is forgotten |
+| A scan that was given up, whose thread then ends by a fault where it waited and not by coming back: on its way out the thread sets free what the looks keep, which by then is about another scan; it is never counted out of the threads that are left behind; and the scan gets a second end in the history. Read, not tried | The thread knows the scan that it is in. If that scan was given up, the thread counts itself out, says so in the log, and touches nothing else, and the history's line gets no second end | A scan is given up where it opens its place, the next schedule's scan starts and is held at a file, and then the first thread fails: the second scan is still the scan that runs, nothing was written to the history or the notes, and no scan is found without an end |
+| The watch does not run when no schedule is left: a scan whose schedule was taken back runs on unwatched | The watch is kept before the look returns for want of a schedule | Such a scan, which waits and is given up like any other |
+| A look that waits on the clock's thread stops every schedule and nothing says so. The review advised against a thread of its own for the hourly look, and for saying it | The service keeps when it last looked at its clock. More than five minutes later, while a schedule is set, every caller is told that no scan on a schedule starts and for how many minutes the service has not looked | A service that has looked and then does not: nothing is said at five minutes, it is said at six and at sixty-six, to a user and to an administrator, and no longer after the next look. Nothing is said where no schedule is set |
+| "Until the service is started anew": or the computer. And a thread that is left behind holds something after all, the folders and the file that it had open, so a drive may not be taken out cleanly; not tried | The sentences, in the log, in what a caller is told and in the documents | The strings, where a test compares them |
+| A file that was not read and a file that was only hashed have one word, `too_large`, in two lists of a report | The file that was not read is `too_large_to_read`. Layout 9 was given to nobody with the old word | Every reason's word is held to the one that a report has it under |
+| The bound is for one file, not for a scan | Said [next to the bound](#the-schedulers-second-cut-as-built), and [open to the author](#open-decisions) | Nothing to test |
+
+A code change for each mend was then tried on Linux, as before: 17,
+of which 15 made a test fail. The two that did not each showed a test
+that was wanting. One is from the first cut: a fault that ends the
+thread of a scan which is that thread's own was to leave the scan with
+an end in the history that says so, and nothing tried it; a test does
+now, and finds the scan run once more by the next look. The other is
+the word of a reason, which nothing held to what a report says. With
+the tests added, all 17 make one fail.
+
 **Not watched.** The watch is over a scan on a schedule. The same
 questions are asked of the system where nothing watches: by the look
 at the list that the clock's thread makes once an hour, by the one
@@ -4302,16 +4333,117 @@ that the start of the service makes, and by a caller's scan. On
 Windows the service's openings of folders and files by a name are told
 not to wait for a program that holds what is opened, and no call that
 waits for good is known. If one did on the clock's thread, no look at
-the clock would be made any more, no schedule would run and nothing
-would say so. Whether the hourly look is to have a thread of its own
-is asked of the review.
+the clock would be made any more and no schedule would run. That is
+said now, by the service to every caller, as the table above has it.
+The hourly look stays on the clock's thread, on the review's advice.
 
 **Not shown.** The drives with the rights of the installed service:
 the test that asks Windows for them runs as an administrator. A scan
 that waits in a real call of a real system: the tests hold a scan by a
-detector and a stand-in for the system that wait. A thread that is left behind for good. A computer
-that really sleeps. And everything with the installed service, which
-is the fifth step.
+detector and a stand-in for the system that wait. A thread that is
+left behind for good. A computer that really sleeps. And what becomes
+of a scan that does not end with the installed service:
+[the fifth step](#the-fifth-step-as-built) ran schedules that went
+well.
+
+###### The fifth step, as built
+
+Built on 2026-12-24, on the same branch: one test,
+`tests/installed_schedules.rs`, which runs where the machine may be
+changed and a test may wait for the clock for minutes. That is CI's
+Windows and nowhere else. Nothing stands in for anything in it. The
+service is the one that Windows runs, as the system and with the two
+privileges that it keeps, installed with a database of signatures and
+with a rule bundle whose one rule matches every file: the stand-in for
+a published rule that is wrong about clean files, which is the kind of
+finding that gives way to a signature. The clock is the computer's,
+and the second user is a user of the computer.
+
+| What the layout asked for | What the run of `8b6e8e2` showed |
+|---|---|
+| A schedule a minute ahead runs with the service's rights and is in the history as scheduled | Three schedules, set for the minute after next by the service's own clock, which the test finds through the service's answers. The first scan had ended 182 seconds after the service was installed: the three minutes for which a service that has just started does nothing about a schedule, and the scan. The history has it as started by a schedule and read as the service |
+| The second user is refused one, and is told what a user is told | Refused to set one and to take one back, as a caller who is no administrator. Told when each runs, how much it scans, how its last scan ended and how many places that did not scan; not which folders, who set them or when. The command line, started by that user, names no folder |
+| A folder that the second user replaced by a link is not scanned, and nothing behind the link is opened | The second user took the folder away and put a junction in its place, to a folder with a threat in it. The scan did not scan the place, "there is a link at its place, and no folder", read the two files of the schedule's other folder and nothing else, and every caller is told that one place was not scanned |
+| The installed service scans a file in a package | A package of the Store that the runner has: 170 files, 4 of which begin as a program begins. The service came to the package by where each open file is, with its own rights, and Windows found the package's signature to hold for 169 of them; the 170th is the signature file, which nothing covers. **None of them was cleared**, which is the next block |
+| Not in the layout's list: "everything", with the rights of the installed service, which the second cut had left open | Windows named the drives, `C:\` and `D:\` on the runner, and the scan started at both. An administrator stopped it after 36 files, and it is in the history and in what every caller is told as stopped |
+
+**What the first run found.** The first run, of `dc3bff4`, held in
+every row but the fourth: all 170 files of the package were reported,
+and the test took that for a way to the package that had failed with
+the service's rights. It had not.
+[The installed service asks nothing of the network](ARCHITECTURE.md#with-the-callers-rights).
+To learn whether a certificate was revoked, Windows may call a server
+that the certificate names; the certificate comes out of the file that
+is scanned; and the service would make that call as the computer. So a
+signature counts for the installed service only where Windows has
+stored that its certificates were not revoked, and on the runner it
+had nothing stored. The check found the signature of Microsoft
+Corporation to hold for 169 files and vouched for none of them, each
+for the reason `revocation_unknown`. The test's own process, an
+administrator's, then asked about three files of the same package:
+without the network it was told the same, and with it "trusted,
+Microsoft Corporation, by the package".
+
+The second piece knew the price, and the architecture document has
+it in a sentence: such a file "is not trusted, and the match of a
+published rule in it is reported where it might have been held back".
+The run gives it a number. On a computer where
+Windows has nothing stored, the installed service clears nothing by a
+signature, and a rule that is wrong about a signed program is reported
+for every file of it. Whether that is to stay so is
+[the author's to decide](#open-decisions).
+
+The first run could say none of this. Nobody is handed the report of
+a scan on a schedule, in which every finding says what the check
+found; the history has counts and a few names; and the test printed
+only some lines of the service's log. Two things came of it:
+
+- At the end of a scan on a schedule the service writes one line about
+  what the check of who signed a file said: how many files it was
+  asked about, how many it vouched for, and for those that are
+  reported why not, by reason, each with what was said of one file.
+- The test goes by that line, and asserts what a run can show whatever
+  a Windows has stored: that the check was asked, that no file was
+  passed by for a reason which says that the check did not come to
+  the package or could not ask, and that a signature was found to
+  hold for more files than the package has programs, which only the
+  package's own signature can do for them. Whether a file was cleared
+  is printed as a result, whichever it is.
+
+**What it costs to remember nothing**, which the review of the third
+step asked to have measured. What a package is worth is read anew for
+every file of it: the two files that describe it, 58 KB and 12 KB in
+this package, and Windows' word on the signature in them. The scan of
+the 170 files, every one of them asked about, took 2.47 seconds in the
+first run and 2.17 in the second, with the service as the tests build
+it, which is without optimisation. That is 13 to 15 thousandths of a
+second for a file, reading and rules included. A scan asks about a
+file only when a finding in it would give way, which with rules that
+are right about most files is a few files in a night. Nothing is
+remembered, as built.
+
+**Decided while it was built**, by the agent, and open to the author:
+
+- The test asserts nothing about whether a file is cleared, since that
+  is Windows' to say and differs from one computer to the next.
+- What the check said is in the log and not in the history. The
+  history's layout and the protocol are as they were. A place for it
+  in the history would show it to an administrator who reads no log,
+  and is not built.
+- The review asked that the test fail when the history names fewer
+  files than a scan reports, since the names then do not say which
+  files were cleared. Where nothing is cleared, every file is
+  reported, and such a test fails in every run. The counts in the
+  log's line are exact, and the test goes by them in place of the
+  names.
+
+**Not shown.** A file that its package clears, with the installed
+service: Windows had nothing stored. A scan on a schedule under which
+Windows' own service manager stops the service, and which is run once
+more when it is started again: the test stops the service at its end,
+when nothing runs. That Windows starts the service again after a
+failure. And all of it in the virtual machine, whose kit does not
+carry this test.
 
 ## Decisions
 
@@ -4517,7 +4649,9 @@ is the fifth step.
 | 2026-12-24 | The service in a terminal runs schedules as the installed one does. Its scheduled scans are in the administrators' history like every scheduled scan, so a user who runs it without an administrator's rights reads of them in the terminal's log and not in the history. Left so, and asked of the review. |
 | 2026-12-24 | The scheduler's second cut, as it was built: what becomes of a scan on a schedule that does not come to its end. No moment gets more than two scans, whatever ended the first and whatever ended the second. A scan under which the service ended is marked in the notes by the look that finds it, in one writing with the count and with a rest if one is due; its time is when it was found, which errs to the side of fewer scans. A rest never holds for longer than a week and a day from any look, and a day without scans never for longer than two: a time that lies further ahead was left by a wrong clock. The review was asked before it was written and agreed to each. |
 | 2026-12-24 | The watch over a scan on a schedule counts looks at the clock and not minutes, and goes by steps of the scan and not by files that were finished: thirty looks in a row that find the scan where the look before left it, and the scan is given up. Both against the layout, on the review's word: a computer that slept has made one look, and a large file is no reason to give a scan up. Nothing reaches into the call that a scan waits in, against the layout as well: the thread is left behind, holds nothing that anybody needs, and nothing of it is used if it comes back. No more than two are left behind, after which no scan on a schedule starts until one comes back or the service is started anew. |
-| 2026-12-24 | A scan reads no file of more than 4 GiB. The system is asked for the size of the open file before its first byte, a file from which more comes is left where that shows, and such a file is reported as skipped with the reason `too_large`, in layout 9 of a scan's report: "No threats found." does not stand alone over it. Before, a scan read every file to its end, and a file of terabytes that holds nothing kept a scan at one place for hours; with a watch that gives such a scan up, that is a way for a user to switch a night's scan off. For every scan, and no option of a program sets it. Asked for by the review; the number is the agent's, and the author's to change. |
+| 2026-12-24 | A scan reads no file of more than 4 GiB. The system is asked for the size of the open file before its first byte, a file from which more comes is left where that shows, and such a file is reported as skipped with the reason `too_large_to_read`, another word than the `too_large` of a file that was only hashed, in layout 9 of a scan's report: "No threats found." does not stand alone over it. Before, a scan read every file to its end, and a file of terabytes that holds nothing kept a scan at one place for hours; with a watch that gives such a scan up, that is a way for a user to switch a night's scan off. For every scan, and no option of a program sets it. Asked for by the review; the number is the agent's, and the author's to change. |
+| 2026-12-24 | A service that has not looked at its clock for more than five minutes, while a schedule is set, tells every caller that no scan on a schedule starts and for how long it has not looked. Nothing starts a scan but a look, and a look that waits somewhere writes no line. The look at the list that is made once an hour stays on the clock's thread. The review's advice, in place of a thread of its own for that look. |
+| 2026-12-24 | At the end of a scan on a schedule the service's log says what the check of who signed a file said: how many files it was asked about, how many it vouched for, and for the files that are reported why not, by reason. Nobody is handed the report of such a scan, where each finding says it. The agent's, after the first run with the installed service left that question without an answer. |
 
 ## Open decisions
 
@@ -4558,9 +4692,32 @@ is the fifth step.
 - **How large a file a scan reads.** Since
   [the scheduler's second cut](#the-schedulers-second-cut-as-built) a
   scan passes over a file of more than 4 GiB, says so, and goes on.
-  The review asked for a bound, the number is the agent's, and no
-  option sets it. A smaller one passes over more; a larger one keeps
-  a scan longer at one file. The author's to change.
+  That is every scan, the command line's and a caller's too, where
+  such a file was checked by its hash before: the image of a disk, or
+  the archive of a game. The review asked for a bound, the number is
+  the agent's, and no option sets it. A smaller one passes over more;
+  a larger one keeps a scan longer at one file. The author's to
+  change.
+- **What a signature is worth to the installed service.** The
+  installed service asks nothing of the network, so that a file cannot
+  make the system call a server of the file's choosing. A signature
+  then counts only where Windows has stored that its certificates were
+  not revoked, and [on CI's runner](#the-fifth-step-as-built) nothing
+  was stored: of 169 files of a package of the Store whose signature
+  held, a scan on a schedule cleared none, and reported the match of a
+  rule in every one. Three ways are open. Leave it: the service then
+  reports what a scan with the network may hold back, and its log
+  says for how many files that was. Let the installed service ask the
+  network: the call is made as the computer, to an address out of a
+  file that any user can put on the disk. Or count a signature that
+  holds and whose revocation is not known, for the service only: that
+  is what Windows itself does, and what the decision of 2026-11-21
+  ruled out for every scan. Nothing is changed.
+- **Whether a scan on a schedule has a longest time as a whole.** The
+  bound above is for one file, and the watch gives up a scan that does
+  not move. A scan that moves all the time through terabytes of large
+  files is neither, and runs for as long as it takes; the next
+  schedule waits behind it. The review named it. Nothing is built.
 - **Real samples, scanned and never run.** Asked on 2026-11-25: whether
   Warden's detection can be measured on real malware, scanned inside the
   offline virtual machine and never executed. The evaluation says it can,

@@ -15,7 +15,8 @@ hardware and reviews it before the next one starts:
 > that run on a schedule, has begun: the first of its four pieces is
 > built, the second but for its run in a virtual machine, and of the
 > third the first three of five steps, the third of them but for one
-> decision that is the author's, and the fourth in part.** The scan
+> decision that is the author's, and the fourth on a branch of its own
+> that is not merged.** The scan
 > engine has three detection layers: hash matching, YARA rules, and
 > heuristics that judge a Windows executable by its structure. It looks
 > inside zip archives, and it reads a path as it is written, so a file
@@ -726,9 +727,20 @@ many places it did not scan. A scan that the end of the service cut
 off is run once more and no more often, a schedule whose scans keep
 ending so rests for a week, and a scan that does not move for thirty
 looks at the clock is given up, so that the next one has its turn.
-The service that Windows runs has started no scan on a schedule yet,
-and a review has not read the second cut, so this is for nobody but a
-test.
+The service that Windows runs has run its schedules by the computer's
+own clock on CI's Windows: a scan for the minute after next, a folder
+that a second user had replaced by a link, which was not scanned, a
+signed app of the Store, and everything. That run also put a number to
+a price that was known. The installed service asks nothing of the
+network, so that a file cannot make the system call a server of the
+file's choosing, and where Windows has nothing stored about a
+signature's certificates the service clears no file by a signature:
+of 169 signed files of that app, a rule that matches every file was
+reported in all of them, and the same check with the network, asked
+about three of them, called them trusted.
+[What to do about that](docs/ROADMAP.md#open-decisions) is not
+decided. The branch is not merged, and none of it has run in the
+virtual machine, so this is still for nobody but a test.
 
 ## How this project is built
 
