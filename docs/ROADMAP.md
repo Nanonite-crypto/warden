@@ -2323,24 +2323,33 @@ anywhere but with an administrator or in the mode for developers; a
 junction takes no such right.
 
 The rows are cut where Windows cuts. The review tried the opening that
-the way makes, in a folder of its own on that Windows 11, on every
-kind of thing that can carry the name. Windows answers by what the
-thing itself was made as, and never by what it leads to: that a folder
-is there, for a folder, for a junction to a folder or to nothing, and
-for a symbolic link for a folder, whether it leads to a folder or to a
+the way makes, in a folder of its own on that Windows 11, on a folder,
+a file, and the links that a person can put under a name: a junction,
+and a symbolic link of either kind. Windows answered by what the thing
+itself was made as, and not by what it leads to: that a folder is
+there, for a folder, for a junction to a folder or to nothing, and for
+a symbolic link for a folder, whether it leads to a folder or to a
 file; that a link was met, for a symbolic link for a file, whether it
-leads to a file, to a folder or to nothing; and it opens a file, also
+leads to a file, to a folder or to nothing; and it opened a file, also
 under a name in other upper and lower case. So the way cannot tell a
 folder from a folder's link without a second opening, and has no cause
 to: it goes into neither, and going on upwards clears nothing by
 itself, since a package that is found further up still has to vouch
-for these bytes.
+for these bytes. Not tried: the other things that Windows keeps as a
+link of a kind, such as a file whose content is kept in the cloud. The
+way goes by what Windows answers there as well: what is opened as a
+file is the file, a link that is met ends the search, and anything
+else is the fourth row's.
 
-In the third row the way and the search by names differ, on purpose.
-The search by names goes through a file's link: it takes one that
-leads to a file for the file, and goes on past one that leads to a
-folder or to nothing. The way ends at each of them. It is the stricter
-of the two every time, and the finding stays.
+At a link the way and the search by names differ, on purpose. The
+search by names goes through a link and asks what is at its end: it
+takes a file's link that leads to a file for the file, as the review
+saw on that Windows 11, and goes on past one that leads to a folder or
+to nothing. The way looks at no link's end. At a file's link it ends,
+so in the third row it is the stricter of the two every time, and the
+finding stays. What the search by names makes of a folder's link that
+leads to a file was not tried; the way goes on past it, as the second
+row says.
 
 The way asks 32 folders, the file's own included, as the search by
 names does.
