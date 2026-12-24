@@ -1548,6 +1548,10 @@ mod tests {
             unreachable!("not asked here")
         }
 
+        fn open_the_way(&self, _place: &Place) -> Result<Vec<File>, NotOpened> {
+            unreachable!("not asked here")
+        }
+
         fn start(
             &self,
             _path: &std::path::Path,

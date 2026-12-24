@@ -214,6 +214,15 @@ impl Tree for Unix {
 /// | What is at the last name, on another volume | The place's volume is away, or another lies over it |
 /// | The system refuses | No answer |
 fn open_once(place: &Place) -> Result<File, NotOpened> {
+    down(place, true, &mut |_| {})
+}
+
+/// The way down to `place`, as [`open_once`] has it, with every folder
+/// that was passed handed to `passed` as it is left: the root of
+/// everything first, each still held. What is at the place itself is
+/// returned and not handed over: open to be listed with `to_list`, and
+/// otherwise held as a folder on the way is.
+fn down(place: &Place, to_list: bool, passed: &mut dyn FnMut(File)) -> Result<File, NotOpened> {
     // Checked as a whole first: one name means one name.
     path_of(place).map_err(NotOpened::Failed)?;
     let on_its_volume = |about: &fs::Metadata| format!("{DEVICE}{}", about.dev()) == place.volume;
@@ -229,6 +238,9 @@ fn open_once(place: &Place) -> Result<File, NotOpened> {
         let about = at.metadata().map_err(NotOpened::Failed)?;
         if !on_its_volume(&about) {
             return Err(NotOpened::NoVolume);
+        }
+        if !to_list {
+            return Ok(at);
         }
         return File::open("/").map_err(NotOpened::Failed);
     }
@@ -274,7 +286,7 @@ fn open_once(place: &Place) -> Result<File, NotOpened> {
         }
         let next = OpenOptions::new()
             .read(true)
-            .custom_flags(if last {
+            .custom_flags(if last && to_list {
                 // To be read, for its listing. Not through a link, and
                 // without waiting for anything that it might have
                 // become since the look.
@@ -292,7 +304,7 @@ fn open_once(place: &Place) -> Result<File, NotOpened> {
                 "what is on the way to the place changed while it was being opened",
             )));
         }
-        at = next;
+        passed(std::mem::replace(&mut at, next));
     }
     Ok(at)
 }
@@ -351,6 +363,13 @@ impl Unix {
 impl System for Unix {
     fn open(&self, place: &Place) -> Result<File, NotOpened> {
         super::twice(|| open_once(place))
+    }
+
+    fn open_the_way(&self, place: &Place) -> Result<Vec<File>, NotOpened> {
+        let mut way = Vec::with_capacity(place.names.len() + 1);
+        let last = down(place, false, &mut |folder| way.push(folder))?;
+        way.push(last);
+        Ok(way)
     }
 
     fn open_to_list(&self, place: &Place) -> Result<File, NotOpened> {

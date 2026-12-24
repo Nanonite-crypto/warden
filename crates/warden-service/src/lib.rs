@@ -30,6 +30,9 @@
 //!   of day, as they are kept, and what the service remembers about
 //!   each, and [`clock`] is the clock that they go by. Nothing runs
 //!   them yet.
+//! - [`packages`] is the way to a file's package for a scan that the
+//!   service makes with its own rights, which goes by no name. No such
+//!   scan is made yet, so nothing but the tests goes that way.
 //!
 //! # What there is so far
 //!
@@ -84,6 +87,7 @@ pub mod history;
 pub mod installed;
 pub mod jobs;
 pub mod log;
+pub mod packages;
 pub mod places;
 pub mod request;
 pub mod schedules;

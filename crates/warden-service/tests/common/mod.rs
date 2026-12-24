@@ -906,6 +906,16 @@ pub struct Asked {
     /// Names of folders at whose place another folder is found when
     /// the place is opened to be listed: the folder at this path.
     listed_elsewhere: std::sync::Mutex<Vec<(String, PathBuf)>>,
+    /// Files, by their names, of which the system says that they are
+    /// at another place than the one that they are at.
+    said_to_be_at: std::sync::Mutex<Vec<(String, Place)>>,
+    /// Names that are not opened as a file from an open folder: for
+    /// each, whether another program holds it, and otherwise the
+    /// system refuses.
+    not_opened_as_files: std::sync::Mutex<Vec<(String, bool)>>,
+    /// Every name that was asked for as a file in an open folder, with
+    /// the name of that folder: kept once a test asks for it.
+    asked_for: std::sync::Mutex<Option<Vec<(String, String)>>>,
 }
 
 /// What a test does at a start: see [`Asked::at_each_start`].
@@ -943,7 +953,50 @@ impl Asked {
             drives: std::sync::atomic::AtomicBool::new(false),
             not_to_be_listed: std::sync::Mutex::new(Vec::new()),
             listed_elsewhere: std::sync::Mutex::new(Vec::new()),
+            said_to_be_at: std::sync::Mutex::new(Vec::new()),
+            not_opened_as_files: std::sync::Mutex::new(Vec::new()),
+            asked_for: std::sync::Mutex::new(None),
         })
+    }
+
+    /// Says that a file called `name` is at `place`, whatever place it
+    /// is at: what the system says of a file whose folder was moved
+    /// since, or what a system would say that is wrong.
+    pub fn says_that_it_is_at(&self, name: &str, place: Place) {
+        self.said_to_be_at
+            .lock()
+            .unwrap()
+            .push((name.to_owned(), place));
+    }
+
+    /// Says that the system refuses to open what is called `name` as a
+    /// file from an open folder.
+    pub fn is_refused_as_a_file(&self, name: &str) {
+        self.not_opened_as_files
+            .lock()
+            .unwrap()
+            .push((name.to_owned(), false));
+    }
+
+    /// Says that another program holds what is called `name` back when
+    /// it is opened as a file from an open folder.
+    pub fn is_held_as_a_file(&self, name: &str) {
+        self.not_opened_as_files
+            .lock()
+            .unwrap()
+            .push((name.to_owned(), true));
+    }
+
+    /// Every name that was asked for as a file in an open folder since
+    /// the call before this one, with the name of the folder that it
+    /// was asked for in, in the order of the asking. The first call
+    /// begins the keeping and returns nothing.
+    pub fn asked_for_as_files(&self) -> Vec<(String, String)> {
+        self.asked_for
+            .lock()
+            .unwrap()
+            .replace(Vec::new())
+            .unwrap_or_default()
     }
 
     /// Says that whoever opens the place of a folder called `name` to
@@ -1240,6 +1293,13 @@ impl Places for Asked {
         if place.names.last().is_some_and(|name| hidden.contains(name)) {
             return Err(io::Error::other("the stand-in does not say"));
         }
+        let elsewhere = self.said_to_be_at.lock().unwrap();
+        if let Some((_, said)) = elsewhere
+            .iter()
+            .find(|(name, _)| place.names.last() == Some(name))
+        {
+            return Ok(said.clone());
+        }
         Ok(place)
     }
 
@@ -1258,6 +1318,27 @@ impl Tree for Asked {
     }
 
     fn file(&self, folder: &fs::File, name: &std::ffi::OsStr) -> Result<fs::File, Unopened> {
+        let written = name.to_string_lossy().into_owned();
+        if let Some(asked_for) = &mut *self.asked_for.lock().unwrap() {
+            let in_the_folder = self
+                .real
+                .place_of(folder)
+                .ok()
+                .and_then(|place| place.names.last().cloned())
+                .unwrap_or_default();
+            asked_for.push((in_the_folder, written.clone()));
+        }
+        let not_opened = self.not_opened_as_files.lock().unwrap();
+        match not_opened.iter().find(|(shut, _)| *shut == written) {
+            Some((_, true)) => return Err(Unopened::Held),
+            Some((_, false)) => {
+                return Err(Unopened::Failed(io::Error::other(
+                    "the stand-in does not open it",
+                )));
+            }
+            None => {}
+        }
+        drop(not_opened);
         self.real.file(folder, name)
     }
 }
@@ -1308,6 +1389,10 @@ impl System for Asked {
             return self.real.open_to_list(&self.place_at(path));
         }
         self.real.open_to_list(place)
+    }
+
+    fn open_the_way(&self, place: &Place) -> Result<Vec<fs::File>, NotOpened> {
+        self.real.open_the_way(place)
     }
 
     fn has_drives(&self) -> bool {

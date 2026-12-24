@@ -227,6 +227,24 @@ pub trait System: Places + Tree {
     /// As [`open`](Self::open).
     fn open_to_list(&self, place: &Place) -> Result<File, NotOpened>;
 
+    /// Opens every folder on the way to `place`: the top of its volume
+    /// first and the folder at the place itself last, each from the one
+    /// before it and as what it is, as [`open`](Self::open) goes there.
+    /// Each is open to be told about it and for nothing else: not to be
+    /// listed, and not to be asked who may do what with it.
+    ///
+    /// It is for the search for a file's package, which asks for two
+    /// names in the folders above a file: see
+    /// [`packages`](crate::packages). With more than that right, a
+    /// program that holds a folder on the way without sharing it would
+    /// keep the search from every file below it.
+    ///
+    /// # Errors
+    ///
+    /// As [`open`](Self::open), of the first folder on the way that
+    /// was not opened. "Nothing is there" is not asked twice here.
+    fn open_the_way(&self, place: &Place) -> Result<Vec<File>, NotOpened>;
+
     /// Opens what is at `path` for a scan to start at: a path that a
     /// caller named, in the form in which every name is taken as it is
     /// written. It is the one question here that goes by a whole path.
