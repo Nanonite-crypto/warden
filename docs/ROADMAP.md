@@ -3772,7 +3772,7 @@ schedule is set.
 | Step | Ends with | Where it stands |
 |---|---|---|
 | 1. A schedule as data, and its two files | `schedules.json` and `served.json` are parts of the service's state. The rule's one question of a clock is a function | Built |
-| 2. The requests, who is told what, the command line | An administrator sets a schedule and takes it back, every caller is told when each runs, and `warden service schedules` does all three | Built. A review reads both steps before the third |
+| 2. The requests, who is told what, the command line | An administrator sets a schedule and takes it back, every caller is told when each runs, and `warden service schedules` does all three | Built, and reviewed: what the review found is at the end of this part |
 | 3. The way to a file's package by where the open file is | A scan with the service's own rights clears a file of a signed package without going by a name | Not built. [Tried on CI's Windows](TESTING.md#the-way-to-a-files-package-tried) before any of it was written |
 | 4. The scheduler | A scan starts at its time, each place of its schedule by itself, and a scan that does not end is counted and stopped as the layout has it | Not built |
 | 5. On CI's Windows | The installed service runs a schedule a minute ahead, with the real clock | Not built. That Windows starts the service again by itself is not part of it: that is the registration, which waits for the run in the virtual machine |
@@ -3841,6 +3841,42 @@ for Windows ran in that one test on CI and nowhere else. And the
 installed service with a second user: these requests were tried with
 callers that the test names, as the requests about the list were
 before they were tried so.
+
+**The review of the first two steps**, of `73d48f1`. It read the three
+new files, the changes to the server, to the state and to the protocol,
+the command line and the documents, and of the tests those about the
+clock, the two writes, the caller's rights, and setting a schedule and
+taking it back. It did not build or run the program, and did not repeat
+the changes to the code. It found nothing that has to be mended before
+the third step.
+
+What it tried, on a Windows 11, reading only and not with this
+program: the call that the clock makes, with no zone given, returns
+what Windows shows as the local time at the same moment, and an hour
+more for a date in July, so it applies summer time. And of the 144
+zones that that Windows knows, on each day of 2026, the one furthest
+behind UTC is 12 hours behind and the one furthest ahead is 14 hours
+ahead: the two bounds of the clock's check refuse none of them.
+
+| What the review found | What is done about it |
+|---|---|
+| The notes take an entry for a number that is not in them. The end of a scan, written so for a schedule that was taken back while the scan ran, would bring the number back; and after a file of schedules was put aside, when numbers begin anew, it could land on another schedule | With the scheduler: an end is written only if the number is still there and its last scan is the one that was started, under the same lock |
+| The notes name one program for the whole file, and setting a schedule names the running one. A rest that an older program ran into then reads as the running program's own | With the scheduler: where another program wrote the notes, the rests are lifted when the service starts, before it takes a request |
+| When a schedule is set, nobody is told whether the computer's local time was believed. An administrator at a computer whose local time was not gets a time of day by UTC without a word | With the scheduler: the answer and the log say so, and the scheduler writes it to the log when it changes, not once a minute |
+| Two folders of one schedule, one inside the other, are both kept. With each place scanned by itself the inner one would be read twice | With the scheduler: at the scan, a place that lies in another place of its schedule is left to that one. What the administrator wrote is kept |
+| A file that was written by hand, with the last number that there is as the next to give out: the next schedule would have no number. The list of what scans leave out has the same | Mended in both: such a file is not used |
+| The protocol's document said of every schedule that was taken back that it can be set again from the record. Not so for a folder whose path was too long for its line | Mended: it says so |
+| The clock's code said of every Unix what was seen with one C library | Mended: it says which |
+
+Of the three things that the list above leaves to the scheduler, the
+review's advice, to be decided when that is built: notes that could
+not be read are read again at every look at the clock, and until they
+are read no scan starts and every caller is told; notes that are in
+the way are not written over by the scheduler, which tries again to
+put them aside and starts no scan until that works; and a scan whose
+schedule is taken back runs on to its end in the history, nothing of
+it is written into the notes, and whoever takes the schedule back is
+told that a scan of it still runs and how to stop it.
 
 ## Decisions
 
