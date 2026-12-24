@@ -418,7 +418,7 @@ impl<'s> ScanSession<'s> {
         let at_most = self.scanner.options.max_file_bytes;
         let too_large = |said: Option<u64>| {
             (
-                SkipReason::TooLarge,
+                SkipReason::TooLargeToRead,
                 match said {
                     Some(bytes) => format!(
                         "it has {bytes} bytes, and a scan reads no file of more than {at_most}"

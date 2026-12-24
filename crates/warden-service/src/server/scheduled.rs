@@ -481,7 +481,11 @@ fn passed_over(report: &ScanReport) -> Vec<PassedOver> {
             true,
             listed(SkipReason::CloudPlaceholder, true).count() as u64,
         ),
-        (SkipReason::TooLarge, false, by_reason(SkipReason::TooLarge)),
+        (
+            SkipReason::TooLargeToRead,
+            false,
+            by_reason(SkipReason::TooLargeToRead),
+        ),
     ];
     kinds
         .into_iter()
@@ -516,8 +520,8 @@ fn passed_over_in_words(kinds: &[PassedOver]) -> String {
                 ("in_use", true, false) => "folders that another program held",
                 ("in_use", false, true) => "file that is in use",
                 ("in_use", false, false) => "files that are in use",
-                ("too_large", _, true) => "file that is larger than a scan reads",
-                ("too_large", _, false) => "files that are larger than a scan reads",
+                ("too_large_to_read", _, true) => "file that is larger than a scan reads",
+                ("too_large_to_read", _, false) => "files that are larger than a scan reads",
                 (_, true, true) => "folder that is not on this disk",
                 (_, true, false) => "folders that are not on this disk",
                 (_, false, true) => "file",
@@ -2167,7 +2171,7 @@ mod tests {
             ("/a/file in use 2", false, SkipReason::InUse),
             ("/a/cloud folder", true, SkipReason::CloudPlaceholder),
             ("/a/cloud file", false, SkipReason::CloudPlaceholder),
-            ("/a/image of a disk", false, SkipReason::TooLarge),
+            ("/a/image of a disk", false, SkipReason::TooLargeToRead),
         ]);
         let kinds = passed_over(&report);
         let said: Vec<(&str, bool, u64, Vec<&str>)> = kinds
@@ -2199,7 +2203,7 @@ mod tests {
                 // hides whatever is in it.
                 ("cloud_placeholder", true, 1, vec!["/a/cloud folder"]),
                 // A file that is larger than a scan reads.
-                ("too_large", false, 1, vec!["/a/image of a disk"]),
+                ("too_large_to_read", false, 1, vec!["/a/image of a disk"]),
             ]
         );
         assert_eq!(
@@ -2218,8 +2222,8 @@ mod tests {
             ("/a/f2", true, SkipReason::InUse),
             ("/a/c1", true, SkipReason::CloudPlaceholder),
             ("/a/c2", true, SkipReason::CloudPlaceholder),
-            ("/a/l1", false, SkipReason::TooLarge),
-            ("/a/l2", false, SkipReason::TooLarge),
+            ("/a/l1", false, SkipReason::TooLargeToRead),
+            ("/a/l2", false, SkipReason::TooLargeToRead),
         ]));
         assert_eq!(
             passed_over_in_words(&one),

@@ -536,7 +536,7 @@ pub fn report_text(report: &ScanReport, show_skipped: bool) -> String {
     // And whoever can make a file can make one that is larger than a
     // scan reads: a scan does not stay at one file for as long as
     // whoever made it likes.
-    let too_large = skipped_for(report, SkipReason::TooLarge);
+    let too_large = skipped_for(report, SkipReason::TooLargeToRead);
     if too_large > 0 {
         let _ = writeln!(
             out,
@@ -980,7 +980,7 @@ mod tests {
         );
 
         // And for a file that is larger than a scan reads.
-        let mut large: ScanReport = a_report(&[], &serde_json::json!({"too_large": 1}), 0);
+        let mut large: ScanReport = a_report(&[], &serde_json::json!({"too_large_to_read": 1}), 0);
         large.stats.files_skipped = 1;
         let text = report_text(&large, false);
         assert!(
@@ -997,7 +997,7 @@ No threats \
         large
             .stats
             .skipped_by_reason
-            .insert(SkipReason::TooLarge, 3);
+            .insert(SkipReason::TooLargeToRead, 3);
         large
             .stats
             .skipped_by_reason

@@ -27,8 +27,9 @@ pub struct ScanOptions {
     /// computer that somebody counts on never comes to its end.
     ///
     /// So a file that is larger is not read: it is reported as skipped,
-    /// with the reason [`TooLarge`](crate::SkipReason::TooLarge), and
-    /// the scan goes on. That is asked of the open file before a byte
+    /// with the reason
+    /// [`TooLargeToRead`](crate::SkipReason::TooLargeToRead), and the
+    /// scan goes on. That is asked of the open file before a byte
     /// is read, and held to while it is read: a file from which more
     /// bytes come than this is left at that point, whatever its size
     /// was said to be.

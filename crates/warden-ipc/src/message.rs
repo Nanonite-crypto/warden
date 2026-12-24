@@ -809,7 +809,7 @@ pub struct ScanEnd {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PassedOver {
     /// Why, in the engine's word for it: `too_deep`, `held_back`,
-    /// `in_use`, `cloud_placeholder`, `too_large`.
+    /// `in_use`, `cloud_placeholder`, `too_large_to_read`.
     pub why: String,
     /// Whether these are folders. Files otherwise.
     #[serde(default, skip_serializing_if = "is_false")]

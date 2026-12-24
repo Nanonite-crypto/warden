@@ -1701,8 +1701,8 @@ fn passed_over_line(kind: &PassedOver) -> String {
         ("in_use", false) => "files that are in use".to_owned(),
         ("cloud_placeholder", true) if one => "folder that is not on this disk".to_owned(),
         ("cloud_placeholder", true) => "folders that are not on this disk".to_owned(),
-        ("too_large", false) if one => "file that is larger than a scan reads".to_owned(),
-        ("too_large", false) => "files that are larger than a scan reads".to_owned(),
+        ("too_large_to_read", false) if one => "file that is larger than a scan reads".to_owned(),
+        ("too_large_to_read", false) => "files that are larger than a scan reads".to_owned(),
         // A kind of a later version: its own word for it.
         (other, true) => format!(
             "{} ({})",
@@ -2096,11 +2096,11 @@ mod tests {
                 "2 folders that are not on this disk",
             ),
             (
-                kind("too_large", false, 1, &["D:\\image.vhdx"]),
+                kind("too_large_to_read", false, 1, &["D:\\image.vhdx"]),
                 "1 file that is larger than a scan reads: D:\\image.vhdx",
             ),
             (
-                kind("too_large", false, 2, &[]),
+                kind("too_large_to_read", false, 2, &[]),
                 "2 files that are larger than a scan reads",
             ),
             // A kind that this program does not know keeps its word.

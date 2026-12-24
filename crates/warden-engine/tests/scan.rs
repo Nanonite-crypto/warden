@@ -1326,7 +1326,9 @@ fn too_large<'a>(report: &'a ScanReport, name: &str) -> Option<&'a str> {
     report
         .skipped
         .iter()
-        .find(|skipped| skipped.path.ends_with(name) && skipped.reason == SkipReason::TooLarge)
+        .find(|skipped| {
+            skipped.path.ends_with(name) && skipped.reason == SkipReason::TooLargeToRead
+        })
         .map(|skipped| skipped.detail.as_str())
 }
 
@@ -1390,7 +1392,7 @@ fn a_file_that_is_larger_than_a_scan_reads_is_passed_over_and_the_scan_goes_on()
             assert_eq!(report.stats.bytes_scanned, 300 + 4096 + 10, "{which}");
             assert_eq!(report.stats.files_skipped, 1, "{which}");
             assert_eq!(
-                report.stats.skipped_by_reason[&SkipReason::TooLarge],
+                report.stats.skipped_by_reason[&SkipReason::TooLargeToRead],
                 1,
                 "{which}"
             );
@@ -1491,7 +1493,7 @@ fn a_file_from_which_more_comes_than_the_system_says_is_left_where_that_shows() 
         let bounded = scanner(64);
         assert_eq!(
             bounded.session().scan_file(says_nothing).unwrap_err(),
-            (SkipReason::TooLarge, why.to_owned()),
+            (SkipReason::TooLargeToRead, why.to_owned()),
             "{which}"
         );
         // With room for it, it is read.

@@ -4347,7 +4347,7 @@ fn a_file_that_is_larger_than_a_scan_reads_is_in_the_history_of_a_scan_on_a_sche
             end.passed_over[0].folders,
             end.passed_over[0].count
         ),
-        ("too_large", false, 1)
+        ("too_large_to_read", false, 1)
     );
     assert!(
         end.passed_over[0].paths[0].ends_with("image of a disk.bin"),

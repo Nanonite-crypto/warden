@@ -158,9 +158,11 @@ pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// deeper below where the scan started than such a scan goes.
 /// `held_back` is a file that another program held back at two tries.
 ///
-/// Version 9 has one more: `too_large` is a file of more bytes than a
-/// scan reads of one file. Until then a scan read every file to its
-/// end, whatever its size.
+/// Version 9 has one more: `too_large_to_read` is a file of more bytes
+/// than a scan reads of one file, of which nothing was checked. Until
+/// then a scan read every file to its end, whatever its size. The
+/// word is not `too_large`, which a file that was scanned in part has
+/// had since the first layout: of that one the hash was checked.
 pub const REPORT_SCHEMA: u32 = 9;
 
 /// Computes the SHA-256 of a byte slice.
