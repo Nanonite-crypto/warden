@@ -2307,26 +2307,43 @@ signature.
 
 So the first way holds as far as it could be tried without building
 it, and it is the one to build. The same review said what the way does
-with what it can meet under one of the two names, so that it and the
-search by names give the same answer for the same folder:
+with what it can meet under one of the two names:
 
 | What is under the name | What the search does |
 |---|---|
 | Nothing | This folder is no package, and the search goes on upwards |
-| A folder, or a link to a folder | The same: it is not the file, nothing is gone into, and the search goes on. The search by names asks for a file as well |
-| A link to a file | The search ends with no package, and the log says why. The link is not gone through |
+| A folder, or a link that was made as a folder's, which is a junction or a symbolic link for a folder, wherever it leads | The same: it is not the file, nothing is gone into, and the search goes on. The search by names asks for a file as well |
+| A link that was made as a file's, wherever it leads | The search ends with no package, and the log says why. The link is not gone through |
 | Something that Windows refuses, or a file that another program holds | The search ends with no package, and the log says why |
 
 None of them ends the scan of the file, and the finding stays as it
-is. Each gets a test. What Windows says to the opening that the way
-makes, the review tried in a folder of its own on that Windows 11: for
-a folder under the name and for a link to a folder alike that a folder
-is there, for a link to a file that a link was met, and for the name
-in other upper and lower case that it was opened. A link to a folder
-is in the second row for that reason: Windows answers for it as for a
-folder, and the way has no cause to look closer at what it does not go
-into. And the way asks 32 folders, the file's own included, as the
-search by names does.
+is. Each gets a test, and a test that needs a symbolic link says that
+it was not run where the right to make one is missing, which is
+anywhere but with an administrator or in the mode for developers; a
+junction takes no such right.
+
+The rows are cut where Windows cuts. The review tried the opening that
+the way makes, in a folder of its own on that Windows 11, on every
+kind of thing that can carry the name. Windows answers by what the
+thing itself was made as, and never by what it leads to: that a folder
+is there, for a folder, for a junction to a folder or to nothing, and
+for a symbolic link for a folder, whether it leads to a folder or to a
+file; that a link was met, for a symbolic link for a file, whether it
+leads to a file, to a folder or to nothing; and it opens a file, also
+under a name in other upper and lower case. So the way cannot tell a
+folder from a folder's link without a second opening, and has no cause
+to: it goes into neither, and going on upwards clears nothing by
+itself, since a package that is found further up still has to vouch
+for these bytes.
+
+In the third row the way and the search by names differ, on purpose.
+The search by names goes through a file's link: it takes one that
+leads to a file for the file, and goes on past one that leads to a
+folder or to nothing. The way ends at each of them. It is the stricter
+of the two every time, and the finding stays.
+
+The way asks 32 folders, the file's own included, as the search by
+names does.
 
 *By saying it.* If the first way does not hold, a scheduled scan looks
 for no package, and that is said where somebody decides and where
