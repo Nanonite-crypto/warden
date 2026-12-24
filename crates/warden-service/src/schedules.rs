@@ -455,6 +455,17 @@ impl Moment {
     pub const fn at(self) -> TimeOfDay {
         self.at
     }
+
+    /// How many minutes lie between the beginning of a calendar that
+    /// has no zones and this moment. The difference of two of these is
+    /// how far one moment is called from another. It is no point in
+    /// time, and nothing makes one of it.
+    #[must_use]
+    pub fn minutes(self) -> i64 {
+        i64::from(self.date.to_julian_day()) * 24 * 60
+            + i64::from(self.at.hour()) * 60
+            + i64::from(self.at.minute())
+    }
 }
 
 impl std::fmt::Display for Moment {
@@ -567,6 +578,74 @@ pub fn last_reached(days: Days, at: TimeOfDay, now: Moment) -> Option<Moment> {
     Moment::new(date.year(), u8::from(date.month()), date.day(), at)
 }
 
+/// How far the two ends of the world's time zones are apart, in
+/// minutes: 14 hours ahead of UTC and 12 behind it. No change of zone
+/// moves what a clock shows by more.
+const ZONES_APART: i64 = 26 * 60;
+
+/// From one moment of a schedule to its next, in minutes.
+const fn turn_of(days: Days) -> i64 {
+    match days {
+        Days::Daily => 24 * 60,
+        _ => 7 * 24 * 60,
+    }
+}
+
+/// What a look at a clock finds about one schedule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Due {
+    /// Nothing: the clock has reached no moment of the schedule that
+    /// is later than the one that was served.
+    Nothing,
+    /// This moment is due: the last one that the clock has reached,
+    /// however many were missed before it.
+    Moment(Moment),
+    /// The moment that is remembered as served lies further ahead of
+    /// what the clock shows than a clock that was right can have put
+    /// it: by more than a turn of the schedule and the 26 hours that
+    /// the world's zones are apart. The clock was wrong when that
+    /// moment was served. From here on the schedule counts as served up
+    /// to this moment, the last one that the clock has reached, and it
+    /// runs at its next time.
+    ServedByAWrongClock(Moment),
+}
+
+/// The rule for schedules, for one schedule and one look at a clock:
+/// what is due for a schedule for `days` at `at` that remembers
+/// `served` as the last moment that was served, when the clock shows
+/// `now`.
+///
+/// The schedule is due if the last moment that it names and that the
+/// clock has reached is later than the one that was served. Moments
+/// are compared as what they are called, so everything that a clock
+/// does comes out of this one comparison:
+///
+/// | What happens | What the rule gives |
+/// |---|---|
+/// | The computer was off, or slept, at the time | The moment is due at the first look after it, once, however many were missed |
+/// | The clocks go back in the night, and an hour comes twice | The second time is called what the first was, and that moment was served |
+/// | The clocks go forward, and the night has no such hour | The clock has passed it when it shows the next hour, and it is due then |
+/// | Somebody sets the clock forward, by a day or by a year | One moment is due: the last one before the new time |
+/// | Somebody sets the clock back | Nothing is due until the clock passes the moment that was served. If that lies further ahead than a turn of the schedule and 26 hours, it was a wrong clock that served it: see [`Due::ServedByAWrongClock`] |
+/// | A user sets another time zone | The clock shows another time, and the same rule holds: the 03:00 of one date is served once, in whatever zone it came |
+///
+/// Whoever looks at the clock acts on the answer only when it has not
+/// just started and its clock has not just jumped: see
+/// [`Wait`](crate::clock::Wait).
+#[must_use]
+pub fn due(days: Days, at: TimeOfDay, served: Moment, now: Moment) -> Due {
+    let Some(reached) = last_reached(days, at, now) else {
+        return Due::Nothing;
+    };
+    if reached > served {
+        return Due::Moment(reached);
+    }
+    if served.minutes() - now.minutes() > turn_of(days) + ZONES_APART {
+        return Due::ServedByAWrongClock(reached);
+    }
+    Due::Nothing
+}
+
 /// How a scheduled scan ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -668,6 +747,75 @@ impl Remembered {
             without_end: 0,
             rests_until: None,
             all_scanned: None,
+        }
+    }
+
+    /// The same once a scan is about to start for `moment`, at
+    /// `started`: the moment counts as served, the scan is the last
+    /// one and has no end, and it is counted among the scans without
+    /// an end. This is what is written before the scan starts, so that
+    /// nothing which ends the service under the scan can lose it.
+    #[must_use]
+    pub fn with_a_scan_started(&self, moment: Moment, started: OffsetDateTime) -> Self {
+        Self {
+            moment,
+            scans: if self.moment == moment {
+                self.scans.saturating_add(1)
+            } else {
+                1
+            },
+            last: Some(Scan {
+                started,
+                ended: None,
+            }),
+            without_end: self.without_end.saturating_add(1),
+            ..self.clone()
+        }
+    }
+
+    /// The same once the scan that started at `started` has ended as
+    /// `end` says. `None` if the last scan that is remembered is not
+    /// that scan, or has an end already: then this end is about
+    /// nothing that is remembered, and is not to be written.
+    ///
+    /// A scan that ran to its end sets the count of scans without an
+    /// end back to none, and nothing else does: any other end takes
+    /// this one scan out of the count again, since it has an end, and
+    /// leaves the ones before it. A scan that ran to its end and
+    /// scanned every place of its schedule is when all of them were
+    /// last scanned.
+    #[must_use]
+    pub fn with_its_end(&self, started: OffsetDateTime, end: End) -> Option<Self> {
+        let last = self.last.as_ref()?;
+        if last.started != started || last.ended.is_some() {
+            return None;
+        }
+        let finished = end.how == How::Finished;
+        let all = finished && end.not_scanned == 0 && !end.nothing_scanned;
+        Some(Self {
+            without_end: if finished {
+                0
+            } else {
+                self.without_end.saturating_sub(1)
+            },
+            all_scanned: if all { Some(end.at) } else { self.all_scanned },
+            last: Some(Scan {
+                started,
+                ended: Some(end),
+            }),
+            ..self.clone()
+        })
+    }
+
+    /// The same with `moment` as the last that was served, and nothing
+    /// else changed: for a moment that came while the schedule's scan
+    /// for the moment before still ran, and for a moment that a wrong
+    /// clock left far ahead.
+    #[must_use]
+    pub fn served_also(&self, moment: Moment) -> Self {
+        Self {
+            moment,
+            ..self.clone()
         }
     }
 }
@@ -857,6 +1005,30 @@ impl Served {
             there
         });
         (after, dropped)
+    }
+
+    /// The same with no schedule resting, as written by the program of
+    /// the version `by`. `None` if none rests.
+    ///
+    /// A rest is for the program that ran into it: a file that ended
+    /// one version of the service under a scan may be one that the
+    /// next version reads. But the file says once, for all that is in
+    /// it, which version wrote it, and every change is written with the
+    /// version of the program that makes it. So a service that finds
+    /// notes of another version lifts the rests in them when it starts,
+    /// before anything else is written there, and before a rest of the
+    /// other version's could pass for one of its own.
+    #[must_use]
+    pub fn without_rests(&self, by: &str) -> Option<Self> {
+        if self.of.iter().all(|one| one.rests_until.is_none()) {
+            return None;
+        }
+        let mut after = self.clone();
+        by.clone_into(&mut after.by);
+        for one in &mut after.of {
+            one.rests_until = None;
+        }
+        Some(after)
     }
 
     /// The same with one more time at which a scan was found to have
@@ -1498,6 +1670,329 @@ mod tests {
         }
     }
 
+    /// What is due for a schedule for `days` at `time` that remembers
+    /// `served`, at a look at a clock that shows `now`.
+    fn due_at(days: Days, time: &str, served: &str, now: &str) -> Due {
+        due(days, at(time), moment(served), moment(now))
+    }
+
+    #[test]
+    fn the_rule_for_moments_row_by_row() {
+        let is_due = |when: &str| Due::Moment(moment(when));
+
+        // Before its time, at it, and after it.
+        assert_eq!(
+            due_at(Days::Daily, "03:00", "2026-12-23 03:00", "2026-12-24 02:59"),
+            Due::Nothing
+        );
+        assert_eq!(
+            due_at(Days::Daily, "03:00", "2026-12-23 03:00", "2026-12-24 03:00"),
+            is_due("2026-12-24 03:00")
+        );
+        assert_eq!(
+            due_at(Days::Daily, "03:00", "2026-12-24 03:00", "2026-12-24 03:01"),
+            Due::Nothing
+        );
+
+        // The computer was off for days: one moment is due at the
+        // first look, the last one, however many were missed.
+        assert_eq!(
+            due_at(Days::Daily, "03:00", "2026-12-20 03:00", "2026-12-24 10:00"),
+            is_due("2026-12-24 03:00")
+        );
+        // The 24th is a Thursday. A schedule for Sundays that was last
+        // served three Sundays ago is due for the last Sunday.
+        assert_eq!(
+            due_at(
+                Days::Sunday,
+                "03:00",
+                "2026-11-29 03:00",
+                "2026-12-24 10:00"
+            ),
+            is_due("2026-12-20 03:00")
+        );
+        assert_eq!(
+            due_at(
+                Days::Sunday,
+                "03:00",
+                "2026-12-20 03:00",
+                "2026-12-24 10:00"
+            ),
+            Due::Nothing
+        );
+
+        // The clocks go back in the night and 02:30 comes twice: the
+        // second is called what the first was, and that was served.
+        assert_eq!(
+            due_at(Days::Daily, "02:30", "2026-10-25 02:30", "2026-10-25 02:30"),
+            Due::Nothing
+        );
+        assert_eq!(
+            due_at(Days::Daily, "02:30", "2026-10-25 02:30", "2026-10-25 02:00"),
+            Due::Nothing
+        );
+        // The clocks go forward and the night has no 02:30: at 03:00
+        // the clock has passed it.
+        assert_eq!(
+            due_at(Days::Daily, "02:30", "2026-03-28 02:30", "2026-03-29 01:59"),
+            Due::Nothing
+        );
+        assert_eq!(
+            due_at(Days::Daily, "02:30", "2026-03-28 02:30", "2026-03-29 03:00"),
+            is_due("2026-03-29 02:30")
+        );
+
+        // Somebody sets the clock forward by a year: one moment is due.
+        assert_eq!(
+            due_at(Days::Daily, "03:00", "2026-12-23 03:00", "2027-12-24 05:00"),
+            is_due("2027-12-24 03:00")
+        );
+        // Somebody sets it back by a day: nothing is due until the
+        // clock passes the moment that was served.
+        assert_eq!(
+            due_at(Days::Daily, "03:00", "2026-12-24 03:00", "2026-12-23 10:00"),
+            Due::Nothing
+        );
+        assert_eq!(
+            due_at(Days::Daily, "03:00", "2026-12-24 03:00", "2026-12-24 03:00"),
+            Due::Nothing
+        );
+        assert_eq!(
+            due_at(Days::Daily, "03:00", "2026-12-24 03:00", "2026-12-25 03:00"),
+            is_due("2026-12-25 03:00")
+        );
+
+        // A user far in the west, at 02:00 of the 24th, with the 03:00
+        // of the 23rd served, sets a zone far in the east: the clock
+        // shows 04:00 of the 25th, and its 03:00 is due.
+        assert_eq!(
+            due_at(Days::Daily, "03:00", "2026-12-23 03:00", "2026-12-25 04:00"),
+            is_due("2026-12-25 03:00")
+        );
+        // Back in the west, the 03:00 of the 24th is earlier than what
+        // was served, and so is the 25th's when it comes: two dates,
+        // one scan. The 26th's is due.
+        for west in ["2026-12-24 02:01", "2026-12-24 03:00", "2026-12-25 03:00"] {
+            assert_eq!(
+                due_at(Days::Daily, "03:00", "2026-12-25 03:00", west),
+                Due::Nothing,
+                "{west}"
+            );
+        }
+        assert_eq!(
+            due_at(Days::Daily, "03:00", "2026-12-25 03:00", "2026-12-26 03:00"),
+            is_due("2026-12-26 03:00")
+        );
+
+        // Where the calendar ends, nothing was reached.
+        assert_eq!(
+            due_at(Days::Daily, "03:00", "0001-01-01 03:00", "0001-01-01 02:00"),
+            Due::Nothing
+        );
+    }
+
+    #[test]
+    fn a_moment_served_by_a_wrong_clock_lies_further_ahead_than_a_turn_and_26_hours() {
+        // A clock that showed the next year served a moment there, and
+        // shows this year again: the schedule counts as served up to
+        // the last moment before now, and runs at its next time.
+        assert_eq!(
+            due_at(Days::Daily, "03:00", "2027-12-24 03:00", "2026-12-24 10:00"),
+            Due::ServedByAWrongClock(moment("2026-12-24 03:00"))
+        );
+        assert_eq!(
+            due_at(
+                Days::Sunday,
+                "03:00",
+                "2027-12-26 03:00",
+                "2026-12-24 10:00"
+            ),
+            Due::ServedByAWrongClock(moment("2026-12-20 03:00"))
+        );
+
+        // Every day: a day and 26 hours ahead is what a clock that was
+        // right can show, and a minute more is not.
+        assert_eq!(
+            due_at(Days::Daily, "03:00", "2026-12-26 03:00", "2026-12-24 01:00"),
+            Due::Nothing
+        );
+        assert_eq!(
+            due_at(Days::Daily, "03:00", "2026-12-26 03:00", "2026-12-24 00:59"),
+            Due::ServedByAWrongClock(moment("2026-12-23 03:00"))
+        );
+        // Once a week: a week and 26 hours.
+        assert_eq!(
+            due_at(
+                Days::Sunday,
+                "03:00",
+                "2027-01-03 03:00",
+                "2026-12-26 01:00"
+            ),
+            Due::Nothing
+        );
+        assert_eq!(
+            due_at(
+                Days::Sunday,
+                "03:00",
+                "2027-01-03 03:00",
+                "2026-12-26 00:59"
+            ),
+            Due::ServedByAWrongClock(moment("2026-12-20 03:00"))
+        );
+    }
+
+    /// The moment that is so many minutes from the beginning of a
+    /// calendar without zones: the other way round from
+    /// [`Moment::minutes`].
+    fn moment_at(minutes: i64) -> Moment {
+        let date = Date::from_julian_day(i32::try_from(minutes.div_euclid(1440)).unwrap()).unwrap();
+        let in_the_day = u8::try_from(minutes.rem_euclid(1440) / 60).unwrap();
+        let in_the_hour = u8::try_from(minutes.rem_euclid(60)).unwrap();
+        Moment::new(
+            date.year(),
+            u8::from(date.month()),
+            date.day(),
+            TimeOfDay::new(in_the_day, in_the_hour).unwrap(),
+        )
+        .unwrap()
+    }
+
+    /// A user who may set the zone of the clock can make two
+    /// neighbouring moments into one, and never more than two; a scan
+    /// can come up to 26 hours early; and no moment is served twice. So
+    /// over a month in which the zone is set at random, a schedule for
+    /// every day runs on no fewer than half of the days and on no more
+    /// than two above them, and never because a clock was taken for a
+    /// wrong one.
+    #[test]
+    fn changes_of_zone_at_random_over_a_month_take_no_more_than_every_second_scan() {
+        const DAYS: i64 = 30;
+        let begins = moment("2026-12-01 00:00").minutes();
+        for seed in 1..=40_u64 {
+            // A count that is good enough to make up zones with.
+            let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+            let mut next = move || {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state
+            };
+            // The zone, in minutes ahead of UTC: any quarter of an hour
+            // between the two ends of the world.
+            let any_zone = |made_up: u64| i64::try_from(made_up % 105).unwrap() * 15 - 12 * 60;
+            let mut zone = any_zone(next());
+            let mut served =
+                last_reached(Days::Daily, at("03:00"), moment_at(begins + zone)).unwrap();
+            let mut scans = 0;
+            let mut every_served = vec![served];
+            for minute in 0..DAYS * 1440 {
+                // About four times a day, and for some seeds at every
+                // look, the zone is another one.
+                if seed % 8 == 0 || next() % 360 == 0 {
+                    zone = any_zone(next());
+                }
+                match due(
+                    Days::Daily,
+                    at("03:00"),
+                    served,
+                    moment_at(begins + minute + zone),
+                ) {
+                    Due::Nothing => {}
+                    Due::Moment(now_served) => {
+                        assert!(now_served > served);
+                        served = now_served;
+                        every_served.push(served);
+                        scans += 1;
+                    }
+                    Due::ServedByAWrongClock(_) => {
+                        panic!(
+                            "seed {seed}, minute {minute}: a change of zone was taken for a wrong clock"
+                        )
+                    }
+                }
+            }
+            assert!(
+                scans * 2 >= DAYS && scans <= DAYS + 2,
+                "seed {seed}: {scans} scans in {DAYS} days"
+            );
+            // No moment twice.
+            assert!(every_served.windows(2).all(|pair| pair[0] < pair[1]));
+        }
+    }
+
+    /// The one who does it on purpose: far in the west, an hour before
+    /// the time of day, the zone is set far in the east, where the
+    /// clock shows the next day and an hour after the time. That day's
+    /// moment is served, 25 hours early, and back in the west this
+    /// day's moment and the next day's are both no later than it: two
+    /// dates, one scan. Done on every second day, every second moment
+    /// is lost, and no more than that can be. Done every day, a scan
+    /// runs every day, each a day early.
+    #[test]
+    fn a_zone_that_is_moved_to_lose_scans_loses_every_second_one_and_no_more() {
+        const DAYS: i64 = 30;
+        let (west, east) = (-12 * 60, 14 * 60);
+        // Noon in UTC is midnight far in the west.
+        let begins = moment("2026-12-01 12:00").minutes();
+        let time = at("03:00");
+        let scans_when = |on_which_days: i64| {
+            let mut served = last_reached(Days::Daily, time, moment_at(begins + west)).unwrap();
+            let mut scans = 0;
+            for minute in 0..DAYS * 1440 {
+                let in_utc = begins + minute;
+                let west_shows = moment_at(in_utc + west);
+                let a_day_for_it = (minute / 1440) % on_which_days == 0;
+                let zone = if a_day_for_it && west_shows.at() == at("02:00") {
+                    east
+                } else {
+                    west
+                };
+                match due(Days::Daily, time, served, moment_at(in_utc + zone)) {
+                    Due::Nothing => {}
+                    Due::Moment(now_served) => {
+                        served = now_served;
+                        scans += 1;
+                    }
+                    Due::ServedByAWrongClock(_) => panic!("minute {minute}"),
+                }
+            }
+            scans
+        };
+        // Every second day: half of the scans.
+        assert_eq!(scans_when(2), DAYS / 2);
+        // Every day: as many scans as days, each for the next day's
+        // moment.
+        assert_eq!(scans_when(1), DAYS);
+        // Every third day: two scans in three days.
+        assert_eq!(scans_when(3), DAYS * 2 / 3);
+    }
+
+    #[test]
+    fn under_a_zone_that_is_moved_at_every_look_a_scan_that_is_due_still_starts() {
+        // Between UTC and an hour ahead of it, at every look for an
+        // hour around the time of day: the first look at which the
+        // clock shows 03:00 or later has the moment due.
+        let begins = moment("2026-12-24 01:30").minutes();
+        let time = at("03:00");
+        let served = moment("2026-12-23 03:00");
+        let mut first = None;
+        for minute in 0..120 {
+            let zone = if minute % 2 == 0 { 0 } else { 60 };
+            let now = moment_at(begins + minute + zone);
+            match due(Days::Daily, time, served, now) {
+                Due::Nothing => assert!(first.is_none() || now.at() < time, "{now}"),
+                Due::Moment(due) => {
+                    assert_eq!(due, moment("2026-12-24 03:00"));
+                    first.get_or_insert(now);
+                }
+                Due::ServedByAWrongClock(_) => panic!("{now}"),
+            }
+        }
+        // 01:30 and thirty-one minutes, in the zone that is an hour
+        // ahead: the clock shows 03:01.
+        assert_eq!(first, Some(moment("2026-12-24 03:01")));
+    }
+
     #[test]
     fn the_last_moment_reached_is_the_schedules_and_no_later_one_lies_before_now() {
         // Every minute of nine days, for every kind of schedule and
@@ -1875,6 +2370,115 @@ mod tests {
     }
 
     #[test]
+    fn a_scan_is_counted_before_it_starts_and_its_end_is_written_to_that_scan_only() {
+        let before = Remembered {
+            all_scanned: Some(utc(50)),
+            ..Remembered::served_up_to(3, moment("2026-12-23 03:00"))
+        };
+        // The start: the moment is served, the scan has no end, and it
+        // is counted as one without an end before it has run.
+        let started = before.with_a_scan_started(moment("2026-12-24 03:00"), utc(100));
+        assert_eq!(
+            started,
+            Remembered {
+                id: 3,
+                moment: moment("2026-12-24 03:00"),
+                scans: 1,
+                last: Some(Scan {
+                    started: utc(100),
+                    ended: None,
+                }),
+                without_end: 1,
+                rests_until: None,
+                all_scanned: Some(utc(50)),
+            }
+        );
+        // A second scan for the same moment is the second for it.
+        let again = started.with_a_scan_started(moment("2026-12-24 03:00"), utc(200));
+        assert_eq!((again.scans, again.without_end), (2, 2));
+        // One for another moment is the first for that.
+        let next = started.with_a_scan_started(moment("2026-12-25 03:00"), utc(300));
+        assert_eq!((next.scans, next.without_end), (1, 2));
+
+        let end = |how: How, not_scanned: u32, nothing_scanned: bool| End {
+            at: utc(160),
+            how,
+            not_scanned,
+            nothing_scanned,
+        };
+        // It ran to its end and scanned every place: the count is set
+        // back, and this is when all places were last scanned.
+        let finished = started
+            .with_its_end(utc(100), end(How::Finished, 0, false))
+            .unwrap();
+        assert_eq!(
+            (finished.without_end, finished.all_scanned),
+            (0, Some(utc(160)))
+        );
+        assert_eq!(
+            finished.last,
+            Some(Scan {
+                started: utc(100),
+                ended: Some(end(How::Finished, 0, false)),
+            })
+        );
+        assert_eq!(finished.moment, started.moment);
+        // It ran to its end and passed a place over, or scanned
+        // nothing, be it for places that it could not open or because
+        // all of it was left out: it has an end, and the date stays
+        // what it was.
+        for end in [
+            end(How::Finished, 1, false),
+            end(How::Finished, 2, true),
+            end(How::Finished, 0, true),
+        ] {
+            let passed = started.with_its_end(utc(100), end).unwrap();
+            assert_eq!((passed.without_end, passed.all_scanned), (0, Some(utc(50))));
+        }
+        // Any other end takes this scan out of the count, and leaves
+        // the ones before it: only a scan that ran to its end sets the
+        // count back.
+        for how in [How::Failed, How::Stopped, How::GivenUp, How::WithTheService] {
+            let ended = again.with_its_end(utc(200), end(how, 0, false)).unwrap();
+            assert_eq!(ended.without_end, 1, "{how:?}");
+            assert_eq!(ended.all_scanned, Some(utc(50)), "{how:?}");
+        }
+        assert_eq!(
+            again
+                .with_its_end(utc(200), end(How::Finished, 0, false))
+                .unwrap()
+                .without_end,
+            0
+        );
+
+        // An end is written to the scan that it is the end of, and to
+        // no other: not to a scan that started at another time, not to
+        // one that has its end, and not where no scan is remembered.
+        assert_eq!(
+            started.with_its_end(utc(101), end(How::Finished, 0, false)),
+            None
+        );
+        assert_eq!(
+            finished.with_its_end(utc(100), end(How::Failed, 0, false)),
+            None
+        );
+        assert_eq!(
+            before.with_its_end(utc(100), end(How::Finished, 0, false)),
+            None
+        );
+
+        // A moment that the scan which runs serves as well changes the
+        // moment, and nothing else.
+        assert_eq!(
+            started.served_also(moment("2026-12-25 03:00")),
+            Remembered {
+                moment: moment("2026-12-25 03:00"),
+                ..started.clone()
+            }
+        );
+    }
+
+    #[test]
     fn what_is_remembered_about_a_number_that_no_schedule_has_is_dropped() {
         let (one, _) = everything(&Schedules::default(), Days::Daily, "03:00");
         let (two, _) = everything(&one, Days::Daily, "04:00");
@@ -1945,6 +2549,37 @@ mod tests {
         assert_eq!(more.of(2), after.of(2));
         // What was there is not changed by it.
         assert_eq!(served.of(2).unwrap().without_end, 2);
+    }
+
+    #[test]
+    fn the_rests_are_lifted_and_nothing_else_is_changed() {
+        let rests = Remembered {
+            rests_until: Some(utc(900)),
+            without_end: 2,
+            ..remembered()
+        };
+        let other = Remembered {
+            id: 7,
+            ..remembered()
+        };
+        let served = Served::default()
+            .with(rests.clone(), "0.0.1")
+            .with(other.clone(), "0.0.1")
+            .with_no_end_at(utc(10), "0.0.1");
+        let lifted = served.without_rests("9.9.9").unwrap();
+        assert_eq!(lifted.written_by(), "9.9.9");
+        assert_eq!(
+            lifted.of(rests.id),
+            Some(&Remembered {
+                rests_until: None,
+                ..rests
+            })
+        );
+        assert_eq!(lifted.of(7), Some(&other));
+        assert_eq!(lifted.no_end(), served.no_end());
+        // Where none rests, there is nothing to write.
+        assert_eq!(lifted.without_rests("9.9.9"), None);
+        assert_eq!(Served::default().without_rests("9.9.9"), None);
     }
 
     #[test]
