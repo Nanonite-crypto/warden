@@ -3796,10 +3796,10 @@ Linux.
 
 A schedule runs when its time comes
 ([ROADMAP.md](ROADMAP.md#the-schedulers-first-cut-as-built)). What is
-built is the rule by which a schedule is due and a scan that goes
-well, and these are its tests. What becomes of a scan that does not
-end is not built, so nothing here is about one: no scan is run again,
-no schedule rests, and nothing watches a scan.
+built with it is the rule by which a schedule is due and a scan that
+goes well, and these are its tests. What becomes of a scan that does
+not end is [the second cut](#the-schedulers-second-cut), so nothing
+here is about one.
 
 | Where | What is tested |
 |---|---|
@@ -3895,8 +3895,137 @@ installed service running a schedule, which is that step. A
 second user of a computer: who is told what was tried with callers
 that the test names. A real package of the Store under a scheduled
 scan. A computer that sleeps: what a look sees after it was tried with
-a clock that the test turns. And everything about a scan that does not
-end, which is not built.
+a clock that the test turns.
+
+### The scheduler's second cut
+
+What becomes of a scan on a schedule that does not come to its end
+([ROADMAP.md](ROADMAP.md#the-schedulers-second-cut-as-built)): one
+that the service was stopped under, one under which the service ended,
+one whose end could not be written, and one that does not move. And
+the bound on one file that came with the last.
+
+| Where | What is tested |
+|---|---|
+| The rule: 4 unit tests in `schedules.rs` | What a look does about a schedule, as a function of the schedule, its notes and what a clock shows, row by row: nothing, a scan, a scan once more after one that was stopped with the service and after one that was cut off, no third scan in either order, a rest that holds, a rest that is over, a rest and a served moment that a wrong clock left. A scan without an end is found once, the first in a row begins no rest and the second one of a week from when it was found. A rest holds until its time to the second, and never for longer than a week and a day from any look. Two scans without an end within a day hold the scans back for a day from the second, two that are further apart do not, and times that lie far ahead do not |
+| The notes: 3 unit tests in `schedules.rs` | A file of an earlier build, without the mark of a scan that was cut off, goes the way of a file that cannot be used: put aside, and every schedule counts as served. Notes that could not be read say that they are read again, and are: once they can be read they are what they say. Notes that are as they should be are not read again, whether their file is gone by then or cannot be looked at. Notes that are in the way are tried to be put aside again |
+| The registry and the scheduler's own functions: 2 unit tests in `jobs.rs` and `server/scheduled.rs`, and one that has more to count | A scan that is given up leaves its place before its threads come back, is told to stop, and is not counted a second time when they do; a caller's scan cannot be given up. The scheduler does not write to notes that are in the way. A file that is larger than a scan reads is one kind of what a scan passed over |
+| The engine's token: 2 unit tests in `cancel.rs` | Every copy of a token counts the same steps. A token that was made to be watched says which files its scan is at, oldest first, and no longer once a file is done; a plain one keeps no list |
+| The engine's reading: 3 unit tests in `session.rs` | The part of a file that is kept for the detectors is read a piece at a time: a step for every piece, the empty one included that follows a whole one; told to stop, it is left after the piece at hand and no later, and nobody is asked after the last piece. A file whose content is being read when its scan is told to stop is left, and not checked by the piece that was read. Hashing stops where more comes than was to be read: at one byte more and not at the bound itself, with the piece that goes over, and with a step for every piece before it |
+| The engine's scans: 6 tests in `tests/scan.rs` and 1 in `tests/archives.rs` | A file that is larger than a scan reads is passed over with its reason and the scan goes on, in both walks, where a file is only hashed and where its content is kept, and with the bound above and below the limit for content; a file of exactly as many bytes is read. A file of a terabyte that was never written is left before its first byte. A file from which more comes than the system says, on Linux, is left where that shows, on each of the three ways through the reading: only hashed, within what is kept, and in the rest that is hashed after it. A scan counts its steps, a watched token says which file the scan is at, and a file of a gigabyte is many steps. The content of a file is read in pieces: up to four megabytes are one step, a whole piece has an empty one after it, and two pieces and a byte are three. Twenty files that hold nothing are between 80 and 100 steps in both walks. And 50 members of an archive are 50 steps more |
+| The real service in memory, with the stand-in for the system and the clock that the test turns: 23 more tests in `tests/scheduled.rs` on every system, and 1 more on Windows | The tests of the first cut, and: a scan that was stopped with the service, run once more and not twice. A scan under which the service ended: found once, run once more, the rest of a week after the second, the looks of that week, the one scan after it, the second rest, and the scan that sets the count back. A scan without an end while the notes cannot be written: not said and not run once more, and found by the first look that can write. No third scan for a moment, in both orders of the two ends. A rest that a wrong clock left. Two scans without an end within a day, of two schedules. An end that cannot be written: kept, told, written at a later look, written before the schedule's next scan starts, lost with the service, and dropped with its schedule. Notes that could not be read, notes that are in the way, and notes of a newer Warden. A scan that gets no place because the service is on its way out. A scan that does not move: given up after thirty looks, and what the history, the notes, the log, a user and an administrator have of it; the next schedule's scan, which runs while the thread of the first is still where it was; and the thread, which comes back and writes nothing. A clock that is set eight hours on under a scan that waits. A scan that waits where the service asks for the drives and where it opens a place, with a second place that is gone, of which its thread says nothing when it comes back. A scan that has read its files and waits where the list is looked at after it: given up, and what its thread was told about the list is not used. A scan that left nothing of the list out, which does not ask about the list after it. What a scan that is given up had read and found, and the place that it had not scanned. Two scans left behind, after which none starts, until one comes back. A file that is larger than a scan reads, in the history of a scheduled scan. And on Windows, Windows itself is asked which drives "everything" means |
+| The service's program, ended from outside twice: 1 more test in `tests/console.rs`, where the environment switches it on | The program is started three times over one folder of state, with a schedule for the minute after next and a file that a scan reads for longer than the test waits. The first is ended in the middle of the scan that it started. The second finds the scan, says so, runs it once more, and is ended in the middle of that. The third finds that one, starts no scan, and says until when the schedule rests and until when no scheduled scan starts |
+| The protocol's crate and the command line: tests that were there, with more in them | Until when a schedule rests, under the name that travels and not sent where there is no rest. The command line's sentence for a schedule that rests, its words for a file that is larger than a scan reads, the line that a report has for such files next to its result, and that "No threats found." does not stand alone over one |
+
+How a test holds a scan: a detector of the test's own that waits at
+every file until the test lets it go on, and the stand-in for the
+system, which waits where it is asked for the drives or where it is
+asked to open a place. So a scan that "waits in a call" waits in the
+test's code, at the places where a real one would wait in the
+system's. A look of the test's clock comes as fast as the test makes
+it, so before a test counts looks it waits until the scan's count of
+steps has stood still, and it allows a scan to be given up one or two
+looks later than the first look at which it can be. Where nothing of
+the scan moves but the one thread that waits, the count is exact: not
+at the thirtieth look after its start, and at the thirty-first.
+
+How the service ends under a scan: the test copies what is in the
+folder of the state while the scan is held, stops the service, lets
+the scan go, and writes the copy back before it starts a new service
+over the folder. The new service finds what a service finds whose
+program was ended at that moment. The program's own test, above, ends
+a real program.
+
+A file that is larger than a scan reads is a file that was never
+written: it is given its length and no byte, which takes no room on
+the disk on either system. On Windows the test marks the file as one
+of that kind first, and says that it did not run if that is refused.
+
+**The program, ended twice**, on Linux, on the machine that these
+documents were written on: the first program started its scan 180
+seconds after it was started, the second found that scan and started
+it once more 360 seconds after the first had been started, and the
+third said 541 seconds after that the schedule rests for a week and
+that no scan on a schedule starts for a day. The test took 541
+seconds.
+
+**Changes to the code.** 134 were made on Linux to see whether a test
+fails: to the rule, to what is found and counted, to the rests and the
+day without scans, to the ends that are kept, to the notes that are
+read again, to the watch and to giving a scan up, to the thread that
+comes back, to the registry, to the engine's bound, steps and reading,
+and to the command line. 127 make a test fail.
+
+119 did when the lists were first run. Eight did not, and each showed
+a test that was wanting:
+
+- A part of the state that is as it should be was read again, and no
+  test noticed: the test took the file away, and a part without a file
+  stands as it did. It holds the file against a look that fails now.
+- A scan without an end was said to be found though that could not be
+  written down. A test has the notes blocked when the service starts
+  after such a scan.
+- A thread that came back from where a place is opened said what
+  became of its places. The scan of that test has a second place now,
+  which is gone.
+- The places that a scan had not scanned when it was given up were not
+  counted with its end. The test of what such a scan had found has a
+  place that is gone.
+- The bound on one file did not hold for the rest of a file that is
+  hashed after what is kept, nor for a file that is only hashed. The
+  two tests that were to show a file that is only hashed did not have
+  one: the unpacking of archives keeps content like a detector does,
+  and it was on. It is off there now, and the file that says nothing
+  true of its size goes each of the three ways through the reading.
+- A scan that was told to stop while it read what it keeps of a file
+  checked the piece that it had read as if it were the file. That was
+  in the code for less than an hour, and a test has it.
+- The list was looked at after a scan that had left nothing out. A
+  test counts the questions.
+
+One was to a line that did nothing, which is gone with two more like
+it: the watch's count was set back where a scan starts, where one is
+given up and where a look could not take one, and it begins anew at
+the first look at a scan whatever stood there.
+
+Six cannot fail:
+
+- *Notes of a newer Warden count as notes that can be used*, and
+  *notes that still cannot be read count as notes that can be used*.
+  The scheduler's question whether its notes can be used is a second
+  lock. Behind it nothing is remembered about any schedule, so none is
+  due, and the function that writes the notes refuses notes that are
+  not as they should be, which has a test of its own.
+- *A scan whose end is kept is looked for among the scans without an
+  end by what the file says.* The end that is kept is written first at
+  the same look, to the same file. For the two to differ, a writing
+  would have to fail and the next one succeed within one look.
+- *The scheduler's thread does not settle the notes before its next
+  scan.* What that adds to what the look did before the thread began
+  is the same writing, of an end that is kept for the scan which has
+  just ended, in the moment before the next start goes to the same
+  file.
+- *The number of the schedule whose scan runs is left standing when a
+  scan is given up.* Everything that reads the number also asks
+  whether a scan is in the registry or whether the last scan has no
+  end, and a scan that was given up is neither.
+- *A look that could not take a scan from its thread begins the
+  watch's count anew.* The thread holds a scan for the moment in which
+  it writes its start or its end, and no test can make the thirtieth
+  look fall into that moment.
+
+With these, 468 changes were made to the code of the scans on a
+schedule.
+
+**Not shown.** Anything of this cut on a Windows: its code was checked
+for Windows from Linux and has run on none, the test that asks Windows
+itself for the drives included. A scan that waits in a real call of a
+real system: a detector and a stand-in of the test's own wait in its
+place. A thread that is left behind for good, and what a service does
+that has two of them for a week. A computer that really sleeps. A file
+that grows while it is read, on Windows: the file that says nothing
+true of its size is one of Linux. And the installed service, which has
+run no schedule yet.
 
 ### What of the service is not tested
 

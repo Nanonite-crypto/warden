@@ -491,7 +491,8 @@ Today's layers work like this:
    to a signature, and a file inside an archive is never asked about.
 9. Files that could not be read, and files that could only be checked in
    part (too large, a password-protected member, a limit reached), are
-   listed with the reason, never silently dropped. A folder that could not
+   listed with the reason, never silently dropped. So is a file of more
+   than 4 GiB, which a scan does not read. A folder that could not
    be opened is listed as a folder and counted apart: what is in it was
    not scanned, and nobody knows how much that is.
 
@@ -717,12 +718,17 @@ Every user is shown when each schedule runs and how much it scans.
 And the way by which such a scan, which reads with the service's own
 rights and so goes by no path, still finds that a file belongs to a
 signed app from the Store: by where Windows says that the open file
-is. The scheduler itself is built as far as
-[its first cut](docs/ROADMAP.md#the-schedulers-first-cut-as-built): a
+is. The scheduler itself is built, in
+[two cuts](docs/ROADMAP.md#the-schedulers-second-cut-as-built): a
 scan starts at its time, once, each place of its schedule by itself,
 and every user is told when the last one ran, how it ended and how
-many places it did not scan. What becomes of a scan that does not end
-is not built, so this is for nobody but a test yet.
+many places it did not scan. A scan that the end of the service cut
+off is run once more and no more often, a schedule whose scans keep
+ending so rests for a week, and a scan that does not move for thirty
+looks at the clock is given up, so that the next one has its turn.
+The service that Windows runs has started no scan on a schedule yet,
+and a review has not read the second cut, so this is for nobody but a
+test.
 
 ## How this project is built
 
