@@ -3764,16 +3764,17 @@ control as built and not the first version.
 
 Begun on 2026-12-24, on the branch `phase-6-schedules`, in the order
 that [the layout](#the-third-pieces-fourth-step-as-laid-out) gives at
-its top. Two of five steps are built. **Nothing runs a schedule yet**:
-the service keeps what an administrator set and does nothing at the
-time that it names, and it says so to every caller for as long as a
-schedule is set.
+its top. Three of five steps are built. **Nothing runs a schedule
+yet**: the service keeps what an administrator set and does nothing at
+the time that it names, and it says so to every caller for as long as a
+schedule is set. And nothing goes the way to a file's package but its
+tests: no scan is made with the service's own rights yet.
 
 | Step | Ends with | Where it stands |
 |---|---|---|
 | 1. A schedule as data, and its two files | `schedules.json` and `served.json` are parts of the service's state. The rule's one question of a clock is a function | Built |
 | 2. The requests, who is told what, the command line | An administrator sets a schedule and takes it back, every caller is told when each runs, and `warden service schedules` does all three | Built, and reviewed: what the review found is at the end of this part |
-| 3. The way to a file's package by where the open file is | A scan with the service's own rights clears a file of a signed package without going by a name | Not built. [Tried on CI's Windows](TESTING.md#the-way-to-a-files-package-tried) before any of it was written |
+| 3. The way to a file's package by where the open file is | A scan with the service's own rights clears a file of a signed package without going by a name | Built, after it was [tried on CI's Windows](TESTING.md#the-way-to-a-files-package-tried) before any of it was written. The service's program is not given it yet: a review reads it first |
 | 4. The scheduler | A scan starts at its time, each place of its schedule by itself, and a scan that does not end is counted and stopped as the layout has it | Not built |
 | 5. On CI's Windows | The installed service runs a schedule a minute ahead, with the real clock | Not built. That Windows starts the service again by itself is not part of it: that is the registration, which waits for the run in the virtual machine |
 
@@ -3803,6 +3804,20 @@ schedule is set.
 | The two files do not agree: what is remembered about a number that no schedule has is dropped. The log | When the service starts, when a schedule is set, and when one is taken back | A file of notes with two numbers that no schedule has; a start at which the two agree, which writes nothing |
 | The service is given its clock | `clock.rs`: a reading is the local date and time of day, the same instant in UTC, and a count of time that no setting of a clock moves. A local time that is more than 14 hours ahead of UTC or more than 12 behind is not believed, and UTC is taken. The computer's own clock asks Windows for the time in UTC and for what the zone that is set at that moment makes of it, and a Unix for the same after having it read its zone anew | The check, at both ends and a minute beyond each. The computer's own clock is read once by a test, on both systems, in whatever zone the machine is set to |
 
+**The third step: the way to a file's package.**
+
+| The layout asked for | What was built | Where it is shown |
+|---|---|---|
+| The engine's question stays as it is, by no name. The service gives the check a second way to a package | The check's own crate says what such a way is: a question about a file that is open, answered with "no package", with a package's two files open and the file's name in it, or with why the search ended. A check is handed one when it is put together. One that may go by a name goes by the name as before; one that may go by no name asks the way, and if it was handed none it says as before that it looked for no package. The service's answer to the question is `packages.rs` | The check's tests, with a way that says what a test tells it to: asked by no name, not asked by a name, and a file that another route vouches for is not asked about |
+| The open file is asked where it is | The file as the scan handed it over is asked, and not the second opening that the check reads through. The first is the opening that a scan asks where it is, for the folders that it leaves out, and that is shown on CI's Windows with the installed service. The second is opened by no name, and whether such an opening tells its place was never asked | A test of the check sees which of the two openings the way is asked about |
+| The folders on that way are opened from the top of the volume, name by name, as what they are, with the right that is asked on the way and no more | One question more to the system, which opens every folder on the way to a place and keeps each open: the file's own folder like those above it. On Windows it is the walk that opens a place, with every folder handed on where it was closed before | Every folder of a way, by where it says that it is. A link, a file, and nothing, where the system said that the file's folder is. On Windows a folder that a program holds without sharing it, and on other systems one that may be passed through and not listed |
+| The two files are asked for by their names from the file's own folder upwards. The first folder that has both is the package, and nothing above it is asked. 32 folders, the file's own included | So, by the call with which a scan opens a file from an open folder. The list of the package's files is asked for first, and the signature only in a folder that has the first | The names that were asked for, and in which folders, one by one. The 32nd folder, and the 33rd, which is not asked |
+| What stands under one of the two names: nothing, and a folder, and the search goes on; a file's link, a refusal, a file that is held, and the search ends | So. On Windows the rows are cut as the layout has them, by what a link was made as. On other systems every link ends the search | A test for each row. A refusal and a held file come from a stand-in. The rows about a symbolic link on Windows say that they were not run where the right to make one is missing |
+| The two files are not opened at all if their content is not on this disk | Not so: such a file is opened, asked, and not read, and the search ends. See below | On Windows, a file that is marked so by the test |
+| What the two files say is held against the bytes that were scanned, as today | The two files are handed over open and read with the bounds of the other way, and from there on it is the same code. Nothing is remembered: what a package is worth is read anew for every file | The check's tests: a name that the block map does not have, other bytes, a signature that does not hold or is somebody else's, the files that describe the package, the two files the wrong way round. A scan with the program's own rights and a stand-in for what Windows says. And Windows itself, on the signed package that CI makes |
+| Where the search ends, the log says why | The reason goes to the check and so into the report, beside the finding: which of the two names, how many folders above the file's, and what was there. No name of a folder is in it. A log can be handed to the way, and is told the same with where the file is | The log's lines, and that a search which comes to a package or to none writes nothing |
+| When the way is built, the trial calls it in place of its own copy | The copy and its test are gone. On a machine for tests the way itself is run on the packages that Windows names, and prints what it came to and what Windows said of each signature. The other half of the trial, with the installed service, stands as it was | [TESTING.md](TESTING.md#the-way-to-a-files-package) |
+
 **Decided while it was built**, by the agent, and open to the review
 and to the author:
 
@@ -3824,15 +3839,66 @@ and to the author:
   notes that are in the way, which an administrator's change does; and
   what becomes of a scan that runs when its schedule is taken back.
 
-**How it was tested.** 51 tests on Linux, 50 of them on Windows as
-well: 6 in the protocol's crate, 25 unit tests in the service, 18 in
-`tests/schedules.rs` with the real service and a clock that the test
-turns, and 2 with the command line.
+Of the third step:
+
+- Against the layout: a file of the two whose content is not on this
+  disk is opened, asked, and not read, where the layout said that it is
+  not opened at all. Only a listing says beforehand that a file is kept
+  elsewhere, and this search lists no folder. It opens each folder to
+  be told about it and for no more, which is the point of it: with the
+  right to list, a program that holds a folder above a package without
+  sharing it would take the package from every file in it. So the file
+  is opened as a scan opens one that it was handed, and the open file
+  is asked. By Microsoft's description, the opening itself fetches
+  something of a file that is not on the disk at all; no such file was
+  at hand to try.
+- The second of the two names is asked for only in a folder that has a
+  file under the first. A folder without the first is no package,
+  whatever stands under the second, and the search by names stops
+  asking there as well. So a link or a refusal under the second name
+  ends the search only beside a file under the first.
+- The way is asked about the file as the scan handed it over: see the
+  table.
+- Nothing is remembered on this way. The search by names remembers
+  what a package is worth by its folder's path, and here there is no
+  path. A scan asks about a file only when a finding in it would give
+  way, so that is a package read anew for each such file, and not for
+  every file of an app.
+- The two names are asked for as they are written. Where Windows takes
+  upper and lower case for the same, which it does unless it was told
+  otherwise, a file under one of the names in other letters is the
+  file: the review of the layout tried that.
+- The reason that is reported names no folder, and the line in the
+  log does. The log is closed to the users of the computer, and a
+  report is not always.
+- How many folders are asked is one number for both ways. The search
+  by names had no test of it, and has one.
+- The service's crate takes the check's crate as a part of itself. It
+  was a part of its tests before.
+
+**How it was tested.** The first two steps: 51 tests on Linux, 50 of
+them on Windows as well: 6 in the protocol's crate, 25 unit tests in
+the service, 18 in `tests/schedules.rs` with the real service and a
+clock that the test turns, and 2 with the command line.
 [TESTING.md](TESTING.md#scans-that-are-set-for-a-time-of-day) has which
 is where. 138 changes were made to the new code on Linux to see
 whether a test fails, 74 for the first step and 64 for the second, and
 each makes one fail. One of the 64 did not at first: a place of exactly
 as many bytes as a schedule keeps had no test, and has one.
+
+The third step: 16 tests on Linux and 19 on Windows. 5 are in the
+check's crate. The others are in `tests/packages.rs`, 11 on Linux and
+14 on Windows, 9 of them the same on both.
+[TESTING.md](TESTING.md#the-way-to-a-files-package) has which is where,
+and what CI's Windows said. 51 changes were made to the step's code on
+Linux, which makes 189 with those before. 48 made a test fail when the
+list was first run. One showed that the search by names never had a
+test of how many folders it asks, and it has one. One cannot fail for
+whoever may list every folder, as the user may that the list is run
+as: it fails for a user who may not, since the test closes the file's
+own folder as well. And one makes nothing fail on a system where
+everybody may list the top of everything, which it has opened to be
+listed where it was only held.
 
 **Not shown.** Anything of a schedule that runs: none does. A zone
 that is set while the service runs: the computer's own clock is read
@@ -3841,6 +3907,13 @@ for Windows ran in that one test on CI and nowhere else. And the
 installed service with a second user: these requests were tried with
 callers that the test names, as the requests about the list were
 before they were tried so.
+
+Of the third step: the way with the rights of the installed service.
+No scan has them yet, so the two files of a package were not opened as
+the service, which is what the trial left open as well; whoever runs
+the tests went the way. A package of the kind that a person installs.
+A file whose content really is kept elsewhere: the test marks one so.
+And Windows' side of the changes to the code, as before.
 
 **The review of the first two steps**, of `73d48f1`. It read the three
 new files, the changes to the server, to the state and to the protocol,
@@ -4074,6 +4147,7 @@ told that a scan of it still runs and how to stop it.
 | 2026-12-24 | A schedule that is set counts as served up to the last moment that it names and that the clock has reached when it is set. Its first scan is at its next time, and one that is set a minute before its time runs at that time. What the service remembers about a schedule is written before the schedule is, and no schedule is set where it cannot be written. |
 | 2026-12-24 | The record of changes has a line for a schedule that was set or taken back and one for each folder that it names. A line holds 2,048 bytes, and a schedule can name 16 folders by two paths each. |
 | 2026-12-24 | For as long as a schedule is set and nothing runs it, the service says so to every caller: with the schedules, in `status` and in its log. A schedule that is kept is not to be taken for a scan that runs. |
+| 2026-12-24 | The way to a file's package by where the open file is, as it was built. The check's crate says what such a way is and is handed one; the service answers it. Against the layout: a file of the two whose content is not on this disk is opened, asked and not read, where the layout had it not opened at all. That takes a listing, and the search lists no folder, since it opens each to be told about it and for no more. Besides: the second of the two names is asked for only in a folder that has a file under the first; the way is asked about the file as the scan handed it over; nothing is remembered about a package on this way; and the reason that is reported with a finding names no folder. The service's program is not given the way before a review has read it. |
 
 ## Open decisions
 

@@ -141,10 +141,52 @@ files' names in one of them. The check goes there only where the scan
 that asks says that it may, which is every scan that reads with the
 rights of whoever asked for it. A scan that reads with more rights than
 the people who can write where it scans goes by no name, since whoever
-may write there could lead a name elsewhere. Such a scan looks for no
-package, and where nothing else vouches for a file, the reason says "a
-package was not looked for, because this scan goes by no name". No scan
-is of that kind yet; a scan on a schedule will be.
+may write there could lead a name elsewhere. No scan is of that kind
+yet; a scan on a schedule will be.
+
+For such a scan there is a second way to a package, which a program
+hands to the check if it has one: **by where the open file is.** The
+service has it, and nothing but its tests goes that way so far. The
+open file is asked where it is, which is the system's answer and nobody's
+text. The folders on that way are opened from the top of the volume,
+each by its name from the one before it, as what it is and through no
+link, and each only to be told about it. The two files are asked for by
+their names from the file's own folder upwards, as a scan opens a file
+from an open folder: the first folder that has both is the package,
+nothing above it is asked, and 32 folders are asked at the most, as by
+names. The check is handed the two files open, with the names that
+lead from the package's folder to the file, and holds what they say
+against the bytes that were scanned, exactly as on the other way: the
+signature has to hold and to lead to a publisher of the list, the
+block map has to be the one that was signed, and the file's blocks
+have to be in it under those names.
+
+| What is under one of the two names | What the search does |
+|---|---|
+| Nothing | This folder is no package, and the search goes on upwards |
+| A folder, or on Windows a link that was made as a folder's, wherever it leads | The same: it is not the file, and nothing is gone into |
+| A link that was made as a file's, and on other systems any link | The search ends with no package. The link is not gone through |
+| Something that the system refuses, or a file that another program holds | The search ends with no package |
+| A file whose content is not on this disk | The search ends with no package, and nothing is read through what was opened |
+
+Where the search ends, the finding stays, and its reason says where
+the search ended and why: "the search for the file's package ended
+before it came to one", and then the name, how many folders above the
+file's it was asked for, and what was found there. No name of a folder
+is in it.
+
+In two of the rows this way is stricter than the search by names, on
+purpose. That one goes through a link and asks whether a file is at
+its end, and reads every refusal as a name that is not there, so it
+goes on where this one ends.
+
+Nothing is remembered on this way. What a package is worth is read
+anew for every file that is asked about, where the search by names
+keeps it for the next file of the same folder.
+
+Where a program has no such way, a scan that goes by no name looks for
+no package, and where nothing else vouches for a file, the reason says
+"a package was not looked for, because this scan goes by no name".
 
 ### Files that are no executables
 
@@ -462,8 +504,11 @@ file is part of Windows. It leaves such a file where it is
   It cannot be opened for the check in a way that keeps it as it is, so
   it is not checked, and its finding is reported.
 - **Packages, in a scan that goes by no name.** See
-  [above](#package): a file of an app from the Store that a rule matches
-  is reported by such a scan.
+  [above](#package): such a scan comes to a package only by where the
+  open file is, in a program that has that way, and the service's is
+  used by no scan yet. Where the search ends early, at a link, at a
+  refusal or at a file that is held, a file of an app from the Store
+  that a rule matches is reported.
 - **Machines that are offline.** Without stored answers about revocation,
   no signature counts.
 - **The machine's own Windows is believed.** Whoever controls Windows as an

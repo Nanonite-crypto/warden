@@ -3547,6 +3547,12 @@ lists a folder that changes.
 
 ### The way to a file's package, tried
 
+*The way is built since: [the section after this one](#the-way-to-a-files-package)
+has its tests. What follows is the trial that went before it, as it
+was. Its first half is gone with the copy of the way that it carried,
+and the way itself is run in its place. Its second half, with the
+installed service, stands as it is described here.*
+
 A trial, and no test of anything that is built. The layout of the
 scheduled scans has a way for a scan that goes by no name to a file's
 package all the same
@@ -3630,6 +3636,99 @@ for either, and the review of the layout tried both on a Windows 11.
 And an app of the kind that a person installs: the three packages that
 were tried in the folder of the Store's apps are libraries that apps
 share.
+
+### The way to a file's package
+
+A scan that the service makes with its own rights goes by no name, so
+the check of who signed a file cannot find a file's package by the
+folders above the file's path. The service has another way to one,
+by where the open file is
+([TRUST.md](TRUST.md#package), and
+[ROADMAP.md](ROADMAP.md#the-third-part-of-it-so-far) for how it was
+built). **No scan goes this way yet**: no scan is made with the
+service's own rights, and the service's program does not hand the way
+to its check. These are the tests of the way by itself, and of the
+check with it.
+
+| Where | What is tested |
+|---|---|
+| The check's crate: 3 unit tests of the check, 2 of the package's files | With a way that says what the test tells it to. A check that goes by no name asks the way, about the file as the scan handed it over, reads what it is handed, and says where the package is as the way says it; a check that may go by a name does not ask it. What the way comes to is held against the bytes: a name that the block map does not have, other bytes, a signature that Windows does not accept and one of somebody else, the files that describe a package, the two files the wrong way round, and another file in the place of the block map. "No package" and a search that ended are two answers, each with its words, and a file that another route vouches for is not asked about. The two files are read up to their bounds and no further, by a name and when they are handed over open; and the search by names asks 32 folders and not a 33rd |
+| The way, with the computer's own answers and a stand-in where the computer cannot be made to give one: `tests/packages.rs`, 9 tests on every system | Every folder on the way to a place, by where each says that it is. The nearest folder with both files, from the folder itself and from two below; one of the two files, whichever; a folder that is only called as a package's is; and which names were asked for, in which folders, one by one. A folder under either name. A name that is refused, and one that is held. A file that the system does not place, or places where nothing is, where a file is, where a link is, behind a link, on a volume that is not there, at the top of a volume. The 32nd folder and the 33rd. A file with two names, one of them outside the package. What a log is told. And one scan with the program's own rights, on what is open, in which every file has a finding that gives way: the file of a signed package is cleared, a file with the same bytes outside it and a file that was added to its folder are reported, and without the way nothing is cleared |
+| The same file, 2 tests on systems other than Windows | A link under either name ends the search, to a file, to a folder and to nothing, in the file's own folder and one and two above. A folder on the way that may be passed through and not listed is passed: by a user who is not the system's administrator, since that one may list it anyway, and the test says so where it was not run |
+| The same file, 5 tests on Windows | A junction and a symbolic link for a folder under one of the two names, to a folder, to a file and to nothing, after which the search goes on; a symbolic link for a file, after which it ends. A file of the two that the test marks as not on this disk. A folder above the file and the package's own folder, each held by a program that shares it with nobody: neither can be opened to be listed, and the way passes both. The whole check with Windows itself and no stand-in, on the signed package that CI makes for the tests of the check: the same signer as by names, the place written from where the package really is, a changed file and an added one refused. And, on a machine for tests, the way on the packages of the Store that Windows names there |
+
+The last of them is what the first half of [the trial](#the-way-to-a-files-package-tried)
+was, with the way itself. For at most three packages in the folder of
+the Store's apps and one elsewhere, a file beside the two files and one
+below them is opened by its path. The way is asked for its package,
+what it says is held against what the path says, and the whole check is
+asked by no name. It prints every answer, in lines that begin with
+`WAY`. It asserts one thing, since what a Windows has installed is not
+this project's to say: that the way came to the package that the path
+says for at least one file, if any could be opened.
+
+**What CI's Windows said**, in the run of `8cfb463`: the first run of
+these tests on a Windows, and of the way on one. All 14 tests of the
+file passed, the five for Windows among them, and the rows about a
+symbolic link were run: the test could make one there.
+
+- *With Windows itself, on the package that CI makes* and signs with a
+  publisher of its own. For a text file, for a program that is not
+  signed itself and for the block map, the package route found a
+  signature that holds, of that publisher, with its certificate looked
+  up, and wrote the package's place from where the folder really is.
+  None of the three is trusted: that publisher is on no list. The
+  signature file is vouched for by nothing, a file that was changed
+  after the signing "is not the one that the block map of its package
+  describes", and of one that was added "the block map of the file's
+  package does not list the file".
+- *On the packages of the Store.* Windows named 50 folders, each with
+  both files, 13 of them in the folder of the Store's apps. Of 8 files
+  in 4 packages, 3 of them in that folder, the way came to a package
+  for all 8, and for all 8 to the one that the path says: the count
+  that the trial had with its copy of the way. The three packages in
+  the folder of the Store's apps are libraries that apps share. Of the
+  two files that were tried in each, the block map and the catalogue of
+  the package's programs, the check said by no name: trusted, signed
+  for Microsoft Corporation, found in the signature of the file's
+  package, by a chain that ends in a root certificate of Microsoft's
+  and whose certificates were looked up. The fourth package is an app
+  of Windows itself, in Windows' own folder. Its block map is trusted
+  as Microsoft Windows. A picture in a folder of it is not: that
+  package's block map does not list the file. The way came to the
+  package for it as for the others, and it is the package that does
+  not vouch for it.
+- *Not compared in that run:* what the search by names says of those
+  eight files. The test asks it about each of them since, and prints
+  whether the package route found the same. The first run with that
+  question is the run of the commit that added it.
+
+**Changes to the code.** 51 were made on Linux, to the way, to the
+check's side of it and to the reading of the two files. 48 made a test
+fail when the list was first run. Of the other three:
+
+- *The search by names asked one folder fewer.* Nothing failed: its
+  bound never had a test. It has one now, in the check's crate.
+- *The folder at the end of the way was opened to be listed.* Nothing
+  fails for the user that the list is run as, who may list every
+  folder. The test of a folder that may be passed through closes the
+  file's own folder as well since then, and run by a user who is not
+  the administrator, as CI's Linux runs the tests, it fails with that
+  change.
+- *The top of everything was opened to be listed where it was only
+  held.* Nothing fails, and nothing can where everybody may list that
+  folder. Left as it is.
+
+**Not shown.** The way with the rights of the installed service: no
+scan has them yet, and whoever runs the tests, an administrator of
+CI's runner, went it. So the two files of a package have not been
+opened as the service, which is what the trial left open too. A
+package of the kind that a person installs: CI's three in the folder
+of the Store's apps are libraries. A package whose folder is a link,
+which the review of the layout met on a Windows 11. A file whose
+content really is kept elsewhere: the test marks a file so, and no
+file that a cloud service keeps was at hand. And Windows' side of the
+changes to the code: those are run on Linux.
 
 ### Scans that are set for a time of day
 
@@ -4003,7 +4102,9 @@ has to put the first on record and report the rest, each with its reason.
 These tests print a note and pass where their files are missing.
 `WARDEN_SIGNED_FIXTURES` names the folder of the test files, and
 `WARDEN_REQUIRE_SIGNED_FIXTURES=1` turns the notes into failures, as CI
-does. On a developer's Windows machine, `cargo test` runs the ones that
+does. One test of the service uses the signed package among them as
+well, and goes by the same two variables:
+[the way to a file's package](#the-way-to-a-files-package). On a developer's Windows machine, `cargo test` runs the ones that
 need only Windows; they use the network, because Windows asks over it
 whether a certificate was revoked.
 

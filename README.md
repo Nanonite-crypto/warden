@@ -712,7 +712,10 @@ schedule, what an administrator sets is built: a scan for a time of
 day, every day or on one day of the week, of everything or of named
 folders, which the service keeps with where those folders really are.
 Every user is shown when each schedule runs and how much it scans.
-Nothing runs a schedule yet, and the service says so for as long as
+And the way by which such a scan, which reads with the service's own
+rights and so goes by no path, will still find that a file belongs to a
+signed app from the Store: by where Windows says that the open file
+is. Nothing runs a schedule yet, and the service says so for as long as
 one is set: that a scan starts at its time is
 [the rest of the step](docs/ROADMAP.md#the-third-part-of-it-so-far).
 

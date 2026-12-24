@@ -1528,6 +1528,23 @@ count of time that no setting of a clock moves. A local time that no
 zone of the world has, more than 14 hours ahead of UTC or more than 12
 behind, is not believed.
 
+**A file's package, without a name.** A scan on a schedule will go by
+no name, and the check of who signed a file finds a file's package by
+names. So the service has a second way to a package, `packages.rs`,
+which it hands to the check: the open file is asked where it is, every
+folder on that way is opened from the top of the volume and kept open,
+and the two files of a package are asked for in them from the file's
+own folder upwards. It is the third thing that goes
+[one name at a time from the top of a volume](#the-folders-that-scans-leave-out),
+after a folder of the list and a place that a schedule names, and the
+one that keeps every folder on the way: each is opened to be told
+about it and for no more, so that a program which holds a folder above
+a package cannot take the package from the files in it. What the
+search does with what it finds under one of the two names is in
+[TRUST.md](TRUST.md#package). No scan of the service is made with its
+own rights yet, so nothing goes this way but its tests, and the
+installed service is not given it before a review has read it.
+
 #### A file that is in the way
 
 A file in the folder whose access rights give the system nothing, or
@@ -1599,7 +1616,9 @@ no settings and no record on its own, and says what it found.
 - **A scan that runs on a schedule.** A schedule can be set, shown and
   taken back, and the service keeps it:
   [as far as that is built](#scans-that-are-set-for-a-time-of-day).
-  Nothing starts a scan at the time that one names. The scheduler is
+  The way by which such a scan will come to a file's package is built
+  as well, and no scan uses it. Nothing starts a scan at the time that
+  a schedule names. The scheduler is
   the rest of [that step](ROADMAP.md#the-third-part-of-it-so-far), and
   that Windows starts the service again after a failure waits for the
   second piece's run in the virtual machine.
@@ -2217,8 +2236,14 @@ Implemented in `warden-trust`, behind the engine's `TrustCheck` trait.
   through the service with its caller's rights, and one through the
   service in a terminal, whose rights are its user's. A scan that
   reads with more rights than the people who can write where it scans,
-  which a scan on a schedule will be, goes by no name. It looks for no
-  package, and the reason that is reported with a finding says so.
+  which a scan on a schedule will be, goes by no name. It comes to a
+  package by where the open file is, if the program hands the check a
+  way to: the service has one, `packages.rs`, which opens the folders
+  on the real way from the top of the volume to the file and asks in
+  them for the two names, and [TRUST.md](TRUST.md#package) says what it
+  does with what it finds there. Without such a way the check looks
+  for no package, and the reason that is reported with a finding says
+  so.
 - **A valid signature is not trust.** A list that is compiled into the
   program names the publishers that count, each by the two names in its
   certificate and by what its chain has to pass through, each with a real
