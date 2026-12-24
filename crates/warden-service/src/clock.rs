@@ -248,11 +248,15 @@ mod system {
     use super::Shown;
 
     unsafe extern "C" {
-        /// The function of every Unix that reads the zone which the
-        /// system is set to at this moment, for the conversions after
-        /// it. The bindings that this crate uses for the rest leave it
-        /// out. Without it, a program goes on with the zone that it
-        /// found when it first asked, whatever is set later.
+        /// The function that has the C library read the zone anew, for
+        /// the conversions after it. The bindings that this crate uses
+        /// for the rest leave it out. With the C library that the
+        /// tests run with, which is GNU's, it reads the zone that the
+        /// system is set to at this moment, and without it a program
+        /// goes on with the zone that it found when it first asked.
+        /// Another C library may keep the zone that it has for as long
+        /// as the variable that names one has not changed: none was
+        /// tried.
         fn tzset();
     }
 

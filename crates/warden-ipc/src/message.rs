@@ -588,7 +588,7 @@ pub enum By {
 /// | `exclusions` | the service | To: 0, the number of folders that are left out since the file of the list could not be used. `reason` says why and under which name the file was put aside |
 /// | `schedules.added` | a user | To: the number that the schedule got, its days (`days`), its time of day (`at`), and what it scans: `everything`, or how many folders it names (`folders`). A line for each folder follows |
 /// | `schedules.added.folder` | a user | To: the schedule's number, the path by which the folder was named (`as`), and where it really is (`place`). A long path has lost its middle and says so |
-/// | `schedules.removed` | a user | From: the same as `schedules.added`, of the schedule that was taken back. A line for each folder follows, so that what was taken back can be set again from the record |
+/// | `schedules.removed` | a user | From: the same as `schedules.added`, of the schedule that was taken back. A line for each folder follows, so that what was taken back can be set again from the record, but for a folder whose path was too long for its line and has lost its middle |
 /// | `schedules.removed.folder` | a user | From: the same as `schedules.added.folder` |
 /// | `schedules.seen_to` | a user | As `settings.seen_to`, for files of the schedules that were put aside: that user's change of the schedules has seen to them |
 /// | `schedules.replaced` | a user | To: how many schedules there are since. As `settings.replaced`: that user's change put a new file in the place of one that the service could not use, and no scan ran on a schedule while it was there |

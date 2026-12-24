@@ -193,6 +193,15 @@ impl TryFrom<UncheckedSchedules> for Schedules {
     /// could have written. What is wrong makes the file unusable, and
     /// then no scan runs on a schedule.
     fn try_from(read: UncheckedSchedules) -> Result<Self, String> {
+        // The service comes to that number after more schedules than
+        // anybody sets, so a file that has it was written by hand. The
+        // number after it does not exist, and the next schedule would
+        // need it.
+        if read.next == u64::MAX {
+            return Err(
+                "the next number that it would give out is the last that there is".to_owned(),
+            );
+        }
         if read.schedules.len() > MAX_SCHEDULES {
             return Err(format!(
                 "it has {} schedules, and there can be {MAX_SCHEDULES}",
@@ -1160,6 +1169,12 @@ mod tests {
             &|file| file["schedules"][0]["id"] = json!(3),
             "has a number that was not given out",
         );
+        // The last number that there is has none after it for the
+        // next schedule. The one before it is a number like any other.
+        refused(
+            &|file| file["next"] = json!(u64::MAX),
+            "the next number that it would give out is the last that there is",
+        );
         refused(
             &|file| {
                 let twin = file["schedules"][0].clone();
@@ -1283,6 +1298,17 @@ mod tests {
         });
         taken(&|file| file["schedules"][0]["set"] = json!("t".repeat(64)));
         taken(&|file| file["schedules"][0]["by"] = json!("u".repeat(512)));
+        // And the number before the last that there is: the schedule
+        // that is set then gets it, and that is the end of the numbers.
+        let last = taken(&|file| file["next"] = json!(u64::MAX - 1));
+        let (after, id) = last
+            .with(Days::Daily, at("03:00"), What::Everything, "then", "uid 0")
+            .unwrap();
+        assert_eq!(id, u64::MAX - 1);
+        assert!(
+            serde_json::from_value::<Schedules>(serde_json::to_value(&after).unwrap()).is_err(),
+            "a file whose next number is the last that there is was taken"
+        );
         // What the reader of the fields refuses by itself: a time that
         // no clock shows, days that are none, a field that this program
         // does not know, and a field that is missing.
