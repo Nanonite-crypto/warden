@@ -589,6 +589,7 @@ function Wait-Leftovers([int]$Seconds) {
 # script itself installs the service. -Reset removes what the note names,
 # and nothing that it does not name.
 function Add-Made([string]$What) {
+    $script:madeSomething = $true
     $made = @()
     if (Test-Path -LiteralPath $madeFile) {
         $made = @(Get-Content -LiteralPath $madeFile | ForEach-Object { $_.Trim() } | Where-Object { $_ })
@@ -919,17 +920,28 @@ function Get-LogLines {
 # of its state are copied as they lie, the small ones, for what the
 # service would have said.
 function Save-Evidence {
+    # This can be called twice in one run: at the end of a session, and
+    # again if something fails after that, when the service is gone and
+    # its log with it. What was kept the first time is not written over
+    # with nothing: the log is written if it has lines or none was kept,
+    # and the history if the service answered or none was kept.
     try {
+        $kept = Join-Path $OutDir 'schedule-kit-service.log'
         $lines = Get-LogLines
-        Write-Utf8 (Join-Path $OutDir 'schedule-kit-service.log') (($lines -join "`n") + "`n")
+        if (($lines.Count -gt 0) -or (-not (Test-Path -LiteralPath $kept))) {
+            Write-Utf8 $kept (($lines -join "`n") + "`n")
+        }
     } catch {
         Write-Host "The service's log could not be kept: $($_.Exception.Message)" -ForegroundColor Yellow
     }
     $answered = $false
     try {
+        $kept = Join-Path $OutDir 'schedule-kit-history.txt'
         $said = Invoke-Warden 'service history --limit 0'
         $answered = ($LASTEXITCODE -eq 0)
-        Write-Utf8 (Join-Path $OutDir 'schedule-kit-history.txt') ($said + "`n")
+        if ($answered -or (-not (Test-Path -LiteralPath $kept))) {
+            Write-Utf8 $kept ($said + "`n")
+        }
     } catch {
         Write-Host "The service's history could not be kept: $($_.Exception.Message)" -ForegroundColor Yellow
     }
@@ -1753,6 +1765,11 @@ if (($stage -gt 1) -and ($null -ne $earlier)) {
     }
 }
 
+# Whether this session has made something on the machine. The note of it
+# lies in the script's folder, which the end of a session removes, so it
+# is remembered here for a failure that comes after that.
+$script:madeSomething = Test-Path -LiteralPath $madeFile
+
 $failure = $null
 try {
     if ($stage -eq 1) {
@@ -1794,7 +1811,7 @@ if ($failure) {
     # the next try. Every other failure is read by what the service and
     # Windows wrote down, and -Reset takes the service's log with the
     # service: so that is kept first, with the result.
-    $made = Test-Path -LiteralPath $madeFile
+    $made = $script:madeSomething
     if ($made) {
         Save-Result $false
         try {
