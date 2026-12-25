@@ -4,40 +4,40 @@
 //! asks Windows about a signature with what Windows has stored. Only
 //! where that finds a signature of a listed publisher to hold, and
 //! Windows cannot say whether a certificate of its chain was revoked,
-//! is anybody asked over the network: the authority that issued each
-//! certificate of the signer's chain, about that certificate. Windows
-//! stores what comes back, and is then asked once more, without the
-//! network, and what it says is the answer.
+//! is anybody asked over the network: for each certificate of the
+//! signer's chain below the root, the list of revoked certificates
+//! that its issuer keeps is fetched, and Windows says whether the
+//! certificate is on it.
 //!
-//! This module is the middle of that: who is asked when, by rules that
-//! are the same on every system. It asks nobody itself. A question is a
-//! function that it is handed, and what Windows makes of an answer is
-//! not its business.
+//! This module is the middle of that: who is asked when, and what is
+//! made of the answers, by rules that are the same on every system. It
+//! asks nobody itself. A question is a function that it is handed.
 //!
 //! - **One question at a time.** A check that needs one waits for its
 //!   turn, and stops waiting when its scan is stopped.
-//! - **A certificate is asked about once in a quarter of an hour**,
-//!   whatever came of it.
+//! - **What came of a question is remembered for a quarter of an
+//!   hour**, and "not revoked" no longer than the list that said so is
+//!   in its time. Within that, the answer serves every file, and
+//!   nobody is asked again.
+//! - **A chain counts as not revoked only if every certificate of it
+//!   below the root has that answer.** One that is revoked makes the
+//!   chain revoked, and one without an answer leaves the chain as
+//!   Windows had it: not known.
 //! - **One address that is dead rests its own certificate.** Nothing is
 //!   asked of anybody for a minute only after two questions in a row,
 //!   about certificates of different issuers, each waited a second or
 //!   more for nothing: that is a computer without a network.
-//! - **A question whose scan was stopped has no result.** It is not an
-//!   answer and not the lack of one, and nothing is remembered of it.
-//! - **Windows is asked once more** only if every certificate of the
-//!   chain has an answer and one of those answers is newer than the
-//!   file's first question to Windows. So a file that waited while
-//!   another file's question fetched what both need hears what Windows
-//!   knows now, and a file that Windows could tell nothing new is not
-//!   asked about twice.
+//! - **A question that was not asked, or whose scan was stopped, has
+//!   no result.** It is not an answer and not the lack of one, nothing
+//!   is remembered of it, and whoever comes next asks for itself.
+//! - **Six seconds for a chain**, all of its certificates together.
 //!
-//! And **which computers may be asked** is the trust list's to say:
-//! [`may_ask`] holds the addresses that Windows would use for a
-//! certificate against the computers that the publisher's entry names.
+//! Which computers may be asked is the trust list's to say, and is
+//! looked after where a question is put: see `authority`.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::signature::Certificate;
 
@@ -53,8 +53,8 @@ pub(crate) const REST: Duration = Duration::from_secs(60);
 /// computer that says at once that it has nothing costs no time.
 pub(crate) const WAITED: Duration = Duration::from_secs(1);
 
-/// How long a question about one certificate may take, for all of the
-/// certificate's addresses together.
+/// How long the questions about one chain may take, all of them
+/// together.
 pub(crate) const LIMIT: Duration = Duration::from_secs(6);
 
 /// About how many certificates it is remembered what came of a
@@ -71,55 +71,76 @@ const STOPPED: &str = "the scan was stopped before the authority was asked";
 /// What came of a question about one certificate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Asked {
-    /// The authority says that the certificate is not revoked.
-    NotRevoked,
-    /// The authority says that it is revoked. What that means for a
-    /// signature is Windows' to say, which knows when it was made.
+    /// The certificate is not on its issuer's list. With the day on
+    /// which that list runs out, where the list says one.
+    NotRevoked(Option<SystemTime>),
+    /// The certificate is on its issuer's list.
     Revoked,
     /// Nothing can be asked about this certificate: it names no place
-    /// to ask, or a computer that the list does not name. With why.
+    /// to ask, or no computer that the trust list names. With why.
     NothingToAsk(String),
-    /// No answer came. With why.
+    /// No answer came, or none that can be used. With why.
     NoAnswer(String),
-    /// The scan was stopped while the question was out. It has no
-    /// result.
+    /// Nobody was asked just now, for a reason that has nothing to do
+    /// with this certificate. With why.
+    NotNow(String),
+    /// The scan was stopped while the question was out.
     Stopped,
 }
 
-/// What a check does after its questions.
+/// What the questions about a chain came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Outcome {
-    /// Every certificate of the chain has an answer, and one of them
-    /// is newer than the file's first question to Windows: Windows is
-    /// to be asked once more.
-    AskWindowsAgain,
-    /// Windows is not asked again, and what it said stands. With why,
-    /// for a person to read.
+    /// Every certificate of the chain below its last is not on its
+    /// issuer's list.
+    NotRevoked,
+    /// One of them is on its issuer's list. With who it is for.
+    Revoked(String),
+    /// Neither is known, and what Windows said stands. With why, for a
+    /// person to read.
     Stays(String),
 }
 
-/// A clock that does not jump: how long it has run.
+/// A clock for what is remembered: one that only runs, and the day.
 pub(crate) trait Clock: Send + Sync {
-    /// The time since the clock began.
+    /// How long the clock has run. No setting of the computer's time
+    /// moves this.
     fn now(&self) -> Duration;
+
+    /// The time of the calendar, as the computer has it. A list says
+    /// in that time when it runs out.
+    fn today(&self) -> SystemTime;
 }
 
-/// The computer's own count of time, which no setting of its clock
-/// moves.
+/// The computer's own count of time, and its own calendar.
 struct Running(Instant);
 
 impl Clock for Running {
     fn now(&self) -> Duration {
         self.0.elapsed()
     }
+
+    fn today(&self) -> SystemTime {
+        SystemTime::now()
+    }
 }
 
-/// What came of the last question about a certificate.
+/// What is remembered of the last question about a certificate.
 #[derive(Debug, Clone)]
 enum Came {
-    /// An answer, with its number among all answers.
-    Answer(u64),
+    /// Not on its issuer's list, which runs out then, if it says so.
+    NotRevoked(Option<SystemTime>),
+    /// On its issuer's list.
+    Revoked,
     /// No answer, or nothing to ask. With why.
+    Nothing(String),
+}
+
+/// What one certificate adds to the outcome for its chain.
+enum One {
+    NotRevoked,
+    Revoked,
+    /// Nothing is known of it. With why.
     Nothing(String),
 }
 
@@ -131,8 +152,6 @@ type Key = (String, String);
 struct State {
     /// Whether a question is out.
     asking: bool,
-    /// How many answers there have been.
-    answers: u64,
     remembered: HashMap<Key, (Duration, Came)>,
     /// The keys of what is remembered, the oldest first.
     oldest_first: VecDeque<Key>,
@@ -165,11 +184,9 @@ pub(crate) struct Asking {
 
 impl std::fmt::Debug for Asking {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let state = self.lock();
         formatter
             .debug_struct("Asking")
-            .field("answers", &state.answers)
-            .field("remembered", &state.remembered.len())
+            .field("remembered", &self.lock().remembered.len())
             .finish()
     }
 }
@@ -193,27 +210,19 @@ impl Asking {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// How many answers there have been. A check notes this before its
-    /// first question to Windows about a file, and hands it back with
-    /// its questions: see [`about`](Self::about).
-    pub(crate) fn answers(&self) -> u64 {
-        self.lock().answers
-    }
-
-    /// Asks about every certificate of `chain` below its last, each
-    /// with the one after it as its issuer, where the rules allow a
-    /// question, and says whether Windows is to be asked once more.
+    /// Finds out about every certificate of `chain` below its last,
+    /// each with the one after it as its issuer: by what is remembered,
+    /// and by a question where the rules allow one.
     ///
-    /// `since` is the count of answers before the file's first question
-    /// to Windows. `stopped` says whether the scan was stopped, and
-    /// `ask` puts one question: it is called with nothing held, one
-    /// call at a time over all threads.
+    /// `stopped` says whether the scan was stopped. `ask` puts one
+    /// question, about a certificate and its issuer, and is told how
+    /// much of the chain's time is left: it is called with nothing
+    /// held, one call at a time over all threads.
     pub(crate) fn about(
         &self,
         chain: &[Certificate],
-        since: u64,
         stopped: &dyn Fn() -> bool,
-        ask: &dyn Fn(&Certificate, &Certificate) -> Asked,
+        ask: &dyn Fn(&Certificate, &Certificate, Duration) -> Asked,
     ) -> Outcome {
         if chain.len() < 2 {
             return Outcome::Stays(
@@ -223,24 +232,21 @@ impl Asking {
         let Some(turn) = self.take_turn(stopped) else {
             return Outcome::Stays(STOPPED.to_owned());
         };
-        let mut newest = 0;
+        let began = self.clock.now();
         for pair in chain.windows(2) {
-            match turn.one(&pair[0], &pair[1], stopped, ask) {
-                Ok(number) => newest = newest.max(number),
-                // The first certificate without an answer ends it: the
-                // chain cannot be known then, whatever the others say.
-                Err(why) => return Outcome::Stays(why),
+            let left = LIMIT.saturating_sub(self.clock.now().saturating_sub(began));
+            match turn.one(&pair[0], &pair[1], left, stopped, ask) {
+                One::NotRevoked => {}
+                // One is enough, whatever the others say.
+                One::Revoked => return Outcome::Revoked(pair[0].subject.clone()),
+                // And the first of which nothing is known ends it as
+                // well: the chain cannot be known then.
+                One::Nothing(why) => return Outcome::Stays(why),
             }
         }
-        drop(turn);
-        if newest > since {
-            Outcome::AskWindowsAgain
-        } else {
-            Outcome::Stays(
-                "the authority had answered before this file was looked at, and Windows does not know all the same"
-                    .to_owned(),
-            )
-        }
+        // Only here: every certificate below the last was found not to
+        // be revoked, each by its own answer.
+        Outcome::NotRevoked
     }
 
     /// Waits until no question is out, and takes the turn. `None` if
@@ -276,15 +282,15 @@ impl Drop for Turn<'_> {
 }
 
 impl Turn<'_> {
-    /// One certificate: what is remembered of it, or a question. The
-    /// number of its answer among all answers, or why there is none.
+    /// One certificate: what is remembered of it, or a question.
     fn one(
         &self,
         certificate: &Certificate,
         issuer: &Certificate,
+        left: Duration,
         stopped: &dyn Fn() -> bool,
-        ask: &dyn Fn(&Certificate, &Certificate) -> Asked,
-    ) -> Result<u64, String> {
+        ask: &dyn Fn(&Certificate, &Certificate, Duration) -> Asked,
+    ) -> One {
         let asking = self.0;
         let key = (certificate.sha256.clone(), issuer.sha256.clone());
         let began = {
@@ -293,43 +299,65 @@ impl Turn<'_> {
             if let Some((at, came)) = state.remembered.get(&key)
                 && now.saturating_sub(*at) < REMEMBERED_FOR
             {
-                return match came {
-                    Came::Answer(number) => Ok(*number),
-                    Came::Nothing(why) => Err(format!(
-                        "{why}; that was {} ago, and a certificate is asked about once in a quarter of an hour",
-                        in_words(now.saturating_sub(*at))
-                    )),
-                };
+                match came {
+                    Came::Revoked => return One::Revoked,
+                    // A list says by the calendar when it runs out, so
+                    // it is held against the calendar, each time that
+                    // what it said is used.
+                    Came::NotRevoked(until)
+                        if until.is_none_or(|until| asking.clock.today() < until) =>
+                    {
+                        return One::NotRevoked;
+                    }
+                    // The list has run out since: asked anew, below.
+                    Came::NotRevoked(_) => {}
+                    Came::Nothing(why) => {
+                        return One::Nothing(format!(
+                            "{why}; that was {} ago, and a certificate is asked about once in a quarter of an hour",
+                            in_words(now.saturating_sub(*at))
+                        ));
+                    }
+                }
             }
             if state.rests_until.is_some_and(|until| now < until) {
-                return Err(
+                return One::Nothing(
                     "two questions in a row waited for nothing, and nobody is asked for a minute after that"
                         .to_owned(),
                 );
             }
             now
         };
-        if stopped() {
-            return Err(STOPPED.to_owned());
+        if left.is_zero() {
+            return One::Nothing(format!(
+                "the questions about this chain took their {} seconds before this certificate's turn came",
+                LIMIT.as_secs()
+            ));
         }
-        // With nothing held: a question can take its whole limit.
-        let came = ask(certificate, issuer);
+        if stopped() {
+            return One::Nothing(STOPPED.to_owned());
+        }
+        // With nothing held: a question can take all the time it has.
+        let came = ask(certificate, issuer, left);
         let mut state = asking.lock();
         let now = asking.clock.now();
         match came {
             // Nobody's answer, and nothing to remember: whoever comes
             // next asks for itself.
-            Asked::Stopped => Err(STOPPED.to_owned()),
-            Asked::NotRevoked | Asked::Revoked => {
-                state.answers += 1;
-                let number = state.answers;
-                state.remember(key, now, Came::Answer(number));
+            Asked::Stopped => One::Nothing(STOPPED.to_owned()),
+            Asked::NotNow(why) => One::Nothing(why),
+            Asked::NotRevoked(until) => {
+                state.remember(key, now, Came::NotRevoked(until));
                 state.waited_for_nothing = None;
-                Ok(number)
+                One::NotRevoked
+            }
+            Asked::Revoked => {
+                state.remember(key, now, Came::Revoked);
+                state.waited_for_nothing = None;
+                One::Revoked
             }
             Asked::NothingToAsk(why) => {
                 state.remember(key, now, Came::Nothing(why.clone()));
-                Err(why)
+                One::Nothing(why)
             }
             Asked::NoAnswer(why) => {
                 state.remember(key, now, Came::Nothing(why.clone()));
@@ -343,7 +371,7 @@ impl Turn<'_> {
                         _ => state.waited_for_nothing = Some(issuer.sha256.clone()),
                     }
                 }
-                Err(why)
+                One::Nothing(why)
             }
         }
     }
@@ -361,109 +389,6 @@ fn in_words(time: Duration) -> String {
     }
 }
 
-/// One address that Windows would use for a question about a
-/// certificate, taken apart by Windows' own reader of addresses.
-// Windows' side of a question brings the addresses, with the next
-// step of this piece. Until then only the tests have any.
-#[allow(dead_code)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Address {
-    /// As it stands in the certificate.
-    pub text: String,
-    /// What Windows read it as. `None` if it could not.
-    pub parts: Option<Parts>,
-}
-
-/// The parts of an address that decide whether it may be called.
-#[allow(dead_code)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Parts {
-    /// Whether it is an address for plain HTTP. Nothing else is called.
-    pub http: bool,
-    /// The computer's name.
-    pub computer: String,
-    /// The port.
-    pub port: u16,
-    /// Whether a name or a password stands in front of the computer.
-    pub login: bool,
-}
-
-/// Whether a certificate may be asked about: whether every address
-/// that Windows would use for it is at a computer that the publisher's
-/// entry on the trust list names.
-///
-/// An entry names a computer by its full name, with a port where it is
-/// not 80. The name is compared whole, with no regard for upper and
-/// lower case, and nothing stands for "any".
-///
-/// # Errors
-///
-/// With why not, for a person to read.
-#[allow(dead_code)]
-pub(crate) fn may_ask(addresses: &[Address], computers: &[String]) -> Result<(), String> {
-    if computers.is_empty() {
-        return Err(
-            "the trust list names no computer that may be asked about this publisher's certificates"
-                .to_owned(),
-        );
-    }
-    if addresses.is_empty() {
-        return Err("the certificate names no place to ask".to_owned());
-    }
-    for address in addresses {
-        let shown = shorten(&address.text);
-        let Some(parts) = &address.parts else {
-            return Err(format!(
-                "the certificate names {shown}, which cannot be read as an address"
-            ));
-        };
-        if !parts.http {
-            return Err(format!(
-                "the certificate names {shown}, and only an address for plain HTTP is called"
-            ));
-        }
-        if parts.login {
-            return Err(format!(
-                "the certificate names {shown}, which has a name or a password in it"
-            ));
-        }
-        let named = computers.iter().any(|entry| {
-            let (name, port) = match entry.rsplit_once(':') {
-                Some((name, port)) => (name, port.parse().unwrap_or(0)),
-                None => (entry.as_str(), 80),
-            };
-            parts.port == port && parts.computer.eq_ignore_ascii_case(name)
-        });
-        if !named {
-            return Err(format!(
-                "the certificate names {shown}, and the trust list does not name that computer for this publisher"
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// An address for a sentence: cut short, and without what a terminal
-/// would act on.
-#[allow(dead_code)]
-fn shorten(text: &str) -> String {
-    let mut short: String = text
-        .chars()
-        .take(120)
-        .map(|character| {
-            if character.is_control() {
-                ' '
-            } else {
-                character
-            }
-        })
-        .collect();
-    if text.chars().count() > 120 {
-        short.push('…');
-    }
-    short
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -472,19 +397,48 @@ pub(crate) mod tests {
     use super::*;
     use crate::signature::Encoded;
 
-    /// A clock that a test turns.
-    #[derive(Default)]
-    pub(crate) struct Turned(AtomicU64);
+    /// A clock that a test turns: how long it has run, and the day.
+    pub(crate) struct Turned {
+        ran: AtomicU64,
+        /// Seconds since the day that the calendar counts from.
+        today: AtomicU64,
+    }
+
+    impl Default for Turned {
+        fn default() -> Self {
+            Self {
+                ran: AtomicU64::new(0),
+                today: AtomicU64::new(1_800_000_000),
+            }
+        }
+    }
 
     impl Turned {
+        /// Time passes: on the clock that runs, and in the calendar.
         pub(crate) fn forward(&self, by: Duration) {
-            self.0.fetch_add(by.as_millis() as u64, Ordering::SeqCst);
+            self.ran.fetch_add(by.as_millis() as u64, Ordering::SeqCst);
+            self.today.fetch_add(by.as_secs(), Ordering::SeqCst);
+        }
+
+        /// Somebody sets the computer's time: the calendar moves, and
+        /// the clock that runs does not.
+        pub(crate) fn set_calendar_forward(&self, by: Duration) {
+            self.today.fetch_add(by.as_secs(), Ordering::SeqCst);
+        }
+
+        /// The calendar's time in `after` from now.
+        pub(crate) fn day_in(&self, after: Duration) -> SystemTime {
+            self.today() + after
         }
     }
 
     impl Clock for Turned {
         fn now(&self) -> Duration {
-            Duration::from_millis(self.0.load(Ordering::SeqCst))
+            Duration::from_millis(self.ran.load(Ordering::SeqCst))
+        }
+
+        fn today(&self) -> SystemTime {
+            SystemTime::UNIX_EPOCH + Duration::from_secs(self.today.load(Ordering::SeqCst))
         }
     }
 
@@ -513,8 +467,13 @@ pub(crate) mod tests {
     fn stays(outcome: &Outcome) -> &str {
         match outcome {
             Outcome::Stays(why) => why,
-            Outcome::AskWindowsAgain => panic!("Windows is to be asked again"),
+            other => panic!("it does not stay as it was: {other:?}"),
         }
+    }
+
+    /// An authority that says "not revoked" of everything.
+    fn good(_: &Certificate, _: &Certificate, _: Duration) -> Asked {
+        Asked::NotRevoked(None)
     }
 
     #[test]
@@ -523,26 +482,26 @@ pub(crate) mod tests {
         let asked = Mutex::new(Vec::new());
         let outcome = asking.about(
             &chain(&["signer", "authority", "root"]),
-            asking.answers(),
             &never,
-            &|certificate, issuer| {
-                asked
-                    .lock()
-                    .unwrap()
-                    .push((certificate.subject.clone(), issuer.subject.clone()));
-                Asked::NotRevoked
+            &|certificate, issuer, left| {
+                asked.lock().unwrap().push((
+                    certificate.subject.clone(),
+                    issuer.subject.clone(),
+                    left,
+                ));
+                Asked::NotRevoked(None)
             },
         );
-        assert_eq!(outcome, Outcome::AskWindowsAgain);
+        assert_eq!(outcome, Outcome::NotRevoked);
         assert_eq!(
             *asked.lock().unwrap(),
             [
-                ("signer".to_owned(), "authority".to_owned()),
-                ("authority".to_owned(), "root".to_owned()),
+                ("signer".to_owned(), "authority".to_owned(), LIMIT),
+                ("authority".to_owned(), "root".to_owned(), LIMIT),
             ]
         );
         // Nobody can be asked about a certificate that stands alone.
-        let outcome = asking.about(&chain(&["alone"]), 0, &never, &|_, _| {
+        let outcome = asking.about(&chain(&["alone"]), &never, &|_, _, _| {
             panic!("nobody is asked")
         });
         assert!(
@@ -552,14 +511,84 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_authority_that_calls_a_certificate_revoked_has_answered() {
-        // What a revoked certificate means for a signature is Windows'
-        // to say, so Windows is asked again.
+    fn a_chain_is_not_revoked_only_if_every_certificate_of_it_has_that_answer() {
+        // Each place in a chain of three, with each thing that can come
+        // of a question there: only "not revoked" three times over is
+        // "not revoked".
+        let others = [
+            Asked::Revoked,
+            Asked::NothingToAsk("nothing to ask".to_owned()),
+            Asked::NoAnswer("no answer".to_owned()),
+            Asked::NotNow("not now".to_owned()),
+            Asked::Stopped,
+        ];
+        let names = ["signer", "authority", "another authority", "root"];
+        for at in 0..3 {
+            for other in &others {
+                let (asking, _) = asking();
+                let outcome = asking.about(&chain(&names), &never, &|certificate, _, _| {
+                    if certificate.subject == names[at] {
+                        other.clone()
+                    } else {
+                        Asked::NotRevoked(None)
+                    }
+                });
+                match other {
+                    Asked::Revoked => {
+                        assert_eq!(outcome, Outcome::Revoked(names[at].to_owned()));
+                    }
+                    _ => assert!(matches!(outcome, Outcome::Stays(_)), "{outcome:?}"),
+                }
+            }
+        }
         let (asking, _) = asking();
-        let outcome = asking.about(&chain(&["signer", "root"]), 0, &never, &|_, _| {
-            Asked::Revoked
+        assert_eq!(
+            asking.about(&chain(&names), &never, &good),
+            Outcome::NotRevoked
+        );
+    }
+
+    #[test]
+    fn a_revoked_certificate_is_remembered_as_revoked_and_makes_every_file_of_it_so() {
+        // Two files with the same certificate, and its authority says
+        // "revoked". Both are revoked, and the second without a new
+        // question: what is remembered says which answer it was.
+        let (first, _) = asking();
+        let asked = AtomicUsize::new(0);
+        let revoked = |certificate: &Certificate, _: &Certificate, _: Duration| {
+            asked.fetch_add(1, Ordering::SeqCst);
+            if certificate.subject == "signer" {
+                Asked::Revoked
+            } else {
+                Asked::NotRevoked(None)
+            }
+        };
+        let chain = chain(&["signer", "authority", "root"]);
+        for _ in 0..3 {
+            assert_eq!(
+                first.about(&chain, &never, &revoked),
+                Outcome::Revoked("signer".to_owned())
+            );
+        }
+        // The first certificate ended it: its authority's own was
+        // never asked about.
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+
+        // And one further up: the signer's is good, the authority's
+        // own is revoked.
+        let (second, _) = asking();
+        let outcome = second.about(&chain, &never, &|certificate, _, _| {
+            if certificate.subject == "authority" {
+                Asked::Revoked
+            } else {
+                Asked::NotRevoked(None)
+            }
         });
-        assert_eq!(outcome, Outcome::AskWindowsAgain);
+        assert_eq!(outcome, Outcome::Revoked("authority".to_owned()));
+        assert_eq!(
+            second.about(&chain, &never, &|_, _, _| panic!("nobody is asked")),
+            Outcome::Revoked("authority".to_owned())
+        );
     }
 
     #[test]
@@ -568,9 +597,8 @@ pub(crate) mod tests {
         let asked = AtomicUsize::new(0);
         let outcome = asking.about(
             &chain(&["signer", "authority", "root"]),
-            0,
             &never,
-            &|_, _| {
+            &|_, _, _| {
                 asked.fetch_add(1, Ordering::SeqCst);
                 Asked::NoAnswer("the authority did not answer".to_owned())
             },
@@ -580,65 +608,117 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_certificate_is_asked_about_once_in_a_quarter_of_an_hour_whatever_came_of_it() {
+    fn what_came_of_a_question_serves_every_file_for_a_quarter_of_an_hour() {
         let (asking, clock) = asking();
         let asked = AtomicUsize::new(0);
-        let answer = |_: &Certificate, _: &Certificate| {
+        let answer = |_: &Certificate, _: &Certificate, _: Duration| {
             asked.fetch_add(1, Ordering::SeqCst);
-            Asked::NotRevoked
+            Asked::NotRevoked(None)
         };
-        let chain = chain(&["signer", "root"]);
+        let publisher = chain(&["signer", "root"]);
 
-        let since = asking.answers();
-        assert_eq!(
-            asking.about(&chain, since, &never, &answer),
-            Outcome::AskWindowsAgain
-        );
-        // Ten thousand more files of that publisher, in the same
-        // quarter of an hour: nobody is asked again. Each of them
-        // began after the answer, so Windows is not asked twice
-        // about any of them either.
+        // Ten thousand files of that publisher in the same quarter of
+        // an hour: one question, and all of them are not revoked.
         for _ in 0..10_000 {
-            let since = asking.answers();
-            let outcome = asking.about(&chain, since, &never, &answer);
-            assert!(
-                stays(&outcome).contains("had answered before"),
-                "{outcome:?}"
+            assert_eq!(
+                asking.about(&publisher, &never, &answer),
+                Outcome::NotRevoked
             );
         }
         assert_eq!(asked.load(Ordering::SeqCst), 1);
 
         clock.forward(REMEMBERED_FOR - Duration::from_secs(1));
-        let _ = asking.about(&chain, asking.answers(), &never, &answer);
+        let _ = asking.about(&publisher, &never, &answer);
         assert_eq!(asked.load(Ordering::SeqCst), 1);
         clock.forward(Duration::from_secs(1));
         assert_eq!(
-            asking.about(&chain, asking.answers(), &never, &answer),
-            Outcome::AskWindowsAgain
+            asking.about(&publisher, &never, &answer),
+            Outcome::NotRevoked
         );
         assert_eq!(asked.load(Ordering::SeqCst), 2);
 
         // And the same for a question that nobody answered.
         let silent = [certificate("another"), certificate("root")];
         let unanswered = AtomicUsize::new(0);
-        let nothing = |_: &Certificate, _: &Certificate| {
+        let nothing = |_: &Certificate, _: &Certificate, _: Duration| {
             unanswered.fetch_add(1, Ordering::SeqCst);
             Asked::NoAnswer("no answer".to_owned())
         };
-        assert_eq!(
-            stays(&asking.about(&silent, 0, &never, &nothing)),
-            "no answer"
-        );
+        assert_eq!(stays(&asking.about(&silent, &never, &nothing)), "no answer");
         clock.forward(Duration::from_secs(5 * 60));
-        let again = asking.about(&silent, 0, &never, &nothing);
+        let again = asking.about(&silent, &never, &nothing);
         assert!(
             stays(&again).starts_with("no answer; that was 5 minutes ago"),
             "{again:?}"
         );
         assert_eq!(unanswered.load(Ordering::SeqCst), 1);
         clock.forward(Duration::from_secs(10 * 60));
-        let _ = asking.about(&silent, 0, &never, &nothing);
+        let _ = asking.about(&silent, &never, &nothing);
         assert_eq!(unanswered.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn not_revoked_is_remembered_no_longer_than_its_list_is_in_its_time() {
+        let publisher = chain(&["signer", "root"]);
+        let asked = AtomicUsize::new(0);
+
+        // A list that runs out in five minutes.
+        let (asking, clock) = asking();
+        let runs_out = clock.day_in(Duration::from_secs(5 * 60));
+        let answer = |_: &Certificate, _: &Certificate, _: Duration| {
+            asked.fetch_add(1, Ordering::SeqCst);
+            Asked::NotRevoked(Some(runs_out))
+        };
+        assert_eq!(
+            asking.about(&publisher, &never, &answer),
+            Outcome::NotRevoked
+        );
+        clock.forward(Duration::from_secs(5 * 60 - 1));
+        assert_eq!(
+            asking.about(&publisher, &never, &answer),
+            Outcome::NotRevoked
+        );
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        // The list has run out: its answer is not used any more, and
+        // the authority is asked for a newer one.
+        clock.forward(Duration::from_secs(1));
+        let _ = asking.about(&publisher, &never, &answer);
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn the_day_on_which_a_list_runs_out_is_one_of_the_calendar() {
+        let publisher = chain(&["signer", "root"]);
+
+        // Where the computer's time is set forward past that day, the
+        // answer is not used, though the clock that runs has not moved.
+        let (asking, clock) = asking();
+        let runs_out = clock.day_in(Duration::from_secs(3 * 24 * 3600));
+        let asked = AtomicUsize::new(0);
+        let answer = |_: &Certificate, _: &Certificate, _: Duration| {
+            asked.fetch_add(1, Ordering::SeqCst);
+            Asked::NotRevoked(Some(runs_out))
+        };
+        let _ = asking.about(&publisher, &never, &answer);
+        let _ = asking.about(&publisher, &never, &answer);
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        clock.set_calendar_forward(Duration::from_secs(4 * 24 * 3600));
+        let _ = asking.about(&publisher, &never, &answer);
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+
+        // And a list that runs for thirty years is remembered for a
+        // quarter of an hour all the same.
+        let (long, clock) = super::tests::asking();
+        let runs_out = clock.day_in(Duration::from_secs(30 * 365 * 24 * 3600));
+        let asked = AtomicUsize::new(0);
+        let answer = |_: &Certificate, _: &Certificate, _: Duration| {
+            asked.fetch_add(1, Ordering::SeqCst);
+            Asked::NotRevoked(Some(runs_out))
+        };
+        let _ = long.about(&publisher, &never, &answer);
+        clock.forward(REMEMBERED_FOR);
+        let _ = long.about(&publisher, &never, &answer);
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
     }
 
     #[test]
@@ -647,12 +727,12 @@ pub(crate) mod tests {
         // about both.
         let (asking, _) = asking();
         let asked = AtomicUsize::new(0);
-        let answer = |_: &Certificate, _: &Certificate| {
+        let answer = |_: &Certificate, _: &Certificate, _: Duration| {
             asked.fetch_add(1, Ordering::SeqCst);
-            Asked::NotRevoked
+            Asked::NotRevoked(None)
         };
-        let _ = asking.about(&chain(&["signer", "one root"]), 0, &never, &answer);
-        let _ = asking.about(&chain(&["signer", "another root"]), 0, &never, &answer);
+        let _ = asking.about(&chain(&["signer", "one root"]), &never, &answer);
+        let _ = asking.about(&chain(&["signer", "another root"]), &never, &answer);
         assert_eq!(asked.load(Ordering::SeqCst), 2);
     }
 
@@ -660,26 +740,23 @@ pub(crate) mod tests {
     fn what_another_chain_already_asked_is_not_asked_again() {
         let (asking, _) = asking();
         let asked = Mutex::new(Vec::new());
-        let answer = |certificate: &Certificate, _: &Certificate| {
+        let answer = |certificate: &Certificate, _: &Certificate, _: Duration| {
             asked.lock().unwrap().push(certificate.subject.clone());
-            Asked::NotRevoked
+            Asked::NotRevoked(None)
         };
         let _ = asking.about(
             &chain(&["one publisher", "authority", "root"]),
-            0,
             &never,
             &answer,
         );
         // Another publisher of the same authority: only its own
-        // certificate is new, and Windows is asked again for it.
-        let since = asking.answers();
+        // certificate is new.
         let outcome = asking.about(
             &chain(&["another publisher", "authority", "root"]),
-            since,
             &never,
             &answer,
         );
-        assert_eq!(outcome, Outcome::AskWindowsAgain);
+        assert_eq!(outcome, Outcome::NotRevoked);
         assert_eq!(
             *asked.lock().unwrap(),
             ["one publisher", "authority", "another publisher"]
@@ -687,41 +764,82 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_questions_about_one_chain_have_one_limit_together() {
+        let (asking, clock) = asking();
+        let lefts = Mutex::new(Vec::new());
+        let slow_but_there = |_: &Certificate, _: &Certificate, left: Duration| {
+            lefts.lock().unwrap().push(left);
+            clock.forward(Duration::from_millis(2_500));
+            Asked::NotRevoked(None)
+        };
+        let names = ["signer", "authority", "another authority", "root"];
+        let outcome = asking.about(&chain(&names), &never, &slow_but_there);
+        // The third certificate's turn came with a second left, and it
+        // was told so.
+        assert_eq!(outcome, Outcome::NotRevoked);
+        assert_eq!(
+            *lefts.lock().unwrap(),
+            [
+                LIMIT,
+                LIMIT - Duration::from_millis(2_500),
+                LIMIT - Duration::from_millis(5_000)
+            ]
+        );
+
+        // One certificate more, and the time is over before its turn:
+        // it is not asked about, nothing is remembered of it, and the
+        // next file asks about it.
+        let asked = AtomicUsize::new(0);
+        let names = ["a", "b", "c", "d", "root"];
+        let slower = |_: &Certificate, _: &Certificate, _: Duration| {
+            asked.fetch_add(1, Ordering::SeqCst);
+            clock.forward(Duration::from_millis(2_500));
+            Asked::NotRevoked(None)
+        };
+        let outcome = asking.about(&chain(&names), &never, &slower);
+        assert!(
+            stays(&outcome).contains("took their 6 seconds"),
+            "{outcome:?}"
+        );
+        assert_eq!(asked.load(Ordering::SeqCst), 3);
+        assert_eq!(
+            asking.about(&chain(&names), &never, &slower),
+            Outcome::NotRevoked
+        );
+        assert_eq!(asked.load(Ordering::SeqCst), 4);
+    }
+
+    #[test]
     fn one_dead_address_rests_its_own_certificate_and_nobody_else() {
         let (asking, clock) = asking();
-        let slow = |_: &Certificate, _: &Certificate| {
+        let slow = |_: &Certificate, _: &Certificate, _: Duration| {
             clock.forward(Duration::from_secs(3));
             Asked::NoAnswer("its address did not answer in time".to_owned())
         };
-        let outcome = asking.about(&chain(&["old program", "old authority"]), 0, &never, &slow);
+        let outcome = asking.about(&chain(&["old program", "old authority"]), &never, &slow);
         assert_eq!(stays(&outcome), "its address did not answer in time");
 
         // Another publisher's file, right after: it is asked about.
-        let outcome = asking.about(
-            &chain(&["a program", "an authority"]),
-            asking.answers(),
-            &never,
-            &|_, _| Asked::NotRevoked,
-        );
-        assert_eq!(outcome, Outcome::AskWindowsAgain);
+        let outcome = asking.about(&chain(&["a program", "an authority"]), &never, &good);
+        assert_eq!(outcome, Outcome::NotRevoked);
     }
 
     #[test]
     fn two_slow_questions_in_a_row_about_different_issuers_rest_everybody_for_a_minute() {
         let (asking, clock) = asking();
         let asked = AtomicUsize::new(0);
-        let slow = |_: &Certificate, _: &Certificate| {
+        let slow = |_: &Certificate, _: &Certificate, _: Duration| {
             asked.fetch_add(1, Ordering::SeqCst);
             clock.forward(Duration::from_secs(3));
             Asked::NoAnswer("no answer in time".to_owned())
         };
-        let _ = asking.about(&chain(&["one", "an authority"]), 0, &never, &slow);
-        let _ = asking.about(&chain(&["two", "another authority"]), 0, &never, &slow);
+        let _ = asking.about(&chain(&["one", "an authority"]), &never, &slow);
+        let _ = asking.about(&chain(&["two", "another authority"]), &never, &slow);
         assert_eq!(asked.load(Ordering::SeqCst), 2);
 
         // A computer without a network: the third is not asked about,
         // and nothing is remembered of it.
-        let outcome = asking.about(&chain(&["three", "a third authority"]), 0, &never, &slow);
+        let outcome = asking.about(&chain(&["three", "a third authority"]), &never, &slow);
         assert!(
             stays(&outcome).contains("nobody is asked for a minute"),
             "{outcome:?}"
@@ -729,51 +847,39 @@ pub(crate) mod tests {
         assert_eq!(asked.load(Ordering::SeqCst), 2);
 
         clock.forward(REST - Duration::from_secs(1));
-        let _ = asking.about(&chain(&["three", "a third authority"]), 0, &never, &slow);
+        let _ = asking.about(&chain(&["three", "a third authority"]), &never, &slow);
         assert_eq!(asked.load(Ordering::SeqCst), 2);
         clock.forward(Duration::from_secs(1));
-        let _ = asking.about(&chain(&["three", "a third authority"]), 0, &never, &slow);
+        let _ = asking.about(&chain(&["three", "a third authority"]), &never, &slow);
         assert_eq!(asked.load(Ordering::SeqCst), 3);
     }
 
     #[test]
     fn two_slow_questions_about_one_issuer_are_one_authority_that_is_down() {
         let (asking, clock) = asking();
-        let slow = |_: &Certificate, _: &Certificate| {
+        let slow = |_: &Certificate, _: &Certificate, _: Duration| {
             clock.forward(Duration::from_secs(3));
             Asked::NoAnswer("no answer in time".to_owned())
         };
-        let _ = asking.about(&chain(&["one", "an authority"]), 0, &never, &slow);
-        let _ = asking.about(&chain(&["two", "an authority"]), 0, &never, &slow);
-        let outcome = asking.about(
-            &chain(&["three", "another authority"]),
-            asking.answers(),
-            &never,
-            &|_, _| Asked::NotRevoked,
-        );
-        assert_eq!(outcome, Outcome::AskWindowsAgain);
+        let _ = asking.about(&chain(&["one", "an authority"]), &never, &slow);
+        let _ = asking.about(&chain(&["two", "an authority"]), &never, &slow);
+        let outcome = asking.about(&chain(&["three", "another authority"]), &never, &good);
+        assert_eq!(outcome, Outcome::NotRevoked);
     }
 
     #[test]
     fn an_answer_in_between_ends_the_row() {
         let (asking, clock) = asking();
-        let slow = |_: &Certificate, _: &Certificate| {
+        let slow = |_: &Certificate, _: &Certificate, _: Duration| {
             clock.forward(Duration::from_secs(3));
             Asked::NoAnswer("no answer in time".to_owned())
         };
-        let _ = asking.about(&chain(&["one", "an authority"]), 0, &never, &slow);
-        let _ = asking.about(&chain(&["good", "a good authority"]), 0, &never, &|_, _| {
-            Asked::NotRevoked
-        });
-        let _ = asking.about(&chain(&["two", "another authority"]), 0, &never, &slow);
+        let _ = asking.about(&chain(&["one", "an authority"]), &never, &slow);
+        let _ = asking.about(&chain(&["good", "a good authority"]), &never, &good);
+        let _ = asking.about(&chain(&["two", "another authority"]), &never, &slow);
         // Not two in a row: somebody is asked.
-        let outcome = asking.about(
-            &chain(&["three", "a third authority"]),
-            asking.answers(),
-            &never,
-            &|_, _| Asked::NotRevoked,
-        );
-        assert_eq!(outcome, Outcome::AskWindowsAgain);
+        let outcome = asking.about(&chain(&["three", "a third authority"]), &never, &good);
+        assert_eq!(outcome, Outcome::NotRevoked);
     }
 
     #[test]
@@ -781,64 +887,83 @@ pub(crate) mod tests {
         // "No such list", bytes that are no list, a list whose time is
         // over: they come back at once, and cost nothing.
         let (asking, clock) = asking();
-        let at_once = |_: &Certificate, _: &Certificate| {
+        let at_once = |_: &Certificate, _: &Certificate, _: Duration| {
             clock.forward(Duration::from_millis(999));
             Asked::NoAnswer("its address has no such list".to_owned())
         };
         for name in ["one", "two", "three", "four"] {
             let authority = format!("the authority of {name}");
-            let outcome = asking.about(&chain(&[name, &authority]), 0, &never, &at_once);
+            let outcome = asking.about(&chain(&[name, &authority]), &never, &at_once);
             assert_eq!(stays(&outcome), "its address has no such list");
         }
-        let outcome = asking.about(
-            &chain(&["good", "a good authority"]),
-            asking.answers(),
-            &never,
-            &|_, _| Asked::NotRevoked,
-        );
-        assert_eq!(outcome, Outcome::AskWindowsAgain);
+        let outcome = asking.about(&chain(&["good", "a good authority"]), &never, &good);
+        assert_eq!(outcome, Outcome::NotRevoked);
     }
 
     #[test]
     fn a_certificate_with_nothing_to_ask_is_remembered_and_rests_nobody() {
         let (asking, clock) = asking();
         let asked = AtomicUsize::new(0);
-        let nothing = |_: &Certificate, _: &Certificate| {
+        let nothing = |_: &Certificate, _: &Certificate, _: Duration| {
             asked.fetch_add(1, Ordering::SeqCst);
             // However long it took to find out.
             clock.forward(Duration::from_secs(2));
             Asked::NothingToAsk("the certificate names no place to ask".to_owned())
         };
         for _ in 0..3 {
-            let outcome = asking.about(&chain(&["one", "an authority"]), 0, &never, &nothing);
+            let outcome = asking.about(&chain(&["one", "an authority"]), &never, &nothing);
             assert!(
                 stays(&outcome).starts_with("the certificate names no place to ask"),
                 "{outcome:?}"
             );
         }
-        let _ = asking.about(&chain(&["two", "another authority"]), 0, &never, &nothing);
+        let _ = asking.about(&chain(&["two", "another authority"]), &never, &nothing);
         assert_eq!(asked.load(Ordering::SeqCst), 2);
-        let outcome = asking.about(
-            &chain(&["good", "a good authority"]),
-            asking.answers(),
-            &never,
-            &|_, _| Asked::NotRevoked,
-        );
-        assert_eq!(outcome, Outcome::AskWindowsAgain);
+        let outcome = asking.about(&chain(&["good", "a good authority"]), &never, &good);
+        assert_eq!(outcome, Outcome::NotRevoked);
+    }
+
+    #[test]
+    fn a_question_that_was_not_asked_is_nobodys_answer_and_is_asked_the_next_time() {
+        // A request that was given up is still out, so no other is
+        // made: that says nothing about this certificate. It is not
+        // remembered, it is no "waited for nothing", and the next file
+        // asks at once.
+        let (asking, clock) = asking();
+        let asked = AtomicUsize::new(0);
+        let busy = AtomicBool::new(true);
+        let answer = |_: &Certificate, _: &Certificate, _: Duration| {
+            asked.fetch_add(1, Ordering::SeqCst);
+            if busy.load(Ordering::SeqCst) {
+                clock.forward(Duration::from_secs(3));
+                Asked::NotNow("an earlier request has not ended yet".to_owned())
+            } else {
+                Asked::NotRevoked(None)
+            }
+        };
+        for name in ["one", "two", "three"] {
+            let authority = format!("the authority of {name}");
+            let outcome = asking.about(&chain(&[name, &authority]), &never, &answer);
+            assert_eq!(stays(&outcome), "an earlier request has not ended yet");
+        }
+        assert_eq!(asking.lock().remembered.len(), 0);
+        busy.store(false, Ordering::SeqCst);
+        let outcome = asking.about(&chain(&["one", "the authority of one"]), &never, &answer);
+        assert_eq!(outcome, Outcome::NotRevoked);
+        assert_eq!(asked.load(Ordering::SeqCst), 4);
     }
 
     #[test]
     fn no_more_than_a_thousand_certificates_are_remembered() {
         let (asking, _) = asking();
         let asked = AtomicUsize::new(0);
-        let answer = |_: &Certificate, _: &Certificate| {
+        let answer = |_: &Certificate, _: &Certificate, _: Duration| {
             asked.fetch_add(1, Ordering::SeqCst);
-            Asked::NotRevoked
+            Asked::NotRevoked(None)
         };
         for number in 0..=REMEMBERED {
             let _ = asking.about(
                 &chain(&[&format!("signer {number}"), "root"]),
-                0,
                 &never,
                 &answer,
             );
@@ -848,11 +973,10 @@ pub(crate) mod tests {
         // The first one was let go, and is asked about anew. The last
         // one is still there.
         let before = asked.load(Ordering::SeqCst);
-        let _ = asking.about(&chain(&["signer 0", "root"]), 0, &never, &answer);
+        let _ = asking.about(&chain(&["signer 0", "root"]), &never, &answer);
         assert_eq!(asked.load(Ordering::SeqCst), before + 1);
         let _ = asking.about(
             &chain(&[&format!("signer {REMEMBERED}"), "root"]),
-            0,
             &never,
             &answer,
         );
@@ -860,35 +984,24 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_file_that_waited_while_anothers_question_was_out_hears_what_windows_knows_now() {
-        // Two files of one publisher, checked at the same time. Both
-        // were told "not known" by Windows. The first asks. The second
-        // waits for its turn, finds nothing left to ask, and is to ask
-        // Windows again all the same: the answers are newer than its
-        // first question to Windows.
+    fn two_files_at_the_same_time_are_both_answered_by_one_question() {
+        // Two files of one publisher, checked at the same time. The
+        // first asks. The second waits for its turn, and finds the
+        // answer there.
         let asking = Arc::new(Asking::new());
         let chain = Arc::new(chain(&["signer", "authority", "root"]));
         let asked = Arc::new(AtomicUsize::new(0));
         let (out, is_out) = mpsc::channel();
         let (answer, answered) = mpsc::channel::<()>();
-        let answered = Arc::new(Mutex::new(answered));
-
-        // Both note the count before anybody has asked.
-        let since = asking.answers();
         let first = {
-            let (asking, chain, asked, answered) = (
-                asking.clone(),
-                chain.clone(),
-                asked.clone(),
-                answered.clone(),
-            );
+            let (asking, chain, asked) = (asking.clone(), chain.clone(), asked.clone());
             std::thread::spawn(move || {
-                asking.about(&chain, since, &never, &|_, _| {
+                asking.about(&chain, &never, &|_, _, _| {
                     asked.fetch_add(1, Ordering::SeqCst);
                     let _ = out.send(());
                     // The question is out until the test says so.
-                    let _ = answered.lock().unwrap().recv();
-                    Asked::NotRevoked
+                    let _ = answered.recv();
+                    Asked::NotRevoked(None)
                 })
             })
         };
@@ -896,7 +1009,7 @@ pub(crate) mod tests {
         let second = {
             let (asking, chain) = (asking.clone(), chain.clone());
             std::thread::spawn(move || {
-                asking.about(&chain, since, &never, &|_, _| {
+                asking.about(&chain, &never, &|_, _, _| {
                     panic!("the second file has nothing left to ask")
                 })
             })
@@ -906,41 +1019,30 @@ pub(crate) mod tests {
         assert!(!second.is_finished());
         answer.send(()).unwrap();
         answer.send(()).unwrap();
-        assert_eq!(first.join().unwrap(), Outcome::AskWindowsAgain);
-        assert_eq!(second.join().unwrap(), Outcome::AskWindowsAgain);
+        assert_eq!(first.join().unwrap(), Outcome::NotRevoked);
+        assert_eq!(second.join().unwrap(), Outcome::NotRevoked);
         assert_eq!(asked.load(Ordering::SeqCst), 2);
-
-        // A third file, which begins now and is told "not known" by
-        // Windows all the same: nothing is newer than its beginning.
-        let outcome = asking.about(&chain, asking.answers(), &never, &|_, _| {
-            panic!("nobody is asked")
-        });
-        assert!(
-            stays(&outcome).contains("had answered before"),
-            "{outcome:?}"
-        );
     }
 
     #[test]
-    fn many_files_at_once_ask_about_each_certificate_once_and_all_ask_windows_again() {
+    fn many_files_at_once_ask_about_each_certificate_once() {
         let asking = Arc::new(Asking::new());
         let chain = Arc::new(chain(&["signer", "authority", "root"]));
         let asked = Arc::new(AtomicUsize::new(0));
-        let since = asking.answers();
         let threads: Vec<_> = (0..16)
             .map(|_| {
                 let (asking, chain, asked) = (asking.clone(), chain.clone(), asked.clone());
                 std::thread::spawn(move || {
-                    asking.about(&chain, since, &never, &|_, _| {
+                    asking.about(&chain, &never, &|_, _, _| {
                         asked.fetch_add(1, Ordering::SeqCst);
                         std::thread::sleep(Duration::from_millis(20));
-                        Asked::NotRevoked
+                        Asked::NotRevoked(None)
                     })
                 })
             })
             .collect();
         for thread in threads {
-            assert_eq!(thread.join().unwrap(), Outcome::AskWindowsAgain);
+            assert_eq!(thread.join().unwrap(), Outcome::NotRevoked);
         }
         assert_eq!(asked.load(Ordering::SeqCst), 2);
     }
@@ -955,12 +1057,12 @@ pub(crate) mod tests {
                 let (asking, out, most) = (asking.clone(), out.clone(), most.clone());
                 std::thread::spawn(move || {
                     let chain = chain(&[&format!("signer {number}"), "root"]);
-                    asking.about(&chain, 0, &never, &|_, _| {
+                    asking.about(&chain, &never, &|_, _, _| {
                         let now = out.fetch_add(1, Ordering::SeqCst) + 1;
                         most.fetch_max(now, Ordering::SeqCst);
                         std::thread::sleep(Duration::from_millis(10));
                         out.fetch_sub(1, Ordering::SeqCst);
-                        Asked::NotRevoked
+                        Asked::NotRevoked(None)
                     })
                 })
             })
@@ -983,7 +1085,7 @@ pub(crate) mod tests {
         let stopped_scan = {
             let (asking, chain) = (asking.clone(), chain.clone());
             std::thread::spawn(move || {
-                asking.about(&chain, 0, &never, &|_, _| {
+                asking.about(&chain, &never, &|_, _, _| {
                     let _ = out.send(());
                     let _ = ended.recv();
                     Asked::Stopped
@@ -995,9 +1097,9 @@ pub(crate) mod tests {
         let other_scan = {
             let (asking, chain, asked) = (asking.clone(), chain.clone(), asked.clone());
             std::thread::spawn(move || {
-                asking.about(&chain, 0, &never, &|_, _| {
+                asking.about(&chain, &never, &|_, _, _| {
                     asked.fetch_add(1, Ordering::SeqCst);
-                    Asked::NotRevoked
+                    Asked::NotRevoked(None)
                 })
             })
         };
@@ -1008,7 +1110,7 @@ pub(crate) mod tests {
             stays(&outcome).contains("the scan was stopped"),
             "{outcome:?}"
         );
-        assert_eq!(other_scan.join().unwrap(), Outcome::AskWindowsAgain);
+        assert_eq!(other_scan.join().unwrap(), Outcome::NotRevoked);
         assert_eq!(asked.load(Ordering::SeqCst), 1);
     }
 
@@ -1019,7 +1121,7 @@ pub(crate) mod tests {
         let (asking, clock) = asking();
         for name in ["one", "two", "three"] {
             let authority = format!("the authority of {name}");
-            let outcome = asking.about(&chain(&[name, &authority]), 0, &never, &|_, _| {
+            let outcome = asking.about(&chain(&[name, &authority]), &never, &|_, _, _| {
                 clock.forward(Duration::from_secs(3));
                 Asked::Stopped
             });
@@ -1029,13 +1131,8 @@ pub(crate) mod tests {
             );
         }
         assert_eq!(asking.lock().remembered.len(), 0);
-        let outcome = asking.about(
-            &chain(&["one", "the authority of one"]),
-            0,
-            &never,
-            &|_, _| Asked::NotRevoked,
-        );
-        assert_eq!(outcome, Outcome::AskWindowsAgain);
+        let outcome = asking.about(&chain(&["one", "the authority of one"]), &never, &good);
+        assert_eq!(outcome, Outcome::NotRevoked);
     }
 
     #[test]
@@ -1049,10 +1146,10 @@ pub(crate) mod tests {
         let asks = {
             let asking = asking.clone();
             std::thread::spawn(move || {
-                asking.about(&chain(&["signer", "root"]), 0, &never, &|_, _| {
+                asking.about(&chain(&["signer", "root"]), &never, &|_, _, _| {
                     let _ = out.send(());
                     let _ = answered.recv();
-                    Asked::NotRevoked
+                    Asked::NotRevoked(None)
                 })
             })
         };
@@ -1065,9 +1162,8 @@ pub(crate) mod tests {
                 let began = Instant::now();
                 let outcome = asking.about(
                     &chain(&["another", "root"]),
-                    0,
                     &|| stop.load(Ordering::SeqCst),
-                    &|_, _| panic!("a scan that was stopped asks nobody"),
+                    &|_, _, _| panic!("a scan that was stopped asks nobody"),
                 );
                 (outcome, began.elapsed())
             })
@@ -1084,13 +1180,13 @@ pub(crate) mod tests {
         // The question is still out, and is answered.
         assert!(!asks.is_finished());
         answer.send(()).unwrap();
-        assert_eq!(asks.join().unwrap(), Outcome::AskWindowsAgain);
+        assert_eq!(asks.join().unwrap(), Outcome::NotRevoked);
     }
 
     #[test]
     fn a_scan_that_was_stopped_asks_nobody() {
         let (asking, _) = asking();
-        let outcome = asking.about(&chain(&["signer", "root"]), 0, &|| true, &|_, _| {
+        let outcome = asking.about(&chain(&["signer", "root"]), &|| true, &|_, _, _| {
             panic!("a scan that was stopped asks nobody")
         });
         assert!(
@@ -1106,180 +1202,14 @@ pub(crate) mod tests {
         let panics = {
             let asking = asking.clone();
             std::thread::spawn(move || {
-                asking.about(&chain(&["signer", "root"]), 0, &never, &|_, _| {
+                asking.about(&chain(&["signer", "root"]), &never, &|_, _, _| {
                     panic!("the question went wrong")
                 })
             })
         };
         assert!(panics.join().is_err());
-        let outcome = asking.about(&chain(&["signer", "root"]), 0, &never, &|_, _| {
-            Asked::NotRevoked
-        });
-        assert_eq!(outcome, Outcome::AskWindowsAgain);
-    }
-
-    fn address(text: &str, http: bool, computer: &str, port: u16) -> Address {
-        Address {
-            text: text.to_owned(),
-            parts: Some(Parts {
-                http,
-                computer: computer.to_owned(),
-                port,
-                login: false,
-            }),
-        }
-    }
-
-    fn computers(names: &[&str]) -> Vec<String> {
-        names.iter().map(|name| (*name).to_owned()).collect()
-    }
-
-    #[test]
-    fn a_certificate_is_asked_about_only_if_the_list_names_every_computer_that_it_names() {
-        let list = computers(&["www.example.test", "lists.example.test"]);
-        let one = address(
-            "http://www.example.test/a.crl",
-            true,
-            "www.example.test",
-            80,
-        );
-        let other = address(
-            "http://LISTS.example.test/a.crl",
-            true,
-            "LISTS.example.test",
-            80,
-        );
-        assert_eq!(may_ask(std::slice::from_ref(&one), &list), Ok(()));
-        // Upper and lower case are one name.
-        assert_eq!(may_ask(&[one.clone(), other], &list), Ok(()));
-
-        // One address elsewhere is enough: Windows may call any of
-        // them.
-        let elsewhere = address(
-            "http://lists.example.org/a.crl",
-            true,
-            "lists.example.org",
-            80,
-        );
-        let why = may_ask(&[one.clone(), elsewhere], &list).unwrap_err();
-        assert!(
-            why.contains("http://lists.example.org/a.crl") && why.contains("does not name"),
-            "{why}"
-        );
-
-        // A name is compared whole: no part of one, and nothing that
-        // ends in one.
-        for computer in [
-            "example.test",
-            "evil-www.example.test",
-            "www.example.test.evil.example",
-            "www.example.tes",
-            "www",
-        ] {
-            let text = format!("http://{computer}/a.crl");
-            assert!(
-                may_ask(&[address(&text, true, computer, 80)], &list).is_err(),
-                "{computer}"
-            );
-        }
-    }
-
-    #[test]
-    fn an_entry_without_a_port_means_the_usual_one_and_no_other() {
-        let list = computers(&["www.example.test", "127.0.0.1:47913"]);
-        let usual = address(
-            "http://www.example.test/a.crl",
-            true,
-            "www.example.test",
-            80,
-        );
-        let unusual = address(
-            "http://www.example.test:8080/a.crl",
-            true,
-            "www.example.test",
-            8080,
-        );
-        assert_eq!(may_ask(&[usual], &list), Ok(()));
-        assert!(may_ask(&[unusual], &list).is_err());
-
-        let named = address("http://127.0.0.1:47913/a.crl", true, "127.0.0.1", 47913);
-        let another = address("http://127.0.0.1:47914/a.crl", true, "127.0.0.1", 47914);
-        let usual = address("http://127.0.0.1/a.crl", true, "127.0.0.1", 80);
-        assert_eq!(may_ask(&[named], &list), Ok(()));
-        assert!(may_ask(&[another], &list).is_err());
-        assert!(may_ask(&[usual], &list).is_err());
-    }
-
-    #[test]
-    fn nothing_but_an_address_for_plain_http_without_a_login_is_called() {
-        let list = computers(&["www.example.test"]);
-        let secure = address(
-            "https://www.example.test/a.crl",
-            false,
-            "www.example.test",
-            443,
-        );
-        let why = may_ask(&[secure], &list).unwrap_err();
-        assert!(why.contains("only an address for plain HTTP"), "{why}");
-
-        let directory = address(
-            "ldap://www.example.test/cn=a",
-            false,
-            "www.example.test",
-            389,
-        );
-        assert!(may_ask(&[directory], &list).is_err());
-
-        let mut login = address(
-            "http://somebody:secret@www.example.test/a.crl",
-            true,
-            "www.example.test",
-            80,
-        );
-        login.parts.as_mut().unwrap().login = true;
-        let why = may_ask(&[login], &list).unwrap_err();
-        assert!(why.contains("a name or a password"), "{why}");
-
-        let unread = Address {
-            text: "not an address".to_owned(),
-            parts: None,
-        };
-        let why = may_ask(&[unread], &list).unwrap_err();
-        assert!(why.contains("cannot be read as an address"), "{why}");
-    }
-
-    #[test]
-    fn an_entry_that_names_no_computer_lets_nobody_be_asked() {
-        let address = address(
-            "http://www.example.test/a.crl",
-            true,
-            "www.example.test",
-            80,
-        );
-        let why = may_ask(std::slice::from_ref(&address), &[]).unwrap_err();
-        assert!(why.contains("names no computer"), "{why}");
-        // And a certificate that names no address has nobody to ask.
-        let why = may_ask(&[], &computers(&["www.example.test"])).unwrap_err();
-        assert_eq!(why, "the certificate names no place to ask");
-    }
-
-    #[test]
-    fn an_address_in_a_sentence_is_cut_short_and_harmless() {
-        let long = format!("http://www.example.test/{}", "a".repeat(500));
-        let why = may_ask(
-            &[address(&long, true, "elsewhere.example.test", 80)],
-            &computers(&["www.example.test"]),
-        )
-        .unwrap_err();
-        assert!(why.chars().count() < 300, "{}", why.chars().count());
-        let bell = address(
-            "http://www.example.test/\u{7}\u{1b}[2J",
-            true,
-            "elsewhere.example.test",
-            80,
-        );
-        let why = may_ask(&[bell], &computers(&["www.example.test"])).unwrap_err();
-        assert!(!why.contains('\u{7}') && !why.contains('\u{1b}'), "{why:?}");
+        let outcome = asking.about(&chain(&["signer", "root"]), &never, &good);
+        assert_eq!(outcome, Outcome::NotRevoked);
     }
 
     #[test]

@@ -8,6 +8,10 @@
 //! this module reads who signed, whether the chain ends in a root of
 //! Microsoft's, and whether revocation was checked.
 //!
+//! A fourth question is about a certificate and not about a signature:
+//! is it on this list of revoked certificates? The list is handed over,
+//! and Windows asks nobody: see [`judged`].
+//!
 //! Nothing here decides anything. Which signers count is for the trust
 //! list, and which route may be tried for which file is for the caller.
 //!
@@ -27,6 +31,7 @@ use std::fs::File;
 use std::io::{self, Seek, SeekFrom};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::ptr;
+use std::time::SystemTime;
 
 use sha2::{Digest, Sha256};
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
@@ -37,8 +42,8 @@ use windows_sys::Wdk::Storage::FileSystem::{
 use windows_sys::Win32::Foundation::{
     CERT_E_CHAINING, CERT_E_EXPIRED, CERT_E_PURPOSE, CERT_E_REVOCATION_FAILURE, CERT_E_REVOKED,
     CERT_E_UNTRUSTEDCA, CERT_E_UNTRUSTEDROOT, CERT_E_WRONG_USAGE, CRYPT_E_NO_REVOCATION_CHECK,
-    CRYPT_E_REVOCATION_OFFLINE, HANDLE, INVALID_HANDLE_VALUE, NTE_BAD_ALGID, NTSTATUS,
-    RtlNtStatusToDosError, STATUS_OPLOCK_BREAK_IN_PROGRESS, TRUST_E_BAD_DIGEST,
+    CRYPT_E_REVOCATION_OFFLINE, CRYPT_E_REVOKED, HANDLE, INVALID_HANDLE_VALUE, NTE_BAD_ALGID,
+    NTSTATUS, RtlNtStatusToDosError, STATUS_OPLOCK_BREAK_IN_PROGRESS, TRUST_E_BAD_DIGEST,
     TRUST_E_CERT_SIGNATURE, TRUST_E_COUNTER_SIGNER, TRUST_E_EXPLICIT_DISTRUST, TRUST_E_NOSIGNATURE,
     TRUST_E_PROVIDER_UNKNOWN, TRUST_E_SUBJECT_FORM_UNKNOWN, TRUST_E_SUBJECT_NOT_TRUSTED,
     UNICODE_STRING,
@@ -51,10 +56,14 @@ use windows_sys::Win32::Security::Cryptography::Catalog::{
 use windows_sys::Win32::Security::Cryptography::{
     BCRYPT_SHA1_ALGORITHM, BCRYPT_SHA256_ALGORITHM, CERT_CHAIN_CONTEXT,
     CERT_CHAIN_POLICY_MICROSOFT_ROOT, CERT_CHAIN_POLICY_PARA, CERT_CHAIN_POLICY_STATUS,
-    CERT_CONTEXT, CERT_NAME_ATTR_TYPE, CERT_NAME_SIMPLE_DISPLAY_TYPE,
-    CERT_TRUST_IS_OFFLINE_REVOCATION, CERT_TRUST_REVOCATION_STATUS_UNKNOWN, CertGetNameStringW,
-    CertVerifyCertificateChainPolicy, MICROSOFT_ROOT_CERT_CHAIN_POLICY_CHECK_APPLICATION_ROOT_FLAG,
-    szOID_COMMON_NAME, szOID_ORGANIZATION_NAME,
+    CERT_CONTEXT, CERT_CONTEXT_REVOCATION_TYPE, CERT_NAME_ATTR_TYPE, CERT_NAME_SIMPLE_DISPLAY_TYPE,
+    CERT_REVOCATION_PARA, CERT_REVOCATION_STATUS, CERT_STORE_ADD_ALWAYS, CERT_STORE_PROV_MEMORY,
+    CERT_TRUST_IS_OFFLINE_REVOCATION, CERT_TRUST_REVOCATION_STATUS_UNKNOWN,
+    CERT_VERIFY_CACHE_ONLY_BASED_REVOCATION, CRL_CONTEXT, CertAddEncodedCRLToStore, CertCloseStore,
+    CertCreateCertificateContext, CertFreeCRLContext, CertFreeCertificateContext,
+    CertGetNameStringW, CertOpenStore, CertVerifyCertificateChainPolicy, CertVerifyRevocation,
+    HCERTSTORE, MICROSOFT_ROOT_CERT_CHAIN_POLICY_CHECK_APPLICATION_ROOT_FLAG, PKCS_7_ASN_ENCODING,
+    X509_ASN_ENCODING, szOID_COMMON_NAME, szOID_ORGANIZATION_NAME,
 };
 use windows_sys::Win32::Security::WinTrust::{
     DRIVER_ACTION_VERIFY, WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_BLOB_INFO,
@@ -71,8 +80,11 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::core::{GUID, PCWSTR};
 
+use crate::asking::Asked;
+use crate::authority::{self, Judge, Judged};
+use crate::request::Requests;
 use crate::signature::{Certificate, Encoded, Found, Revocation, Signer, hex};
-use crate::verify::{Network, Options, Os};
+use crate::verify::{Network, Options, Os, Question};
 
 /// The name that Windows is told beside the handle of a file whose
 /// signature it is asked about.
@@ -110,15 +122,25 @@ const MAX_CATALOGS: usize = 16;
 const MAX_CHAIN: usize = 32;
 /// Room for the longest hash a catalogue uses.
 const MAX_HASH_BYTES: usize = 64;
+/// How Windows is told that bytes are a certificate, or a list of
+/// revoked certificates, in the encoding that both have.
+const ENCODING: u32 = X509_ASN_ENCODING | PKCS_7_ASN_ENCODING;
 
 /// Windows, asked through `WinVerifyTrust`.
 pub(crate) struct Windows {
     options: Options,
+    /// What fetches a list of revoked certificates, for a check that
+    /// asks about listed signers. Windows fetches none for such a
+    /// check.
+    requests: Requests,
 }
 
 impl Windows {
     pub(crate) fn new(options: Options) -> Self {
-        Self { options }
+        Self {
+            options,
+            requests: Requests::new(),
+        }
     }
 
     /// Has Windows check one signature, and reads who made it.
@@ -297,6 +319,221 @@ impl Os for Windows {
         });
         found(checked, None)
     }
+
+    fn revoked(&self, question: &Question<'_>, stopped: &dyn Fn() -> bool) -> Asked {
+        // The list is fetched by this program's own request, which can
+        // do nothing but fetch, and Windows is handed what came. Windows
+        // itself fetches nothing here: its own fetcher goes where it is
+        // sent on to and offers a login where it sees fit, with the
+        // rights of the process that it is in (`docs/TESTING.md`, "What
+        // Windows asks about a certificate, tried").
+        authority::ask(
+            &self.requests,
+            self,
+            question.certificate,
+            question.issuer,
+            question.computers,
+            question.limit,
+            stopped,
+        )
+    }
+}
+
+impl Judge for Windows {
+    fn judged(&self, certificate: &Certificate, issuer: &Certificate, list: &[u8]) -> Judged {
+        judged(&certificate.encoded.0, &issuer.encoded.0, list)
+    }
+}
+
+/// A certificate as Windows holds one that it read from its bytes.
+struct Held(*const CERT_CONTEXT);
+
+impl Held {
+    /// `None` if Windows does not read the bytes as a certificate.
+    fn of(encoded: &[u8]) -> Option<Self> {
+        let length = u32::try_from(encoded.len())
+            .ok()
+            .filter(|length| *length > 0)?;
+        // SAFETY: the bytes go with their length. Windows copies them,
+        // so what comes back does not point into `encoded`.
+        let held = unsafe { CertCreateCertificateContext(ENCODING, encoded.as_ptr(), length) };
+        (!held.is_null()).then_some(Self(held))
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        // SAFETY: made by `of`, not null, and let go of once, here.
+        unsafe {
+            CertFreeCertificateContext(self.0);
+        }
+    }
+}
+
+/// A store in memory, which nothing but this module knows of.
+struct InMemory(HCERTSTORE);
+
+impl Drop for InMemory {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: opened by `judged`, and closed once, here.
+            unsafe {
+                CertCloseStore(self.0, 0);
+            }
+        }
+    }
+}
+
+/// A list of revoked certificates as Windows holds one in a store.
+struct HeldList(*const CRL_CONTEXT);
+
+impl Drop for HeldList {
+    fn drop(&mut self) {
+        // SAFETY: handed out by the call that put the list into the
+        // store, not null, and let go of once, here.
+        unsafe {
+            CertFreeCRLContext(self.0);
+        }
+    }
+}
+
+/// Has Windows say whether a certificate is on a list of revoked
+/// certificates, taken as the list that `issuer` keeps for it. Windows
+/// is handed the list and asks nobody.
+///
+/// What Windows checks, and this function does not: that the key of
+/// `issuer` signed the list, that the list is in its time, and that it
+/// is a list for this certificate, which leaves out a list for the
+/// certificates of authorities only, one for another place than the
+/// certificate names, one of some reasons only, one of changes alone,
+/// and one with a part that has to be understood and is not. The tests
+/// below hand it each of these.
+///
+/// What Windows does not check: that `issuer` issued the certificate.
+/// Handed another authority and that authority's list, it answers from
+/// that list (the test `windows_goes_by_the_issuer_that_it_is_handed`).
+/// So the issuer has to be right before it comes here: see
+/// [`Judge::judged`].
+///
+/// The bytes of the list came over the network, from a computer that
+/// the trust list names, and are read here by Windows' own reader for
+/// such lists, in this process. That is the reader which Windows itself
+/// hands every list that it fetches, and this process already has
+/// Windows read the certificates and signatures of whatever file it is
+/// handed to scan.
+fn judged(certificate: &[u8], issuer: &[u8], list: &[u8]) -> Judged {
+    let Some(certificate) = Held::of(certificate) else {
+        return Judged::NoList(
+            "Windows does not read the certificate that is asked about".to_owned(),
+        );
+    };
+    let Some(issuer) = Held::of(issuer) else {
+        return Judged::NoList("Windows does not read the certificate of the issuer".to_owned());
+    };
+    let Ok(length) = u32::try_from(list.len()) else {
+        return Judged::NoList("it is too large to hand to Windows".to_owned());
+    };
+    // SAFETY: asks for a new store in memory, and passes nothing that
+    // points anywhere.
+    let store = InMemory(unsafe { CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, ptr::null()) });
+    if store.0.is_null() {
+        return Judged::NoList(format!(
+            "Windows made no store to put it in: {}",
+            io::Error::last_os_error()
+        ));
+    }
+    let mut taken: *mut CRL_CONTEXT = ptr::null_mut();
+    // SAFETY: the store is open, the bytes go with their length, and
+    // `taken` is room for the one pointer that the call hands out.
+    // Windows copies the bytes.
+    let added = unsafe {
+        CertAddEncodedCRLToStore(
+            store.0,
+            ENCODING,
+            list.as_ptr(),
+            length,
+            CERT_STORE_ADD_ALWAYS,
+            &raw mut taken,
+        )
+    };
+    if added == 0 || taken.is_null() {
+        let number = io::Error::last_os_error().raw_os_error().unwrap_or(0);
+        return Judged::NoList(format!(
+            "Windows does not read it as a list of revoked certificates (Windows error 0x{:08X})",
+            number as u32
+        ));
+    }
+    let taken = HeldList(taken);
+
+    let parameters = CERT_REVOCATION_PARA {
+        cbSize: size_of::<CERT_REVOCATION_PARA>() as u32,
+        // Whoever calls this hands over, as the issuer, the certificate
+        // that stands above this one in the chain which Windows built
+        // for a signature and found to hold, and nothing else
+        // (`Verifier::settled`). It has to be so. Windows holds the
+        // list against the issuer that it is handed here, and does not
+        // ask whether that issuer made the certificate.
+        pIssuerCert: issuer.0,
+        cCertStore: 0,
+        rgCertStore: ptr::null_mut(),
+        hCrlStore: store.0,
+        pftTimeToUse: ptr::null_mut(),
+    };
+    let mut status = CERT_REVOCATION_STATUS {
+        cbSize: size_of::<CERT_REVOCATION_STATUS>() as u32,
+        dwIndex: 0,
+        dwError: 0,
+        dwReason: 0,
+        fHasFreshnessTime: 0,
+        dwFreshnessTime: 0,
+    };
+    let about = [certificate.0.cast::<c_void>()];
+    // SAFETY: `about` holds one live certificate, and the count says
+    // one. `parameters` and `status` state their own sizes and live
+    // through the call, and the issuer and the store that `parameters`
+    // points to are live. The flag keeps Windows from asking anybody:
+    // it goes by the store that it is handed, and by what it has stored
+    // itself.
+    let not_revoked = unsafe {
+        CertVerifyRevocation(
+            ENCODING,
+            CERT_CONTEXT_REVOCATION_TYPE,
+            1,
+            about.as_ptr(),
+            CERT_VERIFY_CACHE_ONLY_BASED_REVOCATION,
+            &raw const parameters,
+            &raw mut status,
+        )
+    };
+    if not_revoked != 0 {
+        // SAFETY: `taken` holds a live list.
+        return Judged::NotRevoked(unsafe { runs_out(taken.0) });
+    }
+    if status.dwError == CRYPT_E_REVOKED as u32 {
+        return Judged::Revoked;
+    }
+    Judged::NoList(format!(
+        "Windows finds no answer about this certificate in it (Windows error 0x{:08X})",
+        status.dwError
+    ))
+}
+
+/// The day on which a list runs out, if it names one.
+///
+/// # Safety
+///
+/// `list` must point to a live list of revoked certificates, as Windows
+/// holds one.
+unsafe fn runs_out(list: *const CRL_CONTEXT) -> Option<SystemTime> {
+    // SAFETY: live, as the caller promises. What it points to here is
+    // the list as Windows read it, which is part of the same thing.
+    let read = unsafe { (*list).pCrlInfo };
+    if read.is_null() {
+        return None;
+    }
+    // SAFETY: not null, and part of the list.
+    let day = unsafe { (*read).NextUpdate };
+    authority::day_of(u64::from(day.dwHighDateTime) << 32 | u64::from(day.dwLowDateTime))
 }
 
 impl Windows {
@@ -596,7 +833,13 @@ unsafe fn signer_of(state: HANDLE) -> Option<Signer> {
     // are the ones Windows documents: how many simple chains there are,
     // and the array of pointers to them.
     let (chains, first) = unsafe { ((*chain).cChain, (*chain).rgpChain) };
-    if chains == 0 || first.is_null() {
+    // One part, from the signer's certificate to a root that the
+    // machine trusts. A chain of more parts ends in a list of trusted
+    // certificates in place of a root, and the certificates of its
+    // other parts would not be read here. Whoever goes by this chain
+    // counts on having every certificate below the root, so such a
+    // chain is not read at all.
+    if chains != 1 || first.is_null() {
         return None;
     }
     // SAFETY: the array has at least one entry, as just checked.
@@ -909,10 +1152,15 @@ fn rewind(mut file: &File) {
 mod tests {
     //! What the check leans on about Windows, asked of Windows itself:
     //! that it reads a signature through the open file whatever name it
-    //! is told, and what the second opening of a file is and does.
+    //! is told, what the second opening of a file is and does, and what
+    //! it makes of a list of revoked certificates that it is handed.
     //!
     //! Nothing here is malware or looks like it. The files are a few
-    //! bytes of text, and files of Windows that are on every machine.
+    //! bytes of text, files of Windows that are on every machine, and
+    //! certificates and lists that were made for these tests and stand
+    //! for nobody. No test here changes the machine: no certificate is
+    //! put into a store of Windows', and nobody is asked over the
+    //! network but a listener of the test's own.
 
     use std::io::Read;
     use std::os::windows::ffi::OsStrExt;
@@ -950,7 +1198,9 @@ mod tests {
     use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
     use super::*;
+    use crate::authority::tests::LeadsTo;
     use crate::list::TrustList;
+    use crate::request::tests::Listener;
     use crate::signature::{Examination, Reason, Route, Trust};
     use crate::verify::Verifier;
 
@@ -1862,5 +2112,369 @@ mod tests {
             "{:?}",
             changed.trust
         );
+    }
+
+    // --- A list of revoked certificates that Windows is handed ------------
+
+    /// The certificates and the lists of `tests/lists`. They were made
+    /// for these tests with another program, as `make.sh` there says,
+    /// and stand for nobody: an authority, a second one of the same
+    /// name with another key, a third of another name, and a
+    /// certificate of the first one's making, which names
+    /// `http://lists.warden-test.example/full.crl` as the place of its
+    /// list.
+    mod made_up {
+        macro_rules! file {
+            ($name:literal) => {
+                include_bytes!(concat!("../tests/lists/", $name)).as_slice()
+            };
+        }
+
+        pub const SIGNER: &[u8] = file!("signer.cer");
+        pub const ROOT: &[u8] = file!("root.cer");
+        pub const OTHER_ROOT: &[u8] = file!("other-root.cer");
+        pub const OTHER_AUTHORITY: &[u8] = file!("other-authority.cer");
+
+        pub const FULL: &[u8] = file!("full.crl");
+        pub const NAMES_IT: &[u8] = file!("names-it.crl");
+        pub const USER_ONLY: &[u8] = file!("user-only.crl");
+        pub const SAME_POINT: &[u8] = file!("same-point.crl");
+        pub const UNKNOWN_PLAIN: &[u8] = file!("unknown-plain.crl");
+        pub const EARLY: &[u8] = file!("early.crl");
+
+        pub const CA_ONLY: &[u8] = file!("ca-only.crl");
+        pub const NAMES_IT_CA_ONLY: &[u8] = file!("names-it-ca-only.crl");
+        pub const OTHER_POINT: &[u8] = file!("other-point.crl");
+        pub const SOME_REASONS: &[u8] = file!("some-reasons.crl");
+        pub const INDIRECT: &[u8] = file!("indirect.crl");
+        pub const DELTA: &[u8] = file!("delta.crl");
+        pub const NAMES_IT_DELTA: &[u8] = file!("names-it-delta.crl");
+        pub const UNKNOWN_CRITICAL: &[u8] = file!("unknown-critical.crl");
+        pub const EXPIRED: &[u8] = file!("expired.crl");
+        pub const NAMES_IT_EXPIRED: &[u8] = file!("names-it-expired.crl");
+        pub const OTHER_KEY: &[u8] = file!("other-key.crl");
+        pub const OTHER_AUTHORITYS: &[u8] = file!("other-authority.crl");
+    }
+
+    /// When the lists of the tests run out: the first day of December
+    /// 2126, as `make.sh` wrote it into them.
+    fn when_the_lists_run_out() -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(4_951_756_800)
+    }
+
+    /// What Windows makes of `list` for the made-up certificate with
+    /// its own authority as the issuer. Printed, for the record of a
+    /// run.
+    fn of_the_signer(label: &str, list: &[u8]) -> Judged {
+        let said = judged(made_up::SIGNER, made_up::ROOT, list);
+        println!("{label}: {said:?}");
+        said
+    }
+
+    #[test]
+    fn windows_says_whether_a_certificate_is_on_a_list_that_it_is_handed() {
+        assert_eq!(
+            of_the_signer("a full list that does not name it", made_up::FULL),
+            Judged::NotRevoked(Some(when_the_lists_run_out()))
+        );
+        assert_eq!(
+            of_the_signer("a full list that names it", made_up::NAMES_IT),
+            Judged::Revoked
+        );
+        // Lists that say what they are for, and are for this
+        // certificate: one for the certificates of users, one for the
+        // place that the certificate names, and one with a part that
+        // Windows does not know and need not.
+        for (label, list) in [
+            ("a list for users' certificates only", made_up::USER_ONLY),
+            (
+                "a list for the place that the certificate names",
+                made_up::SAME_POINT,
+            ),
+            (
+                "a list with a part that is not known and need not be",
+                made_up::UNKNOWN_PLAIN,
+            ),
+        ] {
+            assert_eq!(
+                of_the_signer(label, list),
+                Judged::NotRevoked(Some(when_the_lists_run_out())),
+                "{label}"
+            );
+        }
+        // Asked twice, it says the same: nothing of the first question
+        // is left in the way of the second.
+        assert_eq!(
+            of_the_signer("the list that names it, once more", made_up::NAMES_IT),
+            Judged::Revoked
+        );
+        assert_eq!(
+            of_the_signer("the full list, once more", made_up::FULL),
+            Judged::NotRevoked(Some(when_the_lists_run_out()))
+        );
+    }
+
+    #[test]
+    fn a_list_that_is_not_one_for_the_certificate_is_no_answer_to_windows() {
+        let mut changed = made_up::FULL.to_vec();
+        // A byte in the middle of what the authority signed: the list's
+        // day, which becomes the third of December in place of the
+        // second.
+        let at = changed
+            .windows(2)
+            .position(|pair| pair == [0x17, 0x0D])
+            .expect("the list's day")
+            + 7;
+        assert_eq!(changed[at], b'2');
+        changed[at] = b'3';
+        let mut other_signature = made_up::FULL.to_vec();
+        let last = other_signature.len() - 1;
+        other_signature[last] ^= 0x01;
+        let garbage: Vec<u8> = (1..=64).collect();
+
+        for (label, list) in [
+            (
+                "a list for authorities' certificates only",
+                made_up::CA_ONLY,
+            ),
+            (
+                "the same, and it names the certificate",
+                made_up::NAMES_IT_CA_ONLY,
+            ),
+            (
+                "a list for another place than the certificate names",
+                made_up::OTHER_POINT,
+            ),
+            ("a list of only some reasons", made_up::SOME_REASONS),
+            ("a list that its issuer makes for others", made_up::INDIRECT),
+            ("a list of changes alone", made_up::DELTA),
+            (
+                "the same, and it names the certificate",
+                made_up::NAMES_IT_DELTA,
+            ),
+            (
+                "a list with a part that is not known and must be",
+                made_up::UNKNOWN_CRITICAL,
+            ),
+            ("a list whose time is over", made_up::EXPIRED),
+            (
+                "a list of another authority with the same name",
+                made_up::OTHER_KEY,
+            ),
+            (
+                "a list of an authority with another name",
+                made_up::OTHER_AUTHORITYS,
+            ),
+            ("the full list with a byte changed", changed.as_slice()),
+            (
+                "the full list with a byte of its signature changed",
+                other_signature.as_slice(),
+            ),
+            ("bytes that are no list", garbage.as_slice()),
+            ("no bytes", [].as_slice()),
+            ("a certificate in place of a list", made_up::ROOT),
+        ] {
+            let said = of_the_signer(label, list);
+            assert!(matches!(said, Judged::NoList(_)), "{label}: {said:?}");
+        }
+
+        // A list whose time is over and which names the certificate.
+        // Whatever Windows makes of it, it is not "not revoked".
+        let said = of_the_signer(
+            "a list whose time is over, and it names the certificate",
+            made_up::NAMES_IT_EXPIRED,
+        );
+        assert!(!matches!(said, Judged::NotRevoked(_)), "{said:?}");
+    }
+
+    #[test]
+    fn a_list_whose_time_has_not_come_is_taken_by_windows() {
+        // The list says that it begins in 2120. Windows takes it all
+        // the same. This check goes by Windows here and adds no rule of
+        // its own, and `docs/TRUST.md` says so. If this test fails,
+        // Windows has become stricter, and that sentence can go.
+        assert_eq!(
+            of_the_signer("a list whose time has not come", made_up::EARLY),
+            Judged::NotRevoked(Some(when_the_lists_run_out())),
+            "Windows no longer takes a list whose time has not come: see the comment"
+        );
+    }
+
+    #[test]
+    fn windows_goes_by_the_issuer_that_it_is_handed() {
+        let ask = |label: &str, issuer: &[u8], list: &[u8]| {
+            let said = judged(made_up::SIGNER, issuer, list);
+            println!("{label}: {said:?}");
+            said
+        };
+        // The right list with a wrong issuer is no answer: the list is
+        // not that issuer's.
+        for (label, issuer) in [
+            (
+                "the full list, with an authority of the same name and another key as the issuer",
+                made_up::OTHER_ROOT,
+            ),
+            (
+                "the full list, with an authority of another name as the issuer",
+                made_up::OTHER_AUTHORITY,
+            ),
+            (
+                "the full list, with the certificate itself as the issuer",
+                made_up::SIGNER,
+            ),
+        ] {
+            let said = ask(label, issuer, made_up::FULL);
+            assert!(matches!(said, Judged::NoList(_)), "{label}: {said:?}");
+        }
+
+        // A wrong issuer with its own list is an answer to Windows. It
+        // does not ask whether the issuer that it is handed made the
+        // certificate. That is why the issuer is never anything but the
+        // certificate above this one in a chain that Windows built and
+        // found to hold. If this fails, Windows has begun to ask, and
+        // the comments that say otherwise can go.
+        let said = ask(
+            "that other authority's list, with that authority as the issuer",
+            made_up::OTHER_ROOT,
+            made_up::OTHER_KEY,
+        );
+        assert_eq!(
+            said,
+            Judged::NotRevoked(Some(when_the_lists_run_out())),
+            "Windows now holds a list against the certificate's own issuer as well: see the comment"
+        );
+        // An authority of another name, with its own list: printed, and
+        // not judged beyond this, that it does not call the certificate
+        // revoked.
+        let said = ask(
+            "the list of the authority with another name, with that authority as the issuer",
+            made_up::OTHER_AUTHORITY,
+            made_up::OTHER_AUTHORITYS,
+        );
+        assert_ne!(said, Judged::Revoked);
+    }
+
+    #[test]
+    fn what_windows_does_not_read_as_a_certificate_is_no_answer() {
+        for (certificate, issuer, why) in [
+            (
+                b"not a certificate".as_slice(),
+                made_up::ROOT,
+                "does not read the certificate that is asked about",
+            ),
+            (
+                [].as_slice(),
+                made_up::ROOT,
+                "does not read the certificate that is asked about",
+            ),
+            (
+                made_up::SIGNER,
+                b"not a certificate".as_slice(),
+                "does not read the certificate of the issuer",
+            ),
+            (
+                made_up::SIGNER,
+                made_up::FULL,
+                "does not read the certificate of the issuer",
+            ),
+        ] {
+            match judged(certificate, issuer, made_up::FULL) {
+                Judged::NoList(said) => assert!(said.contains(why), "{said}"),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    /// The made-up certificate and its authority, as a chain has them.
+    fn the_made_up_pair() -> (Certificate, Certificate) {
+        let of = |subject: &str, encoded: &[u8]| Certificate {
+            subject: subject.to_owned(),
+            sha256: hex(&Sha256::digest(encoded)),
+            encoded: Encoded(encoded.to_vec()),
+        };
+        (
+            of("Warden Test Lists Signer", made_up::SIGNER),
+            of("Warden Test Lists Root", made_up::ROOT),
+        )
+    }
+
+    #[test]
+    fn a_list_is_fetched_where_the_certificate_says_and_judged_by_windows() {
+        // The whole question about one certificate, with nothing made
+        // up but where the name leads: the address is read out of the
+        // certificate, the list is fetched with the check's own
+        // request, and Windows says what it says of the certificate.
+        let (signer, root) = the_made_up_pair();
+        let computers = ["lists.warden-test.example".to_owned()];
+        let windows = Windows::new(Options {
+            network: Network::AboutListed,
+        });
+        let ask = |list: &[u8]| {
+            let listener = Listener::that_serves(list);
+            let network = Arc::new(LeadsTo::the_listener_at(listener.port));
+            let asked = authority::ask(
+                &Requests::over(network.clone()),
+                &windows,
+                &signer,
+                &root,
+                &computers,
+                Duration::from_secs(5),
+                &|| false,
+            );
+            let requests = listener.requests.lock().unwrap().clone();
+            let looked_up = network.looked_up.lock().unwrap().clone();
+            (asked, requests, looked_up)
+        };
+
+        let (asked, requests, looked_up) = ask(made_up::FULL);
+        assert_eq!(asked, Asked::NotRevoked(Some(when_the_lists_run_out())));
+        assert_eq!(looked_up, [("lists.warden-test.example".to_owned(), 80)]);
+        assert_eq!(
+            requests,
+            [
+                "GET /full.crl HTTP/1.1\r\nHost: lists.warden-test.example\r\nAccept: */*\r\nConnection: close\r\n\r\n"
+            ]
+        );
+
+        assert_eq!(ask(made_up::NAMES_IT).0, Asked::Revoked);
+
+        for (label, list) in [
+            ("a list whose time is over", made_up::EXPIRED),
+            ("a list of changes alone", made_up::NAMES_IT_DELTA),
+            ("another authority's list", made_up::OTHER_KEY),
+            (
+                "bytes that are no list",
+                b"<html>not here</html>".as_slice(),
+            ),
+        ] {
+            match ask(list).0 {
+                Asked::NoAnswer(why) => {
+                    println!("{label}: {why}");
+                    assert!(
+                        why.starts_with(
+                            "what lists.warden-test.example sent is no list for this certificate: Windows "
+                        ),
+                        "{label}: {why}"
+                    );
+                }
+                other => panic!("{label}: {other:?}"),
+            }
+        }
+
+        // Where the trust list names another computer, nobody is asked.
+        let listener = Listener::that_serves(made_up::FULL);
+        let network = Arc::new(LeadsTo::the_listener_at(listener.port));
+        let asked = authority::ask(
+            &Requests::over(network.clone()),
+            &windows,
+            &signer,
+            &root,
+            &["lists.example.com".to_owned()],
+            Duration::from_secs(5),
+            &|| false,
+        );
+        assert!(matches!(asked, Asked::NothingToAsk(_)), "{asked:?}");
+        assert!(network.looked_up.lock().unwrap().is_empty());
+        assert_eq!(listener.calls.load(Ordering::SeqCst), 0);
     }
 }

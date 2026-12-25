@@ -48,9 +48,10 @@
 //! An entry can name computers, `revocation_hosts = ["lists.example.com"]`:
 //! the ones that may be asked whether a certificate of this publisher's
 //! chain was revoked, by a check that asks about listed signers only
-//! ([`Network::AboutListed`](crate::Network)). Such a check asks about a
-//! certificate only if every address that the certificate names for
-//! that is at one of them. An entry that names none has nobody asked.
+//! ([`Network::AboutListed`](crate::Network)). Such a check asks for a
+//! certificate's list only at an address at one of them, and passes
+//! over every other address that the certificate names. An entry that
+//! names none has nobody asked.
 //!
 //! An entry can also say `operating_system = true`: this identity signs
 //! the operating system itself. The scan does nothing with that. The
