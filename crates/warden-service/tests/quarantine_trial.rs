@@ -801,6 +801,13 @@ fn a_program_that_runs(who: &str, on: &str, folder: &Path, user: Option<&second:
     for (what, tried) in [
         ("the usual way", dispose(&held, true)),
         (
+            "the newer way with the flag for read-only alone",
+            dispose_with(
+                &held,
+                FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+            ),
+        ),
+        (
             "the newer way",
             dispose_with(
                 &held,
@@ -2334,11 +2341,31 @@ fn two_names_and_a_program_from_each(who: &str, folder: &Path) {
                 // same state.
                 let _ = dispose(&held, false);
             }
+            // The newer way as the layout's removal would ask it: with
+            // the flag that passes over a read-only mark, and without
+            // the one for the way of other systems, in which a name
+            // goes at once.
+            let as_the_layout = dispose_with(
+                &held,
+                FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+            );
+            say(
+                who,
+                "the same, the newer way with the flag for read-only alone",
+                &outcome(&as_the_layout),
+            );
+            if as_the_layout.is_ok() {
+                let _ = dispose(&held, false);
+            }
             let newer = dispose_with(
                 &held,
                 FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
             );
-            say(who, "the same, the newer way", &outcome(&newer));
+            say(
+                who,
+                "the same, the newer way with the flag for the way of other systems",
+                &outcome(&newer),
+            );
             say(
                 who,
                 "the first name, while the handle is still open",
