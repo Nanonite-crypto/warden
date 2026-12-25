@@ -910,6 +910,11 @@ function Invoke-FirstRun {
     Add-Made 'work'
     $script:times.session_started = Get-UtcNow
     $script:times.first_run_clock = Get-ClockLine
+    # What the second run will go by, read once here, where nothing
+    # depends on it: that Windows' log can be read, and what it has of
+    # the starts before this run. Written down and not judged.
+    $sofar = Get-WindowsRecord ([DateTime]::UtcNow.AddDays(-30))
+    Add-Note 'what Windows wrote down in the thirty days before this run' (Format-Record $sofar)
 
     if (Test-Path -LiteralPath $tests) {
         Write-Host ''
@@ -1648,7 +1653,11 @@ if ($failed -gt 0) {
 } elseif ($notShown -gt 0) {
     $color = 'Yellow'
 }
-Write-Host "The runs are done: $($script:checks.Count) checks, of which $held held, $failed did not hold, and $notShown were not shown." -ForegroundColor $color
+$wereNot = 'were'
+if ($notShown -eq 1) {
+    $wereNot = 'was'
+}
+Write-Host "The runs are done: $($script:checks.Count) checks, of which $held held, $failed did not hold, and $notShown $wereNot not shown." -ForegroundColor $color
 if ($notShown -gt 0) {
     Write-Host 'A check that was not shown is neither passed nor failed: the run did not come to where it says anything.' -ForegroundColor Yellow
 }

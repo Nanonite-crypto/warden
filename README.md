@@ -739,7 +739,14 @@ about three of them, called them trusted.
 [What is done about that](docs/ROADMAP.md#open-decisions) is being
 worked out: to ask the network only about a signature that holds and
 is a listed publisher's. The branch is not merged, and none of it has run in the
-virtual machine, so this is still for nobody but a test.
+virtual machine, so this is still for nobody but a test. For that
+machine there is a second kit now,
+[written and rehearsed on CI's Windows](docs/TESTING.md#the-second-kit-for-the-virtual-machine-rehearsed):
+it shuts the machine down under a scan on a schedule, has it started
+again by hand, and looks at what the service made of both. In the
+rehearsal, where the service manager stops the service in the place of
+a shutdown, the scan was run once more after the next start and to its
+end.
 
 ## How this project is built
 
