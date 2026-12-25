@@ -40,7 +40,7 @@ function New-Root([string]$Name) {
 # place of the list of revoked certificates. A root of its own each: a
 # list that Windows has from an issuer answers for every certificate of
 # that issuer, whatever address the certificate names.
-function New-Leaf([string]$Name, [string]$Address) {
+function New-Leaf([string]$Name, [string[]]$Address) {
     $root = New-Root $Name
     $key = [System.Security.Cryptography.RSA]::Create(2048)
     $request = [System.Security.Cryptography.X509Certificates.CertificateRequest]::new(
@@ -50,7 +50,7 @@ function New-Leaf([string]$Name, [string]$Address) {
     if ($Address) {
         $request.CertificateExtensions.Add(
             [System.Security.Cryptography.X509Certificates.CertificateRevocationListBuilder]::BuildCrlDistributionPointExtension(
-                [string[]]@($Address)))
+                [string[]]$Address))
     }
     $serial = [byte[]]::new(8)
     [System.Security.Cryptography.RandomNumberGenerator]::Fill($serial)
@@ -87,6 +87,9 @@ $other = New-Leaf 'other' ''
 New-Leaf 'i' 'http://127.0.0.1:47913/i.crl' | Out-Null
 New-List 'i.crl' $other $false 7
 New-Leaf 'j' 'http://127.0.0.1:47912/j.crl' | Out-Null
+New-Leaf 'k' 'http://127.0.0.1:47912/k.crl' | Out-Null
+# Two addresses: the first never answers, the second serves the list.
+New-List 'l.crl' (New-Leaf 'l' @('http://127.0.0.1:47912/l.crl', 'http://127.0.0.1:47913/l.crl')) $false 7
 
 [IO.File]::WriteAllBytes((Join-Path $Out 'garbage.crl'), [byte[]](1..64))
 Get-ChildItem -LiteralPath $Out | ForEach-Object { Write-Host "$($_.Name): $($_.Length) bytes" }

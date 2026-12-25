@@ -18,6 +18,10 @@ use std::process::Command;
 use std::ptr;
 use std::time::Instant;
 
+use sha2::{Digest, Sha256};
+
+use crate::signature::hex;
+
 use windows_sys::Win32::Foundation::{FILETIME, GetLastError, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Security::Cryptography::{
     CERT_CHAIN_CONTEXT, CERT_CONTEXT, CERT_CONTEXT_REVOCATION_TYPE, CERT_NAME_SIMPLE_DISPLAY_TYPE,
@@ -498,6 +502,47 @@ fn newly(before: &BTreeSet<String>, label: &str) -> BTreeSet<String> {
     now
 }
 
+/// One element of DER: its tag, its content and what follows it.
+fn element_of(bytes: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    let (&tag, rest) = bytes.split_first()?;
+    let (&first, rest) = rest.split_first()?;
+    let (length, rest) = if first & 0x80 == 0 {
+        (first as usize, rest)
+    } else {
+        let count = (first & 0x7f) as usize;
+        if count == 0 || count > 4 || rest.len() < count {
+            return None;
+        }
+        let length = rest[..count]
+            .iter()
+            .fold(0usize, |so_far, &byte| (so_far << 8) | byte as usize);
+        (length, &rest[count..])
+    };
+    if rest.len() < length {
+        return None;
+    }
+    Some((tag, &rest[..length], &rest[length..]))
+}
+
+/// The number that a certificate's issuer gave it, as a question to an
+/// authority about one certificate writes it.
+fn number_of(der: &[u8]) -> String {
+    let number = || {
+        let (_, certificate, _) = element_of(der)?;
+        let (_, signed, _) = element_of(certificate)?;
+        let (tag, content, rest) = element_of(signed)?;
+        // The version comes first, where it is written at all.
+        let (tag, content) = if tag == 0xa0 {
+            let (tag, content, _) = element_of(rest)?;
+            (tag, content)
+        } else {
+            (tag, content)
+        };
+        (tag == 0x02).then(|| hex(content))
+    };
+    number().unwrap_or_else(|| "not read".to_owned())
+}
+
 fn print_chain(indent: &str, chain: &Chain, with_addresses: bool) {
     println!(
         "PROBE {indent}chain: errors 0x{:08x}, info 0x{:08x}, {} certificates",
@@ -507,8 +552,13 @@ fn print_chain(indent: &str, chain: &Chain, with_addresses: bool) {
     );
     for (index, element) in chain.elements.iter().enumerate() {
         println!(
-            "PROBE {indent}  {index}: {:?}; errors 0x{:08x}, info 0x{:08x}, revocation {:?}",
-            element.subject, element.errors, element.info, element.revocation
+            "PROBE {indent}  {index}: {:?}; errors 0x{:08x}, info 0x{:08x}, revocation {:?}; number {}, sha256 {}",
+            element.subject,
+            element.errors,
+            element.info,
+            element.revocation,
+            number_of(&element.der),
+            &hex(&Sha256::digest(&element.der))[..16]
         );
         if with_addresses {
             for address in addresses(&element.der) {
@@ -768,7 +818,7 @@ fn probe_what_a_question_about_a_certificate_does() {
             asked.lock().unwrap().len()
         );
     };
-    for name in ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"] {
+    for name in ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"] {
         for address in addresses(&der(name)) {
             println!("PROBE2 certificate {name} names {address}");
         }
@@ -835,6 +885,19 @@ fn probe_what_a_question_about_a_certificate_does() {
         5_000,
     );
     ask("15. the list that names it, once more", "d", true, 5_000);
+    ask(
+        "16. its address takes the call and never answers, limit 6 s",
+        "k",
+        true,
+        6_000,
+    );
+    ask(
+        "17. its first address never answers and its second serves a list, limit 6 s",
+        "l",
+        true,
+        6_000,
+    );
+    ask("18. the same once more", "l", true, 6_000);
 
     for request in asked.lock().unwrap().iter() {
         println!(
