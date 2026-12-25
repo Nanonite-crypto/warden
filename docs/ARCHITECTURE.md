@@ -1842,7 +1842,8 @@ replaced like this: each may be what somebody set.
 **Marked read-only besides, such a file cannot be replaced either.**
 Windows does not put a file in the place of one that is marked so, and
 the service may not take the mark off a file that gives it nothing.
-On CI's Windows settings like that stayed the defaults, and an
+On CI's Windows settings like that stayed what stands in for them,
+the defaults with the lists of revoked certificates off, and an
 administrator's change was refused with a sentence that says what is
 to be done: remove the file, which may be marked read-only. A log like
 that kept the service from starting, with its number 1. This is where

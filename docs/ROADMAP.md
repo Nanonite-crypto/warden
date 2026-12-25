@@ -5004,9 +5004,10 @@ And the review found what the second row now says: shown as on and
 held back for scans, the setting had a way back to "on" that nobody
 chose. Its answer was the smallest change that closes it, a value of
 its own for what stands in for a file that cannot be used. Both are
-in the commit after `bac420b`: the value, with the tests of it, and
-the installed service's test turned round for what the service says
-since. The answer to the change that ends the saying about the file
+in the commit after `bac420b`, `c5e715e`, whose run (51777045252) is
+green, with 1,258 tests on Linux and 1,357 on Windows: the value, with
+the tests of it, and the installed service's test turned round for
+what the service says since. The answer to the change that ends the saying about the file
 says that the lists stay off, and names the setting that switches
 them on, as the review asked.
 

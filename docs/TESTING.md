@@ -2625,6 +2625,33 @@ both were written, and neither is marked read-only any more
   left.
 - The run had 808 tests on Linux and 881 on Windows.
 
+**What reads differently since.** The lines above are of 2026-12-22,
+and "the defaults" in them were all that there was to say. Since
+[the signature check's third step](#a-check-that-asks-about-listed-signers)
+the settings have a second field, and after each of these files of
+the settings it is off: the lists of revoked certificates are not
+fetched until an administrator switches them on, because the file
+that cannot be used may have said that they are not to be. The test
+holds that at every one of these files, and holds the sentence that
+says it. From the run of `c5e715e` on 2026-12-25 (51777045252), as the
+rehearsal of the service kit printed it:
+
+```text
+started with a file of settings that users may change: the settings are Settings { archives: true, revocation_lists: false }, and the service says: ["a file of the settings that could not be used was put aside as settings.json.broken-1: what it held is not in use, and this is said until an administrator has set the settings again", "the lists of revoked certificates are switched off until an administrator switches them on: what the file held is not known, and it may have said that none is to be fetched"]
+the test sets the settings again, and the service answers: (Settings { archives: true, revocation_lists: false }, ["the lists of revoked certificates stay switched off, as they have been since a file of the settings could not be used. Switching them on is a change of its own, of the setting revocation_lists"])
+```
+
+and for a file that is in the way, in both ways of leaving the system
+out, the same second sentence, the same answer to the change, and in
+the record:
+
+```text
+  {"at":"2026-12-25T11:36:51Z","by":"user","who":"S-1-5-21-1326781838-1725453237-3268527573-500","what":"settings.replaced","to":{"archives":false,"revocation_lists":false},"reason":"the file of the settings was one that the service could not use (the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)), and the defaults were in use, with the lists of revoked certificates switched off, while it was there; a new file was put in its place, and what the old one held is gone"}
+```
+
+After each of them the test switches the lists on again, as an
+administrator, and the answer has them on and no sentence.
+
 ### A file opened by its name, from an open folder
 
 The first step of [the second part of the schedules'
@@ -5101,6 +5128,21 @@ CI's Windows and the virtual machine, and nothing on the machine that
 the change was written on runs it. It is turned round in the commit
 after `bac420b`, together with what the review said of that first
 answer: the setting is shown as off.
+
+That commit is `c5e715e`, and its run (51777045252) is green: 1,258
+tests on Linux and 1,357 on Windows, none failed. What the installed
+service said in it after files of the settings that it could not use
+is [above](#a-file-that-the-service-itself-is-refused). The scans with
+the lists came out as in the two runs before: the package at 0 of 170
+with the lists off and 169 of 170 with them on, in 2.45 s and 2.51 s;
+the caller's scan `revocation_unknown` and then vouched for, in
+0.06 s and 0.10 s; and the test's own process reached the two
+computers in 0.016 s and 0.006 s. It is the first green run whose log
+has the words that the review asked for about whom a scan's check
+asks: "it asks nobody about a certificate, and goes by what Windows
+has stored" and "it asks for the issuer's list of revoked certificates
+where Windows has nothing stored about a certificate of a listed
+publisher".
 
 **Not tested:** A computer that is set so that Windows turns a
 signature down when it cannot find out about revocation: the rule for
