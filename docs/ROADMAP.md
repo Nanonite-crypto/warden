@@ -4769,7 +4769,11 @@ something was made is remembered now, and not read from that file.
 **The session, by hand.** What the script cannot do for itself:
 
 1. The kit is built from one named commit of this branch, by the
-   author's own build.
+   author's own build: one image with both scripts, the two programs
+   and the two automated tests as programs. `scripts/make-scan-kit.py`
+   makes it, and did not know the second script until the commit that
+   wrote this line: `--service` puts both scripts on the image, and
+   `--schedule-tests` the second one's test.
 2. The machine is at its snapshot, and is then given one processor.
    In that order, and again after every return to the snapshot: the
    review read the machine's settings and found four processors, in
