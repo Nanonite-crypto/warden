@@ -22,8 +22,12 @@ use std::path::Path;
 
 use serde_json::json;
 use warden_ipc::{Days, History, LastRun, RunEnd, Runs, Scheduled, Schedules, TimeOfDay};
+use warden_service::RECORD_FILE;
 use warden_service::clock::WAIT;
+use warden_service::history::{ADMINISTRATORS_FILE, USERS_FILE};
 use warden_service::installed::{COMMAND_LINE_PROGRAM, LOG_FILE, SERVICE_NAME, SERVICE_PROGRAM};
+use warden_service::schedules::{Schedules as Set, Served};
+use warden_service::state::Stored;
 
 const SCRIPT: &str = "schedule-kit.ps1";
 
@@ -302,6 +306,72 @@ fn no_command_line_of_the_second_kit_has_a_parenthesis() {
         assert!(
             !command.contains('(') && !command.contains(')'),
             "line {number} of the second kit's script hands cmd.exe a parenthesis: {command}"
+        );
+    }
+}
+
+#[test]
+fn a_run_of_the_second_kit_that_fails_keeps_what_the_service_wrote_down() {
+    // A run in the virtual machine that fails is read by the service's
+    // log, its history and Windows' events, and the reset that follows
+    // takes the service off with its log. The end of a session writes
+    // them into the results, and so does the branch for a failure,
+    // before the results are sent: a review found that it did not.
+    let text = script_text();
+    let failure = text
+        .split("if ($failure) {")
+        .nth(1)
+        .expect("the second kit's script has no branch for a run that failed")
+        .split("exit 2")
+        .next()
+        .unwrap();
+    let kept = failure
+        .find("Save-Evidence")
+        .expect("a run of the second kit that fails does not keep what the service wrote down");
+    let sent = failure
+        .find("Send-Results")
+        .expect("a run of the second kit that fails does not send its results");
+    assert!(
+        kept < sent,
+        "a run of the second kit that fails sends its results before it has kept what the \
+         service wrote down"
+    );
+    let end = text
+        .split("function Invoke-End {")
+        .nth(1)
+        .expect("the second kit's script has no end of a session")
+        .split("\r\n}\r\n")
+        .next()
+        .unwrap();
+    assert!(
+        end.contains("Save-Evidence"),
+        "the end of a session of the second kit does not keep what the service wrote down"
+    );
+}
+
+#[test]
+fn the_second_kit_copies_the_services_state_by_the_names_its_files_have() {
+    // Where the service does not answer after a failure, the script
+    // copies the files of its state as they lie. It knows them by their
+    // names, and one that is called something else here would be
+    // missing from what a failure in the virtual machine leaves behind,
+    // without a word.
+    let text = script_text();
+    let list = text
+        .lines()
+        .find(|line| line.contains("foreach ($name in @('schedules.json'"))
+        .expect("the second kit's script has no list of the files of the state any more");
+    for name in [
+        <Set as Stored>::FILE,
+        <Served as Stored>::FILE,
+        <warden_ipc::Settings as Stored>::FILE,
+        ADMINISTRATORS_FILE,
+        USERS_FILE,
+        RECORD_FILE,
+    ] {
+        assert!(
+            list.contains(&format!("'{name}'")),
+            "the second kit's script does not copy {name} of the service's state"
         );
     }
 }

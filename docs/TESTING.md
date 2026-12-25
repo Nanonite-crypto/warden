@@ -4561,7 +4561,7 @@ does after one shutdown, and the nine checks about it say so. A check
 that was not shown is never counted as passed. The script's last line
 counts all three, and it ends with 0 only if every check held.
 
-**On every system**, `tests/schedule_kit.rs` reads the script, 5 tests:
+**On every system**, `tests/schedule_kit.rs` reads the script, 7 tests:
 the names that the installer gives things, as the first kit's test
 holds them; the words of the service's log that the script looks for,
 which the test finds in the service's own source, so that a line which
@@ -4569,8 +4569,12 @@ is worded anew there is missed here and not in a virtual machine; the
 fields of the service's answers about schedules and about its history
 that the script takes apart, held against those answers as the
 protocol writes them; that no command line which it hands to `cmd.exe`
-has a parenthesis; and that the script is plain ASCII with Windows'
-line endings. On Windows a sixth holds the name of the test's account.
+has a parenthesis; that a run which fails keeps what the service wrote
+down before it sends its results, and the end of a session by the same
+function; that the files of the service's state which it copies then
+are called what the service calls them; and that the script is plain
+ASCII with Windows' line endings. On Windows an eighth holds the name
+of the test's account.
 
 **On CI's Windows**, a workflow of its own runs the script with
 `-Rehearsal`: where it would shut Windows down, it stops the service
@@ -4674,6 +4678,83 @@ rehearsal at that hour too, which would have failed a run of the
 workflow for the time of day and nothing else. It does not any more;
 no rehearsal has run across midnight yet.
 
+**After the review of the script** the workflow has five runs. The
+review read the script at `4d44838` and ran its reasoning through
+twelve cases, with stand-ins in the place of Windows and the service:
+[the roadmap](ROADMAP.md#the-review-of-the-script-as-written) has the
+cases and what it found. The commit that did what it asked for,
+`22247f1` (51798891715), was the first run of the two new rehearsals,
+and both went as they should; the three others came out as before,
+25 checks with 22 held, 20 with 11 held and 9 not shown, 21 with 17
+held and 1 not shown.
+
+*A day that is over*: the scan once more is given 25 hours as its
+limit, so the second run could reach the minute at which the first
+schedule, which is daily, comes round again. 20 checks, of which 11
+held, none failed and 9 were not shown, each with:
+
+```text
+the first schedule is daily and was set for 2026-12-25 14:35, and it is 2026-12-25T14:39:22Z now: within 91800 s, which is the limit for the scan once more and half an hour, its minute comes round again or has done so, and the service scans for the new minute. These checks say nothing then
+```
+
+and the script ended with 3.
+
+*A run that fails*: the service is left stopped where the rehearsal
+would start it again, so the second run finds none.
+
+```text
+Rehearsal: the service is left stopped, as if it had not come back
+  WRONG      the service runs when the script comes back
+FAILED: the service does not run, and nothing of the rest can be shown.
+The results are in C:\warden-out, with the service's log as it is now. Keep them first.
+Then, to remove what this script has made, run it with -Reset.
+```
+
+The script ended with 2, which is its word for a run that failed, and
+the folder of results had what such a run is read by: the service's
+log, up to
+
+```text
+2026-12-25T14:34:39Z scan 1: started by schedule 1 for 2026-12-25 14:34, 1 place, with the service's own rights
+2026-12-25T14:34:42Z Windows asks the service to stop: scans that run are told to end
+2026-12-25T14:34:42Z scan 1: stopped, 1737 files, 0 detected, 3.00 s
+2026-12-25T14:34:42Z stopped
+```
+
+Windows' events, and, since the service did not answer when it was
+asked for its history, the files of its state as they lay:
+`schedules.json`, `served.json`, `scans-administrators.jsonl` and
+`changes.jsonl`. The history's own file has what the command line
+said:
+
+```text
+error: Warden's service is installed on this computer and does not answer: it is stopped (if it was just uninstalled, Windows forgets it once every program has let go of it). An administrator starts it with: sc start WardenService
+```
+
+Then the workflow ran the script with `-Reset`, which had run
+nowhere. It ended with 0, the service, its two folders and the
+script's own were gone, and the results were where they had been. And
+it started a new session in that folder, which stopped before it made
+anything:
+
+```text
+FAILED: C:\warden-out has results of an earlier session, schedule-kit-history.txt for one, and this session would mix with them. Move them away, or give this session a folder of its own with -OutDir. If that session left something on the machine, -Reset removes it; the results stay.
+```
+
+**The clock, written down.** Every check goes by the machine's clock,
+so each run writes down the changes of it that Windows notes, and
+judges none. On the runner of the whole run:
+
+```text
+  noted      the changes of its clock that Windows wrote down in those thirty days: Windows wrote down 6 changes of its clock; the largest by 1.0 s, at 2026-12-25T14:19:31Z
+  noted      the changes of its clock that Windows wrote down since the first run: Windows wrote down 0 changes of its clock
+```
+
+So that entry of Windows' log is found and its two times are read on
+a real Windows too. And `-Sleep suspend`, given to the rehearsal with
+a made-up second start: the first run said that it does not keep it,
+and no sleep was tried.
+
 **With this branch's service.** The kit of the session is built from
 the branch of the scans on a schedule, whose service asks nobody about
 a certificate. On this branch the workflow rehearses the same script
@@ -4689,13 +4770,13 @@ comes, and the installer says so. The scans that the script sets up
 report one file, which the kit's signatures name by its hash, and the
 log has no line of the signature check for them.
 
-**Not rehearsed, and run nowhere.** The shutdown and the start; what
-the script makes of Windows' own log between its two runs; the sleep;
-the fast start, and the third run of the script that follows it. The
-script was written without a PowerShell at hand, so these parts will
-run for the first time in the session. A check of the quotes and
-brackets of the whole file, made for the purpose, is all that they
-have had.
+**Not rehearsed, and run against no Windows.** The shutdown and the
+start; what the script makes of Windows' own log between its two
+runs; the sleep; the fast start, and the third run of the script that
+follows it. The script was written without a PowerShell at hand. Of
+these parts the review has run the reasoning, with stand-ins for
+every tool; against a Windows and the service they will run for the
+first time in the session.
 
 ### What of the service is not tested
 
