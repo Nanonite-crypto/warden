@@ -812,7 +812,20 @@ asks. One that has anybody's identity on asks nobody and says so.
 `status` says how the service is set, and what it scans with is told
 as a scan that started now would have it. Only an administrator
 changes the setting; every caller may read it, and the record of
-changes has who changed it.
+changes has who changed it. The answer to a change says how many
+scans run at that moment, since each of them goes on as it started.
+
+One thing stands above the setting. A file of the settings that
+cannot be used leaves them as the program comes, which for this
+setting is on, and what the file held is not known: somebody may have
+set "off" in it. This is the first setting whose default does
+something outside the computer, and a request that went out against
+somebody's word cannot be taken back, where a list that is not fetched
+costs some reports. So while a file of the settings is there and
+cannot be used, or one was put aside and no administrator has set the
+settings since, a scan has the check that asks nobody, whatever the
+setting shows. The service says so with what it says about the file,
+and what `status` says it scans with is that check.
 
 A service in a terminal has no second check. It was started by a
 person, with that person's rights, and Windows asks for it as it sees

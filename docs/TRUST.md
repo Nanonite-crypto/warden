@@ -537,9 +537,18 @@ Switched off, the service asks nothing of the network, as with
 service had before there was this way, and the check that fetches is
 asked about no file. A scan reads the setting once, when it starts,
 and goes one way from its start to its end, so no report is half of
-one and half of the other. As the program comes, the setting is on.
-`warden service status` says how the service is set and whom its check
-asks, and so does every report: [below](#in-a-report).
+one and half of the other: a scan that runs when the lists are
+switched off goes on asking to its end, and the answer to the command
+says so. As the program comes, the setting is on, and `warden service
+install` says that, with the computers that may be asked. `warden
+service status` says how the service is set and whom its check asks,
+and so does every report: [below](#in-a-report).
+
+One thing holds the setting back. If the file that the settings are
+kept in cannot be used, the settings are as the program comes, and
+what the file held is not known: somebody may have switched the lists
+off in it. Until an administrator has set the settings again, the
+service fetches no list, whatever the setting shows, and says so.
 
 The setting is the installed service's. A service in a terminal has
 the one way that it was started with, which is Windows' own unless

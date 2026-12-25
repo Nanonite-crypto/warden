@@ -4115,7 +4115,7 @@ signature.
 | Switches the lists of revoked certificates off before any of this, which is how every installed service was before there was [the setting](#a-check-that-asks-about-listed-signers) | The service answers with the settings and has nothing to say about them, and what it scans with says that its check asks nobody |
 | Has a package of the Store scanned that Windows itself names: the largest in the folder of the Store's apps that has the two files of a package and a manifest, and at most 200 files | The line says that the check asked nobody. From the line that the service's log has about the check of who signed a file: the check was asked; the files that it vouched for and those with a reason that the test knows add up to the files that it was asked about; no file was passed by for another reason than that the revocation of a certificate is not known or that the signature does not cover the file; and a signature was found to hold for more files than the package has files that begin as a program begins. Where files were cleared and the history names every file that is reported, the manifest is not among them and the signature file is |
 | Sets a schedule for everything, and stops its scan once it runs | Windows named at least one drive, the drive that Windows is on is among them, and the scan is in the history and in what a caller is told as stopped |
-| Tries, as itself, whether each computer that the trust list names for lists of revoked certificates can be reached, with a connection that says nothing. Then switches the lists on, and has the same package scanned once more, on a schedule for the minute after next | The service says that its check fetches the lists of listed signers. From the line about the second scan: it says that the check fetched; the files add up as before; they are as many as in the first scan; what is not vouched for is reported and nothing else is; and no fewer files are vouched for than without the lists. Where the test reached every computer and the first scan left files for want of knowing about a certificate, more files have to be vouched for now. Where it did not reach them, that is said and not held against anything |
+| Tries, as itself, whether each computer that the trust list names for lists of revoked certificates can be reached, with a connection that says nothing. Then switches the lists on, and has the same package scanned once more, on a schedule for the minute after next | The service says that its check fetches the lists of listed signers. From the line about the second scan: it says that the scan's check asks for lists; the files add up as before; they are as many as in the first scan; what is not vouched for is reported and nothing else is; and no fewer files are vouched for than without the lists. Where the test reached every computer and the first scan left files for want of knowing about a certificate, more files have to be vouched for now. Where it did not reach them, that is said and not held against anything |
 | Has a caller ask for a scan of a copy of `cmd.exe`, the second user where there is one: once before the lists are switched on, and once after | Each report says whom its check asked. No answer says that the check found itself with somebody's rights on. With the lists on, and the computers reached, the copy has to be vouched for. Whether a list made the difference is said where the scan without the lists had left it open |
 
 What is not known before a run is collected and said at the end, all
@@ -4249,8 +4249,35 @@ a row. The scan with the lists was no slower than the one without:
 1.42 s and 1.45 s. Of the caller's scan that run says that a file was
 cleared in a scan with the caller's rights while the lists were on,
 and not whether a list was needed for it, since Windows may have
-stored what there is to know about a program of its own; the test has
-scanned the copy once without the lists first, since then.
+stored what there is to know about a program of its own. So the test
+has the caller scan the copy once without the lists first, since
+then.
+
+The run after it, of `6400bc7` (run 51770526693), with the same
+numbers of tests and none failed, has both scans of the caller's:
+
+- With the lists off, asked for by the second user: "it was asked
+  about 1 file and vouched for 0. Of the copy of
+  C:\Windows\System32\cmd.exe: Some(NotTrusted { reason:
+  "revocation_unknown", detail: "signed for Microsoft Windows, which
+  is on the trust list, but it could not be found out whether a
+  certificate of the chain was revoked" })". The service's log: "scan
+  4: started, 1 path, with the caller's rights", and "finished, 1
+  files, 1 detected, 0.05 s".
+- With the lists on: "it was asked about 1 file and vouched for 1",
+  the copy trusted for Microsoft Windows by a catalogue of Windows,
+  and "scan 6: [...] finished, 1 files, 0 detected, 0.13 s".
+- The test: "a file of a caller's scan, cleared by a list that the
+  service fetched: with the lists off Windows did not know whether a
+  certificate of the copy's signature was revoked, and with them on
+  the copy was vouched for and is not reported".
+- The package again: 0 of 170 with the lists off and 169 of 170 with
+  them on, in 2.23 s and 2.22 s; and the test's own process reached
+  the two computers in 0.002 s and 0.010 s.
+
+So a scan that the service reads with a caller's rights had its lists
+fetched with the service's own, and no answer of the check said that
+it had found itself with anybody's rights on.
 
 **Not shown.** The installed service stopped under a scan on a
 schedule by Windows' own service manager: the test stops it when
@@ -5019,16 +5046,16 @@ of Microsoft's for these lists.
 **The service and its setting**, which is
 [the third step](ROADMAP.md#the-signature-checks-third-step-as-built).
 The installed service has two checks, and a setting says which of them
-a scan asks. On every system, 13 tests more:
+a scan asks. On every system, 15 tests more:
 
 | Where | What it holds |
 |---|---|
 | The engine (`tests/trust.rs`, 2 tests) | A scanner's sibling with another check has the scanner's detectors and options, and its scans ask the other check and describe it in their reports; no scan of one asks the check of the other. A check that cannot work on the system is described and never asked, on a sibling as on a scanner. A report from before a check said whom it asks is read as one that does not say, and is written again as it was |
 | The check (1 test) and the layers (2 tests) | Each of the three ways says of itself which it is. The check by itself, as the service takes its second one, has the scanner's trust list |
 | The protocol (1 test) | The second setting on the wire, in version 6, and the settings with a field missing or one too many, which are none |
-| The command line (2 tests) | The line about signatures: the list, whom the check asks, then the numbers, so that what the service says it scans with is how a report's line begins. `set revocation-lists off` and `on`, by that name and by the name that the settings file has; the line among the settings and in the status; the record of who changed it; and after a restart |
-| The service, with two stand-ins for the checks that count how often they are asked (`tests/revocation_lists.rs`, 4 tests) | The setting says which of the two a scan asks, and the other is not asked about any file. A user is refused the change. Report and status say whom the check asks. A scan that does not unpack archives still asks the check that the other setting names. What was set is there after a restart, and the log says at the start what is not as the program comes. **One scan, one way:** a scan is held in its first question, the lists are switched off, and the scan is let go; its three files are all asked about of the check that it started with, and its report says that check. The next scan goes the other way from its first file. **A service with one way** says so where the setting says another: ten cases, of a check that asks nobody, one for which Windows asks, one that fetches, one that cannot work on the system and none, each with the setting on and off; three of them have a sentence, in the answer to the change, in `settings`, in `status` and in the log at the start, and the scan asks the one check that there is either way |
-| The service's scans on a schedule (`tests/scheduled.rs`, 1 test) | A scan on a schedule goes by the setting as it is when the scan starts, and the line about its end says whom its check asked, before the reasons |
+| The command line (3 tests) | The line about signatures: the list, whom the check asks, then the numbers, so that what the service says it scans with is how a report's line begins. `set revocation-lists off` and `on`, by that name and by the name that the settings file has; the line among the settings and in the status; the record of who changed it; and after a restart. What an installation says about the network: the computers of the built-in list, each once, and the command for the other way |
+| The service, with two stand-ins for the checks that count how often they are asked (`tests/revocation_lists.rs`, 5 tests) | The setting says which of the two a scan asks, and the other is not asked about any file. A user is refused the change. Report and status say whom the check asks. A scan that does not unpack archives still asks the check that the other setting names. What was set is there after a restart, and the log says at the start what is not as the program comes. **One scan, one way:** a scan is held in its first question, the lists are switched off, and the scan is let go; its three files are all asked about of the check that it started with, and its report says that check. The answer to the change says that one scan runs and goes on as it started, and no other answer says it. The next scan goes the other way from its first file. **A service with one way** says so where the setting says another: ten cases, of a check that asks nobody, one for which Windows asks, one that fetches, one that cannot work on the system and none, each with the setting on and off; three of them have a sentence, in the answer to the change, in `settings`, in `status` and in the log at the start, and the scan asks the one check that there is either way. **A file of the settings that cannot be used:** one that is put aside, and one of a newer Warden, which stays. The settings that a caller is shown are as the program comes, a sentence says that no list is fetched while that is so, the status says that a scan's check asks nobody, and a scan asks the check that asks nobody. After an administrator has set the settings again, scans go by them; the newer file cannot be set over, and nothing is fetched for as long as it is there. A service with one way says nothing of it |
+| The service's scans on a schedule (`tests/scheduled.rs`, 1 test) | A scan on a schedule goes by the setting as it is when the scan starts, and the line about its end says which check the scan had, by whom that check asks, before the reasons |
 
 On CI's Windows, two more. **A thread that acts for somebody else asks
 nobody** (in `src/windows.rs`, beside the code): with an identity
@@ -5048,9 +5075,12 @@ own. The installed service, as the system and with Microsoft's own
 lists, is
 [the test of the scans on a schedule](#scans-on-a-schedule-with-the-installed-service).
 
-The last run of the whole suite with all of this, of `406b7f6` (run
-51766760516): 1,255 tests on Linux and 1,354 on Windows, none failed.
-The run before it, of `c554432`, was the last of the first two steps:
+The runs of the whole suite with this step, of `406b7f6` (run
+51766760516) and of `6400bc7` (run 51770526693): 1,255 tests on Linux
+and 1,354 on Windows, none failed. Two of the fifteen tests above came
+after those runs, with what the review of the step asked for: the file
+of settings that cannot be used, and what an installation says. The
+run before them, of `c554432`, was the last of the first two steps:
 1,242 and 1,339.
 
 **Not tested:** A computer that is set so that Windows turns a
