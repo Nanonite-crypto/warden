@@ -19,12 +19,13 @@
 //! the service to leave a folder there out of its scans, which the
 //! service has to refuse, sets a schedule for a folder on each disk,
 //! which the service takes, and takes the media away again: a disk
-//! while its schedule is still set, to see what the next scan says. A disk or a disc that appears under a letter of
-//! its own changes the machine for as long as the test runs, and the
-//! tools need an administrator, so the test runs only where the
-//! variable `WARDEN_DISK_TESTS` says in as many words that the machine
-//! may be changed: on CI's runner. On the author's desktop nothing sets
-//! it.
+//! while its schedule is still set, to see what the next scan says.
+//!
+//! A disk or a disc that appears under a letter of its own changes the
+//! machine for as long as the test runs, and the tools need an
+//! administrator. So the test runs only where the variable
+//! `WARDEN_DISK_TESTS` says in as many words that the machine may be
+//! changed: on CI's runner. On the author's desktop nothing sets it.
 
 #![cfg(windows)]
 #![allow(clippy::unwrap_used)]
@@ -64,6 +65,19 @@ fn tool(program: &str, arguments: &[&str]) -> (bool, String) {
     )
 }
 
+/// A folder's path as Windows writes it out, every name in full. The
+/// folder for temporary files is told to a program with a short name
+/// in it on some machines, and the tool that makes disks takes such a
+/// path when it makes a disk and does not know the disk by it again
+/// when it is to take it away: "The virtual disk is already detached",
+/// and the disk stays. The first runs of this test left a disk
+/// attached like that, and said nothing.
+fn written_out(folder: &Path) -> PathBuf {
+    let whole = fs::canonicalize(folder).unwrap();
+    let text = whole.to_str().unwrap();
+    PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(text))
+}
+
 /// Runs `diskpart` with the lines of `script`.
 fn diskpart(folder: &Path, name: &str, script: &str) -> (bool, String) {
     let file = folder.join(name);
@@ -77,6 +91,8 @@ struct Disk {
     folder: PathBuf,
     file: PathBuf,
     letter: char,
+    /// Whether it was taken away, and seen to be gone.
+    gone: bool,
 }
 
 impl Disk {
@@ -85,6 +101,7 @@ impl Disk {
             folder: folder.to_path_buf(),
             file: folder.join(format!("disk-{file_system}.vhd")),
             letter: second::free_letter(),
+            gone: false,
         };
         // A disk that was just made has no table of partitions yet.
         let (made, said) = diskpart(
@@ -106,11 +123,18 @@ impl Disk {
     fn top(&self) -> PathBuf {
         PathBuf::from(format!(r"{}:\", self.letter))
     }
-}
 
-impl Drop for Disk {
-    fn drop(&mut self) {
-        let _ = diskpart(
+    /// Takes the disk away, and looks whether it is gone.
+    ///
+    /// # Errors
+    ///
+    /// What the tool said, if it did not say that it went or the disk
+    /// is still there under its letter.
+    fn take_away(&mut self) -> Result<(), String> {
+        if self.gone {
+            return Ok(());
+        }
+        let (went, said) = diskpart(
             &self.folder,
             "take-away.txt",
             &format!(
@@ -118,7 +142,20 @@ impl Drop for Disk {
                 self.file.display()
             ),
         );
+        if !went || self.top().exists() {
+            return Err(said);
+        }
+        self.gone = true;
         let _ = fs::remove_file(&self.file);
+        Ok(())
+    }
+}
+
+impl Drop for Disk {
+    fn drop(&mut self) {
+        // The way out of a test that failed. One that went well has
+        // taken its disk away itself, and seen that it was gone.
+        let _ = self.take_away();
     }
 }
 
@@ -171,6 +208,8 @@ struct Disc {
     letter: char,
     /// What Windows calls its file system.
     called: String,
+    /// Whether it was taken away, and seen to be gone.
+    gone: bool,
 }
 
 impl Disc {
@@ -186,6 +225,7 @@ impl Disc {
             image: folder.join(format!("disc-{name}.iso")),
             letter: '?',
             called: String::new(),
+            gone: false,
         };
         let (made, said) = tool(
             "powershell",
@@ -223,9 +263,18 @@ impl Disc {
     }
 }
 
-impl Drop for Disc {
-    fn drop(&mut self) {
-        let _ = tool(
+impl Disc {
+    /// Takes the disc out of its drive, and looks whether it is gone.
+    ///
+    /// # Errors
+    ///
+    /// What the tool said, if it did not say that it went or the disc
+    /// is still there under its letter.
+    fn take_away(&mut self) -> Result<(), String> {
+        if self.gone {
+            return Ok(());
+        }
+        let (went, said) = tool(
             "powershell",
             &[
                 "-NoProfile",
@@ -236,7 +285,19 @@ impl Drop for Disc {
                 ),
             ],
         );
+        if !went || (self.letter != '?' && self.top().exists()) {
+            return Err(said);
+        }
+        self.gone = true;
         let _ = fs::remove_file(&self.image);
+        Ok(())
+    }
+}
+
+impl Drop for Disc {
+    fn drop(&mut self) {
+        // As for a disk: the way out of a test that failed.
+        let _ = self.take_away();
     }
 }
 
@@ -412,7 +473,7 @@ fn the_list_does_not_take_it(medium: &str, top: &Path, said: &str) {
 /// file system that gives none is no reason to refuse it. The clock is
 /// the test's: it turns it minute by minute, and the service looks at
 /// it each minute, as the program that runs it does.
-fn a_schedule_of_a_folder_on(file_system: &str, disk: Disk) {
+fn a_schedule_of_a_folder_on(file_system: &str, mut disk: Disk) {
     let (_keep, state) = folder();
     let clock = Turned::at("2026-12-24 02:50");
     let (server, log) = server_by_the_clock(
@@ -473,9 +534,11 @@ fn a_schedule_of_a_folder_on(file_system: &str, disk: Disk) {
         "on a disk with {file_system}"
     );
 
-    // The disk is taken away, as a stick is pulled out, and the next
-    // night comes.
-    drop(disk);
+    // The disk is taken away, as a stick is pulled out, and seen to be
+    // gone. Then the next night comes.
+    if let Err(said) = disk.take_away() {
+        panic!("the disk with {file_system} could not be taken away: {said}");
+    }
     minutes_pass_until("2026-12-25 03:00");
     let told = admin.history(0).unwrap();
     assert_eq!(told.scans.len(), 2, "{told:#?}");
@@ -514,6 +577,7 @@ fn a_scan_through_the_service_goes_through_on_a_stick_and_on_a_disc() {
         return;
     }
     let (_keep, dir) = folder();
+    let dir = written_out(&dir);
 
     // The two file systems that sticks and cards have.
     for file_system in ["fat32", "exfat"] {
@@ -536,7 +600,7 @@ fn a_scan_through_the_service_goes_through_on_a_stick_and_on_a_disc() {
             &format!("its file system ({called}) gives a folder no number that stays with it"),
         );
         // The last thing asked of a disk, because it takes the disk
-        // away.
+        // away, and holds itself to the disk being gone.
         a_schedule_of_a_folder_on(file_system, disk);
     }
 
@@ -545,7 +609,7 @@ fn a_scan_through_the_service_goes_through_on_a_stick_and_on_a_disc() {
     let for_a_disc = dir.join("for-a-disc");
     tree(&for_a_disc.join("scanned"), 30, 4);
     for (name, systems, called) in [("udf", 4, "UDF"), ("cdfs", 3, "CDFS")] {
-        let disc = Disc::make(&dir, &for_a_disc, name, systems);
+        let mut disc = Disc::make(&dir, &for_a_disc, name, systems);
         println!(
             "the image of a disc, laid out as {name}: Windows shows it as {} and calls its file system {}",
             disc.top().display(),
@@ -560,6 +624,8 @@ fn a_scan_through_the_service_goes_through_on_a_stick_and_on_a_disc() {
             &disc.top(),
             &format!("its file system ({called}) does not say which number a folder has"),
         );
-        drop(disc);
+        if let Err(said) = disc.take_away() {
+            panic!("the disc with {called} could not be taken out of its drive: {said}");
+        }
     }
 }
