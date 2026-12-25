@@ -90,6 +90,14 @@ New-Leaf 'j' 'http://127.0.0.1:47912/j.crl' | Out-Null
 New-Leaf 'k' 'http://127.0.0.1:47912/k.crl' | Out-Null
 # Two addresses: the first never answers, the second serves the list.
 New-List 'l.crl' (New-Leaf 'l' @('http://127.0.0.1:47912/l.crl', 'http://127.0.0.1:47913/l.crl')) $false 7
+# Listeners that do not behave: a list a byte a second, zeros without
+# end, a name that nobody knows, and the first line of an answer a byte
+# a second.
+New-List 'm.crl' (New-Leaf 'm' 'http://127.0.0.1:47914/m.crl') $false 7
+New-Leaf 'n' 'http://127.0.0.1:47915/n.crl' | Out-Null
+New-Leaf 'o' 'http://warden-probe.invalid/o.crl' | Out-Null
+New-Leaf 'p' 'http://127.0.0.1:47916/p.crl' | Out-Null
+New-List 'q.crl' (New-Leaf 'q' 'http://127.0.0.1:47914/q.crl') $false 7
 
 [IO.File]::WriteAllBytes((Join-Path $Out 'garbage.crl'), [byte[]](1..64))
 Get-ChildItem -LiteralPath $Out | ForEach-Object { Write-Host "$($_.Name): $($_.Length) bytes" }

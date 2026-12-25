@@ -794,6 +794,128 @@ fn serves(port: u16, folder: PathBuf) -> std::sync::Arc<std::sync::Mutex<Vec<Str
     asked
 }
 
+/// How a listener that does not behave answers.
+#[derive(Clone, Copy)]
+enum Unkind {
+    /// The head of an answer at once, then the file a byte a second.
+    Trickles,
+    /// The head of an answer that promises four gigabytes, then zeros
+    /// for as long as they are taken.
+    Floods,
+    /// The first line of an answer, a byte a second.
+    Stalls,
+}
+
+/// Takes every call at `port`, reads what is asked and answers as
+/// `how` says. Says how many bytes it has sent after the head, and how
+/// many calls came.
+fn unkind(
+    port: u16,
+    folder: PathBuf,
+    how: Unkind,
+) -> (
+    std::sync::Arc<std::sync::atomic::AtomicU64>,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) {
+    use std::io::{Read, Write};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+    let sent = Arc::new(AtomicU64::new(0));
+    let came = Arc::new(AtomicUsize::new(0));
+    let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    let (count, calls) = (Arc::clone(&sent), Arc::clone(&came));
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            calls.fetch_add(1, Ordering::SeqCst);
+            let count = Arc::clone(&count);
+            let folder = folder.clone();
+            std::thread::spawn(move || {
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                let mut request = Vec::new();
+                let mut piece = [0_u8; 1024];
+                while !request.windows(4).any(|four| four == b"\r\n\r\n") && request.len() < 8192 {
+                    match stream.read(&mut piece) {
+                        Ok(0) | Err(_) => break,
+                        Ok(read) => request.extend_from_slice(&piece[..read]),
+                    }
+                }
+                let text = String::from_utf8_lossy(&request).into_owned();
+                let path = text
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("/")
+                    .trim_start_matches('/')
+                    .to_owned();
+                match how {
+                    Unkind::Trickles => {
+                        let Ok(bytes) = std::fs::read(folder.join(&path)) else {
+                            return;
+                        };
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/pkix-crl\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            bytes.len()
+                        );
+                        if stream.write_all(head.as_bytes()).is_err() {
+                            return;
+                        }
+                        for byte in bytes {
+                            if stream.write_all(&[byte]).is_err() || stream.flush().is_err() {
+                                return;
+                            }
+                            count.fetch_add(1, Ordering::SeqCst);
+                            std::thread::sleep(std::time::Duration::from_secs(1));
+                        }
+                    }
+                    Unkind::Floods => {
+                        let head = "HTTP/1.1 200 OK\r\nContent-Type: application/pkix-crl\r\nContent-Length: 4294967295\r\nConnection: close\r\n\r\n";
+                        if stream.write_all(head.as_bytes()).is_err() {
+                            return;
+                        }
+                        let zeros = vec![0_u8; 64 * 1024];
+                        // No more than two gigabytes, whatever is taken.
+                        while count.load(Ordering::SeqCst) < 2 * 1024 * 1024 * 1024 {
+                            match stream.write(&zeros) {
+                                Ok(0) | Err(_) => return,
+                                Ok(written) => {
+                                    count.fetch_add(written as u64, Ordering::SeqCst);
+                                }
+                            }
+                        }
+                    }
+                    Unkind::Stalls => {
+                        for byte in b"HTTP/1.1 200 OK\r\nContent-Type: application/pkix-crl\r\n" {
+                            if stream.write_all(&[*byte]).is_err() || stream.flush().is_err() {
+                                return;
+                            }
+                            count.fetch_add(1, Ordering::SeqCst);
+                            std::thread::sleep(std::time::Duration::from_secs(1));
+                        }
+                    }
+                }
+            });
+        }
+    });
+    (sent, came)
+}
+
+/// How many bytes Windows keeps of what it fetched, for this account.
+fn kept_bytes() -> u64 {
+    let Ok(home) = std::env::var("USERPROFILE") else {
+        return 0;
+    };
+    let folder = Path::new(&home).join("AppData\\LocalLow\\Microsoft\\CryptnetUrlCache\\Content");
+    std::fs::read_dir(folder)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter_map(|entry| entry.metadata().ok())
+                .map(|metadata| metadata.len())
+                .sum()
+        })
+        .unwrap_or(0)
+}
+
 #[test]
 fn probe_what_a_question_about_a_certificate_does() {
     use std::sync::atomic::Ordering;
@@ -805,6 +927,9 @@ fn probe_what_a_question_about_a_certificate_does() {
     let der = |name: &str| std::fs::read(folder.join(format!("{name}.cer"))).unwrap();
     let came = hangs(47912);
     let asked = serves(47913, folder.clone());
+    let (trickled, trickle_calls) = unkind(47914, folder.clone(), Unkind::Trickles);
+    let (flooded, flood_calls) = unkind(47915, folder.clone(), Unkind::Floods);
+    let (stalled, stall_calls) = unkind(47916, folder.clone(), Unkind::Stalls);
     let chain = |name: &str| vec![der(name), der(&format!("root-{name}"))];
     let ask = |label: &str, name: &str, network: bool, limit: u32| {
         let started = Instant::now();
@@ -818,7 +943,9 @@ fn probe_what_a_question_about_a_certificate_does() {
             asked.lock().unwrap().len()
         );
     };
-    for name in ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"] {
+    for name in [
+        "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q",
+    ] {
         for address in addresses(&der(name)) {
             println!("PROBE2 certificate {name} names {address}");
         }
@@ -898,6 +1025,55 @@ fn probe_what_a_question_about_a_certificate_does() {
         6_000,
     );
     ask("18. the same once more", "l", true, 6_000);
+
+    let unkindly = |label: &str, name: &str, limit: u32| {
+        let kept = kept_bytes();
+        ask(label, name, true, limit);
+        println!(
+            "PROBE2   sent after the head so far: a byte a second {} (calls {}), without end {} (calls {}), a first line a byte a second {} (calls {}); what Windows keeps grew by {} bytes",
+            trickled.load(Ordering::SeqCst),
+            trickle_calls.load(Ordering::SeqCst),
+            flooded.load(Ordering::SeqCst),
+            flood_calls.load(Ordering::SeqCst),
+            stalled.load(Ordering::SeqCst),
+            stall_calls.load(Ordering::SeqCst),
+            kept_bytes().saturating_sub(kept)
+        );
+    };
+    unkindly(
+        "19. its address sends a list a byte a second, limit 6 s",
+        "m",
+        6_000,
+    );
+    unkindly("20. the same once more", "m", 6_000);
+    unkindly(
+        "21. its address sends the first line of an answer a byte a second, limit 6 s",
+        "p",
+        6_000,
+    );
+    unkindly(
+        "22. its address sends zeros without end, limit 6 s",
+        "n",
+        6_000,
+    );
+    unkindly("23. the same once more", "n", 6_000);
+    unkindly(
+        "24. its address is a name that nobody knows, limit 6 s",
+        "o",
+        6_000,
+    );
+    unkindly("25. the same once more", "o", 6_000);
+    unkindly("26. a byte a second, with a limit of 20 s", "q", 20_000);
+    std::thread::sleep(std::time::Duration::from_secs(8));
+    println!(
+        "PROBE2 eight seconds later: a byte a second {} (calls {}), without end {} (calls {}), a first line {} (calls {})",
+        trickled.load(Ordering::SeqCst),
+        trickle_calls.load(Ordering::SeqCst),
+        flooded.load(Ordering::SeqCst),
+        flood_calls.load(Ordering::SeqCst),
+        stalled.load(Ordering::SeqCst),
+        stall_calls.load(Ordering::SeqCst)
+    );
 
     for request in asked.lock().unwrap().iter() {
         println!(
