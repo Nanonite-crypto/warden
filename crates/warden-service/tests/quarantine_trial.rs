@@ -66,7 +66,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_READ_DATA, FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FileBasicInfo, FileDispositionInfo,
     FileDispositionInfoEx, FileIdInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
-    OPEN_EXISTING, READ_CONTROL, SYNCHRONIZE, SetFileInformationByHandle,
+    GetVolumeInformationW, OPEN_EXISTING, READ_CONTROL, SYNCHRONIZE, SetFileInformationByHandle,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::System::Threading::{
@@ -1442,11 +1442,76 @@ fn made_with_the_users_rights(folder: &Path, user: &second::User, logged_on: &se
 fn a_scan_through_the_service(who: &str, folder: &Path) {
     let root = folder.join("scanned");
     common::tree(&root, 5, 2);
+    the_scans(who, &root);
+}
+
+/// What Windows calls the file system of the volume whose top is
+/// `top`, and what it says of it that the service goes by.
+fn the_file_system(top: &Path) -> String {
+    let top = wide(top);
+    let mut name = [0u16; 64];
+    let mut flags = 0u32;
+    // SAFETY: `top` ends with a zero, the buffer for the name is
+    // writable for the length that is given, and the other answers are
+    // not asked for.
+    let asked = unsafe {
+        GetVolumeInformationW(
+            top.as_ptr(),
+            ptr::null_mut(),
+            0,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &raw mut flags,
+            name.as_mut_ptr(),
+            name.len() as u32,
+        )
+    };
+    if asked == 0 {
+        return format!("not said, {}", number(&io::Error::last_os_error()));
+    }
+    let length = name
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(name.len());
+    let yes_or_no = |bit: u32| if flags & bit != 0 { "yes" } else { "no" };
+    format!(
+        "{}; things that stand for another place: {}; a lasting number for each file: {}; \
+         only to be read: {}",
+        String::from_utf16_lossy(&name[..length]),
+        yes_or_no(0x0000_0080),
+        yes_or_no(0x0200_0000),
+        yes_or_no(0x0008_0000)
+    )
+}
+
+/// The scans of a tree that is there, with 5 clean files and 2 that
+/// the signatures name.
+fn the_scans(who: &str, root: &Path) {
+    let folder = root;
+    // The walk by paths, which `warden scan` makes, as the control.
+    say(
+        who,
+        "the walk by paths, of the same folder",
+        &match common::scanner().scan(
+            std::slice::from_ref(&root.to_path_buf()),
+            &mut warden_engine::NoObserver,
+            &warden_engine::CancelToken::new(),
+        ) {
+            Ok(report) => format!(
+                "{} files scanned, {} detected, {} files and {} folders skipped",
+                report.stats.files_scanned,
+                report.stats.detections,
+                report.stats.files_skipped,
+                report.stats.folders_skipped
+            ),
+            Err(error) => format!("failed: {error}"),
+        },
+    );
     let server = common::server(common::scanner(), warden_service::Config::default());
     let (mut client, service) = common::caller(&server);
     let what =
         "a scan through the service of a folder with 5 clean files and 2 that the signatures name";
-    match client.scan(vec![common::text(&root)], &mut |_| {}) {
+    match client.scan(vec![common::text(root)], &mut |_| {}) {
         Ok(result) => match serde_json::from_value::<warden_engine::ScanReport>(result.report) {
             Ok(report) => say(
                 who,
@@ -1752,10 +1817,13 @@ impl Disk {
         let file = folder.join(format!("disk-{system}.vhd"));
         let letter = second::free_letter();
         let script = folder.join(format!("make-{system}.txt"));
+        // The file grows as it is written to. ReFS wants a bigger disk
+        // than the other two before it lets itself be made.
+        let megabytes = if system == "refs" { 6000 } else { 300 };
         fs::write(
             &script,
             format!(
-                "create vdisk file=\"{}\" maximum=300 type=expandable\r\nattach vdisk\r\nconvert mbr\r\ncreate partition primary\r\nformat fs={system} quick label=WTRIAL\r\nassign letter={letter}\r\n",
+                "create vdisk file=\"{}\" maximum={megabytes} type=expandable\r\nattach vdisk\r\nconvert mbr\r\ncreate partition primary\r\nformat fs={system} quick label=WTRIAL\r\nassign letter={letter}\r\n",
                 file.display()
             ),
         )
@@ -1793,6 +1861,117 @@ impl Drop for Disk {
         );
         let _ = tool("diskpart", &["/s", script.to_str().unwrap()]);
         let _ = fs::remove_file(&self.file);
+    }
+}
+
+/// What makes an image of a disc from a folder and has Windows show it
+/// in a drive. Windows has the parts for it: one that lays out the file
+/// system of a disc, and one that shows an image as a disc. The first
+/// hands its result over in a form that a script cannot read by
+/// itself, so a few lines are compiled for that.
+const MAKE_A_DISC: &str = r#"param([string]$From, [string]$Image, [int]$Systems)
+$ErrorActionPreference = 'Stop'
+$parameters = New-Object System.CodeDom.Compiler.CompilerParameters
+$parameters.CompilerOptions = '/unsafe'
+Add-Type -CompilerParameters $parameters -TypeDefinition @'
+public class TrialImage {
+    public unsafe static void Write(string path, object stream, int blockSize, int totalBlocks) {
+        int read = 0;
+        byte[] buffer = new byte[blockSize];
+        System.IntPtr count = (System.IntPtr)(&read);
+        System.IO.FileStream file = System.IO.File.OpenWrite(path);
+        System.Runtime.InteropServices.ComTypes.IStream from =
+            stream as System.Runtime.InteropServices.ComTypes.IStream;
+        while (totalBlocks-- > 0) {
+            from.Read(buffer, blockSize, count);
+            file.Write(buffer, 0, read);
+        }
+        file.Flush();
+        file.Close();
+    }
+}
+'@
+$layout = New-Object -ComObject IMAPI2FS.MsftFileSystemImage
+$layout.FileSystemsToCreate = $Systems
+$layout.VolumeName = 'WTRIAL'
+$layout.Root.AddTree($From, $false)
+$result = $layout.CreateResultImage()
+[TrialImage]::Write($Image, $result.ImageStream, $result.BlockSize, $result.TotalBlocks)
+$shown = Mount-DiskImage -ImagePath $Image -PassThru
+$letter = ($shown | Get-Volume).DriveLetter
+Write-Output "LETTER=$letter"
+"#;
+
+/// An image of a disc that Windows shows in a drive, for as long as
+/// this value lives.
+struct Disc {
+    image: PathBuf,
+    letter: char,
+}
+
+impl Disc {
+    /// `systems` is the number that Windows' own part has for the file
+    /// systems to lay out: 4 is UDF, 3 is ISO 9660 with Joliet beside
+    /// it.
+    fn make(folder: &Path, from: &Path, name: &str, systems: u32) -> Result<Self, String> {
+        let script = folder.join("make-a-disc.ps1");
+        fs::write(&script, MAKE_A_DISC.replace('\n', "\r\n")).unwrap();
+        let image = folder.join(format!("disc-{name}.iso"));
+        let (made, said) = tool(
+            "powershell",
+            &[
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                script.to_str().unwrap(),
+                "-From",
+                from.to_str().unwrap(),
+                "-Image",
+                image.to_str().unwrap(),
+                "-Systems",
+                &systems.to_string(),
+            ],
+        );
+        let letter = said
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("LETTER="))
+            .and_then(|letter| letter.chars().next());
+        match (made, letter) {
+            (true, Some(letter)) => Ok(Self { image, letter }),
+            _ => {
+                // Whatever came of it is taken away again.
+                drop(Self { image, letter: '?' });
+                Err(said
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .take(3)
+                    .collect::<Vec<_>>()
+                    .join(" / "))
+            }
+        }
+    }
+
+    fn root(&self) -> PathBuf {
+        PathBuf::from(format!(r"{}:\", self.letter))
+    }
+}
+
+impl Drop for Disc {
+    fn drop(&mut self) {
+        let _ = tool(
+            "powershell",
+            &[
+                "-NoProfile",
+                "-Command",
+                &format!(
+                    "Dismount-DiskImage -ImagePath '{}' | Out-Null",
+                    self.image.display()
+                ),
+            ],
+        );
+        let _ = fs::remove_file(&self.image);
     }
 }
 
@@ -1855,8 +2034,17 @@ fn what_windows_does_where_the_layout_of_the_quarantine_says_windows_lets() {
         ),
     }
 
-    // The two file systems that sticks have, on a small disk in a file.
-    for system in ["fat32", "exfat"] {
+    say(
+        "administrator",
+        "what Windows calls the file system of its own disk",
+        &the_file_system(Path::new(&format!(
+            r"{}\",
+            std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_owned())
+        ))),
+    );
+    // The two file systems that sticks have, and the one that Windows
+    // has for a developer's drive, each on a disk in a file.
+    for system in ["fat32", "exfat", "refs"] {
         match Disk::make(folder, system) {
             Ok(disk) => {
                 let on_it = disk.root().join("trial");
@@ -1864,7 +2052,11 @@ fn what_windows_does_where_the_layout_of_the_quarantine_says_windows_lets() {
                 say(
                     "administrator",
                     &format!("a disk with {system}"),
-                    &format!("made, as {}", disk.root().display()),
+                    &format!(
+                        "made, as {}, and Windows calls its file system {}",
+                        disk.root().display(),
+                        the_file_system(&disk.root())
+                    ),
                 );
                 a_program_that_runs("administrator", system, &on_it, None);
                 read_only_and_the_mark(&format!("administrator, {system}"), &on_it, None);
@@ -1875,6 +2067,35 @@ fn what_windows_does_where_the_layout_of_the_quarantine_says_windows_lets() {
             Err(why) => say(
                 "administrator",
                 &format!("a disk with {system}"),
+                &format!("not made: {why}"),
+            ),
+        }
+    }
+    // A disc, as an image that Windows shows in a drive. Nothing can be
+    // written there, so the tree is made before, and only the scans
+    // are asked for.
+    let for_a_disc = folder.join("for-a-disc");
+    common::tree(&for_a_disc.join("scanned"), 5, 2);
+    for (name, systems) in [("udf", 4), ("iso9660-and-joliet", 3)] {
+        match Disc::make(folder, &for_a_disc, name, systems) {
+            Ok(disc) => {
+                say(
+                    "administrator",
+                    &format!("the image of a disc with {name}"),
+                    &format!(
+                        "shown as {}, and Windows calls its file system {}",
+                        disc.root().display(),
+                        the_file_system(&disc.root())
+                    ),
+                );
+                the_scans(
+                    &format!("administrator, a disc with {name}"),
+                    &disc.root().join("scanned"),
+                );
+            }
+            Err(why) => say(
+                "administrator",
+                &format!("the image of a disc with {name}"),
                 &format!("not made: {why}"),
             ),
         }
