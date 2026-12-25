@@ -3826,15 +3826,18 @@ were Windows' own for a wrong question.
 
 **Beside it: a developer's drive.** The trial also made a disk with
 ReFS, the file system that Windows 11 has for a developer's drive. It
-answers the first question, and scans went through on it. But it
-keeps no mark for a folder, and since [the review of that
-step](#the-review-of-the-step-as-it-was-built) an entry of the list
-of folders that scans leave out is known by its folder's number, its
-owner and its mark. So the service refused a folder on that disk, in
-the sentence that it has for a file system without marks, and as the
-list stands nothing on such a drive can be left out. That is the list
-doing what was laid out, and a limit that nobody had written down. It
-is among the [open decisions](#open-decisions).
+answers the first question, and scans went through on it. Since [the
+review of the list of folders that scans leave
+out](#the-review-of-the-step-as-it-was-built) an entry of that list
+is known by its folder's number, its owner and its mark, and this
+roadmap has said since then that ReFS keeps no such mark, so that a
+folder on a developer's drive cannot be left out. It said so by
+Microsoft's description, and no test had met such a volume. The
+trial's disk is the first: the service refused a folder on it, in the
+sentence that it has for a file system without marks. So the limit is
+seen now and not only read, and it is the list doing what was laid
+out. It stays among the [open decisions](#open-decisions), where it
+is said in one place.
 
 **Not shown.** A stick, a card or a disc itself, and any of it on a
 Windows 11 by a test. A scan there with a second user's rights, and
@@ -4062,8 +4065,10 @@ is for.
 - **Folders on a developer's drive, in the list of what scans leave
   out.** A volume with ReFS keeps no mark for a folder, and an entry of
   the list is known by its folder's number, its owner and its mark. So
-  every folder on such a volume is refused, which a trial on CI's
-  Windows showed on 2026-12-25. ReFS gives a folder a longer number
-  than NTFS does. Whether that number and the owner are enough there
-  without a mark would have to be reviewed as the mark was, before
-  anything is built. Nothing is promised.
+  every folder on such a volume is refused: decided with the mark on
+  2026-12-23, by Microsoft's description of ReFS, and seen on a volume
+  in a trial on CI's Windows on 2026-12-25. ReFS gives a folder a
+  longer number than NTFS does. Whether that number and the owner are
+  enough there without a mark was not looked into, and would have to
+  be reviewed as the mark was before anything is built. Nothing is
+  promised.
