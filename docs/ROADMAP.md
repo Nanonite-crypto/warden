@@ -331,7 +331,7 @@ follows is about that.
 | 1. A scan through the pipe | The service runs in a terminal, as whoever started it. `warden service scan <folder>` in a second terminal shows the scan's progress as it happens, and Ctrl+C cancels it in the service. On every system; nothing is installed | [Built](#the-first-piece-as-built) on 2026-12-17 |
 | 2. Installed, for a user without administrator rights | `warden service install` registers it with Windows. It runs as the system, and a terminal without administrator rights drives a scan. That scan sees what its user may see and nothing more | [Planned](#the-second-piece-as-planned) on 2026-12-22, in four steps. The first three are built: the service knows who is calling, it scans with the caller's rights, and `warden service install` has Windows run it as the system. The fourth is the criterion, clause by clause: [shown on CI](#the-fourth-step-so-far) but for one clause that waits for later pieces, and not yet run in the virtual machine |
 | 3. What outlasts a restart | History, settings, exclusions and schedules. A scan runs at its time with nobody logged on, and all of it is still there after a restart | [Planned](#the-third-piece-as-planned) on 2026-12-22, in five steps. [The first is built](#the-third-pieces-first-step-as-built): the service keeps its settings, with a record of who changed them, and the first setting is whether scans look inside archives. So is [the second](#the-third-pieces-second-step-as-built): every scan leaves two lines in a history, of which a user is shown that user's own scans and an administrator everybody's, and a scan that the end of the service cut off is there as one that did not finish. [The third](#the-third-pieces-third-step-as-built) is built but for the author's word on who may read its list: an administrator names folders that scans leave out, each for where it really is and for which folder it is, a scan says what it left out, and an entry ends when its folder is gone or replaced. [A review of it as built](#the-review-of-the-step-as-it-was-built) is worked in. [The fourth](#the-third-pieces-fourth-step-as-laid-out) is laid out, and a review has read it. [The first of its three parts](#the-first-part-of-it-as-built) is built, a mend of how the service opens a folder of the list. [The second](#the-second-part-of-it-as-laid-out), which a scan with the service's own rights needs, is built in its four steps: every scan through the service walks on what is open, and [nothing else in such a scan goes by a path](#the-fourth-step-of-it-as-built). Of the third, the scans on a schedule, [the first two of five steps are built](#the-third-part-of-it-so-far), on a branch of their own: a schedule as the service keeps it, and the requests that set one, take one back and show them. Nothing runs a schedule yet |
-| 4. A quarantine for the machine | The quarantine moves into the service, closed to ordinary users, with what starts a file as in phase 5. The file of a program that runs can be taken, because the service stops the program first | [Laid out](#the-fourth-piece-as-laid-out) on 2026-12-25, for the review to read before anything is built. Nothing of it is built |
+| 4. A quarantine for the machine | The quarantine moves into the service, closed to ordinary users, with what starts a file as in phase 5. The file of a program that runs can be taken, because the service stops the program first | [Laid out](#the-fourth-piece-as-laid-out) on 2026-12-25 and [read by the review](#the-review-of-the-layout), whose points are in. Nothing of it is built; a trial of what Windows does comes first |
 
 **What it takes.**
 
@@ -372,9 +372,9 @@ follows is about that.
   | Settings | Read | Change |
   | The folders that scans leave out | How many there are, and what the user's own scan left out | Read the list, and change it |
   | Schedules | When each runs, how much it scans and how it went | Which folders each names, and set one or take one back |
-  | Quarantine a file | A file that the user could delete | Any file that the guards let go |
+  | Quarantine a file | A file that the user could delete, with the user's rights | A file that the administrator could delete, with the administrator's rights, and that the guards let go |
   | Restore or delete from the quarantine | No | Yes |
-  | Stop a program for the quarantine | A program of the user's own | Any that the guards let go |
+  | Stop a program for the quarantine | A program that the user could end | A program that the administrator could end, and that the guards let go |
 
   The rule behind the table is the architecture's: what weakens the
   protection needs administrator rights, and the service never does for a
@@ -389,6 +389,14 @@ follows is about that.
   narrower reading, and what is built of them was built so, in one
   function each, while the author was asked; on 2026-12-25 he left the
   choice to the agent, and the table has had it so since.
+
+  The two rows about taking a file gave an administrator "any file
+  that the guards let go" until 2026-12-25, which would have been
+  taken with the service's own rights.
+  [The layout of the fourth piece](#the-fourth-piece-as-laid-out) has
+  one way for a file to leave its place, with the rights of whoever
+  asked, and the review agreed: so the rows say that, on this branch.
+  It is narrower, and the author's to take back.
 
   One more rule was added while the second piece was built, on
   2026-12-22: what was done with an administrator's rights, a scan, its
@@ -4793,8 +4801,11 @@ something was made is remembered now, and not read from that file.
 
 Written on 2026-12-25, before any of it is built, while the second
 kit waits for the virtual machine. The review asked to read the layout
-before any code, and said what it wants to find in it. Nothing below
-is built, and nothing below has run.
+before any code, and said what it wants to find in it. It has read it
+since, and tried nine things on a real Windows:
+[what it found](#the-review-of-the-layout) is worked into the text
+below, and that section says where. Nothing below is built, and of
+what it says about Windows only what the review tried has run.
 
 The piece ends with the fourth criterion: the dummy of phase 5 runs,
 `warden service quarantine add --stop-program` stops it and takes its
@@ -4813,6 +4824,12 @@ three places it looks first and acts afterwards:
 | Putting a file back | Writes a file beside the destination, gives it the owner and the access rights that the file had, and renames it | A file with a chosen owner, planted where a link leads. This is the way in which antivirus products have been used to write into system folders |
 | After a power cut | Reads the note of what was cut off, removes the file at the noted path if its content is the entry's, or sets the entry's access rights on it | The same two, at the next start, with nobody having asked |
 
+Two smaller things go by a path as well: the mark that Windows keeps
+with a file from the internet, and taking off the read-only mark
+before a file is removed. And what starts a file is found, removed
+and put back by code that was written for a program which is its
+user: see *What starts the file*, below.
+
 With the user's own rights none of that gains anything: the user
 could have done it by hand. A service that did the same would do it
 for everybody who can make a folder.
@@ -4827,33 +4844,42 @@ service's own folder, and open no file there. What follows from it:
   caller "could delete" a file is then Windows' answer to the caller,
   and nothing that the service works out from an access list.
 - Everything after that is done through the one handle: where the file
-  really is, who signed it, its content, its removal. No path is read
-  a second time.
-- That holds for an administrator too. The phase's table gives an
-  administrator "any file that the guards let go"; laid out here, it
-  is any file that the administrator could delete and the guards let
-  go. The service's own rights open no file for the quarantine in this
-  piece. It is narrower than the table, and the first thing for the
-  review to say.
+  really is, who signed it, its content and what is kept with it, its
+  removal. No path is read a second time.
+- That holds for an administrator too. The phase's table gave an
+  administrator "any file that the guards let go"; it says now, on
+  this branch, any file that the administrator could delete and the
+  guards let go. The service's own rights open no file for the
+  quarantine in this piece. The price: a file whose access rights
+  shut the administrators out is found by a scan and not taken, until
+  an administrator has made it the administrators' to delete. The
+  service's own rights would often not have reached it either.
+- While the caller's rights are on, the service makes plain calls that
+  open something, and nothing that can make Windows load a library:
+  with those rights on, a name means what the caller made it mean,
+  the letter of a drive included, and a library that Windows went to
+  look for then would be looked for there. What needs such a call is
+  done before the rights are taken on, or another way.
 - After a start, the service settles what was cut off inside its own
   folder, and outside of it only says what may lie where. Finishing is
   an administrator's request, done with that administrator's rights.
-- No privilege is added to the service, and what Windows is told about
-  it stays as it is: `installed/manager.rs` is not touched.
+- No privilege is added to the service, none is switched on in a
+  caller's token, and what Windows is told about the service stays as
+  it is: `installed/manager.rs` is not touched.
 
 **Where the store lies, and who reads it.** In the service's folder
 for its state, `quarantine` under the folder that Windows has for
 programs' data, with the access rights that the folder has already
 and that are looked at whenever the service starts: the system and
-the administrators, and nobody else. The layout on
-disk is the one of phase 4, by the same crate: an entry is the content
-under a cipher with the record behind it, and the key is in the
-record. The cipher is there so that the bytes on disk are not the
-file. It keeps nothing from an administrator, who can read the folder,
-and is not meant to. The service holds the store's lock for as long as
-it runs. A program that opens that folder as a quarantine of its own
-meanwhile, `warden quarantine --dir`, waits for the lock as things
-are; it is to be turned away with a sentence.
+the administrators, and nobody else. The layout on disk is the one of
+phase 4, by the same crate: an entry is the content under a cipher
+with the record behind it, and the key is in the record. The cipher is
+there so that the bytes on disk are not the file. It keeps nothing
+from an administrator, who can read the folder, and is not meant to.
+The service holds the store's lock for as long as it runs. A program
+that opens that folder as a quarantine of its own meanwhile,
+`warden quarantine --dir`, waits for the lock as things are; it is to
+be turned away with a sentence.
 
 Who asked for an entry, with which rights, and where the file really
 was, volume and names, as Windows said of the open file, is a record
@@ -4861,13 +4887,31 @@ that the service attaches to the entry, the way phase 5 attaches what
 started a file. The entry's own layout does not change, and neither
 does the reader that refuses a field which it does not know.
 
+**How much it may hold.** What a user puts in, the user cannot take
+out, so without a limit one user could fill the store for good. The
+numbers are the review's proposal, and that there are some is the
+point:
+
+- the store never takes the volume below 2 GB free or 5 % of it,
+  whichever is more;
+- what users' requests put in is at most 10 % of the volume together;
+- one user has at most 1,000 entries;
+- one file is at most 4 GiB, as no scan reads a larger one.
+
+A request that would go over one of them is refused, and told which.
+An administrator's request has the first and the last. The list goes
+out in parts, as a report does. And the store is not held closed to
+others for as long as one request takes: while one user's file is
+copied, or programs are being stopped for it, another caller's
+request goes on.
+
 **Who may ask for what.** By the caller's token, as for every request,
 looked at in the service and never said by the program that asks:
 
 | Request | A user | With an administrator's rights |
 |---|---|---|
 | Take a file | A file that Windows lets this caller open for deleting and for reading | The same, with the administrator's rights |
-| List, and look at one entry | The entries that this user asked for without an administrator's rights: what the file was called, when, its size and hash. Nothing of any other entry, and no count of them: asked about one by its identifier, the service answers as for an identifier that no entry has | Every entry, with who asked and where the file really was |
+| List, and look at one entry | The entries that this user asked for without an administrator's rights: what the file was called, when, its size and hash, and the mark of an entry that was cut off, with what it means: the file may still be at its place. Nothing of any other entry, and no count of them: asked about one by its identifier, the service answers as for an identifier that no entry has | Every entry, with who asked and where the file really was |
 | Put a file back | No | Yes, with this administrator's rights |
 | Remove an entry for good | No | Yes |
 | Stop the program that runs from the file | A program that Windows lets this caller end | The same, with the administrator's rights |
@@ -4877,42 +4921,67 @@ A user can put a file in and cannot get it out. That is the table of
 the phase, and it stays: putting back is the strongest request there
 is, and a file that was taken by mistake comes back at an
 administrator's word, which on a home computer is the same person at
-a terminal with the rights. What an administrator's request put in is
-the administrators', also against the same user's programs without the
-rights: the rule of 2026-12-22.
+a terminal with the rights. People will notice it, and the review
+names it as the author's to look at again. What an administrator's
+request put in is the administrators', also against the same user's
+programs without the rights: the rule of 2026-12-22.
 
 **How a file is taken.**
 
 1. The caller names a path. The service takes on the caller's rights
    and opens it once: the file that has exactly this name, a link at
    the end not followed, for reading and for deleting, and so that
-   nobody else can write to it meanwhile. A folder, a link, a device:
-   refused, as today. Not allowed to: refused, and the caller is told
-   that it is the caller's own rights that did not reach. Held by
-   another program so that it cannot be opened like this: refused, and
-   said. The rights are laid down again.
+   nobody else can write to it meanwhile. It is the opening that a
+   scan with a caller's rights makes, and the same code: it knows a
+   link that stands for another name from a file that a cloud or the
+   compression of Windows manages, and it does not wait for another
+   program's lock on the file. A folder, a link, a device: refused,
+   as today. Not allowed to: refused, and the caller is told that it
+   is the caller's own rights that did not reach. Held by another
+   program so that it cannot be opened like this: refused, and said,
+   unless the caller asked for programs to be stopped: see below. The
+   rights are laid down again.
 2. Through the handle the service asks where the file is, on which
    kind of volume, and how many names it has. A file on another
-   computer is refused. A file with more names than this one is
-   taken, and the answer and the record say that its content is still
-   on the disk under so many other names: refusing it would let a
-   second name keep a file out of the quarantine.
+   computer is refused. A file with more names than this one is taken,
+   but not answered for like any other: see below.
 3. The guards look, at what the handle reads: a file that Windows
    signed stays, and so does a driver that Windows loads while it
    starts. Each has its flag, as today.
-4. The content is copied into the store through the handle, and the
-   entry gets its name. From here on a copy is safe.
+4. The file is copied into the store through the handle: its content,
+   and what the quarantine keeps with a file since phase 4, each
+   asked of the open file and none by its name: its times, its
+   attributes, its owner and access rights, and the mark that Windows
+   keeps with a file from the internet, which lies in a stream beside
+   the content and is opened from the file's own handle. Then the
+   entry gets its name, and the entry and the folder that holds it
+   are written through to the disk. From here on a copy is safe, and
+   everything in the table of power cuts hangs on that order: the
+   copy is on the disk before the file goes.
 5. If the caller asked for it: the programs that run from the file
    are stopped. See below.
-6. The file is removed, through the handle. If Windows does not let
-   it go, the entry is taken out of the store again and the file is
+6. The file is removed, through the handle, read-only or not: Windows
+   has a way to remove a read-only file through its handle without
+   the right to change its attributes. If Windows does not let the
+   file go, the entry is taken out of the store again and the file is
    where it was.
-7. What starts the file is removed, with the caller's rights. See
-   below.
+7. What starts the file: see below.
 
 Between 4 and 6 nobody can have written to the file, because the
 handle did not share it for writing; so the look of today, whether
-the path still names the same file, is not needed and not made.
+the path still names the same file, is not needed and not made. The
+review tried the one way round that it could think of, a view of the
+file that can be written and outlives its handle: Windows refuses the
+opening of step 1 while such a view is there.
+
+*A file with more names.* The name that the caller gave is taken, and
+the content is still on the disk under the others: a program can
+still be started from one of them. Refusing such a file would let a
+second name keep any file out of the quarantine. So it is taken, and
+the answer is one of its own, with an exit code of its own: taken,
+and so many other names still lead to the content. Which names, an
+administrator is told; a user is told the number, because the names
+can lie in folders that the user cannot read.
 
 **How a file comes back.** Only at an administrator's word, and every
 opening by a name on the way is made with that administrator's rights
@@ -4922,26 +4991,33 @@ on.
    path after `--to`. Not the path that the first caller once gave.
 2. The folder that is to hold the file is opened from the root of its
    volume down, name by name, each from the open folder above and no
-   link followed, the way a scan on what is open walks. A link where a
-   folder should be: refused, and named. That is the answer to the
-   folder that was swapped for a link since.
+   link followed, the way a scan on what is open walks. Each folder
+   on the way stays open until the file has its name, and is opened
+   so that nobody can remove or rename it meanwhile: the review tried
+   that a folder above an open folder cannot be renamed then. A link
+   where a folder should be: refused, and named. That is the answer
+   to the folder that was swapped for a link since.
 3. The open folder is asked where it is. If that is not the place it
    was opened for, refused.
 4. The file is made in that folder, by its name from the open folder,
    under a name of the moment that nobody can know beforehand, and
-   only if nothing has that name. It is written, gets its times and
-   access rights back, and is given its final name within the same
-   open folder. Something at the final name: refused, unless
-   `--overwrite`, and never a folder or a link.
-5. What started the file is put back, as in phase 5.
+   only if nothing has that name. It is written, gets back its times,
+   its attributes, its access rights and the mark of a file from the
+   internet, each through its handle, and is given its final name
+   within the same open folder. Without the mark, the way through the
+   quarantine would take it off a file. Something at the final name:
+   refused, unless `--overwrite`, and never a folder or a link.
+5. What started the file is put back: see below.
 6. The entry is removed.
 
 A folder that somebody put where the old one was, a real folder with
 the same names, is at that place: the file goes into it. That is the
 place that the user controlled before and controls now, and nothing
-is gained. What the administrator cannot put back, an owner for one,
-is said in a note, as today. The service enables no privilege in
-anybody's token to get it done.
+is gained. Two things an administrator's rights do not put back
+without a privilege, and no privilege is switched on for it: an owner
+that is not the administrator's own, and the level that Windows had
+given the file. A note says so for each, as today. If it is wanted
+later, it is one call on an open handle.
 
 **Stopping a program.** Asked for in so many words, `--stop-program`,
 and the answer names every program that was stopped. A program that
@@ -4950,10 +5026,13 @@ that.
 
 - *Which.* The programs whose own file is the file that is taken:
   told by the file's identity on its volume, compared with the handle
-  that the service holds, and not by a name. A program whose file
-  cannot be asked is not one of them. A library that other programs
-  have loaded is not a program: such a file is refused as in use, in
-  this piece.
+  that the service holds, and not by a name. Windows can also be
+  asked of the file's own handle which programs use it; the review
+  tried that it names a running program, and the trial is to show
+  whether it names those too that only read the file. A program whose
+  file cannot be asked is not one of them. A library that other
+  programs have loaded is not a program: such a file is refused as in
+  use, in this piece.
 - *With whose rights.* The caller's. A user's programs for a user;
   what an administrator's rights can end, for an administrator.
   Windows says no for the rest, and the service asks for no privilege
@@ -4962,28 +5041,91 @@ that.
   were given: the flag for files of Windows takes a file that nothing
   runs. A program that Windows marks as one that the system does not
   survive losing. The service itself, and the program that asks.
+- *Look first, stop then.* Before the first program is ended, the
+  service has a handle for ending every one of them, got with the
+  caller's rights. If one cannot be had, another user's program or an
+  administrator's, none is stopped, and the answer says which could
+  not be. And a program is ended by the handle that was asked for its
+  file, never by its number, which Windows gives out again.
 - *A program that Windows' service manager runs* is stopped through
   the manager, which would otherwise start it again by its own rules.
+  If other services depend on it, it is refused: they are not stopped
+  with it.
+- *A program that holds its own file.* A program that has opened its
+  own file and shares it with nobody makes the opening of step 1
+  fail, and that is what a harmful program does first. The review
+  tried it: the opening is refused, and an opening for nothing but
+  the file's attributes still goes. So where the caller asked for
+  programs to be stopped and the file is held like that, the service
+  opens it for its attributes, tells by them which programs run from
+  it, stops those as above, and opens the file again as in step 1.
+  The guards then look after the stop and not before it. What that
+  costs: a program is stopped whose file a guard then leaves. The
+  caller could have ended it without Warden, and of the "never" list
+  everything holds that can be told without reading the file.
 - *Between the stop and the taking.* The service waits until each
   program has ended, five seconds at the most, and then removes the
-  file through the handle that it has held all along. Windows keeps
-  the file of a program for a moment after the program has ended, so
-  the removal is tried again for a few seconds.
+  file through the handle that it has held all along. On the review's
+  machine the first try went through three to four thousandths of a
+  second after the program's end; how long it takes on a machine
+  under load is for the trial.
 - *If it comes back.* Something can start the program again in that
-  moment: a watchdog, a task. Then the removal fails again. The
-  service goes round three times, and then gives up: the entry is
-  taken out of the store, the file is where it was, and the answer
-  says that something starts the program and where to look,
-  `warden autostart find`. The programs that were stopped stay
-  stopped. A file that is half taken is never left behind.
+  moment: a watchdog, a task. While the file is open as in step 1, a
+  start from it goes through, as the review tried. Then the removal
+  fails again. The service goes round three times, and then gives up:
+  the entry is taken out of the store, the file is where it was, and
+  the answer says that something starts the program and where to
+  look, `warden autostart find`. The programs that were stopped stay
+  stopped. A file that is half taken is never left behind. There is a
+  stronger way, which the review tried: a file can be renamed through
+  its handle while a program runs from it, and what starts the
+  program by its path then finds nothing. It costs one more row in
+  the table of power cuts, and is built only if the trial shows that
+  three rounds are not enough.
 
-**What starts the file** is removed with it and put back with it, as
-phase 5 does, and each with the rights of whoever asked. A user's own
-Run key is the user's to change. What only an administrator can
-change stays where it is for a user's request, and the answer says
-that it starts the file and that an administrator can remove it. The
-look at what starts programs is made with the caller's rights too, so
-a user is not told of entries that the user could not have read.
+**What starts the file.** Phase 5 finds what starts a file, removes
+it with the file and puts it back with it. Its code was written for a
+program that is its user, and in a service that only has a caller's
+rights on one thread, three things are different. The review read
+them out of that code; none of them is tried yet:
+
+- *Whose user.* It asks Windows for "the" Startup folder and reads
+  the variables of its own process. In the service those are the
+  system's. The caller's have to be handed in.
+- *Whose rights.* It reaches Windows' list of tasks through a part of
+  Windows that may pass on the rights of the thread or those of the
+  program, by its settings. If it passed on the service's, a user
+  would remove an administrator's task.
+- *Loading a library* while the caller's rights are on, which that
+  part of Windows and the folders' own look-up do: the rule above
+  forbids it.
+
+And putting back is the third row of the first table by a back door:
+an entry that was removed at a user's word says what the user chose
+and lies where the user chose, and an administrator's rights would
+put it back. A Startup folder that has become a link since leads
+those rights elsewhere.
+
+So, in this piece:
+
+- *For a user's request* nothing that starts the file is removed. The
+  answer names what starts it, as far as this user could have read
+  it, and says that it was left. The file is gone, so Windows finds
+  nothing to start.
+- *For an administrator's request* it is removed with the file and
+  put back with it, with that administrator's rights, by code that is
+  handed the caller and loads nothing while the caller's rights are
+  on. The trial comes first: as the second user, by the service's
+  way, a task that only administrators may delete has to stay.
+- *Putting back*, whoever asked: an entry goes back to where it was
+  and nowhere else. A shortcut or a file goes by the road of the file
+  itself, through folders that are opened one from the other, no link
+  followed, and never in the place of something. A key is opened
+  without following a link of the registry. When a user's request
+  comes to remove entries, in a later piece, such an entry goes back
+  only into that same user's own part of the registry, own Startup
+  folder, or as a task that runs as that user without the highest
+  rights; anything else is refused and named.
 
 **When something is cut off.**
 
@@ -4994,15 +5136,26 @@ a user is not told of entries that the user could not have read.
 | Power goes after the file is removed | The copy in the store | Cannot tell this from the row above without looking outside, and does not look. The same mark |
 | Power goes while a file is put back, before it has its final name | The entry in the store, and a file under its name of the moment in the destination folder | Keeps the entry, and marks it with that folder and that name. Putting back again, by an administrator, replaces the leftover |
 | Power goes after the file has its final name, before the entry is removed | The file is back, and the entry is still there | The same mark. The administrator removes the entry, or is refused a second restore because something is at the place |
-| The disk is full | The copy fails | Nothing: the piece of a copy is removed when it fails, and the file stays. Before copying, the service asks for room for the file and a margin, and refuses without it. A file of more than 4 GiB is refused, as no scan reads one |
-| Another program holds the file so that it cannot be opened as above | Nothing was touched | Nothing. The answer says that the file is held open, and that `--stop-program` ends programs that run from the file, not programs that read it |
+| The caller goes away in the middle: the pipe closes, or Ctrl+C | Up to the first program that is stopped, nothing: the request is undone, and a copy that was begun is removed. From the first stop on, the request is finished as if the caller were there | Nothing: it is settled when it happens |
+| The disk is full, or a limit of the store is reached | The copy fails or is refused | Nothing: the piece of a copy is removed when it fails, and the file stays |
+| Another program holds the file so that it cannot be opened as in step 1 | Nothing was touched | Nothing. The answer says that the file is held open. With `--stop-program` the programs that run from the file are stopped first, as above; a program that only reads the file is not one of them |
 | The service is stopped in the middle | One of the rows above | The same as after a power cut |
 
-A mark stays with its entry and is shown with it to administrators,
-and `status` says how many entries have one, like a file of the state
-that was put aside. The price of the rule is in the third row: after
-a power cut at the worst moment, an administrator has an entry to look
-at that needed nothing.
+A mark stays with its entry and is shown with it, to everybody who
+may see the entry: a user whose entry was cut off is told that the
+file may still be at its place. `status` says how many entries have
+one. And a mark gets its answer cheaply: when an administrator looks
+at a marked entry, the service looks at the place with that
+administrator's rights, changes nothing, and says "still there" or
+"not there". That takes most of the price of the third row.
+
+**Who changed what.** Every change to the store leaves a line: who,
+when, what, and the entry. The record of changes that the service has
+is cut at a size, and until now only administrators write into it.
+With this piece ordinary users would, a line for each file: a few
+thousand small files, and every line about an administrator would be
+gone. So users' requests get a record of their own, as the history
+has two files.
 
 **The quarantines that users have already** stay what they are. A
 user's quarantine of phases 4 and 5 is a folder of that user's, and
@@ -5032,16 +5185,24 @@ it starts, the second guard reads with the service's own rights: it
 reads what every user can read, changes nothing, and what it says is
 about a file that the caller named and could delete.
 
+**Other file systems.** A stick is where such files come from, and a
+stick is seldom the file system of a Windows disk. On the two that
+sticks have, a file has no owner, no access rights, no second name
+and no stream beside its content, and whether it has an identity
+that lasts, and can be removed through its handle, is for the trial:
+CI's Windows can make a small disk in a file and format it either
+way. The trial decides between two answers, and the layout does not
+guess: the same steps there, or a refusal that says so.
+
 **The protocol and the command line.** Five requests more: take,
 list, look at one, put back, remove. `warden service quarantine add |
 list | info | restore | delete`, as `warden quarantine` has them, and
 `--stop-program` with the first. A refusal has a code of its own for
 each reason, so that the command line can say what to do about it:
 not with these rights, left by a guard, held open, on another
-computer, too large, no room, a link where a folder should be,
-something at the place. Every change to the store leaves a line in
-the record of changes that administrators read: who, when, what, and
-the entry.
+computer, too large, no room, over a limit, a link where a folder
+should be, something at the place, a program that could not be
+stopped.
 
 **What it takes.**
 
@@ -5054,12 +5215,12 @@ the entry.
   and makes a file from an open folder is not this crate's to know: it
   says what it needs, as the engine does for rights and for places,
   and the service hands it something that can.
-- *The service* gets the requests, who sees which entry, the records
-  that it attaches, and the Windows side of the above. On other
-  systems it is the program in a terminal that it was, where every
-  caller has the service's own rights; it takes a file there by the
-  folder that it holds open and the name in it, which is what those
-  systems have.
+- *The service* gets the requests, who sees which entry, the limits,
+  the records that it attaches, and the Windows side of the above. On
+  other systems it is the program in a terminal that it was, where
+  every caller has the service's own rights; it takes a file there by
+  the folder that it holds open and the name in it, which is what
+  those systems have.
 - *The protocol* gets five requests and their refusals, and *the
   command line* `warden service quarantine`.
 - *The dummy* gets an argument with which it keeps running until it is
@@ -5067,20 +5228,47 @@ the entry.
 
 **Not in this piece.** A scan that quarantines what it finds: a scan
 on a schedule has no caller whose rights could be taken on, and how
-its findings are taken is for the phase that brings that. Libraries
-that programs have loaded. Entries that move between the two kinds of
-quarantine.
+its findings are taken is for the phase that brings that. Removing
+what starts a file at a user's request. Libraries that programs have
+loaded. Entries that move between the two kinds of quarantine.
 
 **In six steps**, the first a trial, each with something that runs:
 
 | Step | Ends with | Where it runs |
 |---|---|---|
-| 0. A trial, before anything is built on it | What Windows really does at the places where this layout says "Windows lets": an opening for deleting by a user who may delete in a folder and not the file itself; removing through a handle while a program runs from the file, after it has ended, and how long Windows keeps the file; whether a program can be started from a file that is held open as above; opening the root of a volume by the name that a place has; making and renaming a file from an open folder. A test of the piece's own branch that prints, and no code of the service | CI's Windows |
-| 1. Taking a file, and the list | A caller's file goes into the machine's store through one handle. A user sees that user's entries and an administrator all. The guards, the second name, the room, the refusals | Every system with a stand-in for the caller. CI's Windows with the installed service and the second user |
+| 0. A trial, before anything is built on it | What Windows really does at the places where this layout says "Windows lets", as a test of this branch that prints, and no code of the service. It is built so that it can go into a kit: CI's machine is a Windows Server and the virtual machine a Windows 11, and these are the things in which the two may differ. The list is below the table | CI's Windows, and once in the virtual machine |
+| 1. Taking a file, and the list | A caller's file goes into the machine's store through one handle, with what is kept beside its content. A user sees that user's entries and an administrator all. The guards, a file with more names, the limits, the refusals | Every system with a stand-in for the caller. CI's Windows with the installed service and the second user |
 | 2. Putting back, and removing for good | An administrator puts a file back to where it really was, or elsewhere, through folders that are opened one from the other. A link where a folder was is refused. What was cut off is marked and nothing outside the store is touched | The same, and on Windows with a folder that a user swaps for a link |
-| 3. What starts the file | Removed and put back with the file, each with the caller's rights | The same, with the dummy's entries as in phase 5 |
-| 4. Stopping a program | `--stop-program`, with the rules above. The dummy gets a way to keep running, which it does not have | CI's Windows, with the dummy started by the second user and by an administrator |
+| 3. What starts the file, for an administrator's request | Removed and put back with the file, with the administrator's rights, by code that is handed the caller. For a user's request: named, and left. Not begun before the trial has answered for the list of tasks | The same, with the dummy's entries as in phase 5, and with the second user against an administrator's task |
+| 4. Stopping a program | `--stop-program`, with the rules above. The dummy gets a way to keep running, which it does not have | CI's Windows, with the dummy started by the second user and by an administrator, and one that holds its own file |
 | 5. The criterion | Clause by clause on CI's Windows, and from a kit in the virtual machine, with a restart between the taking and the putting back | CI's Windows, and the virtual machine |
+
+**What the trial is to show.** Each as an administrator and as the
+second user, on the disk of Windows and on a small disk of each of
+the two other file systems, where that makes sense:
+
+- An opening for deleting and reading by a user who may delete in a
+  folder and not the file itself.
+- A program that runs from the file: the opening of step 1; the
+  removal while it runs, the usual way and the newer one; the removal
+  after its end, and how long Windows holds the file then, on a
+  machine under load; a start from the file while it is held as in
+  step 1, and while it is held with nothing shared; a rename through
+  the handle while it runs.
+- A program that holds its own file with nothing shared: the opening
+  of step 1, and the one for attributes.
+- Which programs use a file, asked of the file's handle: whether it
+  names those that only read it.
+- A read-only file removed through its handle, and the stream with
+  the mark of the internet opened from the file's handle.
+- The root of a volume opened by the name that a place has, and a
+  file made and renamed from an open folder, with a folder above
+  that somebody tries to rename meanwhile.
+- With the second user's rights on the thread: a task and a service
+  of an administrator, asked to go, by the way that the service
+  would take.
+- A Startup folder that is a link, and what the way back of a
+  shortcut does there.
 
 **What is proved where.**
 
@@ -5090,47 +5278,74 @@ quarantine.
 | One handle from the opening to the removal | On Linux by the system's own means, which are other ones | The real thing, as the system, for a user's file and for a file that the user may not delete | |
 | A folder swapped for a link, at the taking and at the putting back | | By the second user, against the installed service | |
 | Cut off at every step | Stopped at each step by the test, as the quarantine's tests do today, and the service's start after it | The service's program ended from outside in the middle | A restart of the computer between the taking and the putting back |
-| Stopping a program, and one that comes back | The rules, with a stand-in for the programs | The dummy, and a second program that starts it again | The dummy, once more, on a Windows that is no runner |
+| Stopping a program, and one that comes back | The rules, with a stand-in for the programs | The dummy, a second program that starts it again, and one that holds its own file | The dummy, once more, on a Windows that is no runner |
 | The guards | As today | A file of Windows and a boot driver through the service | |
+| What Windows lets, the trial | | On a Windows Server | On a Windows 11, once, from a kit |
 
 **What it cannot show.** A program that defends itself against being
-stopped: no such program is written or run here, by the project's
-first rule. A second computer. A file system other than the one of
-CI's runner and of the virtual machine, where a file's identity and a
-removal through a handle may not be what they are on those. And an
+stopped beyond holding its own file: no such program is written or
+run here, by the project's first rule. A second computer. And an
 administrator who is tricked into asking: the service does what an
 administrator asks for, with the administrator's rights.
 
-**For the review to say:**
+#### The review of the layout
 
-1. *The caller's rights in both columns.* An administrator's request
-   is done with the administrator's rights, and the service's own open
-   no file. It is narrower than the phase's table. The other way would
-   be the table's: the service's own rights for an administrator, as a
-   scan has them.
-2. *What a user sees:* that user's own entries, and no count of the
-   others.
-3. *After a power cut the service touches nothing outside its
-   folder*, and says what was cut off, for an administrator to see
-   to. The other way is to finish by itself, as the quarantine does
-   today, with folders opened one from the other in the place of a
-   path.
-4. *Stopping:* programs and no libraries; never a file that a guard
-   would leave; through the service manager where that runs the
-   program; three rounds for one that comes back.
-5. *The flags past the guards for users too.*
-6. *A file with other names is taken*, and the answer says how many
-   names still lead to its content.
-7. *No privilege more for the service*, and none switched on in a
-   caller's token. Then an owner that is not the administrator's own
-   is not put back, and a note says so. The other way: for the one
-   step that sets the owner, the service switches on the right to do
-   so in the administrator's own token, where that token holds it. It
-   would still be the administrator's right and not the service's.
-8. *How much room the store may take.* A margin of the volume that it
-   never goes below, and 4 GiB for one file. No limit for one user.
-9. *The trial first*, as step 0, and as a test of this branch that
-   prints: no scratch branch.
+On 2026-12-25 the review read the layout as it was first written, in
+full, and beside it the code that is there for the quarantine, for
+what starts programs, for callers and for places. Its word: the rule
+is right, and it would not trade it. The trial may be written. Taking
+a file and putting one back may be built once what it found is in the
+text, which it is with this section. What starts a file is not begun
+before the two things about it have an answer.
+
+It tried nine things on a real Windows, as an administrator, in a
+folder of its own, with a small program that only sleeps. That is not
+a run of this project, and it says nothing about a user without
+rights:
+
+| What was tried | What Windows did |
+|---|---|
+| A file that a program runs from, opened for reading and deleting and shared for reading | It opens. Removing it is refused, the usual way and the newer one. After the program's end the first try goes, three to four thousandths of a second later |
+| A start from the file while it is held like that; and while it is held with nothing shared | It starts; and it is refused |
+| A rename through the handle while the program runs | It goes |
+| A program that holds its own file with nothing shared | The opening above is refused. An opening for attributes goes |
+| A view of the file that can be written and outlives its handle | The opening above is refused while it is there. So "nobody can have written to the file" holds |
+| A read-only file removed through its handle | Refused the usual way; it goes with the flag that Windows has for it, without the right to change attributes |
+| The stream with the mark of the internet, opened from the file's own handle | It opens |
+| Which programs use the file, asked of the file's handle | It names the running program |
+| A folder above a folder that is held open | It cannot be renamed |
+
+What it found, and where the text above has it now:
+
+| What the review found | Where it is |
+|---|---|
+| Putting back what started a file writes, with an administrator's rights, what a user chose, where a user chose: the planted file of the first table, by a back door | *What starts the file*: for a user's request nothing is removed in this piece, so nothing of a user's is put back; and the rules for putting back are written down for the piece that brings it |
+| The code that finds and removes what starts a file is written for a program that is its user: whose Startup folder and variables, whose rights the list of tasks is reached with, and libraries that are loaded while the caller's rights are on | The same paragraph, the rule of the piece about loading, and the third step, which waits for the trial |
+| The mark of the internet and the read-only mark go by a path today | Step 4 and step 6 of the taking, step 4 of the coming back |
+| A program that holds its own file keeps `--stop-program` from ever getting its turn | *A program that holds its own file* |
+| Some programs stopped and others not, and then an answer that blames a watchdog | *Look first, stop then* |
+| A user does not see that a file may still be at its place | The table of who may ask, and the paragraph under the table of power cuts |
+| Users would write into the administrators' record of changes and push its lines out | *Who changed what* |
+| One user can fill the store for good | *How much it may hold* |
+| A caller that goes away in the middle | The table of power cuts |
+| Sticks have other file systems, and CI can make such a disk | *Other file systems*, and the trial |
+| A file with more names is not "taken" like any other | *A file with more names* |
+| The opening is the scans' own, and should be said to be | Step 1 of the taking |
+| The copy is on the disk before the file goes: say it | Step 4 of the taking |
+| Folders on the way back stay open so that none can be renamed | Step 2 of the coming back |
+| The level that Windows gave a file is lost like its owner | The paragraph under the coming back |
+| A marked entry can be answered for by a look with the administrator's rights | The paragraph under the table of power cuts |
+| A service that others depend on | *A program that Windows' service manager runs* |
+| The trial has to be able to go into a kit, and what else it is to show | Step 0, and the list of the trial |
+
+Of the nine things that the layout put to it, it agreed with each,
+with what is in the table above. The phase's table is changed for the
+first of them, on this branch. It did not look at the protocol's
+messages in detail, and not at Linux.
+
+Left with the author by the review, from this layout: that a user
+cannot get a file back without an administrator. It was settled for
+the phase; people will notice it.
 
 ## Decisions
 
@@ -5343,6 +5558,9 @@ administrator asks for, with the administrator's rights.
 | 2026-12-25 | A scan reads no file of more than 4 GiB, and no option sets that: as it was built on 2026-12-24. The author was told what it means, that every scan passes over such a file where it was checked by its hash before, the image of a disk or the archive of a game, and that it says so. He left the choice to the agent with the others of that day. It stays the agent's number, and his to change. |
 | 2026-12-25 | A scan on a schedule has no longest time as a whole. The bound of 4 GiB is for one file, and the watch gives up a scan that does not move; a scan that moves all the time through terabytes is neither, and runs for as long as it takes. The review advised none for now, since the history says how long each scan ran and a real night can be looked at first. The author left the choice to the agent, who goes by that advice. |
 | 2026-12-25 | What a signature is worth to the installed service is to be worked out as the review proposed, on a branch of its own that is not merged without the author's word: the service asks without the network first, and asks the network only about a signature that holds and whose signer is on the trust list. The author was put the four ways on 2026-12-24 with the agent's and the review's advice, and left the choice to the agent. What has to be looked at before it is built is with the open decisions, and if that speaks against it, the service stays as it is. |
+| 2026-12-25 | The quarantine in the service has one way for a file to leave its place and one to come back: with the rights of whoever asked, through a handle that is opened once; and the service's own rights change nothing outside the service's own folder. [Laid out](#the-fourth-piece-as-laid-out) before anything is built, and read by the review. The phase's table is narrower for it: an administrator's request takes what the administrator could delete, and no longer "any file that the guards let go". On a branch of its own, and the author's to take back. |
+| 2026-12-25 | In the fourth piece, a user's request to take a file removes nothing that starts the file: the answer names it and leaves it. An administrator's request removes it and puts it back, once a trial has shown with whose rights Windows' list of tasks is reached from a service. The code of phase 5 for it was written for a program that is its user. |
+| 2026-12-25 | The machine's store has limits, so that one user cannot fill it for good: a margin of the volume that it never goes below, a share of the volume for all users' requests together, a number of entries for one user, and 4 GiB for one file. The numbers are the review's proposal. |
 
 ## Open decisions
 
@@ -5396,6 +5614,17 @@ administrator asks for, with the administrator's rights.
   written down as open, so that the session is not read as a test of
   it. Whether that branch gets a session of its own before a release
   is the author's to say.
+- **Whether a user gets a file back without an administrator.** In
+  the machine's quarantine a user can put a file in and cannot get it
+  out: putting back is for administrators, by the phase's table, and
+  [the layout of the fourth piece](#the-fourth-piece-as-laid-out)
+  keeps that. The review agreed and names it as the author's to look
+  at again, because people will notice it: on a computer whose user
+  has no administrator at hand, a file that was taken by mistake
+  stays taken. The other way would be a restore with the user's own
+  rights, for an entry that the same user put in without an
+  administrator's.
+
 - **Real samples, scanned and never run.** Asked on 2026-11-25: whether
   Warden's detection can be measured on real malware, scanned inside the
   offline virtual machine and never executed. The evaluation says it can,
