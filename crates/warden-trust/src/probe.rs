@@ -1,0 +1,680 @@
+//! A probe, not a test: what Windows says of signatures, of the chains
+//! of their certificates and of whether a certificate was revoked,
+//! without the network and with it. It prints and asserts nothing, and
+//! it lives on a branch of its own that is not merged.
+#![allow(unsafe_code)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::too_many_lines,
+    clippy::cast_possible_truncation
+)]
+
+use std::collections::BTreeSet;
+use std::ffi::c_void;
+use std::fs::File;
+use std::os::windows::io::AsRawHandle;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::ptr;
+use std::time::Instant;
+
+use windows_sys::Win32::Foundation::{FILETIME, GetLastError, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Security::Cryptography::{
+    CERT_CHAIN_CONTEXT, CERT_CONTEXT, CERT_CONTEXT_REVOCATION_TYPE, CERT_NAME_SIMPLE_DISPLAY_TYPE,
+    CERT_REVOCATION_PARA, CERT_REVOCATION_STATUS, CERT_VERIFY_CACHE_ONLY_BASED_REVOCATION,
+    CERT_VERIFY_REV_ACCUMULATIVE_TIMEOUT_FLAG, CRYPT_GET_URL_FROM_EXTENSION, CRYPT_URL_ARRAY,
+    CertCreateCertificateContext, CertFreeCertificateContext, CertGetNameStringW,
+    CertVerifyRevocation, CryptGetObjectUrl, HCERTSTORE, PKCS_7_ASN_ENCODING,
+    URL_OID_CERTIFICATE_CRL_DIST_POINT, URL_OID_CERTIFICATE_ISSUER, URL_OID_CERTIFICATE_OCSP,
+    X509_ASN_ENCODING,
+};
+use windows_sys::Win32::Security::WinTrust::{
+    CRYPT_PROVIDER_SGNR, WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_BLOB_INFO, WINTRUST_DATA,
+    WINTRUST_DATA_0, WINTRUST_FILE_INFO, WTD_CACHE_ONLY_URL_RETRIEVAL, WTD_CHOICE_BLOB,
+    WTD_CHOICE_FILE, WTD_DISABLE_MD2_MD4, WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT,
+    WTD_REVOKE_WHOLECHAIN, WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY, WTD_UI_NONE,
+    WTD_UICONTEXT_EXECUTE, WTHelperGetProvSignerFromChain, WTHelperProvDataFromStateData,
+    WinVerifyTrust,
+};
+use windows_sys::core::{GUID, PCSTR};
+
+const PACKAGE_SIGNATURE_SUBJECT: GUID = GUID::from_u128(0x5598cff1_68db_4340_b57f_1cacf88c9a51);
+const ENCODING: u32 = X509_ASN_ENCODING | PKCS_7_ASN_ENCODING;
+
+/// `CERT_REVOCATION_PARA` with the fields that Windows' header has
+/// under `CERT_REVOCATION_PARA_HAS_EXTRA_FIELDS`, which the bindings
+/// leave out. The function goes by `cb_size`.
+#[repr(C)]
+struct RevocationPara {
+    cb_size: u32,
+    issuer: *const CERT_CONTEXT,
+    stores: u32,
+    store_list: *mut HCERTSTORE,
+    crl_store: HCERTSTORE,
+    time_to_use: *mut FILETIME,
+    url_retrieval_timeout: u32,
+    check_freshness_time: i32,
+    freshness_time: u32,
+    current_time: *mut FILETIME,
+    crl_info: *mut c_void,
+    cache_resync: *mut FILETIME,
+    chain_para: *mut c_void,
+}
+
+/// One certificate of a chain, as Windows left it after a question.
+struct Element {
+    subject: String,
+    der: Vec<u8>,
+    errors: u32,
+    info: u32,
+    /// `None`: nothing was left about revocation. `Some(n)`: the result.
+    revocation: Option<u32>,
+}
+
+struct Chain {
+    errors: u32,
+    info: u32,
+    elements: Vec<Element>,
+}
+
+struct Signer {
+    kind: u32,
+    error: u32,
+    as_of: u64,
+    chain: Option<Chain>,
+    counter: Vec<Signer>,
+}
+
+unsafe fn wide(text: *const u16) -> String {
+    if text.is_null() {
+        return String::new();
+    }
+    let mut length = 0;
+    // SAFETY: the caller hands a string that ends in a zero.
+    while unsafe { *text.add(length) } != 0 && length < 8192 {
+        length += 1;
+    }
+    // SAFETY: `length` units were just read.
+    String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, length) })
+}
+
+unsafe fn subject_of(certificate: *const CERT_CONTEXT) -> String {
+    // SAFETY: a live certificate, as the caller promises.
+    let needed = unsafe {
+        CertGetNameStringW(
+            certificate,
+            CERT_NAME_SIMPLE_DISPLAY_TYPE,
+            0,
+            ptr::null(),
+            ptr::null_mut(),
+            0,
+        )
+    };
+    let mut buffer = vec![0_u16; needed as usize + 1];
+    // SAFETY: as above, with a buffer of the length that is said.
+    unsafe {
+        CertGetNameStringW(
+            certificate,
+            CERT_NAME_SIMPLE_DISPLAY_TYPE,
+            0,
+            ptr::null(),
+            buffer.as_mut_ptr(),
+            buffer.len() as u32,
+        );
+    }
+    // SAFETY: Windows wrote a string that ends in a zero, or nothing
+    // into a buffer of zeros.
+    unsafe { wide(buffer.as_ptr()) }
+}
+
+unsafe fn read_chain(chain: *const CERT_CHAIN_CONTEXT) -> Option<Chain> {
+    if chain.is_null() {
+        return None;
+    }
+    // SAFETY: a live chain context, as the caller promises.
+    let (errors, info, chains, first) = unsafe {
+        (
+            (*chain).TrustStatus.dwErrorStatus,
+            (*chain).TrustStatus.dwInfoStatus,
+            (*chain).cChain,
+            (*chain).rgpChain,
+        )
+    };
+    let mut elements = Vec::new();
+    if chains != 0 && !first.is_null() {
+        // SAFETY: at least one simple chain.
+        let simple = unsafe { *first };
+        if !simple.is_null() {
+            // SAFETY: not null.
+            let (count, list) = unsafe { ((*simple).cElement as usize, (*simple).rgpElement) };
+            if !list.is_null() && count <= 32 {
+                // SAFETY: `count` pointers, as the chain says.
+                for &element in unsafe { std::slice::from_raw_parts(list, count) } {
+                    if element.is_null() {
+                        continue;
+                    }
+                    // SAFETY: one element of a live chain.
+                    let (certificate, errors, info, revocation) = unsafe {
+                        (
+                            (*element).pCertContext,
+                            (*element).TrustStatus.dwErrorStatus,
+                            (*element).TrustStatus.dwInfoStatus,
+                            (*element).pRevocationInfo,
+                        )
+                    };
+                    if certificate.is_null() {
+                        continue;
+                    }
+                    // SAFETY: a live certificate with its bytes.
+                    let der = unsafe {
+                        std::slice::from_raw_parts(
+                            (*certificate).pbCertEncoded,
+                            (*certificate).cbCertEncoded as usize,
+                        )
+                        .to_vec()
+                    };
+                    elements.push(Element {
+                        // SAFETY: as above.
+                        subject: unsafe { subject_of(certificate) },
+                        der,
+                        errors,
+                        info,
+                        revocation: if revocation.is_null() {
+                            None
+                        } else {
+                            // SAFETY: not null, part of the chain.
+                            Some(unsafe { (*revocation).dwRevocationResult })
+                        },
+                    });
+                }
+            }
+        }
+    }
+    Some(Chain {
+        errors,
+        info,
+        elements,
+    })
+}
+
+unsafe fn read_signer(signer: *const CRYPT_PROVIDER_SGNR) -> Signer {
+    // SAFETY: a live signer of a state that is open.
+    unsafe {
+        Signer {
+            kind: (*signer).dwSignerType,
+            error: (*signer).dwError,
+            as_of: (u64::from((*signer).sftVerifyAsOf.dwHighDateTime) << 32)
+                | u64::from((*signer).sftVerifyAsOf.dwLowDateTime),
+            chain: read_chain((*signer).pChainContext),
+            counter: Vec::new(),
+        }
+    }
+}
+
+enum Asked<'a> {
+    File(&'a Path),
+    Package(&'a [u8]),
+}
+
+/// Asks Windows about one signature, and reads every signer and every
+/// countersigner that it left in its state.
+fn ask(asked: &Asked<'_>, network: bool) -> (i32, u32, Vec<Signer>, u128) {
+    let name: Vec<u16> = "checked.exe\0".encode_utf16().collect();
+    let package_name: Vec<u16> = "AppxSignature.p7x\0".encode_utf16().collect();
+    let file;
+    let mut file_info;
+    let mut blob_info;
+    let (choice, target) = match asked {
+        Asked::File(path) => {
+            file = File::open(path).unwrap();
+            file_info = WINTRUST_FILE_INFO {
+                cbStruct: size_of::<WINTRUST_FILE_INFO>() as u32,
+                pcwszFilePath: name.as_ptr(),
+                hFile: file.as_raw_handle(),
+                pgKnownSubject: ptr::null_mut(),
+            };
+            (
+                WTD_CHOICE_FILE,
+                WINTRUST_DATA_0 {
+                    pFile: &raw mut file_info,
+                },
+            )
+        }
+        Asked::Package(bytes) => {
+            blob_info = WINTRUST_BLOB_INFO {
+                cbStruct: size_of::<WINTRUST_BLOB_INFO>() as u32,
+                gSubject: PACKAGE_SIGNATURE_SUBJECT,
+                pcwszDisplayName: package_name.as_ptr(),
+                cbMemObject: bytes.len() as u32,
+                pbMemObject: bytes.as_ptr().cast_mut(),
+                cbMemSignedMsg: 0,
+                pbMemSignedMsg: ptr::null_mut(),
+            };
+            (
+                WTD_CHOICE_BLOB,
+                WINTRUST_DATA_0 {
+                    pBlob: &raw mut blob_info,
+                },
+            )
+        }
+    };
+    let mut flags = WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT | WTD_DISABLE_MD2_MD4;
+    if !network {
+        flags |= WTD_CACHE_ONLY_URL_RETRIEVAL;
+    }
+    let mut data = WINTRUST_DATA {
+        cbStruct: size_of::<WINTRUST_DATA>() as u32,
+        pPolicyCallbackData: ptr::null_mut(),
+        pSIPClientData: ptr::null_mut(),
+        dwUIChoice: WTD_UI_NONE,
+        fdwRevocationChecks: WTD_REVOKE_WHOLECHAIN,
+        dwUnionChoice: choice,
+        Anonymous: target,
+        dwStateAction: WTD_STATEACTION_VERIFY,
+        hWVTStateData: ptr::null_mut(),
+        pwszURLReference: ptr::null_mut(),
+        dwProvFlags: flags,
+        dwUIContext: WTD_UICONTEXT_EXECUTE,
+        pSignatureSettings: ptr::null_mut(),
+    };
+    let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    let started = Instant::now();
+    // SAFETY: as in `windows.rs`: everything that `data` points to lives
+    // longer than the two calls.
+    let status = unsafe {
+        WinVerifyTrust(
+            INVALID_HANDLE_VALUE,
+            &raw mut action,
+            (&raw mut data).cast::<c_void>(),
+        )
+    };
+    let took = started.elapsed().as_millis();
+    let mut signers = Vec::new();
+    let mut count = 0;
+    if !data.hWVTStateData.is_null() {
+        // SAFETY: the state is open until the call below.
+        let provider = unsafe { WTHelperProvDataFromStateData(data.hWVTStateData) };
+        if !provider.is_null() {
+            // SAFETY: not null.
+            count = unsafe { (*provider).csSigners };
+            for index in 0..count.min(8) {
+                // SAFETY: an index below the count; "not a countersigner".
+                let signer = unsafe { WTHelperGetProvSignerFromChain(provider, index, 0, 0) };
+                if signer.is_null() {
+                    continue;
+                }
+                // SAFETY: not null, part of the open state.
+                let mut read = unsafe { read_signer(signer) };
+                // SAFETY: as above.
+                let counters = unsafe { (*signer).csCounterSigners };
+                for counter in 0..counters.min(8) {
+                    // SAFETY: a countersigner's index below their count.
+                    let other =
+                        unsafe { WTHelperGetProvSignerFromChain(provider, index, 1, counter) };
+                    if !other.is_null() {
+                        // SAFETY: not null, part of the open state.
+                        read.counter.push(unsafe { read_signer(other) });
+                    }
+                }
+                signers.push(read);
+            }
+        }
+    }
+    data.dwStateAction = WTD_STATEACTION_CLOSE;
+    // SAFETY: frees the state of the first call.
+    unsafe {
+        WinVerifyTrust(
+            INVALID_HANDLE_VALUE,
+            &raw mut action,
+            (&raw mut data).cast::<c_void>(),
+        );
+    }
+    (status, count, signers, took)
+}
+
+/// The addresses that a certificate names: where a list of revoked
+/// certificates is, whom to ask about this one, and where its
+/// issuer's certificate is.
+fn addresses(der: &[u8]) -> Vec<String> {
+    let mut found = Vec::new();
+    // SAFETY: the bytes and their length go together.
+    let certificate =
+        unsafe { CertCreateCertificateContext(ENCODING, der.as_ptr(), der.len() as u32) };
+    if certificate.is_null() {
+        return vec!["(not read as a certificate)".to_owned()];
+    }
+    let kinds: [(&str, PCSTR); 3] = [
+        ("list", URL_OID_CERTIFICATE_CRL_DIST_POINT),
+        ("ocsp", URL_OID_CERTIFICATE_OCSP),
+        ("issuer", URL_OID_CERTIFICATE_ISSUER),
+    ];
+    for (kind, oid) in kinds {
+        let mut bytes = 0_u32;
+        // SAFETY: asks for the size that is needed.
+        let sized = unsafe {
+            CryptGetObjectUrl(
+                oid,
+                certificate.cast::<c_void>(),
+                CRYPT_GET_URL_FROM_EXTENSION,
+                ptr::null_mut(),
+                &raw mut bytes,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null(),
+            )
+        };
+        if sized == 0 || bytes == 0 {
+            continue;
+        }
+        let mut buffer = vec![0_u64; (bytes as usize).div_ceil(8)];
+        // SAFETY: a buffer of at least `bytes` bytes, aligned for the
+        // pointers that Windows writes into it.
+        let got = unsafe {
+            CryptGetObjectUrl(
+                oid,
+                certificate.cast::<c_void>(),
+                CRYPT_GET_URL_FROM_EXTENSION,
+                buffer.as_mut_ptr().cast::<CRYPT_URL_ARRAY>(),
+                &raw mut bytes,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null(),
+            )
+        };
+        if got == 0 {
+            continue;
+        }
+        // SAFETY: Windows filled the array, which points into the buffer.
+        unsafe {
+            let array = buffer.as_ptr().cast::<CRYPT_URL_ARRAY>();
+            for index in 0..((*array).cUrl as usize).min(16) {
+                found.push(format!("{kind} {}", wide(*(*array).rgwszUrl.add(index))));
+            }
+        }
+    }
+    // SAFETY: made above.
+    unsafe { CertFreeCertificateContext(certificate) };
+    found
+}
+
+/// Asks about each certificate of a chain but its last whether it was
+/// revoked, by the certificate and its issuer alone: no file, no
+/// signature. One line for each.
+fn revocation(chain: &[Vec<u8>], network: bool, limit_ms: u32) -> Vec<String> {
+    let contexts: Vec<*const CERT_CONTEXT> = chain
+        .iter()
+        .map(|der| {
+            // SAFETY: the bytes and their length go together.
+            unsafe { CertCreateCertificateContext(ENCODING, der.as_ptr(), der.len() as u32) }
+                .cast_const()
+        })
+        .collect();
+    let mut said = Vec::new();
+    if contexts.iter().any(|context| context.is_null()) {
+        said.push("a certificate could not be read".to_owned());
+    } else {
+        for index in 0..contexts.len().saturating_sub(1) {
+            let para = RevocationPara {
+                cb_size: size_of::<RevocationPara>() as u32,
+                issuer: contexts[index + 1],
+                stores: 0,
+                store_list: ptr::null_mut(),
+                crl_store: ptr::null_mut(),
+                time_to_use: ptr::null_mut(),
+                url_retrieval_timeout: limit_ms,
+                check_freshness_time: 0,
+                freshness_time: 0,
+                current_time: ptr::null_mut(),
+                crl_info: ptr::null_mut(),
+                cache_resync: ptr::null_mut(),
+                chain_para: ptr::null_mut(),
+            };
+            let mut status = CERT_REVOCATION_STATUS {
+                cbSize: size_of::<CERT_REVOCATION_STATUS>() as u32,
+                ..Default::default()
+            };
+            let list = [contexts[index].cast::<c_void>()];
+            let mut flags = CERT_VERIFY_REV_ACCUMULATIVE_TIMEOUT_FLAG;
+            if !network {
+                flags |= CERT_VERIFY_CACHE_ONLY_BASED_REVOCATION;
+            }
+            let started = Instant::now();
+            // SAFETY: one live certificate, its issuer in `para`, whose
+            // size says which fields it has, and a status of the right
+            // size.
+            let good = unsafe {
+                CertVerifyRevocation(
+                    ENCODING,
+                    CERT_CONTEXT_REVOCATION_TYPE,
+                    1,
+                    list.as_ptr(),
+                    flags,
+                    (&raw const para).cast::<CERT_REVOCATION_PARA>(),
+                    &raw mut status,
+                )
+            };
+            // SAFETY: reads the calling thread's last error.
+            let last = unsafe { GetLastError() };
+            said.push(format!(
+                "certificate {index}: {}; error 0x{:08x}, reason {}, last error 0x{last:08x}; {} ms",
+                if good != 0 { "not revoked" } else { "NO ANSWER OR REVOKED" },
+                status.dwError,
+                status.dwReason,
+                started.elapsed().as_millis()
+            ));
+        }
+    }
+    for context in contexts {
+        if !context.is_null() {
+            // SAFETY: made above.
+            unsafe { CertFreeCertificateContext(context) };
+        }
+    }
+    said
+}
+
+/// What Windows has stored of what it fetched for this user.
+fn stored() -> BTreeSet<String> {
+    let output = Command::new("certutil").arg("-urlcache").output().unwrap();
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.contains("://"))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn newly(before: &BTreeSet<String>, label: &str) -> BTreeSet<String> {
+    let now = stored();
+    let new: Vec<&String> = now.difference(before).collect();
+    println!(
+        "PROBE   stored since the last look ({label}): {} new of {}",
+        new.len(),
+        now.len()
+    );
+    for address in new {
+        println!("PROBE     + {address}");
+    }
+    now
+}
+
+fn print_chain(indent: &str, chain: &Chain, with_addresses: bool) {
+    println!(
+        "PROBE {indent}chain: errors 0x{:08x}, info 0x{:08x}, {} certificates",
+        chain.errors,
+        chain.info,
+        chain.elements.len()
+    );
+    for (index, element) in chain.elements.iter().enumerate() {
+        println!(
+            "PROBE {indent}  {index}: {:?}; errors 0x{:08x}, info 0x{:08x}, revocation {:?}",
+            element.subject, element.errors, element.info, element.revocation
+        );
+        if with_addresses {
+            for address in addresses(&element.der) {
+                println!("PROBE {indent}       names {address}");
+            }
+        }
+    }
+}
+
+fn print_answer(label: &str, answer: &(i32, u32, Vec<Signer>, u128), with_addresses: bool) {
+    println!(
+        "PROBE   {label}: status 0x{:08x}, {} signers, {} ms",
+        answer.0 as u32, answer.1, answer.3
+    );
+    for (index, signer) in answer.2.iter().enumerate() {
+        println!(
+            "PROBE     signer {index}: kind {}, error 0x{:08x}, as of {}, {} countersigners",
+            signer.kind,
+            signer.error,
+            signer.as_of,
+            signer.counter.len()
+        );
+        match &signer.chain {
+            Some(chain) => print_chain("      ", chain, with_addresses),
+            None => println!("PROBE       no chain"),
+        }
+        for (other, counter) in signer.counter.iter().enumerate() {
+            println!(
+                "PROBE       countersigner {other}: kind {}, error 0x{:08x}, as of {}",
+                counter.kind, counter.error, counter.as_of
+            );
+            match &counter.chain {
+                Some(chain) => print_chain("          ", chain, with_addresses),
+                None => println!("PROBE           no chain"),
+            }
+        }
+    }
+}
+
+fn packages() -> Vec<PathBuf> {
+    let output = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-Command",
+            "Get-AppxPackage | Where-Object { $_.InstallLocation -and (Test-Path -LiteralPath (Join-Path $_.InstallLocation 'AppxSignature.p7x')) } | Select-Object -First 40 -ExpandProperty InstallLocation",
+        ])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(PathBuf::from)
+        .collect()
+}
+
+#[test]
+fn probe_what_windows_asks_and_of_whom() {
+    println!(
+        "PROBE the extended CERT_REVOCATION_PARA has {} bytes, the short one {}",
+        size_of::<RevocationPara>(),
+        size_of::<CERT_REVOCATION_PARA>()
+    );
+    let mut subjects: Vec<(String, Option<PathBuf>, Option<Vec<u8>>)> = Vec::new();
+    for path in [
+        r"C:\Program Files\dotnet\dotnet.exe",
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files\Mozilla Firefox\firefox.exe",
+        r"C:\Program Files\Git\cmd\git.exe",
+        r"C:\Program Files\PowerShell\7\pwsh.exe",
+    ] {
+        if Path::new(path).is_file() {
+            subjects.push((path.to_owned(), Some(PathBuf::from(path)), None));
+        } else {
+            println!("PROBE not on this machine: {path}");
+        }
+    }
+    let all = packages();
+    println!("PROBE {} packages with a signature file", all.len());
+    // One of the Store's own, and the first two others.
+    let mut taken = 0;
+    for folder in &all {
+        let name = folder.file_name().unwrap().to_string_lossy().into_owned();
+        let wanted = name.starts_with("Microsoft.SecHealthUI") || taken < 2;
+        if !wanted {
+            continue;
+        }
+        match std::fs::read(folder.join("AppxSignature.p7x")) {
+            Ok(bytes) => {
+                taken += 1;
+                subjects.push((format!("the signature file of {name}"), None, Some(bytes)));
+            }
+            Err(error) => println!("PROBE not read: the signature file of {name}: {error}"),
+        }
+    }
+
+    let mut seen = stored();
+    println!("PROBE stored at the start: {} addresses", seen.len());
+    for (label, path, bytes) in &subjects {
+        println!("PROBE ===== {label}");
+        let asked = match (path, bytes) {
+            (Some(path), _) => Asked::File(path),
+            (None, Some(bytes)) => Asked::Package(bytes),
+            (None, None) => continue,
+        };
+
+        let first = ask(&asked, false);
+        print_answer("A. Windows, without the network", &first, true);
+        seen = newly(&seen, "after A");
+
+        // The chains that Windows built: the first signer's, and its
+        // countersigners'.
+        let mut chains: Vec<(String, Vec<Vec<u8>>)> = Vec::new();
+        if let Some(signer) = first.2.first() {
+            if let Some(chain) = &signer.chain {
+                chains.push((
+                    "the signer's chain".to_owned(),
+                    chain
+                        .elements
+                        .iter()
+                        .map(|element| element.der.clone())
+                        .collect(),
+                ));
+            }
+            for (index, counter) in signer.counter.iter().enumerate() {
+                if let Some(chain) = &counter.chain {
+                    chains.push((
+                        format!("the chain of countersigner {index}"),
+                        chain
+                            .elements
+                            .iter()
+                            .map(|element| element.der.clone())
+                            .collect(),
+                    ));
+                }
+            }
+        }
+
+        for (name, chain) in &chains {
+            for line in revocation(chain, false, 15_000) {
+                println!(
+                    "PROBE   B. {name}, asked by its certificates, without the network: {line}"
+                );
+            }
+        }
+        seen = newly(&seen, "after B");
+
+        // Only the signer's chain is asked about with the network here.
+        if let Some((name, chain)) = chains.first() {
+            for line in revocation(chain, true, 15_000) {
+                println!("PROBE   C. {name}, asked by its certificates, WITH the network: {line}");
+            }
+        }
+        seen = newly(&seen, "after C");
+
+        let again = ask(&asked, false);
+        print_answer("D. Windows, without the network, once more", &again, false);
+        seen = newly(&seen, "after D");
+
+        let online = ask(&asked, true);
+        print_answer("E. Windows, WITH the network", &online, false);
+        seen = newly(&seen, "after E");
+
+        let last = ask(&asked, false);
+        print_answer("F. Windows, without the network, at the end", &last, false);
+        seen = newly(&seen, "after F");
+    }
+}

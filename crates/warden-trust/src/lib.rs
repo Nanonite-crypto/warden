@@ -79,6 +79,8 @@ mod der;
 mod engine;
 pub mod list;
 pub mod package;
+#[cfg(all(windows, test))]
+mod probe;
 pub mod sigarea;
 mod signature;
 mod verify;
