@@ -704,6 +704,15 @@ that user's own scan read what the link leads to, and the service
 took the entry out; and the list was there after Windows had stopped
 the service and started it again.
 
+A trial for the phase's fourth piece then found a fault in what was
+built. Since scans through the service walk on what is open, the
+service had refused every scan on a stick, a card, a disc or the image
+of a disc: the file systems of those do not answer the question that
+it asked of what it had opened. It asks them
+[the plain way](docs/ROADMAP.md#after-that-a-stick-and-a-disc) now,
+and a test on CI's Windows scans through it on two such disks and two
+images of a disc that Windows makes for the test.
+
 ## How this project is built
 
 Warden is developed with an AI agent, Claude. The agent writes the code,
