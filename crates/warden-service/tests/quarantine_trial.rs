@@ -1471,6 +1471,92 @@ fn a_scan_through_the_service(who: &str, folder: &Path) {
         },
         Err(error) => say(who, what, &format!("refused: {error}")),
     }
+    // One file as the start, and no folder.
+    let one = root.join("found").join("00000.bin");
+    say(
+        who,
+        "a scan through the service of one file that the signatures name",
+        &match client.scan(vec![common::text(&one)], &mut |_| {}) {
+            Ok(result) => {
+                match serde_json::from_value::<warden_engine::ScanReport>(result.report) {
+                    Ok(report) => format!(
+                        "{} scanned, {} detected",
+                        report.stats.files_scanned, report.stats.detections
+                    ),
+                    Err(error) => format!("a report that could not be read: {error}"),
+                }
+            }
+            Err(error) => format!("refused: {error}"),
+        },
+    );
+    let letter: String = folder.to_string_lossy().chars().take(2).collect();
+    // The top of the disk as the start, where the disk is one that the
+    // trial made: the disk of Windows is not scanned from its top.
+    let of_windows = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_owned());
+    if !letter.eq_ignore_ascii_case(&of_windows) {
+        say(
+            who,
+            "a scan through the service that starts at the top of the disk",
+            &match client.scan(vec![format!(r"{letter}\")], &mut |_| {}) {
+                Ok(result) => {
+                    match serde_json::from_value::<warden_engine::ScanReport>(result.report) {
+                        Ok(report) => format!(
+                            "{} files scanned, {} detected, {} files and {} folders skipped{}",
+                            report.stats.files_scanned,
+                            report.stats.detections,
+                            report.stats.files_skipped,
+                            report.stats.folders_skipped,
+                            report
+                                .skipped
+                                .first()
+                                .map_or_else(String::new, |first| format!(
+                                    " (the first: {first:?})"
+                                ))
+                        ),
+                        Err(error) => format!("a report that could not be read: {error}"),
+                    }
+                }
+                Err(error) => format!("refused: {error}"),
+            },
+        );
+    }
+    // A link that leads to the disk as a whole, which is neither a
+    // folder nor a file. Links are made where the file system has
+    // them: in the folder for temporary files.
+    let link = std::env::temp_dir().join(format!(
+        "warden-trial-{}-to-{}",
+        std::process::id(),
+        letter.trim_end_matches(':')
+    ));
+    let _ = fs::remove_file(&link);
+    match std::os::windows::fs::symlink_file(format!(r"\\.\{letter}"), &link) {
+        Ok(()) => {
+            say(
+                who,
+                "a scan through the service that starts at a link to the disk as a whole",
+                &match client.scan(vec![common::text(&link)], &mut |_| {}) {
+                    Ok(result) => {
+                        match serde_json::from_value::<warden_engine::ScanReport>(result.report) {
+                            Ok(report) => format!(
+                                "A REPORT: {} scanned, {} detected, {} files skipped",
+                                report.stats.files_scanned,
+                                report.stats.detections,
+                                report.stats.files_skipped
+                            ),
+                            Err(error) => format!("a report that could not be read: {error}"),
+                        }
+                    }
+                    Err(error) => format!("refused: {error}"),
+                },
+            );
+            let _ = fs::remove_file(&link);
+        }
+        Err(error) => say(
+            who,
+            "a link to the disk as a whole",
+            &format!("could not be made: {error}"),
+        ),
+    }
     drop(client);
     let _ = service.join();
 }
