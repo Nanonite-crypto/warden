@@ -1687,9 +1687,10 @@ wherever Windows has nothing stored about the certificates.
 how much it scans, when its last scan ran, how that ended, and how
 many places it did not scan. Which folders a schedule names, who set
 it and when, is told to a caller that may set one, and what a scan
-found is in the administrators' history. That is less than the phase's
-table gives a user, it is one function, and it is
-[the author's to say](ROADMAP.md#open-decisions).
+found is in the administrators' history. That is less than
+[the phase's table](ROADMAP.md#phase-6-a-service-and-scans-on-a-schedule)
+gave a user at first; it has had it so since 2026-12-25. It is one
+function.
 
 **The clock is a seam.** The service is given its clock as it is given
 the system that it asks about folders, and a test turns one. A reading
@@ -1797,7 +1798,11 @@ no settings and no record on its own, and says what it found.
 - **A signature that counts for the installed service** on a computer
   where Windows has nothing stored about its certificates: there the
   service clears no file by a signature, as that step found on CI's
-  runner. [Open](ROADMAP.md#open-decisions), and the author's.
+  runner. The author left the choice of what to do about it to the
+  agent on 2026-12-25. What the agent took is the review's proposal,
+  to ask the network only about a signature that holds and is a listed
+  publisher's: it is [being worked out](ROADMAP.md#open-decisions) on
+  a branch of its own, and nothing of it is built.
 
 ## Design rules
 

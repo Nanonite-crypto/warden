@@ -736,8 +736,9 @@ signature's certificates the service clears no file by a signature:
 of 169 signed files of that app, a rule that matches every file was
 reported in all of them, and the same check with the network, asked
 about three of them, called them trusted.
-[What to do about that](docs/ROADMAP.md#open-decisions) is not
-decided. The branch is not merged, and none of it has run in the
+[What is done about that](docs/ROADMAP.md#open-decisions) is being
+worked out: to ask the network only about a signature that holds and
+is a listed publisher's. The branch is not merged, and none of it has run in the
 virtual machine, so this is still for nobody but a test.
 
 ## How this project is built

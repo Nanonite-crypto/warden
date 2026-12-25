@@ -2295,14 +2295,13 @@ impl Server {
     /// Whether `who` is told which folders a schedule names, and who
     /// set it and when.
     ///
-    /// The phase's table gives the schedules to every user to read.
-    /// As built, every caller is told when each schedule runs and how
-    /// much it scans, and only a caller who may set one is told which
-    /// folders: a path that an administrator wrote can name a folder
-    /// that a user may not see, and a scan of one folder every night
-    /// says where somebody expects something. It is this one function,
-    /// and the author's to say: the roadmap has it among the open
-    /// decisions.
+    /// Every caller is told when each schedule runs and how much it
+    /// scans, and only a caller who may set one is told which folders:
+    /// a path that an administrator wrote can name a folder that a
+    /// user may not see, and a scan of one folder every night says
+    /// where somebody expects something. It is this one function, and
+    /// the table of who may ask for what, in the roadmap, says the
+    /// same.
     fn may_read_what_schedules_name(&self, who: &Identity) -> bool {
         self.may_change(who)
     }

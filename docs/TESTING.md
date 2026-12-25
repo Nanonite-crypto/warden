@@ -4190,8 +4190,8 @@ installed service, on a package of Windows' own, for every file of
 it: 165 files that are no program had a signature found to hold, and
 only the package's does that for them. And no file was cleared by it,
 on a computer where Windows had nothing stored about the
-certificates: [what that means](ROADMAP.md#open-decisions) is the
-author's to decide.
+certificates: [what is done about that](ROADMAP.md#open-decisions) is
+being worked out.
 
 **Not shown.** A file that its package clears, with the installed
 service. The installed service stopped under a scan on a schedule by

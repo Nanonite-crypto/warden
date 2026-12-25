@@ -440,9 +440,12 @@ signature of a listed publisher to hold for 169 files of an app of the
 Store, the app's own signature of Microsoft Corporation for at least
 165 of them, and cleared none, each for the reason
 `revocation_unknown`; the same check with the network, asked about
-three of those files by the test's own process, called them trusted. [Whether that stays so](ROADMAP.md#open-decisions) is
-not decided. At the end of a scan on a schedule the service's log says
-how many files the check vouched for, and why not for the others.
+three of those files by the test's own process, called them trusted.
+[What is done about that](ROADMAP.md#open-decisions) is being worked
+out: to ask the network only about a signature that holds and is a
+listed publisher's. At the end of a scan on a schedule the service's
+log says how many files the check vouched for, and why not for the
+others.
 
 ## What a trusted signature changes
 

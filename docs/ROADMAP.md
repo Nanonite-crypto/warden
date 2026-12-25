@@ -1922,7 +1922,7 @@ same day after a review had read it. [The plan](#the-third-piece-as-planned)
 has what the step ends with, and why it is built after the second
 piece's run in the virtual machine. This is how it is to be built
 where the plan left that open. It departs from the plan in three
-places, and in one it gives a user less than the phase's table does:
+places, and in one it gives a user less than the phase's table did:
 each is marked. Two things were added to the third part on the same
 day, when the second part was built and its steps had left notes for
 this one: that each place of a schedule stands by itself, and how a
@@ -4219,8 +4219,9 @@ the author's to change.
 The bound is for one file, and a scan has none. A thousand files of
 just under 4 GiB are some four terabytes to hash, and such a scan
 moves all the time, so the watch does not give it up: the review said
-so when it read the cut. Whether a scan on a schedule is to have a
-longest time as a whole is [the author's to decide](#open-decisions).
+so when it read the cut. A scan on a schedule has no longest time as
+a whole, [for now](#decisions): the author left that to the agent on
+2026-12-25, and the review had advised to look at a real night first.
 
 **Decided while it was built**, by the agent and by the review's
 answers, and open to the author:
@@ -4329,7 +4330,7 @@ what had been pushed, and neither had a test.
 | A look that waits on the clock's thread stops every schedule and nothing says so. The review advised against a thread of its own for the hourly look, and for saying it | The service keeps when it last looked at its clock. More than five minutes later, while a schedule is set, every caller is told that no scan on a schedule starts and for how many minutes the service has not looked | A service that has looked and then does not: nothing is said at five minutes, it is said at six and at sixty-six, to a user and to an administrator, and no longer after the next look. Nothing is said where no schedule is set |
 | "Until the service is started anew": or the computer. And a thread that is left behind holds something after all, the folders and the file that it had open, so a drive may not be taken out cleanly; not tried | The sentences, in the log, in what a caller is told and in the documents | The strings, where a test compares them |
 | A file that was not read and a file that was only hashed have one word, `too_large`, in two lists of a report | The file that was not read is `too_large_to_read`. Layout 9 was given to nobody with the old word | Every reason's word is held to the one that a report has it under |
-| The bound is for one file, not for a scan | Said [next to the bound](#the-schedulers-second-cut-as-built), and [open to the author](#open-decisions) | Nothing to test |
+| The bound is for one file, not for a scan | Said [next to the bound](#the-schedulers-second-cut-as-built). A longest time for a scan as a whole was open to the author, and is [none for now](#decisions) | Nothing to test |
 
 A code change for each mend was then tried on Linux, as before: 17,
 of which 15 made a test fail. The two that did not each showed a test
@@ -4405,8 +4406,9 @@ published rule in it is reported where it might have been held back".
 The run gives it a number. On a computer where
 Windows has nothing stored, the installed service clears nothing by a
 signature, and a rule that is wrong about a signed program is reported
-for every file of it. Whether that is to stay so is
-[the author's to decide](#open-decisions).
+for every file of it. Whether that is to stay so was the author's to
+decide, and on 2026-12-25 he left it to the agent:
+[what is being worked out](#open-decisions) is the review's proposal.
 
 The first run could say none of this. Nobody is handed the report of
 a scan on a schedule, in which every finding says what the check
@@ -4700,26 +4702,20 @@ either.
 | 2026-12-24 | A service that has not looked at its clock for more than five minutes, while a schedule is set, tells every caller that no scan on a schedule starts and for how long it has not looked. Nothing starts a scan but a look, and a look that waits somewhere writes no line. The look at the list that is made once an hour stays on the clock's thread. The review's advice, in place of a thread of its own for that look. |
 | 2026-12-24 | At the end of a scan on a schedule the service's log says what the check of who signed a file said: how many files it was asked about, how many it vouched for, and for the files that are reported why not, by reason. Nobody is handed the report of such a scan, where each finding says it. The agent's, after the first run with the installed service left that question without an answer. |
 | 2026-12-25 | The list of folders that scans leave out, and the folders that a schedule names, are for administrators to read, and the phase's table says so: the one row that gave the settings, the exclusions and the schedules to every user to read is three rows now. Every user is still told how many folders are left out, what the user's own scan left out, when each schedule runs, how much it scans and how it went. The author was asked on 2026-12-22, and on 2026-12-25 left the choice to the agent: "Whatever sounds better, go for it". The agent chose what both layouts had argued for, and what is built of them was built so meanwhile, in one function each: a list of what is not scanned is a map for whatever wants to hide, and a path that an administrator wrote can name a folder that a user may not see. The author's to take back. |
+| 2026-12-25 | A scan reads no file of more than 4 GiB, and no option sets that: as it was built on 2026-12-24. The author was told what it means, that every scan passes over such a file where it was checked by its hash before, the image of a disk or the archive of a game, and that it says so. He left the choice to the agent with the others of that day. It stays the agent's number, and his to change. |
+| 2026-12-25 | A scan on a schedule has no longest time as a whole. The bound of 4 GiB is for one file, and the watch gives up a scan that does not move; a scan that moves all the time through terabytes is neither, and runs for as long as it takes. The review advised none for now, since the history says how long each scan ran and a real night can be looked at first. The author left the choice to the agent, who goes by that advice. |
+| 2026-12-25 | What a signature is worth to the installed service is to be worked out as the review proposed, on a branch of its own that is not merged without the author's word: the service asks without the network first, and asks the network only about a signature that holds and whose signer is on the trust list. The author was put the four ways on 2026-12-24 with the agent's and the review's advice, and left the choice to the agent. What has to be looked at before it is built is with the open decisions, and if that speaks against it, the service stays as it is. |
 
 ## Open decisions
 
-- **How large a file a scan reads.** Since
-  [the scheduler's second cut](#the-schedulers-second-cut-as-built) a
-  scan passes over a file of more than 4 GiB, says so, and goes on.
-  That is every scan, the command line's and a caller's too, where
-  such a file was checked by its hash before: the image of a disk, or
-  the archive of a game. The review asked for a bound, the number is
-  the agent's, and no option sets it. A smaller one passes over more;
-  a larger one keeps a scan longer at one file. The author's to
-  change.
-- **What a signature is worth to the installed service.** The
-  installed service asks nothing of the network, so that a file cannot
+- **What a signature is worth to the installed service: being worked
+  out.** The installed service asks nothing of the network, so that a file cannot
   make the system call a server of the file's choosing. A signature
   then counts only where Windows has stored that its certificates were
   not revoked, and [on CI's runner](#the-fifth-step-as-built) nothing
   was stored: of 169 files of a package of the Store whose signature
   held, a scan on a schedule cleared none, and reported the match of a
-  rule in every one. Three ways are open. Leave it: the service then
+  rule in every one. Three ways were open. Leave it: the service then
   reports what a scan with the network may hold back, and its log
   says for how many files that was. Let the installed service ask the
   network: the call is made as the computer, to an address out of a
@@ -4745,14 +4741,14 @@ either.
   of time for the call and one try for a publisher's authority in a
   scan, so that a night without a network does not wait for every
   file; and that the call tells a server that a file of this publisher
-  is on this computer. Nothing is changed, and nothing is built.
-- **Whether a scan on a schedule has a longest time as a whole.** The
-  bound above is for one file, and the watch gives up a scan that does
-  not move. A scan that moves all the time through terabytes of large
-  files is neither, and runs for as long as it takes; the next
-  schedule waits behind it. The review named it, and advises none for
-  now: the history says how long each scan ran, and a real night can
-  be looked at first. Nothing is built.
+  is on this computer.
+
+  On 2026-12-25 the author left the choice to the agent, who took the
+  fourth way. It is worked out on a branch of its own, in that order:
+  what has to be looked at first, then a layout that the review reads
+  before any code, then the code. Nothing of it is built, and none of
+  it is merged without the author's word. If what is looked at first
+  speaks against it, the service stays as it is.
 - **Real samples, scanned and never run.** Asked on 2026-11-25: whether
   Warden's detection can be measured on real malware, scanned inside the
   offline virtual machine and never executed. The evaluation says it can,
