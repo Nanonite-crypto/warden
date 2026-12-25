@@ -437,25 +437,28 @@ one too many is the smaller mistake.
 is used then, and a certificate it knows nothing about counts as not
 checked.
 
-The service that Windows runs always checks so, and not by anybody's
-wish: the address that Windows would ask comes out of the file that is
-scanned, and the service would call it
-[as the computer](ARCHITECTURE.md#with-the-callers-rights). What that
-costs was seen on CI's Windows, where nothing was stored for the
-account that the service runs as. A scan on a schedule found a
-signature of a listed publisher to hold for 169 files of an app of the
-Store, the app's own signature of Microsoft Corporation for at least
-165 of them, and cleared none, each for the reason
-`revocation_unknown`; the same check with the network, asked about
-three of those files by the test's own process, called them trusted.
-At the end of a scan on a schedule the service's log says how many
-files the check vouched for, and why not for the others.
+The service that Windows runs never has Windows ask: the address that
+Windows would call comes out of the file that is scanned, and the
+service would call it
+[as the computer](ARCHITECTURE.md#with-the-callers-rights). What
+Windows has stored is little for the account that such a service runs
+as, and what going by that alone costs was seen on CI's Windows. A
+scan on a schedule found a signature of a listed publisher to hold for
+169 files of an app of the Store, the app's own signature of Microsoft
+Corporation for at least 165 of them, and cleared none, each for the
+reason `revocation_unknown`; the same check with the network, asked
+about three of those files by the test's own process, called them
+trusted. So the service has a way of its own between the two, which is
+next, and a setting that says whether it goes that way. At the end of
+a scan on a schedule the service's log says whom the check asked, how
+many files it vouched for, and why not for the others.
 
 ### A check that asks about listed signers
 
-A third way between the two is built, on a branch of its own, and
-[laid out](ROADMAP.md#a-signature-in-the-installed-service-as-laid-out)
-for the installed service, which does not go by it yet.
+A third way between the two, for the service that Windows runs. It is
+built on a branch of its own, with
+[how it came to be so](ROADMAP.md#a-signature-in-the-installed-service-as-laid-out),
+and that branch is not merged yet.
 
 Windows is asked about a signature with what it has stored, as on the
 offline way. Only where that finds a signature that holds, of a
@@ -512,6 +515,37 @@ What a question came to is remembered for a quarter of an hour, and
 "not revoked" no longer than the list that said so is in its time. A
 chain has six seconds for all of its questions.
 
+**With the service's own rights.** A scan that a caller asked for is
+read with the caller's rights, which the service has on around each
+opening and at no other time. The question about a certificate is not
+one of those moments, and the check does not take that on trust: it
+looks at its thread before it asks, and a thread that has anybody's
+identity on asks nobody. The request would otherwise be the caller's
+errand at the publisher's computer, and Windows would judge the list
+as the caller.
+
+**The setting.** Whether the installed service goes this way is a
+setting, `revocation_lists`, which an administrator changes and every
+user may read:
+
+```text
+warden service set revocation-lists off
+```
+
+Switched off, the service asks nothing of the network, as with
+`--offline`: its scans then have the check that every scan of the
+service had before there was this way, and the check that fetches is
+asked about no file. A scan reads the setting once, when it starts,
+and goes one way from its start to its end, so no report is half of
+one and half of the other. As the program comes, the setting is on.
+`warden service status` says how the service is set and whom its check
+asks, and so does every report: [below](#in-a-report).
+
+The setting is the installed service's. A service in a terminal has
+the one way that it was started with, which is Windows' own unless
+`--offline` was given, and where that is another way than the setting
+says, the service says so in its notes.
+
 ## What a trusted signature changes
 
 One thing: the match of a rule that came with a rule bundle is recorded and
@@ -548,7 +582,13 @@ Two kinds of content are never asked about:
 A scan report (from schema 5 on) and a false-positive result (schema 4) carry:
 
 - `trust_check`: whether signatures could be checked, the SHA-256 of the
-  trust list, and how many publishers are on it;
+  trust list, how many publishers are on it, and, from schema 10 on,
+  whom the check asked whether a certificate was revoked (`network`):
+  `never` for nobody, `listed_signers` for the lists of listed
+  publishers, fetched by the check itself, or `as_the_system_sees_fit`
+  where Windows asked. A scan that asked nobody vouches for fewer
+  files than one that asked, on the same computer and on the same day,
+  and its report says which it was;
 - `trust_checks` and `files_trusted`: how many files were asked about, and
   how many of them a trusted publisher had signed;
 - `trust` on each file that was asked about: the publisher and the route,

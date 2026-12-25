@@ -1417,7 +1417,7 @@ out](#the-folders-that-scans-leave-out-and-their-tests).
 
 | Where | What runs | What it shows |
 |---|---|---|
-| In memory, on every system: `tests/settings.rs`, 29 tests | The service's side with a folder for its state in the test's temporary folder, and callers that the test names: a user of the computer, an administrator | An administrator changes the setting, a user reads it and is refused the change and the record, with the code for it, on a connection that goes on. What was set is there for a second service with the same folder. A scan unpacks archives or leaves them closed as the setting says, and one that was running when the setting changed goes on as it began. Settings that cannot be understood, that are of a newer layout, that could have been written by a caller, or that cannot be looked at: what the service does with each, and what it says for how long. The record: the newest changes, how many were left out, lines that cannot be read, a record that cannot be opened, one that a caller could have written. A change that cannot be written is refused and changes nothing. One that was made and that the record cannot take is said to be missing there, in the answers and by a line in the record itself, which is still there after a restart. A record that is full and cannot be put aside loses nothing and says so. Setting the settings after a file of them was put aside leaves a line with who did it. The file of the settings' one layout so far, kept as it was written, is read. Four callers that change the setting at the same time. A setting that the service does not know. Every file that the state can leave is on the list for whoever removes it. What the record lacks is said once for each line, also when two lines in a row could not be written. The line about files that were seen to names the newest ten and counts the older. Settings that are [in the way](#a-file-that-the-service-itself-is-refused) are left as they are until an administrator's change puts a new file in their place, which the record then says; a user's request does not. A record in the way is not replaced, and administrators are told what ends that. The record before the current one, in the way, is neither read back nor written over when the current one is full, and is read again once it is gone. A change that cannot replace settings in the way is refused with what is to be done, and changes nothing; one whose new file cannot even be made is an error like any other, and nobody is told to remove a file. A record whose file another program holds when the service starts is opened by the first change after that program lets go, with a line for what was missed; one that cannot even be looked at is not kept for that run |
+| In memory, on every system: `tests/settings.rs`, 29 tests | The service's side with a folder for its state in the test's temporary folder, and callers that the test names: a user of the computer, an administrator | An administrator changes the setting, a user reads it and is refused the change and the record, with the code for it, on a connection that goes on. What was set is there for a second service with the same folder. A scan unpacks archives or leaves them closed as the setting says, and one that was running when the setting changed goes on as it began. Settings that cannot be understood, that are of a newer layout, that could have been written by a caller, or that cannot be looked at: what the service does with each, and what it says for how long. The record: the newest changes, how many were left out, lines that cannot be read, a record that cannot be opened, one that a caller could have written. A change that cannot be written is refused and changes nothing. One that was made and that the record cannot take is said to be missing there, in the answers and by a line in the record itself, which is still there after a restart. A record that is full and cannot be put aside loses nothing and says so. Setting the settings after a file of them was put aside leaves a line with who did it. A file of each of the settings' two layouts, kept as it was written, is read; one of the first says nothing about lists of revoked certificates, which is then what the program comes with, and the first change writes it in the second. Four callers that change the setting at the same time. A setting that the service does not know. Every file that the state can leave is on the list for whoever removes it. What the record lacks is said once for each line, also when two lines in a row could not be written. The line about files that were seen to names the newest ten and counts the older. Settings that are [in the way](#a-file-that-the-service-itself-is-refused) are left as they are until an administrator's change puts a new file in their place, which the record then says; a user's request does not. A record in the way is not replaced, and administrators are told what ends that. The record before the current one, in the way, is neither read back nor written over when the current one is full, and is read again once it is gone. A change that cannot replace settings in the way is refused with what is to be done, and changes nothing; one whose new file cannot even be made is an error like any other, and nobody is told to remove a file. A record whose file another program holds when the service starts is opened by the first change after that program lets go, with a line for what was missed; one that cannot even be looked at is not kept for that run |
 | Unit tests of the modules: 24 for the state, one of them on Unix only and one on Windows only, 15 for the file of lines, two of them on Windows only, and one for a line of the record | One part of the state with a made-up layout, the file that the log and the record are written to, and the making of a line of the record | The file is replaced whole and says its layout. Six ways for a file not to be what it should be. A file of the layout before is read, and one of a layout that the program has no way to read is put aside. A second file put aside does not take the place of the first, and only the newest three that were seen to are kept. A new file that was left half written changes nothing. A file that is in the way under the new file's name is not what takes the part's place. A file that the service is refused in its own folder is put aside after the tries, and without a look at the files it is left where it is. A line of data is written as it is and through to the disk, the two files of a log never pass their limit, lines of data are not dropped when the file cannot be put aside, and a line that was cut off, at the start or in the middle of a run, does not take the next one with it. A line of data is written as it is or not at all: the longest that is taken has 2,042 bytes, and the lengths after it, a line break and a character that a log would lose are refused, with nothing of them in the file. A file that is in the way, in both ways of not being the service's: a part's file is replaced by the next change and by nothing else, while a file that is busy, one of a newer layout and a broken one of the service's own are not; a log is replaced and a file of data is not; the file before the current one is left alone, not read back though it could be, and not written over by a full file of data. A reason that is too long for a line of the record is cut to the longest beginning that fits, between two characters, with characters of one to four bytes and with ones that JSON writes longer than they are. A file that another program holds: a log is tried again and opened by one of the tries, and a file of data is opened without its file and tries again with every line. The stand-in for the other program is the file opened for nobody else on Windows, and a folder in the file's place elsewhere. If somebody removed the file that was in the way, a change replaces nothing and does not say that it did. On Windows: a file that is marked read-only is replaced all the same, one of the service's own is opened and added to, and a file of data that the program is refused is an error for whoever opens it |
 | As the programs | `warden-service run --console --state <folder>`, started by the test, and `warden service settings`, `set` and `changes` against a service in the test | The folder is made if it is not there, on Unix for the user alone. The program is ended without a word right after it answered a change, and the next one has the setting. Without `--state` a change is refused and says why. A folder that cannot be one is an error at the start. What the command line prints, its exit codes, that a value other than `on` and `off` is refused before anybody is asked, and that nothing the other end sends can rewrite the terminal |
 | [Installed](#the-settings-with-two-real-users), on CI's Windows only | The installed service as the system, the test as an administrator, and a second user as a thread of the test and as a program that Windows starts | The same with two real users of a Windows and the service's own folder: who is refused, what is on the disk, that the second user can neither read nor write the file, that the setting is there after Windows stopped the service and started it, what the service does with settings and with a log that users could change or that belong to one account, what it does with each of five files that the system is refused, with files that are marked read-only, and that the uninstaller removes all of it |
@@ -4112,8 +4112,11 @@ signature.
 | Sets three schedules for the minute after next, by the service's own clock. It finds that minute through the service's answers: a schedule that is set counts as served up to the last moment that the clock has reached, so the date that the answer gives says on which side of a time of day the clock is, and a dozen schedules that are set and taken back find the minute | The first scan ends within the seven minutes that the test waits for it, ran to its end, and is in the history as started by a schedule and read as the service |
 | Has the second user ask for a schedule and for taking one back, ask what the schedules are, and start `warden service schedules` | Both are refused for want of an administrator's rights, and nothing was changed. The user is told the three schedules with their times and how much each scans, and for none which folders, who set it or when. When the scans have run: how each ended and how many places it did not scan; no scan of a schedule is in the history that this user is told; and the command line names none of the folders |
 | Has the second user take away one of the two folders of the first schedule and put a junction in its place, to a folder with a threat in it | One place was not scanned, it is named with "there is a link at its place, and no folder", the files that were read and reported are those of the other folder, and nothing that was found lies behind the link |
-| Has a package of the Store scanned that Windows itself names: the largest in the folder of the Store's apps that has the two files of a package and a manifest, and at most 200 files | From the line that the service's log has about the check of who signed a file: the check was asked; the files that it vouched for and those with a reason that the test knows add up to the files that it was asked about; no file was passed by for another reason than that the revocation of a certificate is not known or that the signature does not cover the file; and a signature was found to hold for more files than the package has files that begin as a program begins. Where files were cleared and the history names every file that is reported, the manifest is not among them and the signature file is |
+| Switches the lists of revoked certificates off before any of this, which is how every installed service was before there was [the setting](#a-check-that-asks-about-listed-signers) | The service answers with the settings and has nothing to say about them, and what it scans with says that its check asks nobody |
+| Has a package of the Store scanned that Windows itself names: the largest in the folder of the Store's apps that has the two files of a package and a manifest, and at most 200 files | The line says that the check asked nobody. From the line that the service's log has about the check of who signed a file: the check was asked; the files that it vouched for and those with a reason that the test knows add up to the files that it was asked about; no file was passed by for another reason than that the revocation of a certificate is not known or that the signature does not cover the file; and a signature was found to hold for more files than the package has files that begin as a program begins. Where files were cleared and the history names every file that is reported, the manifest is not among them and the signature file is |
 | Sets a schedule for everything, and stops its scan once it runs | Windows named at least one drive, the drive that Windows is on is among them, and the scan is in the history and in what a caller is told as stopped |
+| Tries, as itself, whether each computer that the trust list names for lists of revoked certificates can be reached, with a connection that says nothing. Then switches the lists on, and has the same package scanned once more, on a schedule for the minute after next | The service says that its check fetches the lists of listed signers. From the line about the second scan: it says that the check fetched; the files add up as before; they are as many as in the first scan; what is not vouched for is reported and nothing else is; and no fewer files are vouched for than without the lists. Where the test reached every computer and the first scan left files for want of knowing about a certificate, more files have to be vouched for now. Where it did not reach them, that is said and not held against anything |
+| Has a caller ask for a scan of a copy of `cmd.exe`, the second user where there is one: once before the lists are switched on, and once after | Each report says whom its check asked. No answer says that the check found itself with somebody's rights on. With the lists on, and the computers reached, the copy has to be vouched for. Whether a list made the difference is said where the scan without the lists had left it open |
 
 What is not known before a run is collected and said at the end, all
 of it together, so that one run tells as much as it can. And the same
@@ -4190,23 +4193,78 @@ installed service, on a package of Windows' own, for every file of
 it: 165 files that are no program had a signature found to hold, and
 only the package's does that for them. And no file was cleared by it,
 on a computer where Windows had nothing stored about the
-certificates: what is to be done about that is
+certificates. What was done about that is
 [laid out](ROADMAP.md#a-signature-in-the-installed-service-as-laid-out)
-and not built, after [a trial](#what-windows-asks-about-a-certificate-tried)
-of what Windows asks, and of whom.
+and built, after [a trial](#what-windows-asks-about-a-certificate-tried)
+of what Windows asks, and of whom: the service fetches the lists of
+revoked certificates itself where a setting says so, and the run with
+that is next.
 
-**Not shown.** A file that its package clears, with the installed
-service. The installed service stopped under a scan on a schedule by
-Windows' own service manager: the test stops it when nothing runs. A
-restart of the computer, and a schedule that comes due while it is
-off: those are for the virtual machine.
+**With the lists of revoked certificates**, in the run of `406b7f6`
+(run 51766760516), the first with
+[the setting](ROADMAP.md#the-signature-checks-third-step-as-built):
+1,255 tests on Linux and 1,354 on Windows, none failed. What the test
+printed:
+
+- "the installed service's settings, as it comes: (Settings {
+  archives: true, revocation_lists: true }, [])", and after the test
+  had switched the lists off, the service's check said of itself
+  `"network":"never"`.
+- The first scan had ended 183 s after the service was installed and
+  started.
+- The package, with the lists off, as in every run before: "scan 2:
+  finished, 170 files, 170 detected, 1.45 s", and "the check of who
+  signed a file was asked about 170 files and vouched for 0; it asked
+  nobody about a certificate, and went by what Windows had stored. Why
+  not, for those that are reported: 169 revocation_unknown (the first:
+  signed for Microsoft Corporation, which is on the trust list, but it
+  could not be found out whether a certificate of the chain was
+  revoked); 1 invalid (the first: this is the signature file of a
+  package, and a signature does not cover itself)".
+- "the test's own process reaches crl.microsoft.com in 0.006 s" and
+  "www.microsoft.com in 0.013 s".
+- The same package two minutes later, with the lists on: "scan 4:
+  finished, 170 files, 1 detected, 1.42 s", and "the check of who
+  signed a file was asked about 170 files and vouched for 169; where
+  Windows had nothing stored about a certificate of a listed
+  publisher, it fetched the issuer's list of revoked certificates. Why
+  not, for those that are reported: 1 invalid (the first: this is the
+  signature file of a package, and a signature does not cover
+  itself)". And the test: "169 files more were vouched for than with
+  the lists off, of the 169 whose signature held and about whose
+  certificates Windows had nothing stored. 0 of those are left".
+- A scan that the second user asked for with the lists on, of the
+  copy of `cmd.exe`: the report's check says `ListedSigners`, "it was
+  asked about 1 files and vouched for 1", and of the copy: "Trusted {
+  publisher: "Microsoft Windows", route: "windows_catalog", detail:
+  "signed for Microsoft Windows, found in a catalogue of Windows" }".
+  The service's log: "scan 5: started, 1 path, with the caller's
+  rights" and "finished, 1 files, 0 detected, 0.11 s".
+
+So the installed service, which is the system, fetched the lists of
+the package's chain from Microsoft's computers, Windows judged them in
+the service's process, and every file of the package whose signature
+held was cleared: 169 of 169, where it had been 0 of 169 four runs in
+a row. The scan with the lists was no slower than the one without:
+1.42 s and 1.45 s. Of the caller's scan that run says that a file was
+cleared in a scan with the caller's rights while the lists were on,
+and not whether a list was needed for it, since Windows may have
+stored what there is to know about a program of its own; the test has
+scanned the copy once without the lists first, since then.
+
+**Not shown.** The installed service stopped under a scan on a
+schedule by Windows' own service manager: the test stops it when
+nothing runs. A restart of the computer, and a schedule that comes due
+while it is off: those are for the virtual machine. The installed
+service with the lists on, on a computer that is not CI's runner.
 
 ### What Windows asks about a certificate, tried
 
-A trial, and no test of anything that is built. The installed service
-[asks nothing of the network](ARCHITECTURE.md#with-the-callers-rights)
+A trial, and no test of anything that is built. When it was made, the
+installed service
+[asked nothing of the network](ARCHITECTURE.md#with-the-callers-rights)
 about a signature, and on a computer where Windows has nothing stored
-about a signature's certificates it clears no file by one:
+about a signature's certificates such a service clears no file by one:
 [the run above](#scans-on-a-schedule-with-the-installed-service)
 showed that for 169 files. The review proposed to ask in two steps,
 without the network first and with it only about a signature that
@@ -4778,7 +4836,8 @@ hand.
 ### A check that asks about listed signers
 
 A third way for the check to use the network is built, on a branch of
-its own, and no program goes by it yet:
+its own, and the installed service goes by it where its setting says
+so:
 [the roadmap](ROADMAP.md#a-signature-in-the-installed-service-as-laid-out)
 says what it is, and [TRUST.md](TRUST.md#a-check-that-asks-about-listed-signers)
 what it means for a file. In short: Windows is asked about a signature
@@ -4957,17 +5016,51 @@ row that waited for nothing, nobody else is asked. On a developer's
 Windows machine, `cargo test` runs it, and so asks those two computers
 of Microsoft's for these lists.
 
-The last run of the whole suite with all of this, of `c35d4ad`:
-1,239 tests on Linux and 1,334 on Windows, none failed.
+**The service and its setting**, which is
+[the third step](ROADMAP.md#the-signature-checks-third-step-as-built).
+The installed service has two checks, and a setting says which of them
+a scan asks. On every system, 13 tests more:
 
-**Not tested:** anything as the system, which is how the installed
-service would ask. A computer that is set so that Windows turns a
+| Where | What it holds |
+|---|---|
+| The engine (`tests/trust.rs`, 2 tests) | A scanner's sibling with another check has the scanner's detectors and options, and its scans ask the other check and describe it in their reports; no scan of one asks the check of the other. A check that cannot work on the system is described and never asked, on a sibling as on a scanner. A report from before a check said whom it asks is read as one that does not say, and is written again as it was |
+| The check (1 test) and the layers (2 tests) | Each of the three ways says of itself which it is. The check by itself, as the service takes its second one, has the scanner's trust list |
+| The protocol (1 test) | The second setting on the wire, in version 6, and the settings with a field missing or one too many, which are none |
+| The command line (2 tests) | The line about signatures: the list, whom the check asks, then the numbers, so that what the service says it scans with is how a report's line begins. `set revocation-lists off` and `on`, by that name and by the name that the settings file has; the line among the settings and in the status; the record of who changed it; and after a restart |
+| The service, with two stand-ins for the checks that count how often they are asked (`tests/revocation_lists.rs`, 4 tests) | The setting says which of the two a scan asks, and the other is not asked about any file. A user is refused the change. Report and status say whom the check asks. A scan that does not unpack archives still asks the check that the other setting names. What was set is there after a restart, and the log says at the start what is not as the program comes. **One scan, one way:** a scan is held in its first question, the lists are switched off, and the scan is let go; its three files are all asked about of the check that it started with, and its report says that check. The next scan goes the other way from its first file. **A service with one way** says so where the setting says another: ten cases, of a check that asks nobody, one for which Windows asks, one that fetches, one that cannot work on the system and none, each with the setting on and off; three of them have a sentence, in the answer to the change, in `settings`, in `status` and in the log at the start, and the scan asks the one check that there is either way |
+| The service's scans on a schedule (`tests/scheduled.rs`, 1 test) | A scan on a schedule goes by the setting as it is when the scan starts, and the line about its end says whom its check asked, before the reasons |
+
+On CI's Windows, two more. **A thread that acts for somebody else asks
+nobody** (in `src/windows.rs`, beside the code): with an identity
+taken on, as a caller's would be, the question about a certificate
+comes back as one that nobody was asked, no name was looked up and the
+listener of the test heard nothing; with the identity laid down the
+same question is asked and answered. And **the setting with the real
+check** (in `tests/revocation_lists.rs`): the service's own code, the
+real check on both ways, the chain that CI makes, and a listener at
+the address that its certificates name. With the lists switched off
+the signed file is reported as `revocation_unknown` and the listener
+hears nothing. Switched on, the listener hears the publisher's list
+and the authority's asked for, in that order, and the file is vouched
+for. Switched off again, nothing more is heard and the file is
+reported as before: what the check that fetches has learned is its
+own. The installed service, as the system and with Microsoft's own
+lists, is
+[the test of the scans on a schedule](#scans-on-a-schedule-with-the-installed-service).
+
+The last run of the whole suite with all of this, of `406b7f6` (run
+51766760516): 1,255 tests on Linux and 1,354 on Windows, none failed.
+The run before it, of `c554432`, was the last of the first two steps:
+1,242 and 1,339.
+
+**Not tested:** A computer that is set so that Windows turns a
 signature down when it cannot find out about revocation: the rule for
 it is tested with the stand-in, and no machine of this project is set
 so. What Windows goes by when it has a list of its own stored and is
 handed another. A chain of more than one part, which the check does
 not read. A list of a size near the megabyte that the request takes
-at most. And a computer behind a proxy.
+at most. A computer behind a proxy. And the installed service with
+the lists on anywhere but on CI's runner.
 
 ## False positives
 

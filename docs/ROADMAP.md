@@ -4386,7 +4386,8 @@ and the second user is a user of the computer.
 every row but the fourth: all 170 files of the package were reported,
 and the test took that for a way to the package that had failed with
 the service's rights. It had not.
-[The installed service asks nothing of the network](ARCHITECTURE.md#with-the-callers-rights).
+[The installed service asked nothing of the network](ARCHITECTURE.md#with-the-callers-rights),
+as it was then.
 To learn whether a certificate was revoked, Windows may call a server
 that the certificate names; the certificate comes out of the file that
 is scanned; and the service would make that call as the computer. So a
@@ -4409,7 +4410,10 @@ signature, and a rule that is wrong about a signed program is reported
 for every file of it. Whether that is to stay so was the author's to
 decide, and on 2026-12-25 he left it to the agent:
 [what is laid out](#a-signature-in-the-installed-service-as-laid-out)
-is the review's proposal, changed in two things by what a trial showed.
+is the review's proposal, changed by what a trial showed, and
+[built](#the-signature-checks-third-step-as-built) on a branch of its
+own: with the lists of revoked certificates fetched by the service
+itself, the same scan cleared 169 of the 169.
 
 The first run could say none of this. Nobody is handed the report of
 a scan on a schedule, in which every finding says what the check
@@ -4499,12 +4503,12 @@ either.
 
 Laid out on 2026-12-25, on the branch `phase-6-signatures`, which
 starts from the branch of the scans on a schedule. **The check is
-built, on that branch. The installed service does not go by it yet.**
-The layout changed twice on its way, each time because CI's Windows
-showed something that neither the agent nor the review had seen, and
-each time the review agreed to the change before code was written for
-it. What stands here is the third form. Nothing of it is merged
-without the author's word.
+built, and the installed service goes by it where its setting says so,
+on that branch.** The layout changed twice on its way, each time
+because CI's Windows showed something that neither the agent nor the
+review had seen, and each time the review agreed to the change before
+code was written for it. What stands here is the third form. Nothing
+of it is merged without the author's word.
 
 **What it is for.** [The fifth step](#the-fifth-step-as-built) found
 that the installed service clears no file by a signature on a computer
@@ -4677,9 +4681,13 @@ that the package vouches for.
 **As the service itself.** Windows is asked both questions with the
 service's own rights and never with a caller's, as it is asked about a
 signature now: a scan's threads act for a caller only while they open
-something. The request is made on a thread of its own. And Windows
-keeps nothing of a list that it is handed, so nothing that one
-question brought is there for another account to find.
+something. That is the engine's rule, and the check does not take it
+on trust. Before it asks about a certificate it looks at its thread,
+and one that has anybody's identity on asks nobody, looks up no name
+and hands Windows no list; the answer says that this is why. The
+request is made on a thread of its own. And Windows keeps nothing of a
+list that it is handed, so nothing that one question brought is there
+for another account to find.
 
 **Who is called.** The address is written in a certificate of a chain
 that Windows found to hold, up to a root that the computer trusts, for
@@ -4722,8 +4730,8 @@ two:
 
 | Way | Who goes that way | What is asked over the network |
 |---|---|---|
-| With what is stored | `--offline`, the look at a file before it is quarantined, and the installed service as it is | Nothing |
-| About listed signers | Nobody yet. It is laid out for the installed service | The lists of a listed signer's chain, by the check's own request |
+| With what is stored | `--offline`, the look at a file before it is quarantined, and the installed service where its setting is switched off | Nothing |
+| About listed signers | The installed service where its setting is switched on, which it is as the program comes | The lists of a listed signer's chain, by the check's own request |
 | As Windows sees fit | `warden scan`, `warden trust` and the service in a terminal, as before | Whatever Windows asks about a signature, with its own fetcher, in the program's own process: the time stamp's chain as well, and wherever an address sends it on to |
 
 Nothing changes for a scan from the command line. Whether a file is
@@ -4732,13 +4740,18 @@ takes a file away, is found out without any list on every way: a list
 can cost a file the trust, and cannot make it one that may be taken
 away.
 
-**A setting**, which the review asks for before this is released: a
+**A setting**, which the review asked for before this is released: a
 service that runs as the system and calls out needs a way to be told
-not to. For administrators to change, as the setting that is there.
-Off is the first way, exactly what the service does today, and the
-status says which it is. It is built with the third step. Whether it
-is on or off on a computer where nobody set it is the author's to say;
-the review's advice, and the agent's, is on.
+not to. It is `revocation_lists`, beside the setting that was there,
+in the same file: for administrators to change, for every user to
+read, and with who changed it in the record. A scan reads it once,
+when it starts. Off is the first way, with the scanner and the check
+that every scan of the service had before, and the status says which
+it is. [The third step](#the-third-step-as-built) has how it is
+built. Whether it is on or off on a computer where nobody set it is
+the author's to say: it is one constant of the program, which is on,
+by the review's advice and the agent's, until the author says
+otherwise.
 
 **How it is shown.**
 
@@ -4758,7 +4771,13 @@ has the tests and what CI's Windows said in them. In short:
 | That Windows goes by the issuer that it is handed | Windows | The same lists with a wrong issuer: no answer. And another authority of the same name with its own list: an answer, which is why the issuer comes out of the chain and from nowhere else |
 | All of it together, with a real signature | CI's Windows | A chain of three that is made on the runner, whose root the runner is told to trust as it is for the signature tests, and whose two lower certificates name an address of the runner itself. A listener in the test serves lists that were signed with the chain's own keys: both good, and the file is trusted after two requests; the publisher's certificate on its list, the authority's on its list, and the file is not; a list of the wrong issuer; a trust list that names another computer, and the listener hears nothing; a computer that sends its callers elsewhere, wants a login, or does not say how long its answer is; one that never answers, which costs six seconds once; and a scan that is stopped |
 | The lists of the listed publishers' own chains | Windows with a network, and CI's Windows has one | For every certificate below a root in the chains of the files of Microsoft's that the machine has, the list is fetched with the check's own request from the computer that the trust list names, and Windows says what it makes of it, whatever it has stored itself. On CI's runner: seven chains with ten certificates below a root. Each names a list at one of the two computers, each list came in a tenth of a second or less, and none names its certificate. A machine without a network passes with a note. A certificate that names its list elsewhere, a computer that serves what Windows does not take, and a list that names a certificate fail it |
-| The installed service clears a file by a signature | Not yet | With the third step: the test of the fifth step, as it is, whose line in the log says how many files were vouched for |
+| The setting says which of the service's two checks a scan asks, only an administrator changes it, and it is kept | Every system | The real service with two stand-ins for the checks, which count how often they are asked: the one that is not the scan's is not asked about any file |
+| One scan goes one way from its start to its end | Every system | A scan is held in its first question, the setting is switched off, and the scan is let go: all of its files are asked about of the check that it started with, and its report says that check. The next scan goes the other way |
+| A service with one way says so where the setting says another | Every system | Ten cases: a check that asks nobody, one for which Windows asks, one that fetches, one that cannot work on the system, and none, each with the setting on and off |
+| The setting is the difference between a request and none, with the real check | CI's Windows | The service's own code, the real check, the chain that is made on the runner, and a listener at the address that its certificates name. Switched off, the file is reported and the listener hears nothing. Switched on, it hears the two requests and the file is vouched for. Off again: nothing more, and the file is reported as before |
+| A thread that acts for somebody else asks nobody | CI's Windows | The thread takes an identity on, as it would a caller's: no name is looked up, no request is made, and the answer says why. With the identity off it asks as before |
+| The installed service clears a file by a signature, as the system | CI's Windows | [The test of the fifth step](TESTING.md#scans-on-a-schedule-with-the-installed-service), which scans a package of the Store on a schedule twice: with the lists switched off, 0 of 170 files were vouched for, and with them on 169 of 170, the one that is left being the package's signature file, which nothing covers |
+| A caller's scan asks with the service's rights | CI's Windows | The second user has the installed service scan a copy of a program of Windows. The answer would say if the check had found itself with somebody's rights on |
 | A computer that was never asked before | The virtual machine | Not in the session that is planned there, by the review's word: with a later one |
 
 **Not in it.** An authority that answers about one certificate at a
@@ -4771,10 +4790,13 @@ the history, which the review advised, comes after this.
 
 **What can still speak against it.**
 
-All of it ran as the administrator that CI's tests run as. The
-installed service asks as the system: that its request goes out, and
-that Windows judges for it as it did here, is first shown when the
-third step is built and the fifth step's test runs with it.
+The installed service has asked as the system on one kind of
+computer: CI's runner, a server's Windows in a data centre with nothing
+between it and Microsoft's computers. Its requests went out, and
+Windows judged for it as it had for an administrator. A desktop behind
+a home router, a computer of a company with a proxy, which gets no
+answer on this way, and a Windows that was never asked about anything
+are not that computer.
 
 One of the lists that Microsoft's computers served names no day on
 which it runs out, and Windows took it. Such a list never grows too
@@ -4788,8 +4810,9 @@ that Windows turns a signature down for not knowing: the rule for
 that is tested with the stand-in alone. If any of this turns out
 otherwise, the layout is changed first.
 
-The last run of all of it, of `c35d4ad` (run 51756437241): 1,239 tests
-on Linux and 1,334 on Windows, none failed.
+The last run of the first two steps, of `c554432` (run 51762223510),
+with what the review had found: 1,242 tests on Linux and 1,339 on
+Windows, none failed.
 
 **The review of the first two steps**, of `c595f22`. It read the six
 files of the check in full, without most of their tests, and the
@@ -4820,8 +4843,108 @@ marks:
    handed over, the computers that the list names, and the chain made
    on CI's runner. Built. *The review reads the first two steps.*
 3. The installed service goes the second way, and the setting. Its
-   test on CI, and what a report and the status say. *The review
+   test on CI, and what a report and the status say.
+   [Built](#the-signature-checks-third-step-as-built). *The review
    reads it as built.*
+
+###### The signature check's third step, as built
+
+Built on 2026-12-25, on `phase-6-signatures`, after the review had read
+the first two steps and said to go on. **The review has not read this
+step yet.** The setting's place, when a scan reads it, and what "off"
+has to be were the review's, from its reading of the two steps: a
+field of the settings that only administrators change, read once at
+the start of each scan, and off exactly what the service did before.
+The rest is the agent's.
+
+| What | How it is built |
+|---|---|
+| Two ways in one service | The installed service's scanner has the check that asks nobody, as before. Beside it is a sibling of that scanner, which shares its detectors, so that a rule bundle is read once, and has the check that fetches lists. Both checks come from the one function that builds a scanner's check, with the same trust list and the same way to a file's package |
+| The setting | `revocation_lists`, the second field of the settings, in protocol 6: `warden service set revocation-lists on` or `off`. At the installed service only an administrator changes it, every user reads it, and the record of changes has who changed it |
+| One scan, one way | Where a scan starts, a caller's or one on a schedule, it takes the scanner that the settings name at that moment and keeps it to its end. That is the one place that knows of two |
+| Off is what was there | With the setting off a scan has the scanner and the check that every scan of the service had before this step. The second check is asked about no file: nothing is looked up, nothing is requested, and no thread is started for a request, since all of that begins with a question |
+| As the service itself | The check looks at its thread before it asks about a certificate, and a thread that has anybody's identity on asks nobody. The engine calls no check with a caller's rights on, and this holds it there, where it matters |
+| What a report says | `trust_check.network`, in layout 10 of a scan's report: `never`, `listed_signers`, or `as_the_system_sees_fit` where Windows asks. A report from before says nothing there. The command line says it in the line about signatures, before the numbers |
+| What the status says | The setting, and what the service scans with as a scan that started at that moment would have it: the check that the settings name |
+| What the log says | At the end of a scan on a schedule, in the line about the check, whom it asked: "it asked nobody about a certificate, and went by what Windows had stored", or "where Windows had nothing stored about a certificate of a listed publisher, it fetched the issuer's list of revoked certificates". A night in which nobody was to be asked reads otherwise than one in which a list did not come; of that, the reasons after it say why, for the first such file |
+| A service with one way | A service in a terminal has the one check that it was started with, and the setting changes nothing there. Where the setting says another thing than the service does, a note says so to every caller, in `settings` and `status`, and the log has it when the service starts. Where the two agree there is nothing to say |
+| The file of the settings | Layout 2. A file of layout 1 is read: what it says about archives holds, and the setting that it does not have is what the program comes with, as on a computer without a file, so that an update does not make two computers differ by whether somebody once changed another setting there. A file of each layout is kept with the tests, as it was written |
+
+**What CI's Windows showed**, in the first run with this step, of
+`406b7f6` (run 51766760516): 1,255 tests on Linux and 1,354 on
+Windows, none failed.
+
+- The installed service runs as LocalSystem. As it comes, the setting
+  is on, and the service says of its check `"network":"listed_signers"`;
+  switched off by the test, `"network":"never"`. Neither answer had a
+  note.
+- The package of the Store that the runner has, with the lists
+  switched off: "scan 2: finished, 170 files, 170 detected, 1.45 s",
+  and "the check of who signed a file was asked about 170 files and
+  vouched for 0; it asked nobody about a certificate, and went by what
+  Windows had stored. Why not, for those that are reported: 169
+  revocation_unknown [...]; 1 invalid (the first: this is the signature
+  file of a package, and a signature does not cover itself)". That is
+  what [the fifth step](#the-fifth-step-as-built) found.
+- The test's own process reached `crl.microsoft.com` in 0.006 s and
+  `www.microsoft.com` in 0.013 s.
+- The same package with the lists switched on, two minutes later:
+  "scan 4: finished, 170 files, 1 detected, 1.42 s", and "the check of
+  who signed a file was asked about 170 files and vouched for 169;
+  where Windows had nothing stored about a certificate of a listed
+  publisher, it fetched the issuer's list of revoked certificates. Why
+  not, for those that are reported: 1 invalid (the first: this is the
+  signature file of a package, and a signature does not cover
+  itself)". So the request went out as the system, Windows judged the
+  lists in the service's process, and every file whose signature held
+  was cleared: 169 of 169, where it had been none. The scan was no
+  slower for it.
+- A scan that the second user asked for with the lists on, of a copy
+  of `cmd.exe`: "trusted", for Microsoft Windows, found in a catalogue
+  of Windows, and nothing reported. Whether a list had to be fetched
+  for it that run does not say: Windows may have stored what there is
+  to know about a program of its own. The test asks the same scan once
+  without the lists first, since then.
+- With the real check and a listener, in the service's own code: off,
+  nothing heard; on, the two requests and the file vouched for; off
+  again, nothing more.
+- A thread that had taken an identity on asked nobody, and asked again
+  when it had laid it down.
+
+**What the agent decided on the way**, each of it the author's to
+change:
+
+- *The name.* `revocation_lists`. "Signatures" is this project's word
+  for what a signature database holds, and "network" would promise
+  more than the setting does: it is about one thing that the service
+  fetches.
+- *On, where nobody set it.* One constant of the program. The reason
+  is the run above: without the lists, a rule that is wrong about a
+  clean file is reported for every signed file about which Windows has
+  nothing stored, which for the account of a service is most. The
+  review's advice is the same. It is with
+  [the open decisions](#open-decisions).
+- *A report says it, and not only the status.* A report is read later
+  and elsewhere, and "0 of 170 vouched for" means one thing from a
+  check that asked nobody and another from one that asked. That took a
+  new layout of the report, 10, and with it the rule that the command
+  line reads a service's report only in its own layout.
+- *A note only where the setting and the service disagree.* A service
+  in a terminal for which Windows asks says nothing while the setting
+  is on, and says that Windows goes on asking when it is switched off.
+
+**Not in it, and not shown.**
+
+- The history of scans does not say which way a scan went. The report
+  says it and the log says it; the history keeps counts and a few
+  names. It can come with the one number beside a scan's end that the
+  review advised.
+- A computer that is set so that Windows turns a signature down for
+  not knowing, a computer behind a proxy, and a Windows that was never
+  asked about anything: as [above](#a-signature-in-the-installed-service-as-laid-out).
+- The installed service with the lists on has run on CI's runner and
+  nowhere else. It is not in the session that is planned for the
+  virtual machine.
 
 ## Decisions
 
@@ -5040,12 +5163,18 @@ marks:
 | 2026-12-25 | An entry of the trust list names the computers that may be asked for the lists of its publisher's chain, and nobody else is asked: an address elsewhere in a certificate is passed over. The first layout had refused a certificate unless every address in it was at a named computer; since the check itself decides whom it calls, passing over is as safe and loses no file. The agent's, put to the review with the code. |
 | 2026-12-25 | Nobody is asked about a signature that Windows itself turned down because it could not find out whether a certificate was revoked, which a computer can be set to do. Windows does not say then what it missed, the signer's chain or the time stamp's, and the check does not put together an answer that Windows did not give. The agent's, put to the review with the code. |
 | 2026-12-25 | Whether a file is part of the operating system is found out without any list, on every way: a list can cost a file the trust, and is not to make it one that the quarantine takes away. And what is remembered of a package's files is kept apart from what a list said, which is asked anew by its own rules for each file that the package vouches for. Both the agent's, put to the review with the code. |
+| 2026-12-25 | The installed service goes by the check that asks about listed signers where a setting says so: `revocation_lists`, the second field of the settings, which only an administrator changes and a scan reads once, when it starts. Switched off, a scan has the scanner and the check that every scan of the service had before. The protocol is at version 6 for it, a scan's report at layout 10, which says whom its check asked (`trust_check.network`), and the file of the settings at layout 2, with a file of layout 1 still read. The setting's place, when it is read and what off has to be are the review's; the name and the rest are the agent's. Built under the author's word of 2026-12-25 to go on, on the branch that is not merged without the author's word. |
+| 2026-12-25 | Where nobody set it, that setting is on: one constant of the program. The reason is what CI's Windows showed, 0 of 169 signed files of a package cleared without the lists and 169 with them, for the account that an installed service runs as. The review's advice and the agent's. **The author's to say**, and with the open decisions until then. |
 | 2026-12-25 | CI tells its runner to trust a third root of its own making: that of a chain whose certificates name their lists at an address of the runner itself, for the test of the check that asks about listed signers. Under the condition of 2026-11-21: on a hosted runner, which is deleted after the job, and nowhere else. |
 
 ## Open decisions
 
-- **What a signature is worth to the installed service: laid out, and
-  not built.** The installed service asks nothing of the network, so that a file cannot
+- **What a signature is worth to the installed service: built on a
+  branch of its own, with two things for the author.** Whether it is
+  merged, and whether the setting that it brings is on or off where
+  nobody set it: it is on, by one constant. How it came to be so:
+
+  The installed service did not ask anything of the network, so that a file cannot
   make the system call a server of the file's choosing. A signature
   then counts only where Windows has stored that its certificates were
   not revoked, and [on CI's runner](#the-fifth-step-as-built) nothing
@@ -5095,11 +5224,14 @@ marks:
   a computer that the trust list names, and Windows says whether the
   certificate is on it.
   [The layout](#a-signature-in-the-installed-service-as-laid-out) says
-  how, and the check is built as laid out, on that branch. What is
-  left is the service's part: to set the installed service to go that
-  way, with a setting by which an administrator tells it not to.
-  Whether that setting is on or off where nobody chose is the author's
-  to say. None of it is merged without the author's word.
+  how, and the check is built as laid out, on that branch. So is
+  [the service's part](#the-signature-checks-third-step-as-built): the
+  installed service goes that way where a setting says so, and an
+  administrator switches it off with `warden service set
+  revocation-lists off`. On CI's Windows the installed service, as the
+  system, then cleared 169 of the 169 files where it had cleared none.
+  Whether the setting is on or off where nobody chose is the author's
+  to say; it is on. None of it is merged without the author's word.
 - **Real samples, scanned and never run.** Asked on 2026-11-25: whether
   Warden's detection can be measured on real malware, scanned inside the
   offline virtual machine and never executed. The evaluation says it can,
