@@ -18,8 +18,8 @@ use clap::{Args, Subcommand};
 use serde::Serialize;
 use warden_engine::ENGINE_VERSION;
 use warden_trust::{
-    Anchor, Examination, Found, Options, Reason, Revocation, Route, Signer, Trust, TrustList,
-    Verifier,
+    Anchor, Examination, Found, Network, Options, Reason, Revocation, Route, Signer, Trust,
+    TrustList, Verifier,
 };
 
 use crate::EXIT_FOUND;
@@ -120,7 +120,12 @@ pub fn run(command: &TrustCommand) -> anyhow::Result<ExitCode> {
 /// The verifier every command uses: the built-in list, on this system.
 fn verifier(offline: bool) -> anyhow::Result<Verifier> {
     let list = TrustList::builtin().context("the built-in trust list is broken")?;
-    Ok(Verifier::new(list, Options { network: !offline }))
+    let network = if offline {
+        Network::Never
+    } else {
+        Network::AsWindowsSeesFit
+    };
+    Ok(Verifier::new(list, Options { network }))
 }
 
 // --- check ----------------------------------------------------------------
@@ -1120,7 +1125,7 @@ fn survey_text(report: &SurveyReport, duration: Duration, named: bool) -> String
 
 #[cfg(test)]
 mod tests {
-    use warden_trust::{Certificate, RouteReport};
+    use warden_trust::{Certificate, Encoded, RouteReport};
 
     use super::*;
 
@@ -1149,14 +1154,17 @@ mod tests {
                 Certificate {
                     subject: common_name.to_owned(),
                     sha256: "11".repeat(32),
+                    encoded: Encoded::default(),
                 },
                 Certificate {
                     subject: "A root".to_owned(),
                     sha256: "22".repeat(32),
+                    encoded: Encoded::default(),
                 },
             ],
             microsoft_root,
             revocation: Revocation::Checked,
+            accepted: true,
         }
     }
 

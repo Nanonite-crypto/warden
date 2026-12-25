@@ -21,21 +21,25 @@
 //! package. That leaves out signed scripts and installers; for those,
 //! Warden could not say what a signature leaves uncovered.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 use warden_engine::rights;
 use warden_engine::{ByName, Rights};
 
+use crate::asking::{Asked, Asking, Outcome};
 use crate::list::{Anchor, TrustList};
 use crate::package::{self, BlockMap, ByPlace, PackageDigests, PackageFiles, Reached, Sought};
 use crate::sigarea::{self, SignatureArea};
 use crate::signature::{
-    Examination, Found, Origin, Reason, Revocation, Route, RouteReport, Signer, Trust, hex,
+    Certificate, Examination, Found, Origin, Reason, Revocation, Route, RouteReport, Signer, Trust,
+    hex,
 };
 
 /// How many packages are remembered. A survey goes through a package file
@@ -79,22 +83,110 @@ pub(crate) trait Os: Send + Sync {
     /// Asks about the signature of a package, given the bytes of the
     /// package's signature file.
     fn package_signature(&self, signature_file: &[u8]) -> Found;
+
+    /// Finds out whether a certificate is on the list of revoked
+    /// certificates that its issuer keeps: fetches the list where the
+    /// certificate says it is, over the network, and has the system
+    /// judge it. `stopped` says whether the scan that the question is
+    /// for was stopped: a question that is out then is given up, and
+    /// comes back as [`Asked::Stopped`].
+    ///
+    /// Only a check that goes [by listed signers](Network::AboutListed)
+    /// calls this, and by [the rules](crate::asking) for when.
+    fn revoked(&self, question: &Question<'_>, stopped: &dyn Fn() -> bool) -> Asked {
+        let _ = (question, stopped);
+        Asked::NoAnswer("no list can be judged on this system".to_owned())
+    }
+}
+
+/// One question to an authority: whether a certificate was revoked.
+pub(crate) struct Question<'a> {
+    /// The certificate that is asked about.
+    pub certificate: &'a Certificate,
+    /// The certificate above it in the chain: its issuer's.
+    pub issuer: &'a Certificate,
+    /// The computers that may be asked, as the publisher's entry on the
+    /// trust list names them. Never empty.
+    pub computers: &'a [String],
+    /// How long the question may take, for all of the certificate's
+    /// addresses together.
+    pub limit: Duration,
+}
+
+/// How a check may use the network to learn whether a certificate was
+/// revoked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Network {
+    /// Not at all. Only what Windows has stored from earlier checks is
+    /// used, and a certificate that is not in that store counts as
+    /// unknown.
+    Never,
+    /// About the certificates of a listed signer's chain, and nothing
+    /// else, and not through Windows. Windows is asked about a
+    /// signature with what it has stored. Where that finds a signature
+    /// of a publisher on the trust list to hold, and cannot say whether
+    /// a certificate of its chain was revoked, the check fetches the
+    /// list of revoked certificates that the issuer of each certificate
+    /// keeps, with a request of its own that follows nothing and logs
+    /// in nowhere, at a computer that the trust list names for the
+    /// publisher, and Windows says whether the certificate is on that
+    /// list. A file brings no address of its own choosing into this: a
+    /// certificate of anybody's making is that of no listed signer.
+    ///
+    /// A certificate that is on the list which the check fetched is
+    /// revoked for it, whenever the signature was made. Windows itself
+    /// lets a signature stand that is older than the revocation, and
+    /// where Windows has the list stored and says so, nobody is asked
+    /// and that stands.
+    AboutListed,
+    /// As Windows sees fit, with its own fetcher, in the program's own
+    /// process: about the signer's chain, about the chain of a
+    /// signature's time stamp, and about what else it finds to ask, at
+    /// whatever address it is sent to.
+    #[default]
+    AsWindowsSeesFit,
 }
 
 /// How a check is to go about its work.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Options {
-    /// Whether Windows may ask a certificate authority over the network
-    /// if a certificate was revoked. Without it, only what Windows has
-    /// stored from earlier checks is used, and a certificate that is not
-    /// in that store counts as unknown.
-    pub network: bool,
+    /// How far the network may be used to learn whether a certificate
+    /// was revoked.
+    pub network: Network,
 }
 
-impl Default for Options {
-    fn default() -> Self {
-        Self { network: true }
+/// What a check carries through its routes: its scan's word for
+/// "stopped", and what came of asking an authority, route by route.
+struct Carried<'a> {
+    stopped: &'a dyn Fn() -> bool,
+    /// Whether the lists of a signer's chain may be asked for.
+    lists: bool,
+    said: RefCell<Vec<(Route, String)>>,
+}
+
+impl<'a> Carried<'a> {
+    fn by(stopped: &'a dyn Fn() -> bool) -> Self {
+        Self {
+            stopped,
+            lists: true,
+            said: RefCell::new(Vec::new()),
+        }
     }
+
+    /// The same, for a check that goes by what Windows says alone.
+    fn asking_for_no_list(mut self) -> Self {
+        self.lists = false;
+        self
+    }
+
+    fn say(&self, route: Route, what: String) {
+        self.said.borrow_mut().push((route, what));
+    }
+}
+
+/// A check that no scan stops.
+fn never_stopped() -> bool {
+    false
 }
 
 /// What is remembered about one package's folder.
@@ -120,6 +212,12 @@ pub struct Verifier {
     /// The way to a file's package for a check that may go by no name,
     /// if the program has one.
     by_place: Option<Arc<dyn ByPlace>>,
+    /// What the check has asked of authorities, if it goes
+    /// [by listed signers](Network::AboutListed).
+    asking: Option<Asking>,
+    /// How the check may use the network: what it says of itself in a
+    /// report.
+    network: Network,
 }
 
 impl std::fmt::Debug for Verifier {
@@ -129,6 +227,8 @@ impl std::fmt::Debug for Verifier {
             .field("publishers", &self.list.len())
             .field("available", &self.os.available())
             .field("packages_by_place", &self.by_place.is_some())
+            .field("network", &self.network)
+            .field("asking", &self.asking)
             .finish()
     }
 }
@@ -138,16 +238,43 @@ impl Verifier {
     /// `list`.
     #[must_use]
     pub fn new(list: TrustList, options: Options) -> Self {
-        Self::with_os(list, crate::system(options))
+        let network = options.network;
+        let asking = (network == Network::AboutListed).then(Asking::new);
+        let mut verifier = Self::with_os(list, crate::system(options));
+        verifier.asking = asking;
+        verifier.network = network;
+        verifier
     }
 
+    /// A verifier that asks `os` in the place of the system. What `os`
+    /// does with the network is its own affair: this verifier says of
+    /// itself that it asks nobody, unless it is made to
+    /// [ask about listed signers](Self::asking_about_listed).
     pub(crate) fn with_os(list: TrustList, os: Box<dyn Os>) -> Self {
         Self {
             list,
             os,
             packages: Mutex::new(HashMap::new()),
             by_place: None,
+            asking: None,
+            network: Network::Never,
         }
+    }
+
+    /// The same verifier, which goes
+    /// [by listed signers](Network::AboutListed) and keeps what it asked
+    /// in `asking`.
+    #[cfg(test)]
+    pub(crate) fn asking_about_listed(mut self, asking: Asking) -> Self {
+        self.asking = Some(asking);
+        self.network = Network::AboutListed;
+        self
+    }
+
+    /// How this check may use the network.
+    #[must_use]
+    pub fn network(&self) -> Network {
+        self.network
     }
 
     /// Gives the check a way to a file's package for a scan that goes
@@ -204,6 +331,16 @@ impl Verifier {
         scanned: Option<&[u8; 32]>,
         every_route: bool,
     ) -> Examination {
+        self.examine_path(path, scanned, every_route, Carried::by(&never_stopped))
+    }
+
+    fn examine_path(
+        &self,
+        path: &Path,
+        scanned: Option<&[u8; 32]>,
+        every_route: bool,
+        carried: Carried<'_>,
+    ) -> Examination {
         if !self.os.available() {
             return refused(
                 None,
@@ -212,7 +349,14 @@ impl Verifier {
             );
         }
         match open_for_check(path) {
-            Ok(file) => self.examine_held(file, scanned, every_route, ByName::AsItself(path), None),
+            Ok(file) => self.examine_held(
+                file,
+                scanned,
+                every_route,
+                ByName::AsItself(path),
+                None,
+                carried,
+            ),
             Err(error) => refused(
                 None,
                 Reason::NotChecked,
@@ -256,6 +400,23 @@ impl Verifier {
         every_route: bool,
         by_name: ByName<'_>,
     ) -> Examination {
+        self.examine_open_while(open, scanned, every_route, by_name, &never_stopped)
+    }
+
+    /// [`examine_open`](Self::examine_open) for a scan that can be
+    /// stopped: `stopped` says whether it was. A check that goes
+    /// [by listed signers](Network::AboutListed) can wait for an
+    /// authority's answer, and does not wait on when its scan is
+    /// stopped. Nothing else in a check takes long.
+    #[must_use]
+    pub fn examine_open_while(
+        &self,
+        open: &File,
+        scanned: Option<&[u8; 32]>,
+        every_route: bool,
+        by_name: ByName<'_>,
+        stopped: &dyn Fn() -> bool,
+    ) -> Examination {
         if !self.os.available() {
             return refused(
                 None,
@@ -279,7 +440,14 @@ impl Verifier {
             }
         };
         match opened {
-            Ok(file) => self.examine_held(file, scanned, every_route, by_name, Some(open)),
+            Ok(file) => self.examine_held(
+                file,
+                scanned,
+                every_route,
+                by_name,
+                Some(open),
+                Carried::by(stopped),
+            ),
             Err(error) => refused(
                 None,
                 Reason::NotChecked,
@@ -305,6 +473,7 @@ impl Verifier {
         every_route: bool,
         by_name: ByName<'_>,
         as_scanned: Option<&File>,
+        carried: Carried<'_>,
     ) -> Examination {
         let rights = by_name.rights();
         let unreadable = |error: io::Error| {
@@ -346,10 +515,14 @@ impl Verifier {
                     SignatureArea::Untidy(why) => Found::Invalid {
                         why: format!("{why}, so what the file carries as a signature does not count"),
                     },
-                    SignatureArea::Tidy => self.os.embedded(&file),
+                    SignatureArea::Tidy => {
+                        self.settled(route, &carried, self.os.embedded(&file))
+                    }
                 },
                 Route::WindowsCatalog => match &area {
-                    SignatureArea::NoTable => self.os.catalog(&file),
+                    SignatureArea::NoTable => {
+                        self.settled(route, &carried, self.os.catalog(&file))
+                    }
                     SignatureArea::NotExecutable => Found::NotApplicable {
                         why: "the file is no Windows executable, and only those are looked up in the catalogues".to_owned(),
                     },
@@ -365,7 +538,7 @@ impl Verifier {
                 Route::Package => match by_name.path() {
                     None => match (&self.by_place, as_scanned) {
                         (Some(way), Some(open)) => {
-                            self.by_where_it_is(way.as_ref(), open, &mut file, &sha256)
+                            self.by_where_it_is(way.as_ref(), open, &mut file, &sha256, &carried)
                         }
                         _ => Found::NotApplicable {
                             why: NO_PACKAGE_BY_NO_NAME.to_owned(),
@@ -373,7 +546,7 @@ impl Verifier {
                     },
                     Some(path) => match rights::with(rights, || package::locate(path)) {
                         Ok(Some((folder, name))) => {
-                            self.in_package(&folder, &name, &mut file, &sha256, rights)
+                            self.in_package(&folder, &name, &mut file, &sha256, rights, &carried)
                         }
                         Ok(None) => Found::Nothing,
                         Err(error) => Found::Failed {
@@ -398,7 +571,7 @@ impl Verifier {
             routes.push(RouteReport { route, found });
         }
 
-        let trust = trusted.unwrap_or_else(|| self.why_not(&area, &routes));
+        let trust = trusted.unwrap_or_else(|| self.why_not(&area, &routes, &carried.said.borrow()));
         Examination {
             sha256: Some(sha256_text),
             executable: Some(area != SignatureArea::NotExecutable),
@@ -418,9 +591,21 @@ impl Verifier {
     /// signature of the system counts whether or not its certificates
     /// could be looked up, and where Windows could not be asked at all the
     /// answer is [`Origin::Unknown`] and not "no".
+    ///
+    /// So no list of revoked certificates is asked for here, whichever
+    /// way the check uses [the network](Network): the answer would not
+    /// turn on it, and a list that names a certificate of Windows'
+    /// chain is not to take the protection off the files of Windows.
+    /// The examination that comes back is what Windows said, and no
+    /// more.
     #[must_use]
     pub fn origin(&self, path: &Path) -> (Examination, Origin) {
-        let examination = self.examine(path, None, true);
+        let examination = self.examine_path(
+            path,
+            None,
+            true,
+            Carried::by(&never_stopped).asking_for_no_list(),
+        );
         let origin = self.origin_in(&examination);
         (examination, origin)
     }
@@ -469,9 +654,108 @@ impl Verifier {
         }
     }
 
+    /// What a route finds: what Windows says, and for a check that
+    /// goes [by listed signers](Network::AboutListed), what the lists
+    /// of the signer's chain add to it.
+    ///
+    /// `found` is Windows' answer about the route, with what Windows
+    /// has stored: about the signature in the file, about the file's
+    /// hash in a catalogue, or about the signature of a package that
+    /// vouches for the file. If it is a signature of a listed publisher
+    /// that Windows calls good, of which Windows cannot say whether a
+    /// certificate was revoked, every certificate of the signer's chain
+    /// below the root is asked about, as [the rules](crate::asking)
+    /// allow. A signature that Windows turned down for not knowing is
+    /// not asked about: the first of the two answers is missing then.
+    ///
+    /// The answer is put together from two that are Windows': the
+    /// signature holds, and none of those certificates is on its
+    /// issuer's list now. One that is on its list makes the signature
+    /// one that does not hold, and one that nothing is known of leaves
+    /// the answer as it was.
+    ///
+    /// The two are about the same certificates. The chain is the one
+    /// that Windows built for this signature and found to hold, and a
+    /// certificate's issuer is the certificate after it in that chain
+    /// and nothing else: Windows, handed a list, does not ask whether
+    /// the key of the issuer that it is handed signed the certificate
+    /// (`docs/TESTING.md`, "What Windows asks about a certificate,
+    /// tried").
+    ///
+    /// Whether a file is [part of the operating system](Self::origin)
+    /// is found out without any of this.
+    fn settled(&self, route: Route, carried: &Carried<'_>, found: Found) -> Found {
+        let Some(asking) = self.asking.as_ref().filter(|_| carried.lists) else {
+            return found;
+        };
+        let Found::Valid { mut signer, place } = found else {
+            return found;
+        };
+        let asked = match self.list.publisher_of(&signer) {
+            Some(publisher) if signer.revocation == Revocation::Unknown => {
+                if !signer.accepted {
+                    // The first of the two answers is missing: Windows
+                    // did not call this signature good. It may have
+                    // missed more than the lists of the signer's chain
+                    // can tell, the time stamp's certificates for one.
+                    Outcome::Stays(
+                        "nobody was asked, because Windows itself turned the signature down for not knowing that, as this computer is set to, and the check does not overrule it"
+                            .to_owned(),
+                    )
+                } else if publisher.revocation_hosts.is_empty() {
+                    Outcome::Stays(
+                        "nobody was asked, because the trust list names no computer that may be asked about this publisher's certificates"
+                            .to_owned(),
+                    )
+                } else {
+                    asking.about(
+                        &signer.chain,
+                        carried.stopped,
+                        &|certificate, issuer, left| {
+                            self.os.revoked(
+                                &Question {
+                                    certificate,
+                                    issuer,
+                                    computers: &publisher.revocation_hosts,
+                                    limit: left,
+                                },
+                                carried.stopped,
+                            )
+                        },
+                    )
+                }
+            }
+            // Not a listed publisher's, or known to Windows already:
+            // nobody is asked.
+            _ => return Found::Valid { signer, place },
+        };
+        match asked {
+            // Asking's word for all of them, which nothing else can
+            // give.
+            Outcome::NotRevoked(_every_one) => {
+                signer.revocation = Revocation::Checked;
+                Found::Valid { signer, place }
+            }
+            Outcome::Revoked(whose) => Found::Invalid {
+                why: format!(
+                    "the certificate of {whose} in the signer's chain is on its issuer's list of revoked certificates now; whether it was when the file was signed is not asked"
+                ),
+            },
+            Outcome::Stays(why) => {
+                carried.say(route, why);
+                Found::Valid { signer, place }
+            }
+        }
+    }
+
     /// Says why no route made the file trusted, by the route that came
     /// closest.
-    fn why_not(&self, area: &SignatureArea, routes: &[RouteReport]) -> Trust {
+    fn why_not(
+        &self,
+        area: &SignatureArea,
+        routes: &[RouteReport],
+        said: &[(Route, String)],
+    ) -> Trust {
         let signed = routes.iter().filter_map(|report| match &report.found {
             Found::Valid { signer, .. } => Some((report.route, signer)),
             _ => None,
@@ -479,11 +763,19 @@ impl Verifier {
         let mut not_listed = None;
         for (route, signer) in signed {
             if self.list.publisher_of(signer).is_some() {
-                // On the list, so what kept it from counting is revocation.
+                // On the list, so what kept it from counting is
+                // revocation. A check that asks authorities says what
+                // came of that.
+                let asked = said
+                    .iter()
+                    .rev()
+                    .find(|(of, _)| *of == route)
+                    .map(|(_, what)| format!(": {what}"))
+                    .unwrap_or_default();
                 return Trust::NotTrusted {
                     reason: Reason::RevocationUnknown,
                     detail: format!(
-                        "signed for {}, which is on the trust list, but it could not be found out whether a certificate of the chain was revoked",
+                        "signed for {}, which is on the trust list, but it could not be found out whether a certificate of the chain was revoked{asked}",
                         signer.common_name
                     ),
                 };
@@ -572,6 +864,7 @@ impl Verifier {
         file: &mut File,
         sha256: &[u8; 32],
         rights: Option<&dyn Rights>,
+        carried: &Carried<'_>,
     ) -> Found {
         let package = match rights {
             // Read afresh, with the rights at hand, and not kept: what
@@ -582,9 +875,10 @@ impl Verifier {
         };
         // The folder as it is written for people: the file was found
         // by the form of its path that a scan walks by.
-        Self::vouched(&package, name, file, sha256, || {
+        let found = Self::vouched(&package, name, file, sha256, || {
             warden_path::shown(folder).display().to_string()
-        })
+        });
+        self.settled(Route::Package, carried, found)
     }
 
     /// The package route for a file that is open, in a check that may
@@ -602,6 +896,7 @@ impl Verifier {
         open: &File,
         file: &mut File,
         sha256: &[u8; 32],
+        carried: &Carried<'_>,
     ) -> Found {
         match way.package_of(open) {
             Sought::NoPackage => Found::Nothing,
@@ -622,7 +917,8 @@ impl Verifier {
                         why: error.to_string(),
                     }),
                 };
-                Self::vouched(&package, &name, file, sha256, || place.clone())
+                let found = Self::vouched(&package, &name, file, sha256, || place.clone());
+                self.settled(Route::Package, carried, found)
             }
         }
     }
@@ -690,7 +986,13 @@ impl Verifier {
         }
     }
 
-    /// What a package's folder is worth, looked up once and remembered.
+    /// What a package's folder is worth, looked up once and remembered:
+    /// what Windows says of its signature with what Windows has stored,
+    /// and which files it describes. What the lists of the signer's
+    /// chain say is no part of this. That is asked for each file that
+    /// the package vouches for ([`settled`](Self::settled)), and
+    /// remembered by [its own rules](crate::asking), which let go of an
+    /// answer after a quarter of an hour.
     fn package(&self, folder: &Path) -> Arc<Package> {
         let remembered = |packages: &Mutex<HashMap<PathBuf, Arc<Package>>>| {
             packages
@@ -831,16 +1133,20 @@ pub mod stand_in {
     use std::io;
     use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Mutex, PoisonError};
+    use std::time::Duration;
 
     use base64::Engine as _;
     use sha2::{Digest, Sha256};
 
-    use super::{Os, Verifier};
+    pub use crate::asking::Asked;
+
+    use super::{Os, Question, Verifier};
     use crate::list::TrustList;
     use crate::package::{
         BLOCK_BYTES, BLOCK_MAP_FILE, CONTENT_TYPES_FILE, SIGNATURE_FILE, unsigned_signature_file,
     };
-    use crate::signature::{Certificate, Found, Revocation, Signer};
+    use crate::signature::{Certificate, Encoded, Found, Revocation, Signer};
 
     /// What [`package_in`] writes as the file that says what kinds of
     /// file a package holds.
@@ -905,6 +1211,29 @@ pub mod stand_in {
         std::fs::write(root.join(SIGNATURE_FILE), unsigned_signature_file(&digests))
     }
 
+    /// What is found out about a certificate when its issuer's list is
+    /// asked for: handed the certificate, its issuer and the computers
+    /// that may be asked.
+    pub struct Authority(
+        #[allow(clippy::type_complexity)]
+        pub  Box<dyn Fn(&Certificate, &Certificate, &[String]) -> Asked + Send + Sync>,
+    );
+
+    impl std::fmt::Debug for Authority {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("Authority")
+        }
+    }
+
+    impl Default for Authority {
+        /// One that nobody reaches.
+        fn default() -> Self {
+            Self(Box::new(|_, _, _| {
+                Asked::NoAnswer("the stand-in has no authority to ask".to_owned())
+            }))
+        }
+    }
+
     /// The answers to give, and how often each question was asked.
     #[derive(Debug)]
     pub struct Answers {
@@ -914,6 +1243,9 @@ pub mod stand_in {
         pub catalog: Found,
         /// What the signature of any package is worth.
         pub package: Found,
+        /// What is found out about a certificate when its issuer's list
+        /// is asked for.
+        pub authority: Authority,
         /// How often the embedded route was asked.
         pub embedded_asked: AtomicUsize,
         /// How often the catalogue route was asked.
@@ -922,6 +1254,10 @@ pub mod stand_in {
         pub package_asked: AtomicUsize,
         /// How often an open file was opened once more for a check.
         pub opened_once_more: AtomicUsize,
+        /// How often an authority was asked about a certificate.
+        pub authority_asked: AtomicUsize,
+        /// How long each of those questions was allowed to take.
+        pub authority_limits: Mutex<Vec<Duration>>,
     }
 
     impl Default for Answers {
@@ -930,10 +1266,13 @@ pub mod stand_in {
                 embedded: Found::Nothing,
                 catalog: Found::Nothing,
                 package: Found::Nothing,
+                authority: Authority::default(),
                 embedded_asked: AtomicUsize::new(0),
                 catalog_asked: AtomicUsize::new(0),
                 package_asked: AtomicUsize::new(0),
                 opened_once_more: AtomicUsize::new(0),
+                authority_asked: AtomicUsize::new(0),
+                authority_limits: Mutex::new(Vec::new()),
             }
         }
     }
@@ -957,6 +1296,18 @@ pub mod stand_in {
         fn package_signature(&self, _: &[u8]) -> Found {
             self.package_asked.fetch_add(1, Ordering::Relaxed);
             self.package.clone()
+        }
+
+        fn revoked(&self, question: &Question<'_>, stopped: &dyn Fn() -> bool) -> Asked {
+            if stopped() {
+                return Asked::Stopped;
+            }
+            self.authority_asked.fetch_add(1, Ordering::SeqCst);
+            self.authority_limits
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(question.limit);
+            (self.authority.0)(question.certificate, question.issuer, question.computers)
         }
     }
 
@@ -988,26 +1339,31 @@ pub mod stand_in {
                 Certificate {
                     subject: common_name.to_owned(),
                     sha256: "11".repeat(32),
+                    encoded: Encoded::default(),
                 },
                 Certificate {
                     subject: "A root".to_owned(),
                     sha256: "22".repeat(32),
+                    encoded: Encoded::default(),
                 },
             ],
             microsoft_root,
             revocation: Revocation::Checked,
+            accepted: true,
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    use super::stand_in::{Answers, signer, valid, verifier};
+    use super::stand_in::{Answers, Authority, signer, valid, verifier};
     use super::*;
+    use crate::asking::tests::Turned;
     use crate::package::{BLOCK_MAP_FILE, CONTENT_TYPES_FILE, SIGNATURE_FILE};
     use crate::sigarea::{executable_with_table, table_with_signature};
+    use crate::signature::Encoded;
 
     const LIST: &str = r#"
 [[publisher]]
@@ -1167,6 +1523,767 @@ machine = "a test"
             reason(&verifier.trust(&path, None)),
             Some(Reason::RevocationUnknown)
         );
+    }
+
+    // --- A check that asks about listed signers ---------------------------
+
+    /// The test list, with a computer that may be asked for its one
+    /// publisher.
+    fn list_that_names_a_computer() -> TrustList {
+        TrustList::parse(&LIST.replace(
+            "signs =",
+            "revocation_hosts = [\"lists.example.com\"]\nsigns =",
+        ))
+        .expect("the test list with a computer")
+    }
+
+    /// The same signer, of whose chain Windows cannot say whether a
+    /// certificate was revoked.
+    fn not_known(mut signer: Signer) -> Signer {
+        signer.revocation = Revocation::Unknown;
+        signer
+    }
+
+    /// The same signer, with an authority's certificate between its own
+    /// and the root.
+    fn with_an_authority_between(mut signer: Signer) -> Signer {
+        signer.chain.insert(
+            1,
+            Certificate {
+                subject: "An authority".to_owned(),
+                sha256: "33".repeat(32),
+                encoded: Encoded::default(),
+            },
+        );
+        signer
+    }
+
+    /// A verifier that goes by listed signers, asks `answers` in place
+    /// of Windows and of an authority, and counts time by a clock that
+    /// the test turns.
+    fn asks(list: TrustList, answers: Answers) -> (Verifier, &'static Answers, Arc<Turned>) {
+        let answers: &'static Answers = Box::leak(Box::new(answers));
+        let clock = Arc::new(Turned::default());
+        let verifier = Verifier::with_os(list, Box::new(answers))
+            .asking_about_listed(Asking::by(clock.clone()));
+        (verifier, answers, clock)
+    }
+
+    /// An authority whose list names no certificate.
+    fn not_revoked() -> Authority {
+        Authority(Box::new(|_, _, _| Asked::NotRevoked(None)))
+    }
+
+    fn detail(trust: &Trust) -> &str {
+        match trust {
+            Trust::NotTrusted { detail, .. } => detail,
+            Trust::Trusted { .. } => panic!("the file is trusted"),
+        }
+    }
+
+    const ON_THE_LIST_NOW: &str = "in the signer's chain is on its issuer's list of revoked certificates now; whether it was when the file was signed is not asked";
+
+    #[test]
+    fn a_check_by_listed_signers_asks_for_the_list_and_puts_the_two_answers_together() {
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let path = write(&dir, "tool.exe", &signed_executable());
+        let asked: &'static Mutex<Vec<(String, String, Vec<String>)>> =
+            Box::leak(Box::new(Mutex::new(Vec::new())));
+        let (verifier, answers, _) = asks(
+            list_that_names_a_computer(),
+            Answers {
+                embedded: valid(not_known(listed())),
+                authority: Authority(Box::new(move |certificate, issuer, computers| {
+                    asked.lock().unwrap().push((
+                        certificate.subject.clone(),
+                        issuer.subject.clone(),
+                        computers.to_vec(),
+                    ));
+                    Asked::NotRevoked(None)
+                })),
+                ..Answers::default()
+            },
+        );
+        let examination = verifier.examine(&path, None, false);
+        assert_eq!(
+            examination.trust,
+            Trust::Trusted {
+                publisher: "Example".to_owned(),
+                route: Route::Embedded
+            }
+        );
+        // Windows was asked about the signature once. What the route
+        // found is the signer that Windows named, with the one thing
+        // added that the list said.
+        assert_eq!(answers.embedded_asked.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            examination.routes[0].found,
+            valid(listed()),
+            "{examination:?}"
+        );
+        // One certificate stands below the root, and it was asked about
+        // once: with the certificate after it in the chain as its
+        // issuer, and with the computers that the publisher's entry
+        // names.
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [(
+                "Example Ltd".to_owned(),
+                "A root".to_owned(),
+                vec!["lists.example.com".to_owned()]
+            )]
+        );
+
+        // The next file of that publisher: Windows is asked about its
+        // signature, and nobody about the certificate.
+        let other = write(&dir, "other.exe", &signed_executable());
+        assert!(verifier.trust(&other, None).is_trusted());
+        assert_eq!(answers.authority_asked.load(Ordering::SeqCst), 1);
+        assert_eq!(answers.embedded_asked.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn nothing_is_asked_about_a_signature_that_is_no_listed_signers_or_does_not_hold() {
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let path = write(&dir, "tool.exe", &signed_executable());
+        for (found, reason_wanted) in [
+            // Somebody who is not on the list, whatever Windows knows
+            // about the certificates: a certificate of anybody's making
+            // names an address of anybody's choosing.
+            (valid(not_known(stranger())), Reason::NotListed),
+            (valid(stranger()), Reason::NotListed),
+            // The names of a listed publisher without its chain.
+            (
+                valid(not_known(signer("Example Ltd", "Example Ltd", false))),
+                Reason::NotListed,
+            ),
+            (
+                Found::Invalid {
+                    why: "the file was changed after it was signed".to_owned(),
+                },
+                Reason::Invalid,
+            ),
+            (
+                Found::Failed {
+                    why: "Windows could not be asked".to_owned(),
+                },
+                Reason::NotChecked,
+            ),
+            (Found::Nothing, Reason::NoSignature),
+        ] {
+            let (verifier, answers, _) = asks(
+                list_that_names_a_computer(),
+                Answers {
+                    embedded: found.clone(),
+                    authority: Authority(Box::new(|_, _, _| panic!("nobody is asked"))),
+                    ..Answers::default()
+                },
+            );
+            let trust = verifier.trust(&path, None);
+            assert_eq!(reason(&trust), Some(reason_wanted), "{found:?}");
+            assert_eq!(answers.authority_asked.load(Ordering::SeqCst), 0);
+            assert_eq!(answers.embedded_asked.load(Ordering::Relaxed), 1);
+        }
+    }
+
+    #[test]
+    fn nothing_is_asked_where_windows_knows_already() {
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let path = write(&dir, "tool.exe", &signed_executable());
+        let (verifier, answers, _) = asks(
+            list_that_names_a_computer(),
+            Answers {
+                embedded: valid(listed()),
+                authority: Authority(Box::new(|_, _, _| panic!("nobody is asked"))),
+                ..Answers::default()
+            },
+        );
+        assert!(verifier.trust(&path, None).is_trusted());
+        assert_eq!(answers.embedded_asked.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn a_check_on_another_way_asks_for_no_list() {
+        // With what is stored, and as Windows sees fit: the check
+        // itself asks nobody on either.
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let path = write(&dir, "tool.exe", &signed_executable());
+        let (verifier, answers) = verifier(
+            list_that_names_a_computer(),
+            Answers {
+                embedded: valid(not_known(listed())),
+                authority: Authority(Box::new(|_, _, _| panic!("nobody is asked"))),
+                ..Answers::default()
+            },
+        );
+        let trust = verifier.trust(&path, None);
+        assert_eq!(reason(&trust), Some(Reason::RevocationUnknown));
+        assert!(detail(&trust).ends_with("was revoked"), "{trust:?}");
+        assert_eq!(answers.embedded_asked.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn a_signature_that_windows_turned_down_for_not_knowing_has_nobody_asked() {
+        // A computer can be set so that Windows turns a signature down
+        // when it cannot find out whether a certificate was revoked.
+        // The check then knows who signed, and does not know what
+        // Windows missed. It asks nobody, and does not put together an
+        // answer that Windows did not give.
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let path = write(&dir, "tool.exe", &signed_executable());
+        let mut turned_down = not_known(listed());
+        turned_down.accepted = false;
+        let (verifier, answers, _) = asks(
+            list_that_names_a_computer(),
+            Answers {
+                embedded: valid(turned_down),
+                authority: Authority(Box::new(|_, _, _| panic!("nobody is asked"))),
+                ..Answers::default()
+            },
+        );
+        let trust = verifier.trust(&path, None);
+        assert_eq!(reason(&trust), Some(Reason::RevocationUnknown));
+        assert!(
+            detail(&trust).ends_with(
+                ": nobody was asked, because Windows itself turned the signature down for not knowing that, as this computer is set to, and the check does not overrule it"
+            ),
+            "{trust:?}"
+        );
+        assert_eq!(answers.authority_asked.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_publisher_for_whom_the_list_names_no_computer_has_nobody_asked() {
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let path = write(&dir, "tool.exe", &signed_executable());
+        let (verifier, answers, _) = asks(
+            list(),
+            Answers {
+                embedded: valid(not_known(listed())),
+                authority: Authority(Box::new(|_, _, _| panic!("nobody is asked"))),
+                ..Answers::default()
+            },
+        );
+        let trust = verifier.trust(&path, None);
+        assert_eq!(reason(&trust), Some(Reason::RevocationUnknown));
+        assert!(
+            detail(&trust).contains("nobody was asked, because the trust list names no computer"),
+            "{trust:?}"
+        );
+        assert_eq!(answers.embedded_asked.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn a_certificate_that_is_on_its_issuers_list_now_costs_every_file_of_it_the_trust() {
+        // Two files with the same certificate, and its issuer's list
+        // names it. Neither is trusted, and the second without a new
+        // question: what is remembered is which answer it was.
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let one = write(&dir, "one.exe", &signed_executable());
+        let two = write(&dir, "two.exe", &signed_executable());
+        let (verifier, answers, _) = asks(
+            list_that_names_a_computer(),
+            Answers {
+                embedded: valid(not_known(listed())),
+                authority: Authority(Box::new(|_, _, _| Asked::Revoked)),
+                ..Answers::default()
+            },
+        );
+        for path in [&one, &two, &one] {
+            let examination = verifier.examine(path, None, false);
+            assert_eq!(reason(&examination.trust), Some(Reason::Invalid));
+            assert_eq!(
+                detail(&examination.trust),
+                format!("the certificate of Example Ltd {ON_THE_LIST_NOW}")
+            );
+            // The route says so too: a signature that does not hold.
+            assert!(
+                matches!(&examination.routes[0].found, Found::Invalid { .. }),
+                "{examination:?}"
+            );
+        }
+        assert_eq!(answers.authority_asked.load(Ordering::SeqCst), 1);
+        assert_eq!(answers.embedded_asked.load(Ordering::Relaxed), 3);
+
+        // And a certificate further up: the signer's own is good, and
+        // its authority's is on the root's list.
+        let (verifier, answers, _) = asks(
+            list_that_names_a_computer(),
+            Answers {
+                embedded: valid(not_known(with_an_authority_between(listed()))),
+                authority: Authority(Box::new(|certificate, _, _| {
+                    if certificate.subject == "An authority" {
+                        Asked::Revoked
+                    } else {
+                        Asked::NotRevoked(None)
+                    }
+                })),
+                ..Answers::default()
+            },
+        );
+        for path in [&one, &two] {
+            let trust = verifier.trust(path, None);
+            assert_eq!(reason(&trust), Some(Reason::Invalid));
+            assert_eq!(
+                detail(&trust),
+                format!("the certificate of An authority {ON_THE_LIST_NOW}")
+            );
+        }
+        assert_eq!(answers.authority_asked.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn every_certificate_below_the_root_has_to_be_answered_for() {
+        // The signer's certificate is not on its list. Of its
+        // authority's certificate nothing can be found out. So the
+        // chain is not known, whatever the first answer was.
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let path = write(&dir, "tool.exe", &signed_executable());
+        let asked: &'static Mutex<Vec<(String, String)>> =
+            Box::leak(Box::new(Mutex::new(Vec::new())));
+        let (verifier, _, _) = asks(
+            list_that_names_a_computer(),
+            Answers {
+                embedded: valid(not_known(with_an_authority_between(listed()))),
+                authority: Authority(Box::new(move |certificate, issuer, _| {
+                    asked
+                        .lock()
+                        .unwrap()
+                        .push((certificate.subject.clone(), issuer.subject.clone()));
+                    if certificate.subject == "An authority" {
+                        Asked::NothingToAsk(
+                            "the certificate names no list of revoked certificates, and nothing else is asked for"
+                                .to_owned(),
+                        )
+                    } else {
+                        Asked::NotRevoked(None)
+                    }
+                })),
+                ..Answers::default()
+            },
+        );
+        let trust = verifier.trust(&path, None);
+        assert_eq!(reason(&trust), Some(Reason::RevocationUnknown));
+        assert!(
+            detail(&trust).ends_with(
+                ": the certificate names no list of revoked certificates, and nothing else is asked for"
+            ),
+            "{trust:?}"
+        );
+        // Each certificate was asked about with the one after it in the
+        // chain, and with no other.
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [
+                ("Example Ltd".to_owned(), "An authority".to_owned()),
+                ("An authority".to_owned(), "A root".to_owned())
+            ]
+        );
+
+        // With an answer for both, the file is trusted.
+        let (verifier, answers, _) = asks(
+            list_that_names_a_computer(),
+            Answers {
+                embedded: valid(not_known(with_an_authority_between(listed()))),
+                authority: not_revoked(),
+                ..Answers::default()
+            },
+        );
+        assert!(verifier.trust(&path, None).is_trusted());
+        assert_eq!(answers.authority_asked.load(Ordering::SeqCst), 2);
+
+        // And a chain of one certificate has nobody to be asked about
+        // it with.
+        let mut alone = not_known(listed());
+        alone.chain.truncate(1);
+        let (verifier, _, _) = asks(
+            list_that_names_a_computer(),
+            Answers {
+                embedded: valid(alone),
+                authority: Authority(Box::new(|_, _, _| panic!("nobody is asked"))),
+                ..Answers::default()
+            },
+        );
+        let trust = verifier.trust(&path, None);
+        assert_eq!(reason(&trust), Some(Reason::RevocationUnknown));
+        assert!(
+            detail(&trust).contains("no certificate above the signer's"),
+            "{trust:?}"
+        );
+    }
+
+    #[test]
+    fn the_questions_about_a_chain_share_six_seconds() {
+        // The first question takes two and a half seconds. The second
+        // is handed what is left.
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let path = write(&dir, "tool.exe", &signed_executable());
+        let clock: &'static Mutex<Option<Arc<Turned>>> = Box::leak(Box::new(Mutex::new(None)));
+        let (verifier, answers, turned) = asks(
+            list_that_names_a_computer(),
+            Answers {
+                embedded: valid(not_known(with_an_authority_between(listed()))),
+                authority: Authority(Box::new(move |_, _, _| {
+                    if let Some(clock) = &*clock.lock().unwrap() {
+                        clock.forward(Duration::from_millis(2_500));
+                    }
+                    Asked::NotRevoked(None)
+                })),
+                ..Answers::default()
+            },
+        );
+        *clock.lock().unwrap() = Some(turned);
+        assert!(verifier.trust(&path, None).is_trusted());
+        assert_eq!(
+            *answers.authority_limits.lock().unwrap(),
+            [Duration::from_secs(6), Duration::from_millis(3_500)]
+        );
+    }
+
+    #[test]
+    fn a_list_that_does_not_come_leaves_a_file_as_it_was_and_is_not_asked_for_again_soon() {
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let path = write(&dir, "tool.exe", &signed_executable());
+        let (verifier, answers, clock) = asks(
+            list_that_names_a_computer(),
+            Answers {
+                embedded: valid(not_known(listed())),
+                authority: Authority(Box::new(|_, _, _| {
+                    Asked::NoAnswer("lists.example.com did not answer within 6 seconds".to_owned())
+                })),
+                ..Answers::default()
+            },
+        );
+        let examination = verifier.examine(&path, None, false);
+        assert_eq!(reason(&examination.trust), Some(Reason::RevocationUnknown));
+        assert_eq!(
+            detail(&examination.trust),
+            "signed for Example Ltd, which is on the trust list, but it could not be found out whether a certificate of the chain was revoked: lists.example.com did not answer within 6 seconds"
+        );
+        // The route found what Windows said, unchanged.
+        assert_eq!(examination.routes[0].found, valid(not_known(listed())));
+
+        // A second file, five minutes later: nobody is asked, and the
+        // sentence says since when.
+        clock.forward(Duration::from_secs(5 * 60));
+        let trust = verifier.trust(&path, None);
+        assert!(
+            detail(&trust).ends_with(
+                "did not answer within 6 seconds; that was 5 minutes ago, and a certificate is asked about once in a quarter of an hour"
+            ),
+            "{trust:?}"
+        );
+        assert_eq!(answers.authority_asked.load(Ordering::SeqCst), 1);
+        clock.forward(Duration::from_secs(10 * 60));
+        let _ = verifier.trust(&path, None);
+        assert_eq!(answers.authority_asked.load(Ordering::SeqCst), 2);
+        assert_eq!(answers.embedded_asked.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn not_revoked_is_asked_anew_after_a_quarter_of_an_hour_and_can_come_out_otherwise() {
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let path = write(&dir, "tool.exe", &signed_executable());
+        let revoked: &'static AtomicBool = Box::leak(Box::new(AtomicBool::new(false)));
+        let (verifier, answers, clock) = asks(
+            list_that_names_a_computer(),
+            Answers {
+                embedded: valid(not_known(listed())),
+                authority: Authority(Box::new(move |_, _, _| {
+                    if revoked.load(Ordering::SeqCst) {
+                        Asked::Revoked
+                    } else {
+                        Asked::NotRevoked(None)
+                    }
+                })),
+                ..Answers::default()
+            },
+        );
+        assert!(verifier.trust(&path, None).is_trusted());
+        // The issuer puts the certificate on its list.
+        revoked.store(true, Ordering::SeqCst);
+        clock.forward(Duration::from_secs(15 * 60 - 1));
+        assert!(verifier.trust(&path, None).is_trusted());
+        clock.forward(Duration::from_secs(1));
+        let trust = verifier.trust(&path, None);
+        assert_eq!(reason(&trust), Some(Reason::Invalid), "{trust:?}");
+        assert_eq!(answers.authority_asked.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_check_whose_scan_was_stopped_asks_nobody_and_says_so() {
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let path = write(&dir, "tool.exe", &signed_executable());
+        let (verifier, answers, _) = asks(
+            list_that_names_a_computer(),
+            Answers {
+                embedded: valid(not_known(listed())),
+                authority: Authority(Box::new(|_, _, _| panic!("nobody is asked"))),
+                ..Answers::default()
+            },
+        );
+        let open = File::open(&path).expect("the file, open");
+        let examination =
+            verifier.examine_open_while(&open, None, false, ByName::AsItself(&path), &|| true);
+        assert_eq!(reason(&examination.trust), Some(Reason::RevocationUnknown));
+        assert!(
+            detail(&examination.trust)
+                .ends_with(": the scan was stopped before the authority was asked"),
+            "{examination:?}"
+        );
+        assert_eq!(answers.embedded_asked.load(Ordering::Relaxed), 1);
+
+        // And a scan that is stopped while the question is out: the
+        // question comes back as stopped, and nothing is remembered of
+        // it.
+        let stopped: &'static AtomicBool = Box::leak(Box::new(AtomicBool::new(false)));
+        let (verifier, answers, _) = asks(
+            list_that_names_a_computer(),
+            Answers {
+                embedded: valid(not_known(listed())),
+                authority: Authority(Box::new(move |_, _, _| {
+                    if stopped.swap(true, Ordering::SeqCst) {
+                        Asked::NotRevoked(None)
+                    } else {
+                        Asked::Stopped
+                    }
+                })),
+                ..Answers::default()
+            },
+        );
+        let examination =
+            verifier.examine_open_while(&open, None, false, ByName::AsItself(&path), &|| {
+                stopped.load(Ordering::SeqCst)
+            });
+        assert!(
+            detail(&examination.trust).contains("the scan was stopped"),
+            "{examination:?}"
+        );
+        // The next scan asks for itself, and is answered.
+        let examination =
+            verifier.examine_open_while(&open, None, false, ByName::AsItself(&path), &|| false);
+        assert!(examination.trust.is_trusted(), "{examination:?}");
+        assert_eq!(answers.authority_asked.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn the_catalogue_and_a_package_are_asked_about_as_a_signature_in_a_file_is() {
+        // A file without a signature of its own, in a catalogue.
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let path = write(&dir, "tool.exe", &unsigned_executable());
+        let (verifier, answers, _) = asks(
+            list_that_names_a_computer(),
+            Answers {
+                catalog: valid(not_known(listed())),
+                authority: not_revoked(),
+                ..Answers::default()
+            },
+        );
+        assert_eq!(
+            verifier.trust(&path, None),
+            Trust::Trusted {
+                publisher: "Example".to_owned(),
+                route: Route::WindowsCatalog
+            }
+        );
+        assert_eq!(answers.catalog_asked.load(Ordering::Relaxed), 1);
+        assert_eq!(answers.authority_asked.load(Ordering::SeqCst), 1);
+
+        // A file of a package: the package's signature.
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let script = b"console.log('part of an app');".as_slice();
+        let root = package_folder(&dir, &[("app\\main.js", script)]);
+        let (verifier, answers, _) = asks(
+            list_that_names_a_computer(),
+            Answers {
+                package: valid(not_known(listed())),
+                authority: not_revoked(),
+                ..Answers::default()
+            },
+        );
+        let examination = verifier.examine(&root.join("app").join("main.js"), None, false);
+        assert_eq!(
+            examination.trust,
+            Trust::Trusted {
+                publisher: "Example".to_owned(),
+                route: Route::Package
+            }
+        );
+        // The route still says where the package is.
+        assert!(
+            matches!(
+                &examination.routes[2].found,
+                Found::Valid { signer, place: Some(_) } if signer.revocation == Revocation::Checked
+            ),
+            "{examination:?}"
+        );
+        assert_eq!(answers.package_asked.load(Ordering::Relaxed), 1);
+        assert_eq!(answers.authority_asked.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn nothing_is_asked_about_a_package_for_a_file_that_it_does_not_vouch_for() {
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let script = b"console.log('part of an app');".as_slice();
+        let root = package_folder(&dir, &[("app\\main.js", script)]);
+        let (verifier, answers, _) = asks(
+            list_that_names_a_computer(),
+            Answers {
+                package: valid(not_known(listed())),
+                authority: Authority(Box::new(|_, _, _| panic!("nobody is asked"))),
+                ..Answers::default()
+            },
+        );
+        // A file that was changed, and one that the package does not
+        // list.
+        let changed = root.join("app").join("main.js");
+        std::fs::write(&changed, b"console.log('something else');").expect("file");
+        let added = root.join("app").join("added.js");
+        std::fs::write(&added, b"console.log('added');").expect("file");
+        for path in [&changed, &added] {
+            let trust = verifier.trust(path, None);
+            assert_eq!(reason(&trust), Some(Reason::Invalid), "{trust:?}");
+        }
+        assert_eq!(answers.authority_asked.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn what_is_remembered_of_a_package_does_not_outlast_what_is_remembered_of_a_list() {
+        // What a package's files say is remembered for as long as the
+        // check lives. What a list said about the signer's certificate
+        // is not: it is asked for anew by the rules for that.
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let script = b"console.log('part of an app');".as_slice();
+        let other = b"console.log('another part');".as_slice();
+        let root = package_folder(&dir, &[("app\\main.js", script), ("app\\other.js", other)]);
+        let main = root.join("app").join("main.js");
+        let other = root.join("app").join("other.js");
+        let says: &'static Mutex<Asked> = Box::leak(Box::new(Mutex::new(Asked::NoAnswer(
+            "no answer".to_owned(),
+        ))));
+        let (verifier, answers, clock) = asks(
+            list_that_names_a_computer(),
+            Answers {
+                package: valid(not_known(listed())),
+                authority: Authority(Box::new(move |_, _, _| says.lock().unwrap().clone())),
+                ..Answers::default()
+            },
+        );
+        let trust = verifier.trust(&main, None);
+        assert_eq!(reason(&trust), Some(Reason::RevocationUnknown));
+        assert!(detail(&trust).ends_with(": no answer"), "{trust:?}");
+
+        // A quarter of an hour later the list is there, and the
+        // package's next file is cleared.
+        clock.forward(Duration::from_secs(15 * 60));
+        *says.lock().unwrap() = Asked::NotRevoked(None);
+        assert!(verifier.trust(&other, None).is_trusted());
+        assert!(verifier.trust(&main, None).is_trusted());
+        assert_eq!(answers.authority_asked.load(Ordering::SeqCst), 2);
+
+        // Another quarter of an hour later the certificate is on the
+        // list, and no file of the package is trusted any more.
+        clock.forward(Duration::from_secs(15 * 60));
+        *says.lock().unwrap() = Asked::Revoked;
+        for path in [&main, &other] {
+            let trust = verifier.trust(path, None);
+            assert_eq!(reason(&trust), Some(Reason::Invalid), "{trust:?}");
+            assert!(detail(&trust).ends_with(ON_THE_LIST_NOW), "{trust:?}");
+        }
+        assert_eq!(answers.authority_asked.load(Ordering::SeqCst), 3);
+        // All the while, Windows was asked about the package's
+        // signature once.
+        assert_eq!(answers.package_asked.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn two_files_of_one_publisher_that_are_checked_at_the_same_time_are_both_cleared() {
+        // Both are told "not known" by Windows. The first asks for the
+        // list. The second waits for its turn, and finds the answer
+        // there.
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let one = write(&dir, "one.exe", &signed_executable());
+        let two = write(&dir, "two.exe", &signed_executable());
+        let (out, is_out) = std::sync::mpsc::channel();
+        let (answer, answered) = std::sync::mpsc::channel::<()>();
+        let (out, answered) = (Mutex::new(out), Mutex::new(answered));
+        let (verifier, answers, _) = asks(
+            list_that_names_a_computer(),
+            Answers {
+                embedded: valid(not_known(listed())),
+                authority: Authority(Box::new(move |_, _, _| {
+                    let _ = out.lock().unwrap().send(());
+                    let _ = answered.lock().unwrap().recv();
+                    Asked::NotRevoked(None)
+                })),
+                ..Answers::default()
+            },
+        );
+        let verifier = Arc::new(verifier);
+        let first = {
+            let verifier = verifier.clone();
+            std::thread::spawn(move || verifier.trust(&one, None))
+        };
+        is_out.recv().expect("the question is out");
+        let second = {
+            let verifier = verifier.clone();
+            std::thread::spawn(move || verifier.trust(&two, None))
+        };
+        // The second file has asked Windows by now, and waits.
+        while answers.embedded_asked.load(Ordering::Relaxed) < 2 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!second.is_finished());
+        answer.send(()).unwrap();
+        assert!(first.join().unwrap().is_trusted());
+        assert!(second.join().unwrap().is_trusted());
+        assert_eq!(answers.authority_asked.load(Ordering::SeqCst), 1);
+        assert_eq!(answers.embedded_asked.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn whether_a_file_is_part_of_the_system_is_found_out_without_a_list() {
+        // A list that names a certificate of the system's chain costs a
+        // file the trust, and does not make it one that may be taken
+        // away.
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let path = write(&dir, "kernel.dll", &unsigned_executable());
+        let system = LIST
+            .replace("name = \"Example\"", "name = \"The System\"")
+            .replace("\"Example Ltd\"", "\"System Maker\"")
+            .replace(
+                "anchor = \"microsoft-root\"",
+                "anchor = \"microsoft-root\"\noperating_system = true\nrevocation_hosts = [\"lists.example.com\"]",
+            );
+        let list = TrustList::parse(&format!("{LIST}{system}")).expect("the list with a system");
+        let (verifier, answers, _) = asks(
+            list,
+            Answers {
+                catalog: valid(not_known(of_the_system())),
+                authority: Authority(Box::new(|_, _, _| Asked::Revoked)),
+                ..Answers::default()
+            },
+        );
+        let of_the_system = Origin::OperatingSystem {
+            publisher: "The System".to_owned(),
+            route: Route::WindowsCatalog,
+            revocation: Revocation::Unknown,
+        };
+        let (examination, origin) = verifier.origin(&path);
+        assert_eq!(origin, of_the_system);
+        assert_eq!(reason(&examination.trust), Some(Reason::RevocationUnknown));
+        assert_eq!(answers.authority_asked.load(Ordering::SeqCst), 0);
+
+        // The same file, asked whether a finding in it may be let go:
+        // the list is asked for, and it is not.
+        let trust = verifier.trust(&path, None);
+        assert_eq!(reason(&trust), Some(Reason::Invalid), "{trust:?}");
+        assert_eq!(answers.authority_asked.load(Ordering::SeqCst), 1);
+
+        // And it is of the system all the same, also now that the list
+        // is remembered.
+        assert_eq!(verifier.origin(&path).1, of_the_system);
     }
 
     #[test]

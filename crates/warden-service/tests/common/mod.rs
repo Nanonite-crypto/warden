@@ -852,6 +852,7 @@ impl TrustCheck for NotesWhatItIsHanded {
             available: true,
             trust_list: "00".repeat(32),
             publishers: 0,
+            network: warden_engine::NetworkUse::Never,
         }
     }
 
@@ -878,6 +879,100 @@ impl TrustCheck for NotesWhatItIsHanded {
         TrustAnswer::NotTrusted {
             reason: "no_signature".into(),
             detail: "no signature was found".to_owned(),
+        }
+    }
+}
+
+/// What checks who signed a file, as a stand-in that says of itself
+/// whom it asks over the network, vouches for every file or for none,
+/// and counts how often it was asked. Nothing is asked of anybody: what
+/// it says of itself is what a test needs to tell two checks apart.
+///
+/// A test can hold it. Each question then waits until the test lets it
+/// go, so that the test can do something while a scan is in the middle
+/// of asking.
+#[derive(Clone)]
+pub struct Says {
+    network: warden_engine::NetworkUse,
+    vouches: bool,
+    available: bool,
+    asked: Arc<AtomicUsize>,
+    held: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+}
+
+impl Says {
+    /// A check that says `network` of itself, and vouches for every
+    /// file if `vouches` and for none otherwise.
+    pub fn new(network: warden_engine::NetworkUse, vouches: bool) -> Self {
+        Self {
+            network,
+            vouches,
+            available: true,
+            asked: Arc::default(),
+            held: Arc::default(),
+        }
+    }
+
+    /// The same check on a system where signatures cannot be checked.
+    pub fn nowhere(mut self) -> Self {
+        self.available = false;
+        self
+    }
+
+    /// How often it was asked about a file.
+    pub fn asked(&self) -> usize {
+        self.asked.load(Ordering::SeqCst)
+    }
+
+    /// Whether it can check anything, and whom it says it asks: what a
+    /// test labels a case with.
+    pub fn describe_for_a_test(&self) -> (bool, warden_engine::NetworkUse) {
+        (self.available, self.network)
+    }
+
+    /// From here on a question waits.
+    pub fn hold(&self) {
+        *self.held.0.lock().unwrap() = true;
+    }
+
+    /// The questions that wait go on, and none waits after them.
+    pub fn let_go(&self) {
+        *self.held.0.lock().unwrap() = false;
+        self.held.1.notify_all();
+    }
+}
+
+impl TrustCheck for Says {
+    fn describe(&self) -> TrustCheckInfo {
+        TrustCheckInfo {
+            available: self.available,
+            trust_list: "00".repeat(32),
+            publishers: 1,
+            network: self.network,
+        }
+    }
+
+    fn check(&self, _: &fs::File, _: &Sha256, _: ByName<'_>) -> TrustAnswer {
+        // Never with a caller's rights on, as every check.
+        assert!(!rights_are_on(), "the check was called with the rights on");
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        let mut held = self.held.0.lock().unwrap();
+        while *held {
+            held = self.held.1.wait(held).unwrap();
+        }
+        if self.vouches {
+            TrustAnswer::Trusted {
+                publisher: "Example".to_owned(),
+                route: "embedded".into(),
+                detail: "signed for Example, found in the file itself".to_owned(),
+            }
+        } else {
+            TrustAnswer::NotTrusted {
+                reason: "revocation_unknown".into(),
+                detail: "signed for Example, which is on the trust list, but it could not be \
+                         found out whether a certificate of the chain was revoked"
+                    .to_owned(),
+            }
         }
     }
 }

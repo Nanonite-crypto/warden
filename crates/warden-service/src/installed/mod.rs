@@ -42,12 +42,18 @@
 //!   program that runs as the system can get privileges back in other
 //!   ways.
 //!
-//! It asks nothing of the network either. The one thing a scan uses the
-//! network for is the question whether a certificate was revoked, and
-//! the address for that comes out of the file that is being scanned.
-//! The installed service goes by what Windows has stored: a certificate
-//! that Windows has nothing stored about counts as not checked, and its
-//! file is not trusted.
+//! And Windows asks nothing of the network for it. The one thing a
+//! scan uses the network for is the question whether a certificate was
+//! revoked, and the address that Windows would call for that comes out
+//! of the file that is being scanned. So Windows checks a signature for
+//! the installed service with what it has stored, and a certificate
+//! that it has nothing stored about counts as not checked. Where that
+//! is the certificate of a publisher on the trust list, in a signature
+//! that holds, the service can find out itself: it has a second check
+//! beside its scanner's own, which fetches the issuer's list of revoked
+//! certificates from a computer that the trust list names and has
+//! Windows judge it. A setting, for administrators, says whether a
+//! scan asks that check or the one that asks nobody.
 //!
 //! [`Config::installed`]: crate::Config::installed
 
@@ -286,6 +292,20 @@ fn as_the_manager_runs_it(running: &control::Running) -> Result<(), u32> {
                 say(&format!("cannot start: {error}"));
                 exit::SCANNER
             })?;
+    // The second way to ask about a signature, beside the scanner's
+    // own, which asks nobody: a check that fetches the lists of revoked
+    // certificates of listed publishers itself, see `docs/TRUST.md`.
+    // The settings say which way a scan goes, when it starts. Nothing
+    // is asked and no thread is started by having this check: it asks
+    // when a scan asks it, and no scan does while the setting is off.
+    let fetching = warden_layers::trust_check(
+        warden_layers::Network::AboutListed,
+        Some(way.clone() as Arc<dyn warden_trust::package::ByPlace>),
+    )
+    .map_err(|error| {
+        say(&format!("cannot start: {error}"));
+        exit::SCANNER
+    })?;
 
     let endpoint = Endpoint::installed();
     // What the service keeps is in the folder that was looked at above:
@@ -295,6 +315,7 @@ fn as_the_manager_runs_it(running: &control::Running) -> Result<(), u32> {
     // again while it runs, if they could not be read now.
     let server = Arc::new(
         Server::new(scanner, Config::installed(), Box::new(say.clone()))
+            .fetching_lists_with(fetching)
             .counting_on(way)
             .keeping_closed_state_in(&layout.state, Arc::new(closed)),
     );
@@ -354,8 +375,11 @@ fn as_the_manager_runs_it(running: &control::Running) -> Result<(), u32> {
 fn own_layers(layout: &Layout, say: &dyn Fn(&str)) -> Result<warden_layers::Layers, u32> {
     use folders::Kind;
 
+    // The scanner's own check asks nobody. The check that fetches
+    // lists is a second one beside it: see where the service is put
+    // together.
     let mut layers = warden_layers::Layers {
-        network: false,
+        network: warden_layers::Network::Never,
         ..warden_layers::Layers::default()
     };
     let named = [("rules", layout.rules()), ("signatures", layout.sigdb())];

@@ -468,16 +468,21 @@ that scans leave out](#the-folders-that-scans-leave-out).
   Windows may ask a server that the certificate names, and for a
   service it does so as the computer. The address comes out of the file
   that is being scanned, so a caller could have the system call where
-  the caller likes. The installed service therefore checks signatures
-  with what Windows has stored and asks nothing of the network, as
-  `warden scan --offline` does. The price is known: a certificate that
-  Windows has nothing stored about counts as not checked, its file is
-  not trusted, and the match of a published rule in it is reported
-  where it might have been held back. A caller's report says so with
-  the finding, and for a scan on a schedule the service's log says
-  [how many files that was](#scans-that-are-set-for-a-time-of-day).
-  On CI's runner it was every signed file of the package that was
-  scanned: [169 of 169](ROADMAP.md#the-fifth-step-as-built).
+  the caller likes. The installed service therefore never has Windows
+  ask: Windows checks a signature for it with what Windows has stored,
+  as for `warden scan --offline`. The price of going by that alone is
+  known: a certificate that Windows has nothing stored about counts as
+  not checked, its file is not trusted, and the match of a published
+  rule in it is reported where it might have been held back. On CI's
+  runner that was every signed file of the package that was scanned:
+  [169 of 169](ROADMAP.md#the-fifth-step-as-built). So the service has
+  [a second check beside that one](#two-ways-to-ask-about-a-signature),
+  which fetches the lists of revoked certificates of listed publishers
+  itself, to a computer that the trust list names and to no address of
+  a file's choosing, and a setting that says which of the two a scan
+  asks. A caller's report says whom its check asked and what it found,
+  with each finding, and for a scan on a schedule the service's log
+  says it [in a line](#scans-that-are-set-for-a-time-of-day).
 
 ### The endpoint
 
@@ -737,11 +742,14 @@ left if it was started from the folder that it empties.
 The first thing that the service keeps from one run to the next is its
 settings, and the first setting is whether scans look inside archives.
 It is a real one: it changes what a scan finds, so a test can see it,
-and switching it off weakens what the service does for everybody.
+and switching it off weakens what the service does for everybody. The
+second is whether the check of who signed a file fetches lists of
+revoked certificates:
+[two ways to ask about a signature](#two-ways-to-ask-about-a-signature).
 
 | File in the folder of the state | What it is |
 |---|---|
-| `settings.json` | The settings, as JSON, with the number of the file's layout |
+| `settings.json` | The settings, as JSON, with the number of the file's layout. That is 2 since there is the second setting. A file of layout 1 is still read: what it says about archives holds, and the setting that it does not have is what the program comes with, as on a computer without a file. The next change writes the file in the layout of the day |
 | `changes.jsonl`, and `changes.jsonl.1` before it | Who changed what: one line of JSON for each change, at most 2,042 bytes long. 256 KiB, then the file is put aside in place of the one before it. If that cannot be done, nothing is dropped: the file grows on, and says so |
 | `scans-users.jsonl` and `scans-administrators.jsonl` | [The history of scans](#the-history-of-scans): two lines of JSON for each scan, at most 4,096 bytes each. 512 KiB for each file, then it is cut to its newer half |
 | `exclusions.json` | [The folders that scans leave out](#the-folders-that-scans-leave-out), as JSON, with the number of the file's layout. At most 64 folders |
@@ -767,7 +775,72 @@ callers are its owner and nobody else, whoever may call it may set it.
 One that runs while archives are switched off goes on unpacking them
 and says so in its report; the next one does not unpack, and its
 report says that too, also if it met no archive, because nobody
-looked. The service's log has it with each scan.
+looked. The service's log has it with each scan. It is the same with
+the lists of revoked certificates: a scan that is in the middle of
+asking when they are switched off goes on with the check that it
+started with, to its last file, and its report says which check that
+was.
+
+#### Two ways to ask about a signature
+
+The installed service is put together with two checks of who signed a
+file, and the setting `revocation_lists` says which of them a scan
+asks.
+
+| | Switched off | Switched on, as the program comes |
+|---|---|---|
+| The scanner of a scan | The service's own, which every scan had before there was the setting | Its sibling: the same detectors, shared and not read twice, with the second check |
+| The check | Windows, with what it has stored | The same first. Then, for a signature that holds, of a listed publisher, about whose certificates Windows has nothing stored: [the check's own request](TRUST.md#a-check-that-asks-about-listed-signers) for the issuer's list, which Windows judges |
+| Over the network | Nothing. The second check is asked about no file, so no name is looked up, no request is made and no thread is started for one | One request for each certificate of such a chain below its root, once in a quarter of an hour, to a computer that the trust list names for the publisher |
+| A report's `trust_check.network` | `never` | `listed_signers` |
+
+The switch is one place in the service: where a scan starts, a
+caller's or one on a schedule, it takes the scanner that the settings
+name at that moment, and keeps it. Nothing else knows that there are
+two. The second scanner is the first with another check
+(`Scanner::with_trust`), and the check comes from the same function
+that builds the first one's (`warden_layers::trust_check`), with the
+same trust list and the same
+[way to a file's package](#scans-that-are-set-for-a-time-of-day).
+
+Windows is never the one that asks the network for the service, on
+either way. And the question about a certificate is asked with the
+service's own rights: a scan's threads have a caller's rights on only
+while they open something, and the check looks at its thread before it
+asks. One that has anybody's identity on asks nobody and says so.
+
+`status` says how the service is set, and what it scans with is told
+as a scan that started now would have it. Only an administrator
+changes the setting; every caller may read it, and the record of
+changes has who changed it. The answer to a change says how many
+scans run at that moment, since each of them goes on as it started.
+
+One thing stands above the default. A file of the settings that
+cannot be used is not the same as no file. Where there never was one,
+nobody chose anything, and the program's own choice holds. Where there
+was one, what it held is not known: somebody may have set "off" in it.
+This is the first setting whose default does something outside the
+computer, and a request that went out against somebody's word cannot
+be taken back, where a list that is not fetched costs some reports. So
+what stands in for such a file is not quite the defaults: the lists
+are off. That holds while a file of the settings is there and cannot
+be used, and while one was put aside and no administrator has set the
+settings since. It is one value everywhere: what a caller is shown,
+what a scan goes by, and what the next change writes. The service says
+why with what it says about the file. A change that does not name the
+lists leaves them off, and its answer says so, because nothing is said
+of the file from then on. They are on again when an administrator
+switches them on, and by nothing else. A file of the settings that is
+gone altogether, with none put aside, looks like a first start, and
+the program's own choice holds there: nothing in the folder tells the
+two apart.
+
+A service in a terminal has no second check. It was started by a
+person, with that person's rights, and Windows asks for it as it sees
+fit, or nobody if it was started with `--offline`. The setting changes
+nothing there, and where it says another thing than the service does,
+the service's notes say so: to every caller, in `settings`, in
+`status`, and in its log when it starts.
 
 **A file is replaced as a whole.** A change is written to a new file,
 written through to the disk, and put in the old one's place in one
@@ -796,6 +869,13 @@ Otherwise:
 | is one that the service itself is refused, the look at it or the opening (the installed service only) | Tries five times, then puts it aside in the same way |
 | is one of those two and cannot be put aside either: it is [in the way](#a-file-that-is-in-the-way) | Uses the defaults and says why at every start. It does not replace the file by itself. The next change by an administrator tries to put a new file in its place, and the record says who did that. If the new file is refused too, so is the change, with what is to be done |
 | is the service's own and marked read-only, on Windows | Reads it, and takes the mark off when the file is to be written: the mark is not what says who may change the service's files |
+
+"The defaults" in this table are not quite what the program comes
+with. One setting is off in them, the fetching of lists of revoked
+certificates, for the reason that is given
+[with that setting](#two-ways-to-ask-about-a-signature): a file that
+cannot be used may have said "off". A file that is not there, with
+none put aside, means the defaults as the program comes.
 
 In each case `status`, `settings` and the log say so for as long as it
 is so. For a file that was put aside that is until an administrator
@@ -1677,11 +1757,16 @@ that are reported why not, by the check's
 [own word for the reason](TRUST.md), the reason of the most files
 first, each with what the check said of the first such file. That
 names who signed a file and no place, and it is cut and made
-printable, since a name in a certificate is somebody else's text. For
-the installed service the line matters more than elsewhere: it
-[asks nothing of the network](#with-the-callers-rights), so
-`revocation_unknown` is what it says of a signature that holds
-wherever Windows has nothing stored about the certificates.
+printable, since a name in a certificate is somebody else's text.
+Between the numbers and the reasons the line says whom the check
+asked, which is
+[the service's setting](#two-ways-to-ask-about-a-signature) as it was
+when the scan started. A night in which nobody was to be asked then
+reads otherwise than one in which the lists were fetched: with the
+lists switched off, `revocation_unknown` is what is said of a
+signature that holds wherever Windows has nothing stored about the
+certificates; with them on, the same word means that a list did not
+come, and what the check said of the first such file says why.
 
 **Who is told what.** Every caller is told when each schedule runs,
 how much it scans, when its last scan ran, how that ended, and how
@@ -1743,7 +1828,7 @@ service does this depends on what the file is:
 |---|---|
 | `service.log` | Puts a new log in its place and starts. The new log says so in its first line. A log's lines are worth less than a service that runs and says what it found |
 | `service.log.1` | Leaves it where it is, until the current log is full and takes its place |
-| `settings.json` | Nothing by itself: it has not read what the file holds, and that may be what somebody set. The defaults hold and every caller is told. The next change by an administrator tries to put a new file in its place. If that works, the record says who did it, what was the matter with the old file, and all the settings as they are from then on: what the old file said about each of them is not known |
+| `settings.json` | Nothing by itself: it has not read what the file holds, and that may be what somebody set. The defaults hold, with the lists of revoked certificates off, and every caller is told. The next change by an administrator tries to put a new file in its place. If that works, the record says who did it, what was the matter with the old file, and all the settings as they are from then on: what the old file said about each of them is not known |
 | `changes.jsonl` | Does not replace it, and keeps no record for this run. Changes are made and go to the log, and administrators are told to remove the file |
 | `changes.jsonl.1` | Leaves it where it is and keeps the record. Its lines are not read back, also where they could be, and whoever reads the record is told that they are missing. When the current record is full it is not put over this file: it grows on and says so, until the file is gone |
 | `scans-users.jsonl` or `scans-administrators.jsonl` | Does not replace it, and keeps no history in that file for this run. Scans run and are in the log, the other file is kept as before, and administrators are told to remove the file. The users whose scans would be in it are told that the history is not whole |
@@ -1757,7 +1842,8 @@ replaced like this: each may be what somebody set.
 **Marked read-only besides, such a file cannot be replaced either.**
 Windows does not put a file in the place of one that is marked so, and
 the service may not take the mark off a file that gives it nothing.
-On CI's Windows settings like that stayed the defaults, and an
+On CI's Windows settings like that stayed what stands in for them,
+the defaults with the lists of revoked certificates off, and an
 administrator's change was refused with a sentence that says what is
 to be done: remove the file, which may be marked read-only. A log like
 that kept the service from starting, with its number 1. This is where
@@ -1795,14 +1881,24 @@ no settings and no record on its own, and says what it found.
   all of it is on is not merged, none of it has run in the virtual
   machine, and that Windows starts the service again after a failure
   waits for the second piece's run there.
-- **A signature that counts for the installed service** on a computer
-  where Windows has nothing stored about its certificates: there the
-  service clears no file by a signature, as that step found on CI's
-  runner. The author left the choice of what to do about it to the
-  agent on 2026-12-25. What the agent took is the review's proposal,
-  to ask the network only about a signature that holds and is a listed
-  publisher's: it is [being worked out](ROADMAP.md#open-decisions) on
-  a branch of its own, and nothing of it is built.
+- **A signature that counts for the installed service, anywhere but
+  on a branch.** On a computer where Windows has nothing stored about
+  a signature's certificates, a service that asks nobody clears no
+  file by a signature, as that step found on CI's runner. The author
+  left the choice of what to do about it to the agent on 2026-12-25.
+  What the agent took is the review's proposal, to ask the network
+  only about a signature that holds and is a listed publisher's. After
+  [a trial](TESTING.md#what-windows-asks-about-a-certificate-tried) of
+  what Windows asks and of whom, it is built on a branch of its own,
+  [as laid out](ROADMAP.md#a-signature-in-the-installed-service-as-laid-out):
+  the check fetches the lists of revoked certificates itself and has
+  Windows judge them, the installed service has
+  [that check beside its own](#two-ways-to-ask-about-a-signature), and
+  a setting says which of the two a scan asks. On CI's Windows the
+  installed service cleared 169 of 169 signed files of a package that
+  way, where it had cleared none. The branch is not merged, the
+  review has not read the service's part, and whether the setting is
+  on where nobody set it is the author's to say.
 
 ## Design rules
 

@@ -49,6 +49,22 @@ pub struct Certificate {
     pub subject: String,
     /// SHA-256 of the certificate, in lowercase hexadecimal.
     pub sha256: String,
+    /// The certificate itself, as Windows read it out of the signature.
+    /// A question to its authority is asked with it. No report has it.
+    #[serde(skip)]
+    pub encoded: Encoded,
+}
+
+/// A certificate as it is encoded. Empty where nobody read one: in a
+/// chain that a test wrote down by its names.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Encoded(pub Vec<u8>);
+
+impl std::fmt::Debug for Encoded {
+    /// By its length: the bytes say nothing to a reader.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "Encoded({} bytes)", self.0.len())
+    }
 }
 
 /// What is known about whether the certificates of a chain were revoked.
@@ -80,6 +96,15 @@ pub struct Signer {
     pub microsoft_root: bool,
     /// Whether the chain was checked for revocation.
     pub revocation: Revocation,
+    /// Whether Windows itself called the signature good. Not so where
+    /// it turned the signature down for one thing alone, that it could
+    /// not find out whether a certificate was revoked, as a computer
+    /// can be set to do. Such a signature still says who signed, and
+    /// counts for where a file comes from. A check that asks about
+    /// listed signers does not ask about it: what exactly Windows
+    /// missed there is not for the check to guess.
+    #[serde(skip)]
+    pub accepted: bool,
 }
 
 /// What one route found.

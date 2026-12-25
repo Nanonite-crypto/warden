@@ -1418,7 +1418,7 @@ out](#the-folders-that-scans-leave-out-and-their-tests).
 
 | Where | What runs | What it shows |
 |---|---|---|
-| In memory, on every system: `tests/settings.rs`, 29 tests | The service's side with a folder for its state in the test's temporary folder, and callers that the test names: a user of the computer, an administrator | An administrator changes the setting, a user reads it and is refused the change and the record, with the code for it, on a connection that goes on. What was set is there for a second service with the same folder. A scan unpacks archives or leaves them closed as the setting says, and one that was running when the setting changed goes on as it began. Settings that cannot be understood, that are of a newer layout, that could have been written by a caller, or that cannot be looked at: what the service does with each, and what it says for how long. The record: the newest changes, how many were left out, lines that cannot be read, a record that cannot be opened, one that a caller could have written. A change that cannot be written is refused and changes nothing. One that was made and that the record cannot take is said to be missing there, in the answers and by a line in the record itself, which is still there after a restart. A record that is full and cannot be put aside loses nothing and says so. Setting the settings after a file of them was put aside leaves a line with who did it. The file of the settings' one layout so far, kept as it was written, is read. Four callers that change the setting at the same time. A setting that the service does not know. Every file that the state can leave is on the list for whoever removes it. What the record lacks is said once for each line, also when two lines in a row could not be written. The line about files that were seen to names the newest ten and counts the older. Settings that are [in the way](#a-file-that-the-service-itself-is-refused) are left as they are until an administrator's change puts a new file in their place, which the record then says; a user's request does not. A record in the way is not replaced, and administrators are told what ends that. The record before the current one, in the way, is neither read back nor written over when the current one is full, and is read again once it is gone. A change that cannot replace settings in the way is refused with what is to be done, and changes nothing; one whose new file cannot even be made is an error like any other, and nobody is told to remove a file. A record whose file another program holds when the service starts is opened by the first change after that program lets go, with a line for what was missed; one that cannot even be looked at is not kept for that run |
+| In memory, on every system: `tests/settings.rs`, 29 tests | The service's side with a folder for its state in the test's temporary folder, and callers that the test names: a user of the computer, an administrator | An administrator changes the setting, a user reads it and is refused the change and the record, with the code for it, on a connection that goes on. What was set is there for a second service with the same folder. A scan unpacks archives or leaves them closed as the setting says, and one that was running when the setting changed goes on as it began. Settings that cannot be understood, that are of a newer layout, that could have been written by a caller, or that cannot be looked at: what the service does with each, and what it says for how long. The record: the newest changes, how many were left out, lines that cannot be read, a record that cannot be opened, one that a caller could have written. A change that cannot be written is refused and changes nothing. One that was made and that the record cannot take is said to be missing there, in the answers and by a line in the record itself, which is still there after a restart. A record that is full and cannot be put aside loses nothing and says so. Setting the settings after a file of them was put aside leaves a line with who did it. A file of each of the settings' two layouts, kept as it was written, is read; one of the first says nothing about lists of revoked certificates, which is then what the program comes with, and the first change writes it in the second. Four callers that change the setting at the same time. A setting that the service does not know. Every file that the state can leave is on the list for whoever removes it. What the record lacks is said once for each line, also when two lines in a row could not be written. The line about files that were seen to names the newest ten and counts the older. Settings that are [in the way](#a-file-that-the-service-itself-is-refused) are left as they are until an administrator's change puts a new file in their place, which the record then says; a user's request does not. A record in the way is not replaced, and administrators are told what ends that. The record before the current one, in the way, is neither read back nor written over when the current one is full, and is read again once it is gone. A change that cannot replace settings in the way is refused with what is to be done, and changes nothing; one whose new file cannot even be made is an error like any other, and nobody is told to remove a file. A record whose file another program holds when the service starts is opened by the first change after that program lets go, with a line for what was missed; one that cannot even be looked at is not kept for that run |
 | Unit tests of the modules: 24 for the state, one of them on Unix only and one on Windows only, 15 for the file of lines, two of them on Windows only, and one for a line of the record | One part of the state with a made-up layout, the file that the log and the record are written to, and the making of a line of the record | The file is replaced whole and says its layout. Six ways for a file not to be what it should be. A file of the layout before is read, and one of a layout that the program has no way to read is put aside. A second file put aside does not take the place of the first, and only the newest three that were seen to are kept. A new file that was left half written changes nothing. A file that is in the way under the new file's name is not what takes the part's place. A file that the service is refused in its own folder is put aside after the tries, and without a look at the files it is left where it is. A line of data is written as it is and through to the disk, the two files of a log never pass their limit, lines of data are not dropped when the file cannot be put aside, and a line that was cut off, at the start or in the middle of a run, does not take the next one with it. A line of data is written as it is or not at all: the longest that is taken has 2,042 bytes, and the lengths after it, a line break and a character that a log would lose are refused, with nothing of them in the file. A file that is in the way, in both ways of not being the service's: a part's file is replaced by the next change and by nothing else, while a file that is busy, one of a newer layout and a broken one of the service's own are not; a log is replaced and a file of data is not; the file before the current one is left alone, not read back though it could be, and not written over by a full file of data. A reason that is too long for a line of the record is cut to the longest beginning that fits, between two characters, with characters of one to four bytes and with ones that JSON writes longer than they are. A file that another program holds: a log is tried again and opened by one of the tries, and a file of data is opened without its file and tries again with every line. The stand-in for the other program is the file opened for nobody else on Windows, and a folder in the file's place elsewhere. If somebody removed the file that was in the way, a change replaces nothing and does not say that it did. On Windows: a file that is marked read-only is replaced all the same, one of the service's own is opened and added to, and a file of data that the program is refused is an error for whoever opens it |
 | As the programs | `warden-service run --console --state <folder>`, started by the test, and `warden service settings`, `set` and `changes` against a service in the test | The folder is made if it is not there, on Unix for the user alone. The program is ended without a word right after it answered a change, and the next one has the setting. Without `--state` a change is refused and says why. A folder that cannot be one is an error at the start. What the command line prints, its exit codes, that a value other than `on` and `off` is refused before anybody is asked, and that nothing the other end sends can rewrite the terminal |
 | [Installed](#the-settings-with-two-real-users), on CI's Windows only | The installed service as the system, the test as an administrator, and a second user as a thread of the test and as a program that Windows starts | The same with two real users of a Windows and the service's own folder: who is refused, what is on the disk, that the second user can neither read nor write the file, that the setting is there after Windows stopped the service and started it, what the service does with settings and with a log that users could change or that belong to one account, what it does with each of five files that the system is refused, with files that are marked read-only, and that the uninstaller removes all of it |
@@ -2625,6 +2625,33 @@ both were written, and neither is marked read-only any more
   with its own account, and the test removed those that the service
   left.
 - The run had 808 tests on Linux and 881 on Windows.
+
+**What reads differently since.** The lines above are of 2026-12-22,
+and "the defaults" in them were all that there was to say. Since
+[the signature check's third step](#a-check-that-asks-about-listed-signers)
+the settings have a second field, and after each of these files of
+the settings it is off: the lists of revoked certificates are not
+fetched until an administrator switches them on, because the file
+that cannot be used may have said that they are not to be. The test
+holds that at every one of these files, and holds the sentence that
+says it. From the run of `c5e715e` on 2026-12-25 (51777045252), as the
+rehearsal of the service kit printed it:
+
+```text
+started with a file of settings that users may change: the settings are Settings { archives: true, revocation_lists: false }, and the service says: ["a file of the settings that could not be used was put aside as settings.json.broken-1: what it held is not in use, and this is said until an administrator has set the settings again", "the lists of revoked certificates are switched off until an administrator switches them on: what the file held is not known, and it may have said that none is to be fetched"]
+the test sets the settings again, and the service answers: (Settings { archives: true, revocation_lists: false }, ["the lists of revoked certificates stay switched off, as they have been since a file of the settings could not be used. Switching them on is a change of its own, of the setting revocation_lists"])
+```
+
+and for a file that is in the way, in both ways of leaving the system
+out, the same second sentence, the same answer to the change, and in
+the record:
+
+```text
+  {"at":"2026-12-25T11:36:51Z","by":"user","who":"S-1-5-21-1326781838-1725453237-3268527573-500","what":"settings.replaced","to":{"archives":false,"revocation_lists":false},"reason":"the file of the settings was one that the service could not use (the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)), and the defaults were in use, with the lists of revoked certificates switched off, while it was there; a new file was put in its place, and what the old one held is gone"}
+```
+
+After each of them the test switches the lists on again, as an
+administrator, and the answer has them on and no sentence.
 
 ### A file opened by its name, from an open folder
 
@@ -4306,8 +4333,11 @@ signature.
 | Sets three schedules for the minute after next, by the service's own clock. It finds that minute through the service's answers: a schedule that is set counts as served up to the last moment that the clock has reached, so the date that the answer gives says on which side of a time of day the clock is, and a dozen schedules that are set and taken back find the minute | The first scan ends within the seven minutes that the test waits for it, ran to its end, and is in the history as started by a schedule and read as the service |
 | Has the second user ask for a schedule and for taking one back, ask what the schedules are, and start `warden service schedules` | Both are refused for want of an administrator's rights, and nothing was changed. The user is told the three schedules with their times and how much each scans, and for none which folders, who set it or when. When the scans have run: how each ended and how many places it did not scan; no scan of a schedule is in the history that this user is told; and the command line names none of the folders |
 | Has the second user take away one of the two folders of the first schedule and put a junction in its place, to a folder with a threat in it | One place was not scanned, it is named with "there is a link at its place, and no folder", the files that were read and reported are those of the other folder, and nothing that was found lies behind the link |
-| Has a package of the Store scanned that Windows itself names: the largest in the folder of the Store's apps that has the two files of a package and a manifest, and at most 200 files | From the line that the service's log has about the check of who signed a file: the check was asked; the files that it vouched for and those with a reason that the test knows add up to the files that it was asked about; no file was passed by for another reason than that the revocation of a certificate is not known or that the signature does not cover the file; and a signature was found to hold for more files than the package has files that begin as a program begins. Where files were cleared and the history names every file that is reported, the manifest is not among them and the signature file is |
+| Switches the lists of revoked certificates off before any of this, which is how every installed service was before there was [the setting](#a-check-that-asks-about-listed-signers) | The service answers with the settings and has nothing to say about them, and what it scans with says that its check asks nobody |
+| Has a package of the Store scanned that Windows itself names: the largest in the folder of the Store's apps that has the two files of a package and a manifest, and at most 200 files | The line says that the check asked nobody. From the line that the service's log has about the check of who signed a file: the check was asked; the files that it vouched for and those with a reason that the test knows add up to the files that it was asked about; no file was passed by for another reason than that the revocation of a certificate is not known or that the signature does not cover the file; and a signature was found to hold for more files than the package has files that begin as a program begins. Where files were cleared and the history names every file that is reported, the manifest is not among them and the signature file is |
 | Sets a schedule for everything, and stops its scan once it runs | Windows named at least one drive, the drive that Windows is on is among them, and the scan is in the history and in what a caller is told as stopped |
+| Tries, as itself, whether each computer that the trust list names for lists of revoked certificates can be reached, with a connection that says nothing. Then switches the lists on, and has the same package scanned once more, on a schedule for the minute after next | The service says that its check fetches the lists of listed signers. From the line about the second scan: it says that the scan's check asks for lists; the files add up as before; they are as many as in the first scan; what is not vouched for is reported and nothing else is; and no fewer files are vouched for than without the lists. Where the test reached every computer and the first scan left files for want of knowing about a certificate, more files have to be vouched for now. Where it did not reach them, that is said and not held against anything |
+| Has a caller ask for a scan of a copy of `cmd.exe`, the second user where there is one: once before the lists are switched on, and once after | Each report says whom its check asked. No answer says that the check found itself with somebody's rights on. With the lists on, and the computers reached, the copy has to be vouched for. Whether a list made the difference is said where the scan without the lists had left it open |
 
 What is not known before a run is collected and said at the end, all
 of it together, so that one run tells as much as it can. And the same
@@ -4384,16 +4414,325 @@ installed service, on a package of Windows' own, for every file of
 it: 165 files that are no program had a signature found to hold, and
 only the package's does that for them. And no file was cleared by it,
 on a computer where Windows had nothing stored about the
-certificates: [what is done about that](ROADMAP.md#open-decisions) is
-being worked out.
+certificates. What was done about that is
+[laid out](ROADMAP.md#a-signature-in-the-installed-service-as-laid-out)
+and built, after [a trial](#what-windows-asks-about-a-certificate-tried)
+of what Windows asks, and of whom: the service fetches the lists of
+revoked certificates itself where a setting says so, and the run with
+that is next.
 
-**Not shown** by this test. A file that its package clears, with the
-installed service. The installed service stopped under a scan on a
-schedule by Windows' own service manager: the test stops it when
-nothing runs, and
+**With the lists of revoked certificates**, in the run of `406b7f6`
+(run 51766760516), the first with
+[the setting](ROADMAP.md#the-signature-checks-third-step-as-built):
+1,255 tests on Linux and 1,354 on Windows, none failed. What the test
+printed:
+
+- "the installed service's settings, as it comes: (Settings {
+  archives: true, revocation_lists: true }, [])", and after the test
+  had switched the lists off, the service's check said of itself
+  `"network":"never"`.
+- The first scan had ended 183 s after the service was installed and
+  started.
+- The package, with the lists off, as in every run before: "scan 2:
+  finished, 170 files, 170 detected, 1.45 s", and "the check of who
+  signed a file was asked about 170 files and vouched for 0; it asked
+  nobody about a certificate, and went by what Windows had stored. Why
+  not, for those that are reported: 169 revocation_unknown (the first:
+  signed for Microsoft Corporation, which is on the trust list, but it
+  could not be found out whether a certificate of the chain was
+  revoked); 1 invalid (the first: this is the signature file of a
+  package, and a signature does not cover itself)".
+- "the test's own process reaches crl.microsoft.com in 0.006 s" and
+  "www.microsoft.com in 0.013 s".
+- The same package two minutes later, with the lists on: "scan 4:
+  finished, 170 files, 1 detected, 1.42 s", and "the check of who
+  signed a file was asked about 170 files and vouched for 169; where
+  Windows had nothing stored about a certificate of a listed
+  publisher, it fetched the issuer's list of revoked certificates. Why
+  not, for those that are reported: 1 invalid (the first: this is the
+  signature file of a package, and a signature does not cover
+  itself)". And the test: "169 files more were vouched for than with
+  the lists off, of the 169 whose signature held and about whose
+  certificates Windows had nothing stored. 0 of those are left".
+- A scan that the second user asked for with the lists on, of the
+  copy of `cmd.exe`: the report's check says `ListedSigners`, "it was
+  asked about 1 files and vouched for 1", and of the copy: "Trusted {
+  publisher: "Microsoft Windows", route: "windows_catalog", detail:
+  "signed for Microsoft Windows, found in a catalogue of Windows" }".
+  The service's log: "scan 5: started, 1 path, with the caller's
+  rights" and "finished, 1 files, 0 detected, 0.11 s".
+
+So the installed service, which is the system, fetched the lists of
+the package's chain from Microsoft's computers, Windows judged them in
+the service's process, and every file of the package whose signature
+held was cleared: 169 of 169, where it had been 0 of 169 four runs in
+a row. The scan with the lists was no slower than the one without:
+1.42 s and 1.45 s. Of the caller's scan that run says that a file was
+cleared in a scan with the caller's rights while the lists were on,
+and not whether a list was needed for it, since Windows may have
+stored what there is to know about a program of its own. So the test
+has the caller scan the copy once without the lists first, since
+then.
+
+The run after it, of `6400bc7` (run 51770526693), with the same
+numbers of tests and none failed, has both scans of the caller's:
+
+- With the lists off, asked for by the second user: "it was asked
+  about 1 file and vouched for 0. Of the copy of
+  C:\Windows\System32\cmd.exe: Some(NotTrusted { reason:
+  "revocation_unknown", detail: "signed for Microsoft Windows, which
+  is on the trust list, but it could not be found out whether a
+  certificate of the chain was revoked" })". The service's log: "scan
+  4: started, 1 path, with the caller's rights", and "finished, 1
+  files, 1 detected, 0.05 s".
+- With the lists on: "it was asked about 1 file and vouched for 1",
+  the copy trusted for Microsoft Windows by a catalogue of Windows,
+  and "scan 6: [...] finished, 1 files, 0 detected, 0.13 s".
+- The test: "a file of a caller's scan, cleared by a list that the
+  service fetched: with the lists off Windows did not know whether a
+  certificate of the copy's signature was revoked, and with them on
+  the copy was vouched for and is not reported".
+- The package again: 0 of 170 with the lists off and 169 of 170 with
+  them on, in 2.23 s and 2.22 s; and the test's own process reached
+  the two computers in 0.002 s and 0.010 s.
+
+So a scan that the service reads with a caller's rights had its lists
+fetched with the service's own, and no answer of the check said that
+it had found itself with anybody's rights on.
+
+**Not shown** by this test. The installed service stopped under a
+scan on a schedule by Windows' own service manager: the test stops it
+when nothing runs, and
 [the rehearsal of the second kit](#the-second-kit-for-the-virtual-machine-rehearsed)
 has shown it since. A shutdown of the computer, and a schedule that
-comes due while it is off: those are for the virtual machine.
+comes due while it is off: those are for the virtual machine. The
+installed service with the lists on, on a computer that is not CI's
+runner.
+
+### What Windows asks about a certificate, tried
+
+A trial, and no test of anything that is built. When it was made, the
+installed service
+[asked nothing of the network](ARCHITECTURE.md#with-the-callers-rights)
+about a signature, and on a computer where Windows has nothing stored
+about a signature's certificates such a service clears no file by one:
+[the run above](#scans-on-a-schedule-with-the-installed-service)
+showed that for 169 files. The review proposed to ask in two steps,
+without the network first and with it only about a signature that
+holds and whose signer is on the trust list, and named what had to be
+looked at before anybody builds that. This is what was looked at, on
+CI's Windows, in twelve runs of 2026-12-25.
+[The layout](ROADMAP.md#a-signature-in-the-installed-service-as-laid-out)
+changed twice over what they showed, and the check that is built is
+written from them. The trial is a test module of the signature crate
+on a branch of its own, `sig-probe`, which is not for merging: nothing
+of it is part of the program. It asserts nothing and prints what
+Windows says. What it found about a list that Windows is handed is
+held by tests of the check now, which
+[the section on signatures](#a-check-that-asks-about-listed-signers)
+describes.
+
+**Eight signatures that the runner has**, in the first run (`6cd7f92`,
+run 51729318798) and again in the fourth (`dac7f57`, run 51732595995),
+on two machines: of `dotnet.exe`, `msedge.exe`, `chrome.exe`,
+`firefox.exe`, `git.exe` and `pwsh.exe`, and of the signature files of
+two packages. (One more run, of `0a64b5e`, asked only the second half
+of the fourth's questions, and none of its numbers are used.) Each went through six steps, and after each step the
+trial listed which addresses Windows had newly stored something from,
+as `certutil -urlcache` names them. The fourth run printed every
+certificate with the number that its issuer gave it, so that each
+stored address could be told to a certificate. The two runs agree in
+every count below.
+
+| Step | What is asked | What it showed |
+|---|---|---|
+| A | Windows, about the signature, as the check asks it without the network | "The signature holds", with the status 0, for all eight. In six of them Windows did not know of one certificate or more in the signer's chain whether it was revoked. That stands in the chain and nowhere else: as the two bits `0x01000040` and, at the certificate, the result `0x80092013`, "the server could not be reached". The other two came after a program of the same authority and found its list stored. Every signature has one signer and one time stamp, and the time stamp has a chain of its own to a root, with two or three certificates below it |
+| B | About each certificate below a root by itself, with the certificate above it as its issuer, without the network: 38 questions, the time stamps' chains included | What Windows had said: no answer for the 18 that nothing was stored about, in at most a thousandth of a second |
+| C | The same question with the network, about the signers' chains only: 20 questions | "Not revoked" for every one, in 0 to 49 thousandths of a second. Windows had newly stored something from eleven addresses then, one to three a chain. Each is a certificate's own: the list that a certificate of that signer's chain names, or the answer to a question about one such certificate, by its number. Nothing of a time stamp's chain that the signer's does not share, and no issuer's certificate was fetched |
+| D | Windows once more, as in A | The signer's chain was known now, in all six. The time stamp's chain was as before, not known in three of them, and the status was 0 all the same |
+| E | Windows with the network, as `warden scan` asks it | In those three, two more addresses each, and they are the time stamp's certificates' own. And for `firefox.exe`, in both runs, the answer to a question about a certificate that is in neither chain, at no step: number `01240afb…f4d3c0`, of the issuer that the third certificate of both chains has. So Windows, asked about a signature with the network, asks about the time stamp's certificates, which come with the file and are not the signer's, and can ask about a certificate that it shows in no chain |
+| F | Windows without the network, at the end | Everything known |
+
+**Certificates that the trial makes**, asked about as in step C, to
+see what such a question does when it is not answered. No certificate
+is added to a store for it: the question takes a certificate and its
+issuer as they are handed over. Each certificate names the place of
+its list at an address of the runner itself, and the trial listens
+there, or does not.
+
+The second run (`948aeea`, run 51730242499) had all of them under one
+issuer, and showed something that it was not written for: once Windows
+had one list of that issuer, it answered for every other certificate
+of the issuer from that list and called nobody, whatever address the
+certificate named. So the third run (`e77134d`, run 51730644591) gave
+each certificate an issuer of its own, and the fourth repeated it with
+two questions more. The times are the fourth run's; the third's are
+within a hundredth of a second of them.
+
+| The certificate's address | The limit that was set | What Windows said, and after how long |
+|---|---|---|
+| Nothing listens there | 5 s | No answer (`0x80092013`), after 2.03 s. Asked once more: the same at once, and nobody was called. Windows remembers an address that failed |
+| Something takes the call and never answers | 10 s, and 6 s for another certificate | No answer, after 5.00 s and after 3.00 s; with 3 s in the second run, after 1.51 s. The first address gets half of the limit. Asked once more: at once |
+| The same, for another certificate at the same port | 4 s | No answer, after 2.00 s. What Windows remembers is the address, and not the computer that did not answer |
+| Two addresses: the first never answers, the second serves a list | 6 s | Not revoked, after 3.01 s: the second address is asked when the first has used up its half. Asked once more: at once |
+| It serves a list that does not name the certificate | 5 s | Not revoked, after 0.01 s, with one request. Then without the network: not revoked, at once. What was fetched is stored |
+| It serves a list that names the certificate | 5 s | Revoked (`0x80092010`), with one request. The same without the network afterwards, and once more with it, without a request |
+| The certificate names no address | 5 s | `0x80092012`, "nothing to ask", at once |
+| It says that there is no such list | 5 s | No answer, at once |
+| It serves bytes that are no list | 5 s | No answer, at once |
+| It serves a list whose time is over | 5 s | No answer. Windows asked twice, the second time with the word that a store on the way is to be passed by |
+| It serves a list of another issuer | 5 s | No answer, asked twice in the same way. A list counts only if the issuer that was handed over signed it |
+
+The listener was sent nine requests in the fourth run: one or two for
+each certificate that named it, and none besides. Each was of this
+kind and no longer: `GET /c.crl HTTP/1.1`, `Connection: Keep-Alive`,
+`Accept: */*`, `User-Agent: Microsoft-CryptoAPI/10.0` and the host.
+Nothing in it says which file was looked at, or that one was. Some
+authorities answer about one certificate at a time in place of a
+list. Seven certificates of the eight signers' chains name such an
+address, and what Windows stored from there has the question in the
+address itself, which names the certificate by its issuer and its
+number. So the authority that issued a publisher's certificate can
+tell that this computer asked about that certificate.
+
+**An address that does not behave**, which the review of the layout
+asked for: the limit was only shown against an address that says
+nothing, and an address in an old certificate that belongs to somebody
+else by now would not be silent. The fifth and the sixth run
+(`0f8b69e`, run 51734356469; `79f1704`, run 51734960060) put four more
+listeners behind certificates of the trial's own, each asked about
+with a limit of six seconds.
+
+| The certificate's address | What Windows said, and after how long |
+|---|---|
+| It sends a list a byte a second | No answer, after 3.00 s; with a limit of 20 s, after 10.0 s |
+| It sends the first line of an answer a byte a second | No answer, after 3.00 s |
+| It promises four gigabytes and sends zeros for as long as they are taken | No answer, after 3.02 s. It had been sent 123 MB by then |
+| It is a name that nobody knows | No answer, after 0.34 s |
+
+So the limit holds for the question, whatever the address does. **It
+does not hold for Windows.** After each of these questions had come
+back, Windows went on reading from the address, and kept what it read
+in the memory of the process that had asked. That process had 3 MB of
+memory of its own before these questions, 266 MB when the last of them
+was back, and 410 MB two minutes later, still growing by about a
+megabyte a second, while the listener that sends without end had been
+sent 203 MB and was still being read. Both calls to the listener that
+sends a byte a second were still being read after two minutes as well.
+Nothing of it was kept on the disk.
+
+That is no matter for a program that asks and ends. It is one for a
+service: whoever answers at such an address can make the process that
+asked hold more and more, and every address in the trial was one for
+plain HTTP, where somebody on the way can answer in the authority's
+place. So the second layout did not let the service's own process ask.
+
+**A process of its own**, in the seventh and the eighth run
+(`07c4b15`, run 51736089650; `d5b4e24`, run 51737089686), for that
+second layout: the test
+starts itself once more for one question, as a process that is put
+into a job of Windows before it is told to go. The job lets it be one
+process, ends it when the job is closed, and in some of the cases lets
+it have no more than 64 MiB.
+
+| What the second process was asked about | Its limit of memory | What came of it |
+|---|---|---|
+| The chain of `dotnet.exe`, which the first process had just been told was not known | None | Not revoked, both certificates. It ended by itself after 0.08 s and had 2.4 MB at most. The first process, asked without the network afterwards, was told that the chain is known: what one process fetched serves another of the same account. Twice, on two machines |
+| The chain of `chrome.exe`, not known either | 64 MiB | Not revoked, all three certificates, after 0.12 s and with 2.6 MB at most; and known to the first process afterwards. The limit does not keep an honest question from being answered |
+| An address that promises four gigabytes and sends without end | None | No answer after 3.08 s. The process ended by itself after 3.16 s and had 247 MB at most. Once it was gone, the listener was not read from any more |
+| The same | 64 MiB | No answer after 0.01 s, with 2.2 MB at most: Windows gave the address up at once |
+| An address that promises no length and sends without end | 64 MiB | No answer after 3.01 s, with 52 MB at most, 24 MB sent. Not read from any more five seconds later |
+| An address that sends a list a byte a second, and a parent that ends the process after one second | 64 MiB | Ended after 1.01 s, by its parent. The listener had sent one byte and sent no more |
+
+**Where Windows' own fetcher goes**, in the ninth and the tenth run
+(`dc74a6a`, run 51738528064; `85ae5a4`, run 51740933768), which the
+review of the second layout asked for before a process of the
+service's was let ask: what an address can make Windows do besides
+wait. Listeners of the trial's own again, behind certificates of its
+own. Three names that lead to the runner itself were written into the
+runner's own list of names for it, on the hosted runner and nowhere
+else.
+
+| The certificate's address | What Windows did |
+|---|---|
+| It answers: go to another port of this computer | Went there, was served the list there, and said "not revoked", after 0.02 s |
+| It answers: go to another name | Went there, and said "not revoked" |
+| It wants a login. The address is this computer by its number, `127.0.0.1` | Asked a second time, and offered one: a line `Authorization: Negotiate`, with 94 characters after it. No answer in the end |
+| It wants a login. The address is a full name that leads to this computer | Asked once, and offered nothing |
+| It wants a login. The address is a name without a dot | Asked once, and offered nothing |
+| A full name answers: go to this computer by its number, where a login is wanted | Went there, and offered the login, as above |
+| A full name answers: go to `localhost`, where a login is wanted | Went there, and offered one, with 186 characters after the word, after 2.04 s |
+| A full name answers: go to another full name, or to a name without a dot, where a login is wanted | Went there, and offered nothing |
+
+So the certificate does not decide alone what Windows' own fetcher
+asks for, and of whom. Whoever answers at the certificate's address
+decides where the fetcher goes next, and at this computer's own number
+the fetcher offers to log in, as whoever the process is that asked.
+The trial ran as an administrator and shows that the offer is made,
+and no more: what could be done with an offer that the system's
+account makes was not tried, and nothing was built to find out. It was
+reason enough for the third layout. Nothing goes over the network
+through Windows' own fetcher from the service, and the helper process
+of the second layout, which would have fetched with it, was never
+built.
+
+**A list that Windows is handed**, in the eleventh and the twelfth run
+(`4501774`, run 51741786911; `0c53c37`, run 51742086772). If the check
+fetches a list itself, somebody has to say what the list means, and
+that is not to be the check. Windows can be asked about a certificate
+with a list that it is handed and with nobody to ask:
+`CertVerifyRevocation`, told to go by what is stored, with the
+certificate, its issuer and a store in memory that holds the list. The
+trial asked so about a certificate of its own making, with lists of
+its own making, one at a time. Those of the twelfth run were made
+beforehand with another program, OpenSSL, since they are kinds of list
+that the runner's own tools do not make.
+
+| What Windows was handed | What it said of the certificate |
+|---|---|
+| Nothing | No answer (`0x80092013`) |
+| Its issuer's list, which does not name it | Not revoked. Asked once more with nothing: no answer. Windows keeps nothing of what it is handed |
+| Its issuer's list, which names it | Revoked (`0x80092010`). With nothing afterwards: no answer |
+| A list for the certificates of users only; one for the place that the certificate names; one with a part that Windows does not know and need not | Not revoked, each |
+| A list for the certificates of authorities only, and the same naming the certificate | No answer |
+| A list for another place than the certificate names | No answer |
+| A list of only some reasons; one that its issuer makes for other issuers; a list of changes alone, and the same naming the certificate | No answer, each |
+| A list with a part that Windows does not know and has to | `0x80092012`, "nothing to go by" |
+| A list whose time is over | No answer |
+| A list whose time has not come | **Not revoked** |
+| A list of another issuer; a list of another authority with the same name and another key | No answer |
+| That other authority's list, with that authority's certificate handed over as the issuer | **Not revoked** |
+| Its issuer's list with one byte changed; with a byte of its signature changed | No answer |
+| Bytes that are no list | No answer. They were not taken into the store (`0x8009310b`) |
+| A list of changes together with the full list that names it | Revoked |
+| A list for authorities only together with the full list | Not revoked |
+| For a certificate that names no place: its issuer's list | Not revoked |
+
+Two of these lines shape what is built. A list whose time has not come
+is taken: the check goes by Windows there and adds no rule of its own,
+and [the trust document](TRUST.md#limits) says so. And Windows holds a
+list against the issuer that it is handed, and does not ask whether
+that issuer made the certificate. So the issuer that the check hands
+over is never anything but the next certificate of the chain that
+Windows itself built for the signature and found to hold.
+
+**What the trial changes on the machine.** Windows stores what it
+fetched, for the account that asked, as it does for every program that
+checks a signature. For the ninth and the tenth run, three names were
+added to the list of names that the runner keeps for itself, on a
+hosted runner, which is deleted after its job. Nothing else: no
+certificate is added to a store, and the files that the trial makes
+are in a folder of its own.
+
+**Not shown by it.** Anything as the system: the trial ran as the
+administrator that CI's tests run as. What Windows goes by when it has
+a list of its own stored and is handed another. What could be done
+with the login that Windows' fetcher offers. Which certificate
+`firefox.exe` made Windows ask about, and where Windows has it from.
+How long Windows remembers an address that failed, and for how long it
+goes on reading from one that does not end. What a revoked certificate
+of a time stamp does to a check, with or without the network. And a
+computer behind a proxy.
 
 ### The second kit for the virtual machine, rehearsed
 
@@ -4608,6 +4947,21 @@ So that entry of Windows' log is found and its two times are read on
 a real Windows too. And `-Sleep suspend`, given to the rehearsal with
 a made-up second start: the first run said that it does not keep it,
 and no sleep was tried.
+
+**With this branch's service.** The kit of the session is built from
+the branch of the scans on a schedule, whose service asks nobody about
+a certificate. On this branch the workflow rehearses the same script
+with the service that fetches lists, and in the run of `b500c8a`
+(51788423368) the three came out as they do there: 25 checks with 22
+held and the 3 marked ones not; 20 with 11 held and 9 not shown; 21
+with 17 held, the 3 marked ones not and 1 not shown. The automated
+test in the kit is this branch's. It took 302.04 s and passed: with
+the lists switched off the installed service vouched for 0 of the
+package's 170 files, and with them on for 169, in a scan of 361 ms.
+The service that the script itself installs has the lists on, as it
+comes, and the installer says so. The scans that the script sets up
+report one file, which the kit's signatures name by its hash, and the
+log has no line of the signature check for them.
 
 **Not rehearsed, and run against no Windows.** The shutdown and the
 start; what the script makes of Windows' own log between its two
@@ -4937,7 +5291,8 @@ look through the signature table. "What Windows says" is what PowerShell's
 made.
 
 For Windows to call these signatures valid, the script tells the machine
-to trust two root certificates of its own making. That is a change to the
+to trust root certificates of its own making: two for the files above,
+and a third for [the check that asks about listed signers](#a-check-that-asks-about-listed-signers). That is a change to the
 security settings of the machine it runs on. So it runs on a GitHub-hosted
 runner, which is deleted after the job, and refuses to run anywhere else.
 It takes the roots out again at the end, and nothing it makes is uploaded.
@@ -4962,14 +5317,284 @@ well, and goes by the same two variables:
 need only Windows; they use the network, because Windows asks over it
 whether a certificate was revoked.
 
-**Not tested:** a certificate that was revoked, which nobody hands out
-either; what is tested is a certificate that names no place to ask. A
+**Not tested:** a certificate that Windows itself finds revoked when it
+asks the network: nobody hands one out, and the certificates that are
+made here name no place where Windows could ask, or one where only the
+check's own request is served. What is tested is a certificate that
+names no place to ask, and, [below](#a-check-that-asks-about-listed-signers),
+one that is on a list which the check fetched. A
 catalogue that lists a file by SHA-1 only. A machine without a network.
 A package of a publisher other than Microsoft from the Store, as a test:
 a survey of a desktop met 13,440 files in such packages and trusted none
 ([BENCHMARKS.md](BENCHMARKS.md#on-the-desktop)). In CI, no Windows other
 than the runner's Windows Server 2025; a Windows 11 desktop was checked by
 hand.
+
+### A check that asks about listed signers
+
+A third way for the check to use the network is built, on a branch of
+its own, and the installed service goes by it where its setting says
+so:
+[the roadmap](ROADMAP.md#a-signature-in-the-installed-service-as-laid-out)
+says what it is, and [TRUST.md](TRUST.md#a-check-that-asks-about-listed-signers)
+what it means for a file. In short: Windows is asked about a signature
+with what it has stored, and where it calls a listed publisher's
+signature good and does not know whether a certificate was revoked,
+the check fetches the issuer's list of revoked certificates itself and
+has Windows say whether the certificate is on it.
+
+**On every system**, 84 tests, with a stand-in where Windows would be
+asked and listeners of the test's own where a computer would be:
+
+- **When a question is asked, and what is made of the answers** (28
+  tests, with a clock that the test turns): one question at a time,
+  and none for a chain of which everything is remembered;
+  an answer is remembered for a quarter of an hour, "not revoked" no
+  longer than its list is in its time by the calendar, and "revoked"
+  as revoked; a chain is "not revoked" only if every certificate
+  below its last has that answer; six seconds for a chain; a rest for
+  everybody only after two slow questions in a row about different
+  issuers; and a question that was not asked, or whose scan was
+  stopped, is nobody's answer.
+- **The request** (18 tests). What is sent is five lines and names
+  nobody who asks. A computer that sends its callers elsewhere is not
+  followed, and the place it names hears nothing. One that wants a
+  login gets one request and no offer. Only a plain "200" that says
+  its length is an answer, a megabyte at most, and what follows the
+  promised length is not read. A computer that takes the call and
+  never answers, one that sends a byte at a time, and one that sends
+  without end each cost the limit and no more. A name that is never
+  found costs the limit once, and nobody else is asked while that
+  look-up is out. Of several addresses of one name, one that does not
+  answer leaves time for the next. A request whose scan is stopped is
+  given up at once, and the next request waits, inside its own limit,
+  for one before it that is sure to end.
+- **Where a certificate says its list is** (6 tests), with
+  certificates that OpenSSL made: one place, several of which some are
+  no place for a whole list, none; and a certificate that is cut short
+  anywhere or has any one bit changed, which is refused or read, and
+  never more.
+- **The three together** (15 tests): the list is fetched where the
+  certificate says and the judge is handed the bytes as they came;
+  nobody is asked at a computer that the trust list does not name,
+  also not at the same computer's other ports; of two places the
+  second is asked when the first has no list; a place that does not
+  answer leaves time for the next; and a place that was asked and
+  came to nothing is what the question came to, also where the next
+  place could not be asked.
+- **The check** (17 tests): nobody is asked about a signature that is
+  no listed signer's, that does not hold, that Windows knows about
+  already, or that Windows itself turned down for not knowing; nobody
+  is asked on the other two ways, or for whether a file is part of
+  the operating system; every certificate below the root has to be
+  answered for, each with the one above it as its issuer; a
+  certificate that is on its list costs every file of it the trust,
+  the second file without a question; two files of one publisher at
+  the same time are both cleared by one question; and what is
+  remembered of a package does not outlast what is remembered of a
+  list.
+
+**On Windows, wherever the tests run there.** What Windows makes of a
+list that it is handed is asked of Windows, with certificates and
+lists that were made for it with OpenSSL and are files of the
+repository (`crates/warden-trust/tests/lists`, with the script that
+made them). They stand for nobody and no machine trusts them; the
+tests hand them to Windows and put nothing into a store. This is what
+CI's Windows said of the made-up certificate, in the run of `0ee34c8`
+(run 51747379947):
+
+| The list that was handed over, with the certificate's own authority as the issuer | What Windows said |
+|---|---|
+| The authority's full list | Not revoked, and the list runs out on 1 December 2126 |
+| The full list that names the certificate | Revoked |
+| A list for the certificates of users only; one for the place that the certificate names; one with a part that Windows does not know and need not | Not revoked |
+| A list for the certificates of authorities only, and the same naming the certificate | No answer (`0x80092013`) |
+| A list for another place than the certificate names; of only some reasons; one that its issuer makes for others; a list of changes alone, and the same naming the certificate | No answer (`0x80092013`) |
+| A list with a part that Windows does not know and has to | No answer (`0x80092012`) |
+| A list whose time is over | No answer (`0x80092013`) |
+| A list whose time is over, and which names the certificate | Revoked. What such a list names stays named |
+| A list whose time has not come | **Not revoked** |
+| A list of another authority with the same name and another key; of an authority with another name | No answer (`0x80092013`) |
+| The full list with a byte changed; with a byte of its signature changed | No answer (`0x80092013`) |
+| Bytes that are no list; no bytes; a certificate | Not read as a list (`0x8009310B`, `0x80093102`) |
+
+And with another issuer handed over:
+
+| What was handed over | What Windows said |
+|---|---|
+| The full list, with the authority of the same name and another key as the issuer; with the authority of another name; with the certificate itself | No answer |
+| The second authority's own list, with that authority as the issuer | **Not revoked** |
+| The third authority's own list, with that authority as the issuer | No answer: the names do not go together |
+
+The two lines in bold are Windows' own ways that the check lives
+with. It takes a list whose time has not come, and adds no rule of
+its own there. And it holds a list against the key of the issuer that
+it is handed, and does not ask whether that key signed the
+certificate: so the issuer is never anything but the next certificate
+of the chain that Windows itself built for the signature. Both lines
+are tests that fail if Windows changes its way, and say then that the
+comments can go.
+
+One test more there fetches and judges together: a listener of the
+test's own serves the made-up lists, the name in the made-up
+certificate is led to it, and the answer is Windows'. And two hold
+what is made of Windows' answer about a signature, without asking
+Windows: that a certificate which Windows has as revoked is not read
+as one of which nothing is known, whatever Windows goes on to say of
+the signature, and that a chain of a form which the check does not
+read is said to be one.
+
+**On CI's Windows, with a real signature.** The step that makes the
+signed test files also makes a chain of three: a root, an authority
+under it, a publisher under that. The authority's certificate and the
+publisher's each name an address of the runner itself as the place of
+their list, the runner is told to trust the root, and a second step
+([`revocation-lists.ps1`](../.github/scripts/revocation-lists.ps1))
+signs four lists with the chain's own keys: for each of the two
+certificates one that names nothing and one that names it. The test
+listens at the address, serves what each case calls for, and has the
+check examine `listed.exe`, with a trust list of its own that names
+the publisher and the address. In the run of `7677eb2` (run
+51750580532):
+
+| What was served | What the check said of the file | Requests |
+|---|---|---|
+| Nothing was asked: a check that goes by what is stored | `revocation_unknown`, and so again after everything below. Windows keeps nothing of what it is handed | None |
+| Both lists, which name nothing | Trusted, after 0.008 s. The same check again: trusted | The publisher's list, then the authority's: two, of five lines each. None the second time |
+| The authority's list names the publisher's certificate | `invalid`: "the certificate of Warden Test Listed Publisher in the signer's chain is on its issuer's list of revoked certificates now". The same for the file a second time | One, and none the second time |
+| The root's list names the authority's certificate | `invalid`, and the sentence names the authority | Two |
+| The root's list where the authority's is asked for, and the other way round | `revocation_unknown`: "what 127.0.0.1 sent is no list for this certificate" | One, and two |
+| The trust list names another port, another computer, or none | `revocation_unknown`: the trust list does not name that computer, or names none | None |
+| The computer sends its callers elsewhere; wants a login; has no such list | `revocation_unknown`: only "200" is an answer | One each, and none to the place it was sent on to |
+| It does not say how long the list is; sends it in pieces; ends early; sends bytes that are no list | `revocation_unknown`, each with its reason | One each |
+| It takes the call and never answers | `revocation_unknown` after 6.03 s. The next file of that publisher: after 0.007 s | One, and none |
+| The same, and the scan is stopped after half a second | `revocation_unknown` after 0.52 s: the scan was stopped | One |
+
+For Windows to call that signature good, the runner is told to trust
+a third root of the script's making, under the same condition as the
+other two.
+
+**With Microsoft's own computers.** One test more puts each question
+as the check puts it, about the chains that count: for every
+certificate below a root in the chains of the listed publishers' files
+that the machine has, it fetches the list with the check's own request
+from a computer that the built-in trust list names, and has Windows
+judge it, whatever Windows has stored itself. On CI's Windows, in the
+run of `c35d4ad` (run 51756437241), seven files of Windows and of
+Microsoft's gave seven chains, with ten certificates below a root
+between them:
+
+| The certificate | Where it says its list is | What came |
+|---|---|---|
+| Microsoft Windows, issued by Microsoft Windows Production PCA 2011: two certificates, of `cmd.exe` and of `whoami.exe` | `http://www.microsoft.com/pkiops/crl/MicWinProPCA2011_2011-10-19.crl%20` | Not on its list, after 0.09 s and 0.10 s. **The list names no day on which it runs out** |
+| Microsoft Windows, issued by Microsoft Windows Production PCA 2026 RSA2048-SHA256: three certificates, of `notepad.exe`, `ntdll.dll` and `explorer.exe` | `http://www.microsoft.com/pkiops/crl/Microsoft%20Windows%20Production%20PCA%202026%20RSA2048-SHA256.crl` | Not on its list, which runs out in 23 days |
+| Microsoft Corporation, issued by Microsoft Code Signing PCA 2024: two certificates, of `pwsh.exe` and of `msedge.exe` | `http://www.microsoft.com/pkiops/crl/Microsoft%20Code%20Signing%20PCA%202024.crl` | Not on its list, which runs out in 37 days |
+| Microsoft Windows Production PCA 2011, and the one of 2026, each issued by Microsoft Root Certificate Authority 2010 | `http://crl.microsoft.com/pki/crl/products/MicRooCerAut_2010-06-23.crl` | Not on its list, which runs out in 52 days |
+| Microsoft Code Signing PCA 2024, issued by Microsoft Root Certificate Authority 2011 | `http://crl.microsoft.com/pki/crl/products/MicRooCerAut2011_2011_03_22.crl` | Not on its list, which runs out in 8 days |
+
+Each of the ten questions took between 0.01 s and 0.10 s. So
+Microsoft's computers answer a request that names no program, with a
+plain answer that says its length; every certificate of these chains
+names a list at one of the two computers that the trust list has for
+its publisher; and an address is sent as the certificate writes it,
+which for the first of them ends in a blank, written `%20`.
+
+That first list names no day on which it runs out. Windows takes it,
+and the check remembers what it said for a quarter of an hour, as it
+does with every answer. What follows from a list without a day is
+with [the limits](TRUST.md#limits).
+
+The test fails where a certificate names its list at another computer
+or nowhere, where a computer serves something that Windows does not
+take, and where a list names a certificate: then Microsoft has changed
+something, and the message says what, with the address. A machine
+without a network passes with a note, and after two questions in a
+row that waited for nothing, nobody else is asked. On a developer's
+Windows machine, `cargo test` runs it, and so asks those two computers
+of Microsoft's for these lists.
+
+**The service and its setting**, which is
+[the third step](ROADMAP.md#the-signature-checks-third-step-as-built).
+The installed service has two checks, and a setting says which of them
+a scan asks. On every system, 16 tests more:
+
+| Where | What it holds |
+|---|---|
+| The engine (`tests/trust.rs`, 2 tests) | A scanner's sibling with another check has the scanner's detectors and options, and its scans ask the other check and describe it in their reports; no scan of one asks the check of the other. A check that cannot work on the system is described and never asked, on a sibling as on a scanner. A report from before a check said whom it asks is read as one that does not say, and is written again as it was |
+| The check (1 test) and the layers (2 tests) | Each of the three ways says of itself which it is. The check by itself, as the service takes its second one, has the scanner's trust list |
+| The protocol (1 test) | The second setting on the wire, in version 6, and the settings with a field missing or one too many, which are none |
+| The command line (3 tests) | The line about signatures: the list, whom the check asks, then the numbers, so that what the service says it scans with is how a report's line begins. `set revocation-lists off` and `on`, by that name and by the name that the settings file has; the line among the settings and in the status; the record of who changed it; and after a restart. What an installation says about the network: the computers of the built-in list, each once, and the command for the other way |
+| The service, with two stand-ins for the checks that count how often they are asked (`tests/revocation_lists.rs`, 6 tests) | The setting says which of the two a scan asks, and the other is not asked about any file. A user is refused the change. Report and status say whom the check asks. A scan that does not unpack archives still asks the check that the other setting names. What was set is there after a restart, and the log says at the start what is not as the program comes. **One scan, one way:** a scan is held in its first question, the lists are switched off, and the scan is let go; its three files are all asked about of the check that it started with, and its report says that check. The answer to the change says that one scan runs and goes on as it started, and no other answer says it. The next scan goes the other way from its first file. **A service with one way** says so where the setting says another: ten cases, of a check that asks nobody, one for which Windows asks, one that fetches, one that cannot work on the system and none, each with the setting on and off; three of them have a sentence, in the answer to the change, in `settings`, in `status` and in the log at the start, and the scan asks the one check that there is either way. **A file of the settings that cannot be used:** one that is put aside, and one of a newer Warden, which stays. The setting that a caller is shown is off, a sentence says why, the status says that a scan's check asks nobody, and a scan asks the check that asks nobody; the same at the start after the one that put the file aside. An administrator who then changes the other setting is told in the answer that the lists stay off, the new file says "off", the record has no change of the lists, and a scan still asks the check that asks nobody; the same after a restart. Switched on by an administrator, the lists are on, the record has that change, and a scan asks the check that fetches; that also ends it at once while the file that was put aside has not been seen to. The newer file cannot be set over, and nothing is fetched for as long as it is there. A service with one way shows the same value and has no sentence of its own for it. Where there never was a file, the lists are on. **A file of the settings that is in the way**, with the stand-ins of the settings' own tests for a file that the service may not look at and cannot move: the file says that lists are fetched, and is not read. The lists are off, with the sentence for it after the one about the file. An administrator's change of the other setting puts a new file in its place, which says "off"; the answer says that the lists stay off and which setting switches them on; the record's line about the replaced file has all the settings as they are from then on. The start after it reads that file without a word, and the lists are on once an administrator has switched them on |
+| The service's scans on a schedule (`tests/scheduled.rs`, 1 test) | A scan on a schedule goes by the setting as it is when the scan starts, and the line about its end says which check the scan had, by whom that check asks, before the reasons |
+
+On CI's Windows, two more. **A thread that acts for somebody else asks
+nobody** (in `src/windows.rs`, beside the code): with an identity
+taken on, as a caller's would be, the question about a certificate
+comes back as one that nobody was asked, no name was looked up and the
+listener of the test heard nothing; with the identity laid down the
+same question is asked and answered. And **the setting with the real
+check** (in `tests/revocation_lists.rs`): the service's own code, the
+real check on both ways, the chain that CI makes, and a listener at
+the address that its certificates name. With the lists switched off
+the signed file is reported as `revocation_unknown` and the listener
+hears nothing. Switched on, the listener hears the publisher's list
+and the authority's asked for, in that order, and the file is vouched
+for. Switched off again, nothing more is heard and the file is
+reported as before: what the check that fetches has learned is its
+own. The installed service, as the system and with Microsoft's own
+lists, is
+[the test of the scans on a schedule](#scans-on-a-schedule-with-the-installed-service).
+
+The runs of the whole suite with this step, of `406b7f6` (run
+51766760516) and of `6400bc7` (run 51770526693): 1,255 tests on Linux
+and 1,354 on Windows, none failed. Three of the sixteen tests above
+came after those runs, with what the review of the step asked for: the
+two about a file of settings that cannot be used, and what an
+installation says. The run before them, of `c554432`, was the last of
+the first two steps: 1,242 and 1,339.
+
+**One run of this step failed**, that of `bac420b` (51773580544), which
+had the first answer to the review: 1,257 tests passed on Linux, and
+on Windows 1,354 passed and one did not, the test of the installed
+service, in the test job and again in the rehearsal of the service
+kit, which runs the same test. The service of that commit said two
+sentences after a file of settings that users could change, as it was
+built to, and that test still expected one:
+
+```
+started with a file of settings that users may change: the settings are Settings { archives: true, revocation_lists: true }, and the service says: ["a file of the settings that could not be used was put aside as settings.json.broken-1: what it held is not in use, and this is said until an administrator has set the settings again", "while that is so, no list of revoked certificates is fetched, whatever the setting says: what the file held is not known, and it may have said that none is to be"]
+```
+
+The tests in memory had been turned round with the change, and this
+one had not: it runs only where a service may be installed, which is
+CI's Windows and the virtual machine, and nothing on the machine that
+the change was written on runs it. It is turned round in the commit
+after `bac420b`, together with what the review said of that first
+answer: the setting is shown as off.
+
+That commit is `c5e715e`, and its run (51777045252) is green: 1,258
+tests on Linux and 1,357 on Windows, none failed. What the installed
+service said in it after files of the settings that it could not use
+is [above](#a-file-that-the-service-itself-is-refused). The scans with
+the lists came out as in the two runs before: the package at 0 of 170
+with the lists off and 169 of 170 with them on, in 2.45 s and 2.51 s;
+the caller's scan `revocation_unknown` and then vouched for, in
+0.06 s and 0.10 s; and the test's own process reached the two
+computers in 0.016 s and 0.006 s. It is the first green run whose log
+has the words that the review asked for about whom a scan's check
+asks: "it asks nobody about a certificate, and goes by what Windows
+has stored" and "it asks for the issuer's list of revoked certificates
+where Windows has nothing stored about a certificate of a listed
+publisher".
+
+**Not tested:** A computer that is set so that Windows turns a
+signature down when it cannot find out about revocation: the rule for
+it is tested with the stand-in, and no machine of this project is set
+so. What Windows goes by when it has a list of its own stored and is
+handed another. A chain of more than one part, which the check does
+not read. A list of a size near the megabyte that the request takes
+at most. A computer behind a proxy. And the installed service with
+the lists on anywhere but on CI's runner.
 
 ## False positives
 

@@ -75,10 +75,19 @@
 //! # Ok::<(), warden_trust::ListError>(())
 //! ```
 
+mod asking;
+// What fetches a list of revoked certificates and has it judged is for
+// the one system that judges one. The tests of it run on every system.
+#[cfg(any(windows, test))]
+mod authority;
 mod der;
 mod engine;
 pub mod list;
 pub mod package;
+#[cfg(any(windows, test))]
+mod points;
+#[cfg(any(windows, test))]
+mod request;
 pub mod sigarea;
 mod signature;
 mod verify;
@@ -87,9 +96,10 @@ mod windows;
 
 pub use list::{Anchor, Evidence, ListError, Publisher, TrustList};
 pub use signature::{
-    Certificate, Examination, Found, Origin, Reason, Revocation, Route, RouteReport, Signer, Trust,
+    Certificate, Encoded, Examination, Found, Origin, Reason, Revocation, Route, RouteReport,
+    Signer, Trust,
 };
-pub use verify::{Options, Verifier, stand_in};
+pub use verify::{Network, Options, Verifier, stand_in};
 
 /// What answers for Windows on this system.
 #[cfg(windows)]

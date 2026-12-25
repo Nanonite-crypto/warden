@@ -8,8 +8,8 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use warden_engine::text::printable;
 use warden_engine::{
-    DetectorInfo, Finding, InfoValue, Member, Progress, ScanObserver, ScanReport, SkipReason,
-    Skipped, ThreatCategory, TrustCheckInfo, Verdict,
+    DetectorInfo, Finding, InfoValue, Member, NetworkUse, Progress, ScanObserver, ScanReport,
+    SkipReason, Skipped, ThreatCategory, TrustCheckInfo, Verdict,
 };
 
 /// Longest path or message printed on one line.
@@ -183,6 +183,9 @@ pub fn heuristic_summary(detectors: &[DetectorInfo]) -> Option<String> {
 ///
 /// `asked` is how many files it was asked about and how many of those a
 /// trusted publisher had signed, where the caller has those numbers.
+/// Before them comes whom the check asks whether a certificate was
+/// revoked: a check that asks nobody vouches for fewer files than one
+/// that asks, and the numbers are read by that.
 pub fn trust_summary(check: Option<&TrustCheckInfo>, asked: Option<(u64, u64)>) -> Option<String> {
     let check = check?;
     if !check.available {
@@ -195,6 +198,9 @@ pub fn trust_summary(check: Option<&TrustCheckInfo>, asked: Option<(u64, u64)>) 
         group_digits(check.publishers),
         plural(check.publishers, "publisher", "publishers")
     );
+    if let Some(asks) = network_in_words(check.network) {
+        let _ = write!(line, ". {asks}");
+    }
     if let Some((checked, trusted)) = asked.filter(|(checked, _)| *checked > 0) {
         let _ = write!(
             line,
@@ -205,6 +211,24 @@ pub fn trust_summary(check: Option<&TrustCheckInfo>, asked: Option<(u64, u64)>) 
         );
     }
     Some(line)
+}
+
+/// Whom a check of who signed a file asks whether a certificate was
+/// revoked, as a sentence without its full stop. Nothing for a report
+/// from before a check said it.
+fn network_in_words(network: NetworkUse) -> Option<&'static str> {
+    match network {
+        NetworkUse::NotSaid => None,
+        NetworkUse::Never => Some(
+            "Whether a certificate was revoked is asked of nobody: only what Windows has stored counts",
+        ),
+        NetworkUse::ListedSigners => Some(
+            "Where Windows has nothing stored on whether a certificate of a listed publisher was revoked, the issuer's list is fetched",
+        ),
+        NetworkUse::AsTheSystemSeesFit => {
+            Some("Whether a certificate was revoked, Windows asks as it sees fit")
+        }
+    }
 }
 
 pub fn signature_summary(detectors: &[DetectorInfo]) -> String {
@@ -840,7 +864,7 @@ mod tests {
             })
             .collect();
         serde_json::from_value(serde_json::json!({
-            "schema": 9, "engine_version": "0.1.0",
+            "schema": 10, "engine_version": "0.1.0",
             "started_at": "2026-12-23T10:00:00Z", "finished_at": "2026-12-23T10:00:01Z",
             "duration_ms": 1000, "cancelled": false, "roots": ["/tree"], "threads": 1,
             "detectors": [],
@@ -1065,6 +1089,67 @@ No threats found in \
             text.contains("\n\nNo threats found in what was scanned.\n"),
             "{text}"
         );
+    }
+
+    /// The line about the check of who signed a file: the list, whom
+    /// the check asks, and then the numbers of a scan, in that order.
+    /// What the service says it scans with has no numbers, so its line
+    /// is how a report's line begins.
+    #[test]
+    fn the_line_about_signatures_says_whom_the_check_asks_before_the_numbers() {
+        let check = |network| TrustCheckInfo {
+            available: true,
+            trust_list: "00".repeat(32),
+            publishers: 2,
+            network,
+        };
+        let list = "2 publishers on the trust list; the match of a bundle's rule yields to a \
+                    valid signature of one";
+        for (network, asks) in [
+            (
+                NetworkUse::Never,
+                ". Whether a certificate was revoked is asked of nobody: only what Windows has \
+                 stored counts",
+            ),
+            (
+                NetworkUse::ListedSigners,
+                ". Where Windows has nothing stored on whether a certificate of a listed \
+                 publisher was revoked, the issuer's list is fetched",
+            ),
+            (
+                NetworkUse::AsTheSystemSeesFit,
+                ". Whether a certificate was revoked, Windows asks as it sees fit",
+            ),
+            // A report from before a check said it: the line as it was.
+            (NetworkUse::NotSaid, ""),
+        ] {
+            let of_the_status = trust_summary(Some(&check(network)), None).unwrap();
+            assert_eq!(of_the_status, format!("{list}{asks}"));
+            let of_a_report = trust_summary(Some(&check(network)), Some((170, 169))).unwrap();
+            assert_eq!(
+                of_a_report,
+                format!(
+                    "{of_the_status}. Checked for 170 files, 169 of them signed by a trusted \
+                     publisher"
+                )
+            );
+            // A scan that asked about no file says no numbers.
+            assert_eq!(
+                trust_summary(Some(&check(network)), Some((0, 0))).unwrap(),
+                of_the_status
+            );
+        }
+        // Where signatures cannot be checked, nobody is asked anything,
+        // and the line says the one thing.
+        let nowhere = TrustCheckInfo {
+            available: false,
+            ..check(NetworkUse::AsTheSystemSeesFit)
+        };
+        assert_eq!(
+            trust_summary(Some(&nowhere), Some((0, 0))).unwrap(),
+            "signatures can only be checked on Windows, so no rule match yields to one"
+        );
+        assert!(trust_summary(None, None).is_none());
     }
 
     #[test]

@@ -27,9 +27,10 @@ toml.workspace = true
 # helpers, the catalogue database, and the certificate chain. And the one
 # call of Windows' layer below that opens a file once more from the open
 # file itself, by no name, for which the usual functions have no way.
-# The Rust standard library has nothing for either. Microsoft's own
-# bindings, and already part of the build. All calls are in
-# `src/windows.rs`.
+# And the look at whether a thread acts for somebody else, before a
+# question goes out over the network. The Rust standard library has
+# nothing for any of these. Microsoft's own bindings, and already part
+# of the build. All calls are in `src/windows.rs`.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
     "Wdk_Foundation",
@@ -42,6 +43,7 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_Security_WinTrust",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
+    "Win32_System_Threading",
 ] }
 
 [dev-dependencies]
@@ -55,5 +57,4 @@ tempfile.workspace = true
 windows-sys = { version = "0.61.2", features = [
     "Win32_System_Ioctl",
     "Win32_System_Memory",
-    "Win32_System_Threading",
 ] }

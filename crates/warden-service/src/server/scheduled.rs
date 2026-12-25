@@ -113,8 +113,8 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use warden_engine::text::printable;
 use warden_engine::{
-    CancelToken, Detection, LeaveOut, Progress, ScanObserver, ScanReport, SkipReason, Start,
-    TrustAnswer, Whose,
+    CancelToken, Detection, LeaveOut, NetworkUse, Progress, ScanObserver, ScanReport, SkipReason,
+    Start, TrustAnswer, Whose,
 };
 use warden_ipc::{
     Asked, Found, LastRun, NotScanned, PassedOver, ReadAs, RunEnd, Runs, ScanEnd, ScanStart,
@@ -461,6 +461,26 @@ fn signatures_in_words(report: &ScanReport) -> Option<String> {
         "the check of who signed a file was asked about {asked} {} and vouched for {}",
         if asked == 1 { "file" } else { "files" },
         report.stats.files_trusted
+    );
+    // Which check this scan had, by whom that check asks: the service's
+    // setting as it was when the scan started. It is said as what the
+    // check does, and not as what came of it. Whether a list came, the
+    // numbers before this and the reasons after it say: a night without
+    // a network has a check that asks, and no file that it vouched for.
+    said.push_str(
+        match report.trust_check.as_ref().map(|check| check.network) {
+            Some(NetworkUse::Never) => {
+                "; it asks nobody about a certificate, and goes by what Windows has stored"
+            }
+            Some(NetworkUse::ListedSigners) => {
+                "; it asks for the issuer's list of revoked certificates where Windows has \
+                 nothing stored about a certificate of a listed publisher"
+            }
+            Some(NetworkUse::AsTheSystemSeesFit) => {
+                "; it leaves it to Windows to ask about a certificate, as Windows sees fit"
+            }
+            Some(NetworkUse::NotSaid) | None => "",
+        },
     );
     for (index, (word, files, first)) in why_not.iter().enumerate() {
         said.push_str(if index == 0 {
@@ -1464,15 +1484,15 @@ impl Server {
         // longer to let go of it than in a scan that somebody waits
         // for.
         let settings = self.settings();
-        let mut options = self.scanner.options().clone();
+        // Which of the service's ways to ask about a signature this
+        // scan goes, if the service has two.
+        let ours = self.scanner_under(settings);
+        let mut options = ours.options().clone();
         if !settings.archives {
             options.archives.enabled = false;
         }
         let second_try = self.config.scheduled_second_try;
-        let scanner = self
-            .scanner
-            .with_options(options)
-            .trying_again_after(second_try);
+        let scanner = ours.with_options(options).trying_again_after(second_try);
         // What it is to scan. The drives that "everything" means are
         // found anew for each scan.
         let places: Result<Vec<Place>, String> = match &schedule.what {

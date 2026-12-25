@@ -182,7 +182,10 @@ fn what_was_set_outlasts_the_program_when_it_is_given_a_folder() {
         // Whoever started the program in a terminal may set it.
         assert_eq!(
             caller.set(Setting::Archives(false)).unwrap().0,
-            Settings { archives: false }
+            Settings {
+                archives: false,
+                ..Settings::default()
+            }
         );
         // The program is ended here without a word, as a failure ends
         // it. What it answered was on the disk before it answered.
@@ -200,7 +203,13 @@ fn what_was_set_outlasts_the_program_when_it_is_given_a_folder() {
     let mut caller = service.caller();
     assert_eq!(
         caller.settings().unwrap(),
-        (Settings { archives: false }, vec![])
+        (
+            Settings {
+                archives: false,
+                ..Settings::default()
+            },
+            vec![]
+        )
     );
     let record = caller.changes(0).unwrap();
     assert_eq!(record.changes.len(), 1);

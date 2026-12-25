@@ -635,9 +635,9 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
     // The settings. They are the first thing that the service keeps
     // from one run to the next, and changing one is the first request
     // that takes an administrator's rights: it changes what the service
-    // does for everybody. The one setting so far is whether scans look
-    // inside archives, so there is a folder whose one threat is inside
-    // one. Users may read the folder.
+    // does for everybody. The setting that is tried here is whether
+    // scans look inside archives, so there is a folder whose one threat
+    // is inside one. Users may read the folder.
     let (_keep_packed, packed) = folder();
     icacls(&packed, &["/grant", &format!("{USERS}:(OI)(CI)RX")]);
     tree(&packed, 2, 0);
@@ -647,8 +647,32 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
     )
     .unwrap();
     let settings_file = layout.state.join("settings.json");
-    let on = Settings { archives: true };
-    let off = Settings { archives: false };
+    let on = Settings {
+        archives: true,
+        ..Settings::default()
+    };
+    let off = Settings {
+        archives: false,
+        ..Settings::default()
+    };
+    // The settings while a file of them cannot be used, and after a
+    // change that did not name the lists of revoked certificates: the
+    // lists are off. Somebody may have switched them off in the file
+    // that cannot be used, and what it held is not known. And the two
+    // sentences that the installed service has for it, which has two
+    // ways to ask about a signature: one for as long as the file is
+    // said to be put aside or in the way, and one in the answer to the
+    // change that ends that.
+    let lists_off = |settings: Settings| Settings {
+        revocation_lists: false,
+        ..settings
+    };
+    let lists_held = "the lists of revoked certificates are switched off until an administrator \
+                      switches them on: what the file held is not known, and it may have said \
+                      that none is to be fetched";
+    let lists_stay_off = "the lists of revoked certificates stay switched off, as they have \
+                          been since a file of the settings could not be used. Switching them \
+                          on is a change of its own, of the setting revocation_lists";
     // The test's own account, as `icacls` takes one.
     let own_account = format!("*{}", caller.user);
 
@@ -754,7 +778,7 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
     println!("{} now holds:\n{on_disk}", settings_file.display());
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&on_disk).unwrap(),
-        serde_json::json!({"archives": false, "layout": 1})
+        serde_json::json!({"archives": false, "revocation_lists": true, "layout": 2})
     );
     let record = administrator.changes(0).unwrap();
     println!("the record of who changed what: {:?}", record.changes);
@@ -1855,11 +1879,19 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
         "started with a file of settings that users may change: the settings are \
          {settings:?}, and the service says: {notes:?}"
     );
-    assert_eq!(settings, on);
-    assert_eq!(notes.len(), 1, "{notes:?}");
+    // Not what the file says, and not quite what the program comes
+    // with: the lists of revoked certificates are off, and the service
+    // says why after it has said what it did with the file.
+    assert_eq!(settings, lists_off(on));
+    assert_eq!(notes.len(), 2, "{notes:?}");
     assert!(
         notes[0].contains("put aside as settings.json.broken-1"),
         "{notes:?}"
+    );
+    assert_eq!(notes[1], lists_held);
+    assert_eq!(
+        caller.status().unwrap().runs_with.unwrap_or_default()["trust_check"]["network"],
+        "never"
     );
     let log = log_of(&layout);
     let why = log
@@ -1893,7 +1925,11 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
     // An administrator sets them again, and the note is gone. The
     // record has who made it go. The file that the service writes is
     // one of its own making, so the next start reads it without a word.
-    assert_eq!(caller.set(Setting::Archives(true)).unwrap(), (on, vec![]));
+    // The lists stay off by that change, which did not name them, and
+    // its answer says so.
+    let answered = caller.set(Setting::Archives(true)).unwrap();
+    println!("the test sets the settings again, and the service answers: {answered:?}");
+    assert_eq!(answered, (lists_off(on), vec![lists_stay_off.to_owned()]));
     assert!(caller.status().unwrap().notes.is_empty());
     let record = caller.changes(0).unwrap();
     let last = record.changes.last().expect("a line about the seeing to");
@@ -1910,7 +1946,13 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
     assert_eq!(installed::stop(PATIENCE).unwrap().state, State::Stopped);
     assert_eq!(installed::start(PATIENCE).unwrap().state, State::Running);
     let mut caller = Client::connect(endpoint.connect().unwrap(), "test").unwrap();
-    assert_eq!(caller.settings().unwrap(), (on, vec![]));
+    assert_eq!(caller.settings().unwrap(), (lists_off(on), vec![]));
+    // Switched on again by an administrator, which is a change of its
+    // own, and what the rest of this test goes by.
+    assert_eq!(
+        caller.set(Setting::RevocationLists(true)).unwrap(),
+        (on, vec![])
+    );
     drop(caller);
     assert_eq!(installed::stop(PATIENCE).unwrap().state, State::Stopped);
 
@@ -1954,8 +1996,10 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
     // file is in the way, and what the service does about it depends on
     // what the file is:
     //
-    // - The settings are not read, the defaults hold, and every caller
-    //   is told why. The service does not replace the file by itself.
+    // - The settings are not read. What stands in for them holds, which
+    //   is the defaults with the lists of revoked certificates off, and
+    //   every caller is told why. The service does not replace the
+    //   file by itself.
     //   The next change by an administrator puts a new file in its
     //   place, and the record says who did that.
     // - The record of changes is not replaced, and not written: the
@@ -1967,8 +2011,8 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
     // - The log before the current one is left where it is.
     //
     // Marked read-only besides, such a file cannot be replaced either.
-    // Then the settings stay the defaults and say what is to be done,
-    // and a log like that keeps the service from starting.
+    // Then the settings stay what stands in for them and say what is to
+    // be done, and a log like that keeps the service from starting.
     //
     // The owner and the list are written as one, in the notation that
     // Windows has for them. `icacls` was tried first and left the
@@ -2032,12 +2076,13 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
     let mut caller = Client::connect(endpoint.connect().unwrap(), "test").unwrap();
     let (settings, notes) = caller.settings().unwrap();
     println!("the settings are {settings:?}, and the service says: {notes:?}");
-    assert_eq!(settings, on);
-    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(settings, lists_off(on));
+    assert_eq!(notes.len(), 2, "{notes:?}");
     assert!(
         notes[0].contains("put aside as settings.json.broken-2"),
         "{notes:?}"
     );
+    assert_eq!(notes[1], lists_held);
     let log = log_of(&layout);
     let first = log.lines().next().unwrap();
     println!("its new log begins: {first}");
@@ -2058,7 +2103,14 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
         )),
         "{log}"
     );
-    assert_eq!(caller.set(Setting::Archives(true)).unwrap(), (on, vec![]));
+    assert_eq!(
+        caller.set(Setting::Archives(true)).unwrap(),
+        (lists_off(on), vec![lists_stay_off.to_owned()])
+    );
+    assert_eq!(
+        caller.set(Setting::RevocationLists(true)).unwrap(),
+        (on, vec![])
+    );
     drop(caller);
     assert_eq!(installed::stop(PATIENCE).unwrap().state, State::Stopped);
 
@@ -2079,8 +2131,8 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
         let mut caller = Client::connect(endpoint.connect().unwrap(), "test").unwrap();
         let (settings, notes) = caller.settings().unwrap();
         println!("the settings are {settings:?}, and the service says: {notes:?}");
-        assert_eq!(settings, on);
-        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert_eq!(settings, lists_off(on));
+        assert_eq!(notes.len(), 2, "{notes:?}");
         assert!(
             notes[0].starts_with(&format!(
                 "the file of the settings could not be used ({refused}"
@@ -2091,6 +2143,7 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
                 ),
             "{notes:?}"
         );
+        assert_eq!(notes[1], lists_held);
         // The service did nothing to the file by itself.
         assert_eq!(fs::read_to_string(&settings_file).unwrap(), weaker);
         let before = caller.changes(0).unwrap().changes.len();
@@ -2098,11 +2151,14 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
         // new file takes the place of the one that was in the way.
         let answered = caller.set(Setting::Archives(false));
         println!("the test, with an administrator's rights, switches archives off: {answered:?}");
-        assert_eq!(answered.unwrap(), (off, vec![]));
+        assert_eq!(
+            answered.unwrap(),
+            (lists_off(off), vec![lists_stay_off.to_owned()])
+        );
         let on_disk = fs::read_to_string(&settings_file).unwrap();
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&on_disk).unwrap(),
-            serde_json::json!({"archives": false, "layout": 1})
+            serde_json::json!({"archives": false, "revocation_lists": false, "layout": 2})
         );
         let record = caller.changes(0).unwrap();
         let added = &record.changes[before.min(record.changes.len())..];
@@ -2118,7 +2174,10 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
             (By::User, own_sid.as_str(), "settings.replaced")
         );
         // All the settings as they are from here on.
-        assert_eq!(replaced.to, serde_json::json!({"archives": false}));
+        assert_eq!(
+            replaced.to,
+            serde_json::json!({"archives": false, "revocation_lists": false})
+        );
         assert!(
             replaced.reason.as_deref().is_some_and(|reason| {
                 reason.starts_with(&format!(
@@ -2144,8 +2203,16 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
         // next start reads it without a word.
         assert_eq!(installed::start(PATIENCE).unwrap().state, State::Running);
         let mut caller = Client::connect(endpoint.connect().unwrap(), "test").unwrap();
-        assert_eq!(caller.settings().unwrap(), (off, vec![]));
-        assert_eq!(caller.set(Setting::Archives(true)).unwrap(), (on, vec![]));
+        assert_eq!(caller.settings().unwrap(), (lists_off(off), vec![]));
+        assert_eq!(
+            caller.set(Setting::Archives(true)).unwrap(),
+            (lists_off(on), vec![])
+        );
+        // And the lists on again, for what follows.
+        assert_eq!(
+            caller.set(Setting::RevocationLists(true)).unwrap(),
+            (on, vec![])
+        );
         drop(caller);
         assert_eq!(installed::stop(PATIENCE).unwrap().state, State::Stopped);
 
@@ -2298,14 +2365,15 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
         assert_eq!(started.state, State::Running);
         let mut caller = Client::connect(endpoint.connect().unwrap(), "test").unwrap();
         let (settings, notes) = caller.settings().unwrap();
-        assert_eq!(settings, on);
-        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert_eq!(settings, lists_off(on));
+        assert_eq!(notes.len(), 2, "{notes:?}");
         assert!(
             notes[0].starts_with(&format!(
                 "the file of the settings could not be used ({refused}"
             )),
             "{notes:?}"
         );
+        assert_eq!(notes[1], lists_held);
         let unchanged = caller.set(Setting::Archives(false));
         println!("the test, with an administrator's rights, switches archives off: {unchanged:?}");
         let unchanged = unchanged.unwrap_err();
@@ -2316,7 +2384,7 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
             ),
             "{unchanged}"
         );
-        assert_eq!(caller.settings().unwrap().0, on);
+        assert_eq!(caller.settings().unwrap().0, lists_off(on));
         drop(caller);
         assert_eq!(installed::stop(PATIENCE).unwrap().state, State::Stopped);
         // It is where it was, as it was, and its owner removes it.

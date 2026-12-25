@@ -45,6 +45,14 @@
 //! signature, where it was seen, and by which route. `docs/TRUST.md` says
 //! what else an entry takes.
 //!
+//! An entry can name computers, `revocation_hosts = ["lists.example.com"]`:
+//! the ones that may be asked whether a certificate of this publisher's
+//! chain was revoked, by a check that asks about listed signers only
+//! ([`Network::AboutListed`](crate::Network)). Such a check asks for a
+//! certificate's list only at an address at one of them, and passes
+//! over every other address that the certificate names. An entry that
+//! names none has nobody asked.
+//!
 //! An entry can also say `operating_system = true`: this identity signs
 //! the operating system itself. The scan does nothing with that. The
 //! quarantine goes by it when it leaves such a file where it is
@@ -68,6 +76,8 @@ const MAX_PUBLISHERS: usize = 1_000;
 const MAX_EVIDENCE: usize = 1_000;
 /// Longest free-text field, in bytes.
 const MAX_TEXT_BYTES: usize = 2_000;
+/// Most computers that one publisher's entry may name as ones to ask.
+const MAX_REVOCATION_HOSTS: usize = 16;
 
 /// Why a trust list could not be used.
 #[derive(Debug, Error)]
@@ -167,6 +177,13 @@ pub struct Publisher {
     pub added: String,
     /// Files that were seen with its signature. Never empty.
     pub evidence: Vec<Evidence>,
+    /// The computers that may be asked whether a certificate of this
+    /// publisher's chain was revoked, by a check that asks about listed
+    /// signers only: each by its full name in lower case, with a colon
+    /// and a port where the port is not 80. A certificate that names
+    /// any other computer is not asked about. Empty means that nobody
+    /// is asked.
+    pub revocation_hosts: Vec<String>,
 }
 
 impl Publisher {
@@ -207,6 +224,8 @@ struct RawPublisher {
     signs: String,
     reason: String,
     added: toml::value::Datetime,
+    #[serde(default)]
+    revocation_hosts: Vec<String>,
     #[serde(default)]
     evidence: Vec<RawEvidence>,
 }
@@ -342,6 +361,27 @@ impl TrustList {
                     note: item.note,
                 });
             }
+            if entry.revocation_hosts.len() > MAX_REVOCATION_HOSTS {
+                return Err(invalid(format!(
+                    "{name} names more than {MAX_REVOCATION_HOSTS} computers to ask"
+                )));
+            }
+            let mut revocation_hosts: Vec<String> =
+                Vec::with_capacity(entry.revocation_hosts.len());
+            for host in entry.revocation_hosts {
+                if !is_a_computer_to_ask(&host) {
+                    return Err(invalid(format!(
+                        "{name}: {} is not a computer that can be named to ask: it takes a full name in lower case, such as lists.example.com, and after it a colon and a port where the port is not 80",
+                        shorten(&host)
+                    )));
+                }
+                if revocation_hosts.contains(&host) {
+                    return Err(invalid(format!(
+                        "{name} names {host} twice as a computer to ask"
+                    )));
+                }
+                revocation_hosts.push(host);
+            }
             publishers.push(Publisher {
                 name,
                 common_name: entry.common_name,
@@ -352,6 +392,7 @@ impl TrustList {
                 reason: entry.reason,
                 added,
                 evidence,
+                revocation_hosts,
             });
         }
 
@@ -432,6 +473,40 @@ fn shorten(text: &str) -> String {
     short
 }
 
+/// Whether `text` names a computer as an entry names one to ask: a full
+/// name, which is two parts or more with dots between them, each of
+/// lower-case letters, digits and hyphens and with no hyphen at either
+/// end; and after it, if the port is not 80, a colon and the port.
+///
+/// A name without a dot is no full name. Who answers to such a name
+/// depends on the network that a computer happens to be in.
+fn is_a_computer_to_ask(text: &str) -> bool {
+    let (name, port) = match text.split_once(':') {
+        Some((name, port)) => (name, Some(port)),
+        None => (text, None),
+    };
+    let port_is_one = port.is_none_or(|port| {
+        !port.is_empty()
+            && port.len() <= 5
+            && !port.starts_with('0')
+            && port.bytes().all(|byte| byte.is_ascii_digit())
+            && port.parse::<u16>().is_ok_and(|port| port != 80)
+    });
+    let parts: Vec<&str> = name.split('.').collect();
+    port_is_one
+        && name.len() <= 253
+        && parts.len() >= 2
+        && parts.iter().all(|part| {
+            !part.is_empty()
+                && part.len() <= 63
+                && !part.starts_with('-')
+                && !part.ends_with('-')
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        })
+}
+
 fn check_text(owner: &str, field: &str, value: &str) -> Result<(), ListError> {
     if value.trim().is_empty() {
         return Err(invalid(format!("{}: \"{field}\" is empty", shorten(owner))));
@@ -457,7 +532,7 @@ fn date(owner: &str, field: &str, value: &toml::value::Datetime) -> Result<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::signature::{Certificate, Revocation};
+    use crate::signature::{Certificate, Encoded, Revocation};
 
     const ZEROS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
@@ -497,10 +572,12 @@ machine = "a test"
                 .map(|sha256| Certificate {
                     subject: "a certificate".to_owned(),
                     sha256: (*sha256).to_owned(),
+                    encoded: Encoded::default(),
                 })
                 .collect(),
             microsoft_root,
             revocation: Revocation::Checked,
+            accepted: true,
         }
     }
 
@@ -696,6 +773,89 @@ machine = "a test"
         }
         assert_eq!(Anchor::parse("sha256:"), None);
         assert_eq!(Anchor::parse("Microsoft-Root"), None);
+    }
+
+    #[test]
+    fn an_entry_can_name_the_computers_that_may_be_asked() {
+        let plain = entry("Alpha", "microsoft-root");
+        let list = TrustList::parse(&plain).expect("acceptable");
+        // An entry that says nothing has nobody asked: a list from
+        // before the field is as it was.
+        assert!(list.publishers()[0].revocation_hosts.is_empty());
+
+        let with =
+            |hosts: &str| plain.replace("signs =", &format!("revocation_hosts = {hosts}\nsigns ="));
+        let list = TrustList::parse(&with(r#"["lists.example.com", "127.0.0.1:47913"]"#))
+            .expect("acceptable");
+        assert_eq!(
+            list.publishers()[0].revocation_hosts,
+            ["lists.example.com", "127.0.0.1:47913"]
+        );
+
+        for (hosts, why) in [
+            // No full name: who answers to it depends on the network.
+            (r#"["lists"]"#, "full name"),
+            // One spelling of a name, and no address in place of one.
+            (r#"["Lists.example.com"]"#, "lower case"),
+            (r#"["http://lists.example.com"]"#, "full name"),
+            (r#"["lists.example.com/"]"#, "full name"),
+            (r#"["*.example.com"]"#, "full name"),
+            (r#"[".example.com"]"#, "full name"),
+            (r#"["lists..example.com"]"#, "full name"),
+            (r#"["lists.example.com."]"#, "full name"),
+            (r#"["-lists.example.com"]"#, "full name"),
+            (r#"["somebody@lists.example.com"]"#, "full name"),
+            (r#"[""]"#, "full name"),
+            // One spelling of a port: none for the usual one.
+            (r#"["lists.example.com:80"]"#, "port"),
+            (r#"["lists.example.com:"]"#, "port"),
+            (r#"["lists.example.com:080"]"#, "port"),
+            (r#"["lists.example.com:65536"]"#, "port"),
+            (r#"["lists.example.com:http"]"#, "port"),
+            (r#"["lists.example.com:1:2"]"#, "port"),
+            (r#"["lists.example.com", "lists.example.com"]"#, "twice"),
+        ] {
+            let error = TrustList::parse(&with(hosts)).expect_err(hosts);
+            assert!(
+                matches!(error, ListError::Invalid(_)) && error.to_string().contains(why),
+                "{hosts}: {error}"
+            );
+        }
+
+        let many: Vec<String> = (0..=MAX_REVOCATION_HOSTS)
+            .map(|number| format!("\"lists{number}.example.com\""))
+            .collect();
+        let error =
+            TrustList::parse(&with(&format!("[{}]", many.join(", ")))).expect_err("too many");
+        assert!(error.to_string().contains("more than 16"), "{error}");
+    }
+
+    #[test]
+    fn the_computers_that_the_list_in_the_repository_names() {
+        // Names with a letter in their last part and the usual port: no
+        // number in place of a name, and nothing that only a test's
+        // listener has.
+        let list = TrustList::builtin().expect("the built-in list");
+        for publisher in list.publishers() {
+            for host in &publisher.revocation_hosts {
+                let last = host.rsplit('.').next().unwrap_or("");
+                assert!(
+                    !host.contains(':') && last.bytes().any(|byte| byte.is_ascii_lowercase()),
+                    "{}: {host}",
+                    publisher.name
+                );
+            }
+        }
+        let named: Vec<&[String]> = list
+            .publishers()
+            .iter()
+            .map(|publisher| publisher.revocation_hosts.as_slice())
+            .collect();
+        let microsofts = [
+            "www.microsoft.com".to_owned(),
+            "crl.microsoft.com".to_owned(),
+        ];
+        assert_eq!(named, [&microsofts[..], &microsofts[..]]);
     }
 
     #[test]

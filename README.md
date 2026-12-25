@@ -217,7 +217,7 @@ routes to a signature, the list, and the limits.
 | `warden scan <path>...` | Scans files and folders in parallel, including the files inside zip archives. Exit code 0 means clean, 1 means something was detected, 2 means an error. `--rules <bundle>` adds a rule bundle, `--json` prints the full report, `--no-trust` reports every rule match whoever signed the file. |
 | `warden-service run --console` | Runs Warden's service in this terminal, as the user who starts it and for that user, until Ctrl-C. It keeps the scan engine and scans for the programs that ask it. Nothing is installed. `--endpoint <name>` says where it listens, and `--state <folder>` where it keeps its settings and the history of its scans from one run to the next; without that it keeps nothing. |
 | `warden service scan <path>...` / `status` | Asks the service for a scan and prints the report that `warden scan` prints, with the scan's progress while it runs there. Ctrl-C cancels the scan in the service. The exit codes are those of `warden scan`, and one more: 3 if nothing was scanned because all of it is in folders that scans leave out, which is not a clean result. `status` says how the service is doing, what it scans with, what it is set to and how many folders its scans leave out. They talk to the installed service if there is one, and to one in a terminal otherwise. |
-| `warden service settings` / `set <setting> on\|off` / `changes` | Shows what the service is set to; changes one setting; shows who changed what and when. The one setting so far is `archives`: whether scans look inside zip archives. A scan goes by the settings as they are when it starts. Every user may read them. At the installed service, changing one and reading who did take an administrator's rights. |
+| `warden service settings` / `set <setting> on\|off` / `changes` | Shows what the service is set to; changes one setting; shows who changed what and when. There are two: `archives`, whether scans look inside zip archives, and, on a branch that is not merged, `revocation-lists`, whether the installed service's check of who signed a file fetches lists of revoked certificates. A scan goes by the settings as they are when it starts. Every user may read them. At the installed service, changing one and reading who did take an administrator's rights. |
 | `warden service history` | Shows the scans that the service ran, the newest last: when each began, how it ended, what was scanned and the worst of the files that were reported. A user is shown the scans that the same user asked for without an administrator's rights, and a terminal with those rights everybody's, with who asked. A scan that was running when the service ended is there as one that did not finish. `--limit <n>` for more or fewer than twenty, `--json` for the answer as it came. |
 | `warden service exclusions` / `add <folder>` / `remove <number>` | Shows the folders that scans through the service leave out; names one; takes one back by its number. A folder is left out for where it really is and for which folder it is: a link to it, a drive letter that a user made up or another spelling leads to the same folder, and a folder that somebody puts in its place later is scanned: the scan that sees it takes the entry out of the list and says so, and the record of changes has what is needed to name the folder again. The list says of each folder who else can write into it, because whoever can write there can hide there. At the installed service all three take an administrator's rights, and every user is told how many folders the list has. |
 | `warden service schedules` / `add <days> <time> <folder>...` / `remove <number>` | Shows the scans that are set for a time of day; sets one; takes one back by its number. `<days>` is `daily` or a day of the week, `<time>` is a time of day as `03:00`, by the clock of the computer that the service runs on, and `--everything` in place of folders is every drive that is built into the computer. Every user is shown when each schedule runs and how much it scans; which folders it names, whoever may set one. At the installed service, setting one and taking one back take an administrator's rights. When its time comes the service starts the scan itself, with its own rights and each place of the schedule by itself, and the command shows of each schedule when its last scan ran, how it ended, and whether it scanned all that the schedule names. **Half built**: a scan that the end of the service cuts off is not run again yet, and the installed service has not run one. |
@@ -729,17 +729,26 @@ The service that Windows runs has run its schedules by the computer's
 own clock on CI's Windows: a scan for the minute after next, a folder
 that a second user had replaced by a link, which was not scanned, a
 signed app of the Store, and everything. That run also put a number to
-a price that was known. The installed service asks nothing of the
+a price that was known. The installed service asked nothing of the
 network, so that a file cannot make the system call a server of the
 file's choosing, and where Windows has nothing stored about a
-signature's certificates the service clears no file by a signature:
+signature's certificates such a service clears no file by a signature:
 of 169 signed files of that app, a rule that matches every file was
 reported in all of them, and the same check with the network, asked
 about three of them, called them trusted.
-[What is done about that](docs/ROADMAP.md#open-decisions) is being
-worked out: to ask the network only about a signature that holds and
-is a listed publisher's. The branch is not merged, and none of it has run in the
-virtual machine, so this is still for nobody but a test. For that
+What was done about that is
+[laid out](docs/ROADMAP.md#a-signature-in-the-installed-service-as-laid-out),
+and built on a branch of its own: the check asks only about a
+signature that holds and is a listed publisher's, fetches the lists of
+revoked certificates for that signer's chain itself, from computers
+that the trust list names, and has Windows say whether a certificate
+is on its list. The installed service goes by it where a setting says
+so, which an administrator switches off with `warden service set
+revocation-lists off`, and a scan's report says whom its check asked.
+On CI's Windows the installed service, as the system, then cleared
+all 169 of those files, where it had cleared none. No branch of this
+is merged, and none of it has run in the virtual machine, so this is
+still for nobody but a test. For that
 machine there is a second kit now,
 [written and rehearsed on CI's Windows](docs/TESTING.md#the-second-kit-for-the-virtual-machine-rehearsed):
 it shuts the machine down under a scan on a schedule, has it started

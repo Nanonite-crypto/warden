@@ -23,8 +23,8 @@ use time::format_description::well_known::Rfc3339;
 use warden_engine::{ArchiveOptions, HashDetector, ScanOptions, ScanReport, Scanner};
 use warden_ipc::frame::{read_frame, write_frame};
 use warden_ipc::{
-    By, Change, Client, ClientError, ClientMessage, ErrorCode, PROTOCOL, ScanEvent, ServerMessage,
-    Setting, Settings, memory,
+    By, Change, Client, ClientError, ClientMessage, ErrorCode, PROTOCOL,
+    REVOCATION_LISTS_BY_DEFAULT, ScanEvent, ServerMessage, Setting, Settings, memory,
 };
 use warden_service::state::KeptVetting;
 use warden_service::{Config, RECORD_FILE, kept_files};
@@ -79,6 +79,21 @@ fn names(state: &Path) -> Vec<String> {
 fn lines(log: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
     log.lock().unwrap().clone()
 }
+
+/// The settings while a file of them cannot be used, and until an
+/// administrator has set them again: as the program comes, but for the
+/// lists of revoked certificates. Somebody may have switched those off
+/// in the file, and what the file held is not known, so they are off.
+fn in_place_of_a_file() -> Settings {
+    Settings {
+        revocation_lists: false,
+        ..Settings::default()
+    }
+}
+
+/// What the log says at a start with such settings, where the program
+/// comes with the lists on: what is not as the program comes.
+const LISTS_NOT_FETCHED: &str = "settings: lists of revoked certificates are not fetched";
 
 #[test]
 fn a_service_without_a_folder_has_the_defaults_and_they_stay() {
@@ -137,14 +152,29 @@ fn an_administrator_changes_a_setting_and_a_user_reads_it_and_is_refused_the_cha
     let before = OffsetDateTime::now_utc() - time::Duration::seconds(2);
     assert_eq!(
         admin.set(Setting::Archives(false)).unwrap(),
-        (Settings { archives: false }, vec![])
+        (
+            Settings {
+                archives: false,
+                ..Settings::default()
+            },
+            vec![]
+        )
     );
     let after = OffsetDateTime::now_utc() + time::Duration::seconds(2);
 
     // The user reads the change, and so does the disk, with the number
     // of the file's layout and nothing else beside the file.
-    assert_eq!(user_.settings().unwrap().0, Settings { archives: false });
-    assert_eq!(on_disk(&state), json!({"archives": false, "layout": 1}));
+    assert_eq!(
+        user_.settings().unwrap().0,
+        Settings {
+            archives: false,
+            ..Settings::default()
+        }
+    );
+    assert_eq!(
+        on_disk(&state),
+        json!({"archives": false, "revocation_lists": true, "layout": 2})
+    );
     assert_eq!(names(&state), [RECORD_FILE, SETTINGS_FILE]);
 
     // Who changed what, and when, is written down for administrators.
@@ -179,7 +209,10 @@ fn an_administrator_changes_a_setting_and_a_user_reads_it_and_is_refused_the_cha
     // Setting it to what it is already is no change.
     assert_eq!(
         admin.set(Setting::Archives(false)).unwrap().0,
-        Settings { archives: false }
+        Settings {
+            archives: false,
+            ..Settings::default()
+        }
     );
     assert_eq!(admin.changes(0).unwrap().changes.len(), 1);
 
@@ -205,7 +238,13 @@ fn what_was_set_is_still_there_when_the_service_was_stopped_and_started() {
     let (mut admin, admin_service) = caller_from(&server, administrator(ADMINISTRATOR));
     assert_eq!(
         user_.settings().unwrap(),
-        (Settings { archives: false }, vec![])
+        (
+            Settings {
+                archives: false,
+                ..Settings::default()
+            },
+            vec![]
+        )
     );
     // What is not the default is in the log of the start.
     assert_eq!(lines(&log), ["settings: archives are not unpacked"]);
@@ -373,25 +412,29 @@ fn a_file_of_settings_that_cannot_be_understood_is_put_aside_and_that_is_said_un
     for start in 1..=2 {
         let (server, log) = server_keeping(scanner(), Config::installed(), &state);
         let (mut user_, service) = caller_from(&server, user(USER));
-        // The service runs, with the defaults.
+        // The service runs, with what stands in for a file that
+        // cannot be used: the defaults, but for the lists of revoked
+        // certificates, which somebody may have switched off in it.
         let (settings, notes) = user_.settings().unwrap();
-        assert_eq!(settings, Settings::default());
+        assert_eq!(settings, in_place_of_a_file());
         saying(&notes);
         saying(&user_.status().unwrap().notes);
         // The log has the same, and at the start that found the file
-        // also what was wrong with it.
+        // also what was wrong with it. And what is not as the program
+        // comes, as at every start.
         let logged = lines(&log);
         saying(&logged[..1]);
         if start == 1 {
-            assert_eq!(logged.len(), 2, "{logged:?}");
+            assert_eq!(logged.len(), 3, "{logged:?}");
             assert!(
                 logged[1]
                     .starts_with("the settings that were found could not be used: it is not JSON"),
                 "{logged:?}"
             );
         } else {
-            assert_eq!(logged.len(), 1, "{logged:?}");
+            assert_eq!(logged.len(), 2, "{logged:?}");
         }
+        assert_eq!(logged.last().unwrap(), LISTS_NOT_FETCHED);
         // The file was moved and not written over, and not moved twice.
         assert_eq!(
             fs::read_to_string(state.join(&aside)).unwrap(),
@@ -417,11 +460,14 @@ fn a_file_of_settings_that_cannot_be_understood_is_put_aside_and_that_is_said_un
         (lost.by, lost.who.as_str(), lost.what.as_str()),
         (By::Service, "", "settings")
     );
-    // What holds since, and why: the defaults, and the name under which
-    // the file is to be found.
+    // What holds since, and why: the settings that stand in for the
+    // file, and the name under which the file is to be found.
     assert_eq!(
         (&lost.from, &lost.to),
-        (&Value::Null, &json!({"archives": true}))
+        (
+            &Value::Null,
+            &json!({"archives": true, "revocation_lists": false})
+        )
     );
     let reason = lost.reason.as_deref().unwrap();
     assert!(
@@ -431,13 +477,17 @@ fn a_file_of_settings_that_cannot_be_understood_is_put_aside_and_that_is_said_un
     );
 
     // An administrator sets the settings again, here to what they are:
-    // that is the word that somebody has seen to it.
+    // that is the word that somebody has seen to it. What the change
+    // did not name is written as it stood, the lists off.
     assert_eq!(
         admin.set(Setting::Archives(true)).unwrap(),
-        (Settings::default(), vec![])
+        (in_place_of_a_file(), vec![])
     );
     assert!(admin.status().unwrap().notes.is_empty());
-    assert_eq!(on_disk(&state), json!({"archives": true, "layout": 1}));
+    assert_eq!(
+        on_disk(&state),
+        json!({"archives": true, "revocation_lists": false, "layout": 2})
+    );
     // Nothing was changed by that, and the record still says who made
     // the note go away: the one who has seen to the file.
     let changes = admin.changes(0).unwrap().changes;
@@ -463,11 +513,14 @@ fn a_file_of_settings_that_cannot_be_understood_is_put_aside_and_that_is_said_un
     drop(admin);
     service.join().unwrap();
 
-    // And the next start has nothing to say.
+    // And the next start has nothing to say about a file. The settings
+    // are somebody's again, as that administrator's change wrote them:
+    // the lists are off, which the log says at every start, as it says
+    // whatever is not as the program comes.
     let (server, log) = server_keeping(scanner(), Config::installed(), &state);
     let (mut user_, service) = caller_from(&server, user(USER));
-    assert_eq!(user_.settings().unwrap(), (Settings::default(), vec![]));
-    assert_eq!(lines(&log), Vec::<String>::new());
+    assert_eq!(user_.settings().unwrap(), (in_place_of_a_file(), vec![]));
+    assert_eq!(lines(&log), [LISTS_NOT_FETCHED]);
     drop(user_);
     service.join().unwrap();
 }
@@ -509,7 +562,7 @@ fn settings_that_a_caller_could_have_written_are_not_the_settings() {
 
         // It is not read: archives are unpacked.
         let (settings, notes) = user_.settings().unwrap();
-        assert_eq!(settings, Settings::default());
+        assert_eq!(settings, in_place_of_a_file());
         assert_eq!(notes.len(), 1);
         assert!(
             notes[0].contains(&format!("put aside as {aside}")),
@@ -556,7 +609,13 @@ fn settings_that_a_caller_could_have_written_are_not_the_settings() {
     let (mut user_, service) = caller_from(&server, user(USER));
     assert_eq!(
         user_.settings().unwrap(),
-        (Settings { archives: false }, vec![])
+        (
+            Settings {
+                archives: false,
+                ..in_place_of_a_file()
+            },
+            vec![]
+        )
     );
     drop(user_);
     service.join().unwrap();
@@ -658,10 +717,14 @@ fn a_file_that_cannot_be_looked_at_is_neither_read_nor_written_over() {
     let (mut admin, service) = caller_from(&server, administrator(ADMINISTRATOR));
 
     let (settings, notes) = admin.settings().unwrap();
-    assert_eq!(settings, Settings::default());
+    assert_eq!(settings, in_place_of_a_file());
     assert_eq!(notes.len(), 1);
     assert!(
-        notes[0].contains("the settings could not be read (the stand-in cannot look)"),
+        notes[0].contains("the settings could not be read (the stand-in cannot look)")
+            && notes[0].contains(
+                ": the defaults are in use, with the lists of revoked certificates switched \
+                 off, the file settings.json is left as it is"
+            ),
         "{notes:?}"
     );
     let (code, message) = refusal(admin.set(Setting::Archives(true)));
@@ -685,27 +748,88 @@ fn the_settings_file_of_every_layout_that_was_ever_written_is_still_read() {
     // One file of each layout that a Warden has written, kept as it was
     // written. A program that changes the layout has to go on reading
     // these: what an administrator set before an update is set after
-    // it. There is one layout so far, and this is its file, written by
-    // the service of the commit that brought the settings.
+    // it. There are two layouts so far. The file of the first was
+    // written by the service of the commit that brought the settings,
+    // and the file of the second by the one that brought the second
+    // setting.
     let layout_1 = include_str!("data/settings-layout-1.json");
+    let layout_2 = include_str!("data/settings-layout-2.json");
+
+    // Layout 1 says how archives are handled. About lists of revoked
+    // certificates it says nothing, and no service fetched any then:
+    // that setting is what the program comes with, as on a computer
+    // that has no file of settings.
     let (_keep, state) = folder();
     fs::write(state.join(SETTINGS_FILE), layout_1).unwrap();
     let (server, log) = server_keeping(scanner(), Config::installed(), &state);
     let (mut user_, service) = caller_from(&server, user(USER));
     assert_eq!(
         user_.settings().unwrap(),
-        (Settings { archives: false }, vec![])
+        (
+            Settings {
+                archives: false,
+                revocation_lists: REVOCATION_LISTS_BY_DEFAULT,
+            },
+            vec![]
+        )
     );
     assert_eq!(lines(&log), ["settings: archives are not unpacked"]);
+    // Reading it changes nothing on the disk.
+    assert_eq!(
+        fs::read_to_string(state.join(SETTINGS_FILE)).unwrap(),
+        layout_1
+    );
+    // The first change writes the file in the layout of today, with
+    // both settings: the one that the old file had, and the other as
+    // it was read.
+    let (mut admin, admin_service) = caller_from(&server, administrator(ADMINISTRATOR));
+    admin.set(Setting::Archives(false)).unwrap();
+    assert_eq!(
+        on_disk(&state),
+        json!({
+            "archives": false,
+            "revocation_lists": REVOCATION_LISTS_BY_DEFAULT,
+            "layout": 2
+        })
+    );
+    drop((user_, admin));
+    service.join().unwrap();
+    admin_service.join().unwrap();
+
+    // Layout 2 has both.
+    let (_keep, state) = folder();
+    fs::write(state.join(SETTINGS_FILE), layout_2).unwrap();
+    let (server, log) = server_keeping(scanner(), Config::installed(), &state);
+    let (mut user_, service) = caller_from(&server, user(USER));
+    assert_eq!(
+        user_.settings().unwrap(),
+        (
+            Settings {
+                archives: false,
+                revocation_lists: false,
+            },
+            vec![]
+        )
+    );
+    // What is not as the program comes is said when the service
+    // starts.
+    assert_eq!(
+        lines(&log),
+        [if REVOCATION_LISTS_BY_DEFAULT {
+            "settings: archives are not unpacked, lists of revoked certificates are not fetched"
+        } else {
+            "settings: archives are not unpacked"
+        }]
+    );
     // And it is what this program writes for the same settings today,
     // byte for byte: when that stops being so, the layout has changed,
-    // and a file of the new one belongs beside this one.
+    // and a file of the new one belongs beside these two.
     let (mut admin, admin_service) = caller_from(&server, administrator(ADMINISTRATOR));
     admin.set(Setting::Archives(true)).unwrap();
     admin.set(Setting::Archives(false)).unwrap();
     assert_eq!(
         fs::read_to_string(state.join(SETTINGS_FILE)).unwrap(),
-        layout_1
+        layout_2
     );
     drop((user_, admin));
     service.join().unwrap();
@@ -715,21 +839,26 @@ fn the_settings_file_of_every_layout_that_was_ever_written_is_still_read() {
 #[test]
 fn a_file_of_settings_from_a_newer_warden_is_left_as_it_is() {
     let (_keep, state) = folder();
-    let newer = "{\"archives\": false, \"cloud\": true, \"layout\": 2}\n";
+    let newer = "{\"archives\": false, \"cloud\": true, \"layout\": 3}\n";
     fs::write(state.join(SETTINGS_FILE), newer).unwrap();
     let (server, log) = server_keeping(scanner(), Config::installed(), &state);
     let (mut admin, service) = caller_from(&server, administrator(ADMINISTRATOR));
 
-    // The defaults hold, which for the one setting is the safe side,
-    // and everybody who asks is told why.
+    // What stands in for a file that cannot be used holds: the
+    // defaults, with the lists of revoked certificates off. Everybody
+    // who asks is told why.
     let (settings, notes) = admin.settings().unwrap();
-    assert_eq!(settings, Settings::default());
+    assert_eq!(settings, in_place_of_a_file());
     assert_eq!(notes.len(), 1);
     assert!(
-        notes[0].contains("written by a newer Warden (layout 2, and this one reads 1)"),
+        notes[0].contains("written by a newer Warden (layout 3, and this one reads 2)")
+            && notes[0].contains(
+                ": the defaults are in use, with the lists of revoked certificates switched \
+                 off, and the file settings.json is left as it is"
+            ),
         "{notes:?}"
     );
-    assert_eq!(lines(&log), notes);
+    assert_eq!(lines(&log), [notes[0].as_str(), LISTS_NOT_FETCHED]);
 
     // This one does not write over what it cannot read.
     let (code, message) = refusal(admin.set(Setting::Archives(false)));
@@ -757,7 +886,10 @@ fn at_a_service_in_a_terminal_whoever_may_call_it_may_set_it() {
 
     assert_eq!(
         owner.set(Setting::Archives(false)).unwrap().0,
-        Settings { archives: false }
+        Settings {
+            archives: false,
+            ..Settings::default()
+        }
     );
     let changes = owner.changes(0).unwrap().changes;
     assert_eq!(changes.len(), 1);
@@ -855,9 +987,18 @@ fn a_record_that_cannot_be_opened_at_the_start_is_tried_again_with_every_change(
     // cannot take its line, and says so.
     assert_eq!(
         admin.set(Setting::Archives(false)).unwrap().0,
-        Settings { archives: false }
+        Settings {
+            archives: false,
+            ..Settings::default()
+        }
     );
-    assert_eq!(user_.settings().unwrap().0, Settings { archives: false });
+    assert_eq!(
+        user_.settings().unwrap().0,
+        Settings {
+            archives: false,
+            ..Settings::default()
+        }
+    );
     assert!(lines(&log).contains(&format!(
         "settings.archives changed from true to false by {ADMINISTRATOR}"
     )));
@@ -923,7 +1064,10 @@ fn a_record_that_cannot_be_looked_at_is_not_kept_for_this_run() {
 
     assert_eq!(
         admin.set(Setting::Archives(false)).unwrap().0,
-        Settings { archives: false }
+        Settings {
+            archives: false,
+            ..Settings::default()
+        }
     );
     let record = admin.changes(0).unwrap();
     assert_eq!(record.changes, []);
@@ -976,9 +1120,15 @@ fn a_change_that_the_record_cannot_take_is_made_and_said_to_be_missing_there() {
 
     assert_eq!(
         long.set(Setting::Archives(false)).unwrap().0,
-        Settings { archives: false }
+        Settings {
+            archives: false,
+            ..Settings::default()
+        }
     );
-    assert_eq!(on_disk(&state), json!({"archives": false, "layout": 1}));
+    assert_eq!(
+        on_disk(&state),
+        json!({"archives": false, "revocation_lists": true, "layout": 2})
+    );
 
     let says_so = |notes: &[String]| {
         notes
@@ -1194,7 +1344,7 @@ fn the_line_about_files_that_were_seen_to_names_the_newest_and_counts_the_older(
     // else.
     assert_eq!(
         admin.set(Setting::Archives(true)).unwrap(),
-        (Settings::default(), vec![])
+        (in_place_of_a_file(), vec![])
     );
     let record = admin.changes(0).unwrap();
     let [seen] = record.changes.as_slice() else {
@@ -1266,9 +1416,10 @@ fn settings_that_are_in_the_way_are_replaced_by_an_administrators_change_and_by_
                 "the file of the settings could not be used (the service itself may not open \
                  it (",
             ) && note.ends_with(
-                "the defaults are in use. The next change that an administrator makes to the \
-                 settings tries to put a new file in the place of settings.json, and what \
-                 that file holds is then gone",
+                "the defaults are in use, with the lists of revoked certificates switched \
+                 off. The next change that an administrator makes to the settings tries to \
+                 put a new file in the place of settings.json, and what that file holds is \
+                 then gone",
             )
         })
     };
@@ -1279,10 +1430,10 @@ fn settings_that_are_in_the_way_are_replaced_by_an_administrators_change_and_by_
         let (mut user_, user_service) = caller_from(&server, user(USER));
         let (mut admin, admin_service) = caller_from(&server, administrator(ADMINISTRATOR));
 
-        // The defaults are in use, every caller is told why, and the
-        // log has it.
+        // What stands in for the file is in use, every caller is told
+        // why, and the log has it.
         let (settings, notes) = user_.settings().unwrap();
-        assert_eq!(settings, Settings::default());
+        assert_eq!(settings, in_place_of_a_file());
         assert!(in_the_way(&notes), "{notes:?}");
         assert!(in_the_way(&admin.status().unwrap().notes));
         assert!(in_the_way(&lines(&log)), "{:?}", lines(&log));
@@ -1315,7 +1466,7 @@ fn settings_that_are_in_the_way_are_replaced_by_an_administrators_change_and_by_
             message.starts_with("the settings could not be written: "),
             "{message}"
         );
-        assert_eq!(admin.settings().unwrap().0, Settings::default());
+        assert_eq!(admin.settings().unwrap().0, in_place_of_a_file());
         assert_eq!(
             fs::read_to_string(state.join(SETTINGS_FILE)).unwrap(),
             there
@@ -1326,10 +1477,13 @@ fn settings_that_are_in_the_way_are_replaced_by_an_administrators_change_and_by_
         // An administrator says what the settings are to be: here, what
         // they are. The new file takes the place of the one in the way.
         let (settings, notes) = admin.set(Setting::Archives(true)).unwrap();
-        assert_eq!(settings, Settings::default());
+        assert_eq!(settings, in_place_of_a_file());
         assert_eq!(notes, Vec::<String>::new());
-        assert_eq!(on_disk(&state), json!({"archives": true, "layout": 1}));
-        assert_eq!(user_.settings().unwrap(), (Settings::default(), vec![]));
+        assert_eq!(
+            on_disk(&state),
+            json!({"archives": true, "revocation_lists": false, "layout": 2})
+        );
+        assert_eq!(user_.settings().unwrap(), (in_place_of_a_file(), vec![]));
 
         // The record says who made the old file go and what was the
         // matter with it. No setting changed, so no line says that one
@@ -1346,7 +1500,10 @@ fn settings_that_are_in_the_way_are_replaced_by_an_administrators_change_and_by_
         // old file said about them is not known.
         assert_eq!(
             (&replaced.from, &replaced.to),
-            (&Value::Null, &json!({"archives": true}))
+            (
+                &Value::Null,
+                &json!({"archives": true, "revocation_lists": false})
+            )
         );
         let reason = replaced.reason.as_deref().unwrap();
         assert!(
@@ -1354,8 +1511,9 @@ fn settings_that_are_in_the_way_are_replaced_by_an_administrators_change_and_by_
                 "the file of the settings was one that the service could not use (the service \
                  itself may not open it ("
             ) && reason.ends_with(
-                ", and the defaults were in use while it was there; a new file was put in its \
-                 place, and what the old one held is gone"
+                ", and the defaults were in use, with the lists of revoked certificates \
+                 switched off, while it was there; a new file was put in its place, and what \
+                 the old one held is gone"
             ),
             "{reason}"
         );
@@ -1393,7 +1551,13 @@ fn settings_that_are_in_the_way_are_replaced_by_an_administrators_change_and_by_
     let (mut user_, service) = caller_from(&server, user(USER));
     assert_eq!(
         user_.settings().unwrap(),
-        (Settings { archives: false }, vec![])
+        (
+            Settings {
+                archives: false,
+                ..in_place_of_a_file()
+            },
+            vec![]
+        )
     );
     drop(user_);
     service.join().unwrap();
@@ -1417,9 +1581,9 @@ fn settings_in_the_way_that_cannot_be_replaced_either_say_what_is_to_be_done() {
     let (server, log) = common::server_keeping_closed(scanner(), Config::installed(), &state, &vet);
     let (mut admin, service) = caller_from(&server, administrator(ADMINISTRATOR));
 
-    // The defaults, and a note that speaks of a try.
+    // What stands in for the file, and a note that speaks of a try.
     let (settings, notes) = admin.settings().unwrap();
-    assert_eq!(settings, Settings::default());
+    assert_eq!(settings, in_place_of_a_file());
     assert!(
         notes.iter().any(|note| note.contains(
             "The next change that an administrator makes to the settings tries to put a new \
@@ -1440,7 +1604,8 @@ fn settings_in_the_way_that_cannot_be_replaced_either_say_what_is_to_be_done() {
         ) && message.contains("; and a new file could not be put in its place: ")
             && message.ends_with(
                 "An administrator has to remove that file, which may be marked read-only, and \
-                 the defaults are in use until then"
+                 the defaults are in use, with the lists of revoked certificates switched \
+                 off until then"
             ),
         "{message}"
     );
@@ -1448,19 +1613,27 @@ fn settings_in_the_way_that_cannot_be_replaced_either_say_what_is_to_be_done() {
     // Nothing was changed: not what a caller is told, not what is in
     // the way, not the record. And the new file that was not put in
     // place is not left there.
-    assert_eq!(admin.settings().unwrap().0, Settings::default());
+    assert_eq!(admin.settings().unwrap().0, in_place_of_a_file());
     assert!(in_the_way.join("something").exists());
     assert!(!state.join(format!("{SETTINGS_FILE}.new")).exists());
     assert_eq!(admin.changes(0).unwrap().changes, []);
 
-    // Once an administrator has removed it, a change is a change.
+    // Once an administrator has removed it, a change is a change. What
+    // it does not name is written as it stood while the file was in
+    // the way.
     fs::remove_file(in_the_way.join("something")).unwrap();
     fs::remove_dir(&in_the_way).unwrap();
     assert_eq!(
         admin.set(Setting::Archives(false)).unwrap().0,
-        Settings { archives: false }
+        Settings {
+            archives: false,
+            ..in_place_of_a_file()
+        }
     );
-    assert_eq!(on_disk(&state), json!({"archives": false, "layout": 1}));
+    assert_eq!(
+        on_disk(&state),
+        json!({"archives": false, "revocation_lists": false, "layout": 2})
+    );
     let record = admin.changes(0).unwrap();
     let whats: Vec<&str> = record
         .changes
@@ -1615,7 +1788,13 @@ fn a_record_that_is_in_the_way_is_not_replaced_and_administrators_are_told_what_
 
     // A change is made, and the file is as it was.
     admin.set(Setting::Archives(false)).unwrap();
-    assert_eq!(user_.settings().unwrap().0, Settings { archives: false });
+    assert_eq!(
+        user_.settings().unwrap().0,
+        Settings {
+            archives: false,
+            ..Settings::default()
+        }
+    );
     assert_eq!(fs::read_to_string(state.join(RECORD_FILE)).unwrap(), theirs);
     let record = admin.changes(0).unwrap();
     assert_eq!(record.changes, []);
@@ -1785,7 +1964,7 @@ fn two_callers_that_change_at_once_leave_a_whole_file_and_a_whole_record() {
     assert_eq!(notes, Vec::<String>::new());
     assert_eq!(
         on_disk(&state),
-        json!({"archives": settings.archives, "layout": 1})
+        json!({"archives": settings.archives, "revocation_lists": true, "layout": 2})
     );
     assert_eq!(names(&state), [RECORD_FILE, SETTINGS_FILE]);
 

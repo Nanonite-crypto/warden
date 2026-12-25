@@ -2090,13 +2090,16 @@ fn a_scan_on_a_schedule_clears_a_file_of_a_signed_package_by_where_it_is() {
     );
 
     // What the check said, in one line of the log: nobody is handed
-    // the report of such a scan, where each finding says it.
+    // the report of such a scan, where each finding says it. The line
+    // says whom the check asked whether a certificate was revoked,
+    // which for the stand-in of this test is nobody.
     let said = service.logged("scan 1: the check of who signed a file");
     assert!(
         said.len() == 1
             && said[0].starts_with(
                 "scan 1: the check of who signed a file was asked about 3 files and vouched \
-                 for 1. Why not, for those that are reported: 1 invalid (the first: "
+                 for 1; it asks nobody about a certificate, and goes by what Windows has \
+                 stored. Why not, for those that are reported: 1 invalid (the first: "
             )
             && said[0].contains("); 1 no_signature (the first: "),
         "{:#?}",
@@ -2133,7 +2136,8 @@ fn a_scan_on_a_schedule_clears_a_file_of_a_signed_package_by_where_it_is() {
         said.len() == 1
             && said[0].starts_with(
                 "scan 2: the check of who signed a file was asked about 3 files and vouched \
-                 for 0. Why not, for those that are reported: 3 not_checked (the first: the \
+                 for 0; it asks nobody about a certificate, and goes by what Windows has \
+                 stored. Why not, for those that are reported: 3 not_checked (the first: the \
                  search for the file's package ended before it came to one: "
             ),
         "{:#?}",
@@ -2150,7 +2154,8 @@ fn a_scan_on_a_schedule_clears_a_file_of_a_signed_package_by_where_it_is() {
         said.len() == 1
             && said[0].starts_with(
                 "scan 3: the check of who signed a file was asked about 3 files and vouched \
-                 for 1. "
+                 for 1; it asks nobody about a certificate, and goes by what Windows has \
+                 stored. "
             ),
         "{:#?}",
         lines(&service.log)
@@ -2314,6 +2319,104 @@ fn a_scan_on_a_schedule_goes_by_the_settings_of_the_moment() {
     let told = service.history();
     assert!(told.scans[1].start.as_ref().unwrap().archives);
     assert_eq!(told.scans[1].end.as_ref().unwrap().detected, 1);
+}
+
+/// A scan on a schedule goes one of the service's two ways to ask
+/// about a signature, by the setting as it is when the scan starts, as
+/// a caller's scan does. Nobody is handed the report of such a scan, so
+/// the line about its end says whom its check asked: a night in which
+/// nobody was to be asked must not read like one in which every list
+/// was fetched and every file was fine.
+#[test]
+fn a_scan_on_a_schedule_asks_about_a_signature_as_the_setting_says_when_it_starts() {
+    use common::Says;
+    use warden_engine::{NetworkUse, ScanOptions};
+    use warden_ipc::Setting;
+
+    // The service as its program puts it together for a whole
+    // computer: a scanner whose own check asks nobody, and a check
+    // that fetches lists beside it. Here both are stand-ins, of which
+    // the first vouches for nothing and the second for every file.
+    let nobody = Says::new(NetworkUse::Never, false);
+    let fetching = Says::new(NetworkUse::ListedSigners, true);
+    let (keep, state) = folder();
+    let system = Asked::new();
+    let clock = Turned::at("2026-12-24 02:50");
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let sink = {
+        let log = Arc::clone(&log);
+        move |line: &str| log.lock().unwrap().push(line.to_owned())
+    };
+    let scanner = Scanner::builder()
+        .detector(GivesWay)
+        .trust(nobody.clone())
+        .options(ScanOptions {
+            threads: 1,
+            ..ScanOptions::default()
+        })
+        .build();
+    let server = Arc::new(
+        Server::new(scanner, config(), Box::new(sink))
+            .fetching_lists_with(fetching.clone())
+            .asking(system.clone())
+            .by_the_clock(clock.clone())
+            .keeping_state_in(&state),
+    );
+    let service = Service {
+        _keep: keep,
+        state,
+        system,
+        clock,
+        server,
+        log,
+    };
+
+    let (_keep, dir) = folder();
+    let tools = a_folder(&dir, "tools");
+    fs::write(tools.join("tool.bin"), PUBLISHED).unwrap();
+    let mut admin = service.administrator();
+    admin
+        .schedule(Days::Daily, at("03:00"), folders(&[&tools]))
+        .unwrap();
+    admin.set(Setting::RevocationLists(true)).unwrap();
+    service.has_waited();
+    service.minutes_pass_until("2026-12-24 03:00");
+    service.is_idle();
+
+    // Switched on: the check that fetches was asked, it vouched for the
+    // file, and nothing is reported.
+    assert_eq!((nobody.asked(), fetching.asked()), (0, 1));
+    let told = service.history();
+    assert_eq!(told.scans[0].end.as_ref().unwrap().detected, 0);
+    assert_eq!(
+        service.logged("scan 1: the check of who signed a file"),
+        [
+            "scan 1: the check of who signed a file was asked about 1 file and vouched for 1; \
+             it asks for the issuer's list of revoked certificates where Windows has nothing \
+             stored about a certificate of a listed publisher"
+        ]
+    );
+
+    // Switched off, the next night's scan asks the scanner's own check
+    // and nobody else. The file is reported, and the line says that
+    // nobody was asked, before it says why the file was not vouched
+    // for.
+    admin.set(Setting::RevocationLists(false)).unwrap();
+    service.minutes_pass_until("2026-12-25 03:00");
+    service.is_idle();
+    assert_eq!((nobody.asked(), fetching.asked()), (1, 1));
+    let told = service.history();
+    assert_eq!(told.scans[1].end.as_ref().unwrap().detected, 1);
+    assert_eq!(
+        service.logged("scan 2: the check of who signed a file"),
+        [
+            "scan 2: the check of who signed a file was asked about 1 file and vouched for 0; \
+             it asks nobody about a certificate, and goes by what Windows has stored. Why \
+             not, for those that are reported: 1 revocation_unknown (the first: signed for \
+             Example, which is on the trust list, but it could not be found out whether a \
+             certificate of the chain was revoked)"
+        ]
+    );
 }
 
 /// A scan on a schedule leaves out the folders of the list, as every

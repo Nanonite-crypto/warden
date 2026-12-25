@@ -93,8 +93,8 @@ pub enum ServiceCommand {
     /// A scan goes by the settings as they are when it starts. The
     /// service keeps them from one run to the next. At a service that
     /// is installed for all users of a computer this takes an
-    /// administrator's rights: a setting that is switched off weakens
-    /// what the service does for everybody.
+    /// administrator's rights: a setting changes what the service does
+    /// for everybody.
     Set(SetArgs),
 
     /// Show who changed the service's settings, and when
@@ -243,6 +243,12 @@ enum SettingName {
     /// Whether scans look inside zip archives. Switched off, a scan
     /// says nothing about what is in an archive, and its report says so
     Archives,
+    /// Whether the check of who signed a file fetches lists of revoked
+    /// certificates, where Windows has nothing stored about a
+    /// certificate of a listed publisher. Switched off, the service
+    /// asks nothing of the network, and such a signature does not count
+    #[value(alias = "revocation_lists")]
+    RevocationLists,
 }
 
 /// On or off.
@@ -1042,6 +1048,54 @@ struct RunsWith {
     trust_check: Option<warden_engine::TrustCheckInfo>,
 }
 
+/// The computers that the trust list names for lists of revoked
+/// certificates, each once, in the order of the list.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn computers_of_the_lists() -> Vec<String> {
+    let mut computers: Vec<String> = Vec::new();
+    if let Ok(list) = warden_trust::TrustList::builtin() {
+        for computer in list
+            .publishers()
+            .iter()
+            .flat_map(|publisher| &publisher.revocation_hosts)
+        {
+            if !computers.contains(computer) {
+                computers.push(computer.clone());
+            }
+        }
+    }
+    computers
+}
+
+/// What an installation says about the network: the one thing that the
+/// installed service does there, with whom, and the command that
+/// changes it. `fetches` is how the service comes, which is how a new
+/// installation is set; one that kept its settings from before is set
+/// as it was, so the line says where to look.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn network_line(fetches: bool, computers: &[String]) -> String {
+    let named = match computers {
+        [] => "no computer: its trust list names none".to_owned(),
+        [one] => one.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    };
+    if fetches {
+        format!(
+            "as it comes, the service fetches lists of revoked certificates when it checks the \
+             signature of a listed publisher, from {named}, and asks nobody else. To switch \
+             that off: warden service set revocation-lists off. `warden service settings` \
+             shows how it is set"
+        )
+    } else {
+        format!(
+            "as it comes, the service asks nothing of the network. To have it fetch lists of \
+             revoked certificates when it checks the signature of a listed publisher, from \
+             {named}: warden service set revocation-lists on. `warden service settings` shows \
+             how it is set"
+        )
+    }
+}
+
 /// One line for each setting.
 fn setting_lines(settings: &Settings) -> anyhow::Result<()> {
     outln!(
@@ -1050,6 +1104,16 @@ fn setting_lines(settings: &Settings) -> anyhow::Result<()> {
             "on: scans look inside zip archives"
         } else {
             "off: scans do not look inside zip archives, and their reports say so"
+        }
+    )?;
+    outln!(
+        "Revocation      {}",
+        if settings.revocation_lists {
+            "on: where Windows has nothing stored on whether a certificate of a listed \
+             publisher was revoked, the issuer's list is fetched"
+        } else {
+            "off: no list of revoked certificates is fetched, and a signature that Windows \
+             has nothing stored about does not count"
         }
     )?;
     Ok(())
@@ -1117,6 +1181,7 @@ fn set(args: &SetArgs) -> anyhow::Result<ExitCode> {
     let mut client = call(&reached)?;
     let setting = match args.setting {
         SettingName::Archives => Setting::Archives(args.value == Switch::On),
+        SettingName::RevocationLists => Setting::RevocationLists(args.value == Switch::On),
     };
     let (settings, said) = client.set(setting).map_err(|error| {
         if error.code() == Some(ErrorCode::NeedsAdministrator) {
@@ -1766,6 +1831,16 @@ fn install(args: &InstallArgs) -> anyhow::Result<ExitCode> {
     outln!(
         "Windows         starts it with the computer, as the system; its name there is {SERVICE_NAME}"
     )?;
+    // The one thing that the service does over the network, and how it
+    // is switched off: said where the service is installed, and not
+    // left to be found in a document.
+    outln!(
+        "Network         {}",
+        network_line(
+            warden_ipc::REVOCATION_LISTS_BY_DEFAULT,
+            &computers_of_the_lists()
+        )
+    )?;
     outln!("Every user who is logged on at this computer can now ask it:")?;
     outln!("  warden service status")?;
     outln!("  warden service scan <folder>")?;
@@ -1795,6 +1870,47 @@ fn uninstall(args: &UninstallArgs) -> anyhow::Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What `warden service install` says about the network: whom the
+    /// service asks as it comes, and the command for the other way.
+    #[test]
+    fn an_installation_says_what_the_service_does_over_the_network() {
+        let computers = computers_of_the_lists();
+        // The computers of the built-in list, each once.
+        assert_eq!(computers, ["www.microsoft.com", "crl.microsoft.com"]);
+        let on = network_line(true, &computers);
+        assert!(
+            on.starts_with(
+                "as it comes, the service fetches lists of revoked certificates when it checks \
+                 the signature of a listed publisher, from www.microsoft.com and \
+                 crl.microsoft.com, and asks nobody else. To switch that off: warden service \
+                 set revocation-lists off."
+            ),
+            "{on}"
+        );
+        let off = network_line(false, &computers);
+        assert!(
+            off.starts_with("as it comes, the service asks nothing of the network.")
+                && off.contains("warden service set revocation-lists on."),
+            "{off}"
+        );
+        // One computer, three, and none.
+        assert!(network_line(true, &["a.example".to_owned()]).contains(", from a.example, and"));
+        let three = ["a.example", "b.example", "c.example"].map(str::to_owned);
+        assert!(
+            network_line(true, &three).contains(", from a.example, b.example and c.example, and")
+        );
+        assert!(network_line(true, &[]).contains("from no computer: its trust list names none"));
+        // The line says what the program does where nobody set it.
+        assert_eq!(
+            network_line(warden_ipc::REVOCATION_LISTS_BY_DEFAULT, &computers),
+            if warden_ipc::Settings::default().revocation_lists {
+                on
+            } else {
+                off
+            }
+        );
+    }
 
     #[test]
     fn the_status_says_how_long_the_list_is_and_to_some_how_it_stands() {

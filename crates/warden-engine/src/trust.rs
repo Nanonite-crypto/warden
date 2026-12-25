@@ -59,7 +59,8 @@ impl TrustAnswer {
 }
 
 /// A trust check's description of itself, recorded in every report so that
-/// a result can be traced back to the list of publishers behind it.
+/// a result can be traced back to the list of publishers behind it, and
+/// to whom the check asked.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrustCheckInfo {
     /// Whether signatures can be checked on this system. Where they
@@ -70,6 +71,41 @@ pub struct TrustCheckInfo {
     pub trust_list: String,
     /// How many publishers are on it.
     pub publishers: u64,
+    /// Whom the check asks over the network. Whether a certificate was
+    /// revoked is not in a file: somebody has to be asked, or to have
+    /// been asked before. A check that asks nobody vouches for fewer
+    /// files than one that asks, and a report that did not say which
+    /// it was could not be told from the other's. A report from before
+    /// this field does not say, and is written again without it.
+    #[serde(default, skip_serializing_if = "NetworkUse::is_not_said")]
+    pub network: NetworkUse,
+}
+
+/// Whom a [`TrustCheck`] asks over the network while it checks, as it
+/// says of itself.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NetworkUse {
+    /// The description is from before a check said this.
+    #[default]
+    NotSaid,
+    /// Nobody. It goes by what the system has stored from earlier
+    /// checks, and what is not stored counts as not known.
+    Never,
+    /// The computers that its list names for a publisher, about the
+    /// certificates of that publisher's signers, and nobody else.
+    ListedSigners,
+    /// Whomever the system sees fit to ask, with the system's own
+    /// fetcher.
+    AsTheSystemSeesFit,
+}
+
+impl NetworkUse {
+    /// Whether this is the word of a description that does not say.
+    #[must_use]
+    pub fn is_not_said(&self) -> bool {
+        matches!(self, Self::NotSaid)
+    }
 }
 
 /// What a [`TrustCheck`] may do by a name, beside the file that it is
@@ -154,4 +190,23 @@ pub trait TrustCheck: Send + Sync {
     /// whose rights it opens. The check is not called with those rights
     /// on.
     fn check(&self, open: &File, sha256: &Sha256, by_name: ByName<'_>) -> TrustAnswer;
+
+    /// [`check`](Self::check) for a scan that can be stopped, which is
+    /// how a scan asks: `stopped` says whether the scan was cancelled.
+    ///
+    /// A check that can take long, because it waits for somebody's
+    /// answer, looks at `stopped` and waits no longer once it says
+    /// yes. What it answers then says that it was cut short, in a
+    /// report that says of itself that the scan was cancelled. A check
+    /// that never waits need not look, and gets this for nothing.
+    fn check_while(
+        &self,
+        open: &File,
+        sha256: &Sha256,
+        by_name: ByName<'_>,
+        stopped: &dyn Fn() -> bool,
+    ) -> TrustAnswer {
+        let _ = stopped;
+        self.check(open, sha256, by_name)
+    }
 }

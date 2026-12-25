@@ -18,7 +18,10 @@
 //! is reported, the scanner looks at who signed the file.
 //!
 //! [`Layers`] says which of these run and with what, and [`scanner`]
-//! builds the engine's [`Scanner`] from it.
+//! builds the engine's [`Scanner`] from it. A program that keeps one
+//! scanner and wants a second way to ask about a signature beside it
+//! gets the check alone from [`trust_check`], and gives it to a sibling
+//! of its scanner.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -26,6 +29,7 @@ use std::sync::Arc;
 use warden_engine::{ArchiveOptions, HashDetector, ScanOptions, Scanner};
 use warden_pe::PeDetector;
 use warden_sigdb::{SigDb, SigDbError};
+pub use warden_trust::Network;
 use warden_trust::package::ByPlace;
 use warden_trust::{ListError, TrustList, Verifier};
 use warden_yara::{BundleError, RuleBundle, YaraDetector};
@@ -49,11 +53,11 @@ pub struct Layers {
     /// Whether the scanner checks who signed a file before it reports the
     /// match of a rule from a bundle.
     pub trust: bool,
-    /// Whether that check may use the network, which Windows does to ask
-    /// whether a certificate was revoked. Without it a certificate that
-    /// Windows has nothing stored about counts as not checked, and its
-    /// file is not trusted.
-    pub network: bool,
+    /// How that check may use the network to learn whether a certificate
+    /// was revoked. Where nobody is asked, a certificate that Windows
+    /// has nothing stored about counts as not checked, and its file is
+    /// not trusted.
+    pub network: Network,
 }
 
 impl Default for Layers {
@@ -65,7 +69,7 @@ impl Default for Layers {
             heuristics: true,
             archives: true,
             trust: true,
-            network: true,
+            network: Network::AsWindowsSeesFit,
         }
     }
 }
@@ -156,17 +160,33 @@ fn build(
         builder = builder.detector(PeDetector::new());
     }
     if layers.trust {
-        let list = TrustList::builtin().map_err(Error::BuiltinTrustList)?;
-        let options = warden_trust::Options {
-            network: layers.network,
-        };
-        let verifier = Verifier::new(list, options);
-        builder = builder.trust(match way {
-            Some(way) => verifier.with_packages_by_place(way),
-            None => verifier,
-        });
+        builder = builder.trust(trust_check(layers.network, way)?);
     }
     Ok(builder.build())
+}
+
+/// The check of who signed a file as a [`scanner`] has it, by itself:
+/// with the trust list that is part of the program, using the network
+/// as `network` says, and with `way` to a file's package for a scan
+/// that goes by no name, if there is one.
+///
+/// It is for a program that keeps one scanner for a long time and
+/// lets each scan ask about a signature in one of two ways: the second
+/// way is this check on a sibling of the scanner
+/// ([`Scanner::with_trust`]), which shares the detectors, so that no
+/// rule is read twice.
+///
+/// # Errors
+///
+/// If the trust list that is part of the program is not acceptable,
+/// which a test guards against.
+pub fn trust_check(network: Network, way: Option<Arc<dyn ByPlace>>) -> Result<Verifier, Error> {
+    let list = TrustList::builtin().map_err(Error::BuiltinTrustList)?;
+    let verifier = Verifier::new(list, warden_trust::Options { network });
+    Ok(match way {
+        Some(way) => verifier.with_packages_by_place(way),
+        None => verifier,
+    })
 }
 
 /// The layers as options of a command line.
@@ -221,7 +241,14 @@ impl From<&LayerArgs> for Layers {
             heuristics: !args.no_heuristics,
             archives: !args.no_archives,
             trust: !args.no_trust,
-            network: !args.offline,
+            // A command line names two of the three ways. The third,
+            // which asks about listed signers alone, is for a program
+            // that runs as the system: see `trust_check`.
+            network: if args.offline {
+                Network::Never
+            } else {
+                Network::AsWindowsSeesFit
+            },
         }
     }
 }
@@ -306,8 +333,61 @@ mod tests {
         };
         let layers = Layers::from(&args);
         assert!(!layers.yara);
-        assert!(!layers.network);
+        assert_eq!(layers.network, Network::Never);
         assert!(layers.heuristics && layers.archives && layers.trust);
         assert_eq!(Layers::from(&LayerArgs::default()), Layers::default());
+        assert_eq!(Layers::default().network, Network::AsWindowsSeesFit);
+    }
+
+    /// The report of a scan says whom its check asks, by the layers
+    /// that the scanner was built from.
+    #[test]
+    fn a_scanner_says_how_its_check_uses_the_network() {
+        use warden_engine::NetworkUse;
+
+        for (network, says) in [
+            (Network::Never, NetworkUse::Never),
+            (Network::AboutListed, NetworkUse::ListedSigners),
+            (Network::AsWindowsSeesFit, NetworkUse::AsTheSystemSeesFit),
+        ] {
+            let layers = Layers {
+                network,
+                ..Layers::default()
+            };
+            let scanner = scanner(&layers, 1, Vec::new()).unwrap();
+            assert_eq!(scanner.trust_check().unwrap().network, says);
+        }
+        let none = Layers {
+            trust: false,
+            ..Layers::default()
+        };
+        assert!(
+            scanner(&none, 1, Vec::new())
+                .unwrap()
+                .trust_check()
+                .is_none()
+        );
+    }
+
+    /// The second way of a program that keeps one scanner: the check by
+    /// itself, on a sibling of the scanner. The sibling has the
+    /// scanner's detectors, and the trust list is the same one.
+    #[test]
+    fn the_check_alone_goes_on_a_sibling_of_a_scanner() {
+        use warden_engine::NetworkUse;
+
+        let layers = Layers {
+            network: Network::Never,
+            ..Layers::default()
+        };
+        let first = scanner(&layers, 1, Vec::new()).unwrap();
+        let second = first.with_trust(trust_check(Network::AboutListed, None).unwrap());
+        assert_eq!(detector_ids(&second), detector_ids(&first));
+        let (one, other) = (first.trust_check().unwrap(), second.trust_check().unwrap());
+        assert_eq!(one.network, NetworkUse::Never);
+        assert_eq!(other.network, NetworkUse::ListedSigners);
+        assert_eq!(one.trust_list, other.trust_list);
+        assert_eq!(one.publishers, other.publishers);
+        assert_eq!(one.available, other.available);
     }
 }
