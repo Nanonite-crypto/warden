@@ -61,17 +61,18 @@ use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CreateFileW, CreateHardLinkW, DELETE, FILE_ADD_FILE,
     FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO, FILE_DISPOSITION_FLAG_DELETE,
     FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
-    FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_EXECUTE, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
     FILE_READ_DATA, FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FileAttributeTagInfo, FileBasicInfo,
     FileDispositionInfo, FileDispositionInfoEx, FileIdInfo, GetFileInformationByHandle,
-    GetFileInformationByHandleEx, GetVolumeInformationW, OPEN_EXISTING, READ_CONTROL, SYNCHRONIZE,
-    SetFileInformationByHandle,
+    GetFileInformationByHandleEx, GetVolumeInformationW, OPEN_EXISTING, READ_CONTROL, ReOpenFile,
+    SYNCHRONIZE, SetFileInformationByHandle,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::System::Threading::{
-    OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
+    OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
 };
 
 use warden_service::places::{Started, of_this_computer};
@@ -421,6 +422,113 @@ fn end(process: u32) -> io::Result<Instant> {
     // SAFETY: the handle is open and was asked for the right to wait.
     unsafe { WaitForSingleObject(handle.as_raw_handle().cast(), 30_000) };
     Ok(Instant::now())
+}
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    /// Asks Windows about a program. The trial asks with one class
+    /// that Microsoft does not write down, 44: whether the program
+    /// runs from the file that a handle is open on.
+    fn NtQueryInformationProcess(
+        process: HANDLE,
+        class: u32,
+        information: *mut c_void,
+        length: u32,
+        returned: *mut u32,
+    ) -> NTSTATUS;
+}
+
+/// A second opening of a file from the open file itself, by no name.
+fn again(file: &OwnedHandle, access: u32, share: u32) -> io::Result<OwnedHandle> {
+    // SAFETY: the handle is open, and a handle or the value for none
+    // comes back.
+    let handle = unsafe { ReOpenFile(file.as_raw_handle().cast(), access, share, 0) };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the call succeeded, so this is an open handle that
+    // nothing else owns.
+    Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
+}
+
+/// Whether the program with the number `process` runs from the file
+/// that `file` is open on, as Windows says when it is asked with the
+/// program opened for `rights`.
+fn runs_from(process: u32, rights: u32, file: &OwnedHandle) -> String {
+    // SAFETY: a number is handed over, and a handle or nothing comes
+    // back.
+    let handle = unsafe { OpenProcess(rights, 0, process) };
+    if handle.is_null() {
+        return format!(
+            "the program could not be opened to be asked, {}",
+            number(&io::Error::last_os_error())
+        );
+    }
+    // SAFETY: the call succeeded, so this is an open handle that
+    // nothing else owns.
+    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+    let mut of_the_file: HANDLE = file.as_raw_handle().cast();
+    // SAFETY: both handles are open, and what is handed over is one
+    // handle, readable for the length that is given.
+    let status = unsafe {
+        NtQueryInformationProcess(
+            handle.as_raw_handle().cast(),
+            44,
+            (&raw mut of_the_file).cast(),
+            size_of::<HANDLE>() as u32,
+            ptr::null_mut(),
+        )
+    };
+    match status {
+        0 => "yes".to_owned(),
+        status => format!("not yes: {:#010x}", status.cast_unsigned()),
+    }
+}
+
+/// The path that Windows gives for the file that a program runs from:
+/// the usual one, or the one of the layer below.
+fn image_name(process: u32, of_the_layer_below: bool) -> String {
+    // SAFETY: a number is handed over, and a handle or nothing comes
+    // back.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process) };
+    if handle.is_null() {
+        return format!("not said, {}", number(&io::Error::last_os_error()));
+    }
+    // SAFETY: the call succeeded, so this is an open handle that
+    // nothing else owns.
+    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+    let mut name = vec![0u16; 1024];
+    let mut length = name.len() as u32;
+    // SAFETY: the handle is open, `name` is writable for the length
+    // that is given, and the length is written back.
+    let asked = unsafe {
+        QueryFullProcessImageNameW(
+            handle.as_raw_handle().cast(),
+            u32::from(of_the_layer_below),
+            name.as_mut_ptr(),
+            &raw mut length,
+        )
+    };
+    if asked == 0 {
+        return format!("not said, {}", number(&io::Error::last_os_error()));
+    }
+    String::from_utf16_lossy(&name[..length as usize])
+}
+
+/// Whether a program still runs.
+fn still_runs(process: u32) -> bool {
+    // SAFETY: a number is handed over, and a handle or nothing comes
+    // back.
+    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, process) };
+    if handle.is_null() {
+        return false;
+    }
+    // SAFETY: the call succeeded, so this is an open handle that
+    // nothing else owns.
+    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+    // SAFETY: the handle is open and was asked for the right to wait.
+    // 258 is what a wait says that ran out.
+    unsafe { WaitForSingleObject(handle.as_raw_handle().cast(), 0) == 258 }
 }
 
 /// The sleeper's arguments: one test of this program, by its whole
@@ -1908,6 +2016,453 @@ impl Drop for Disk {
     }
 }
 
+/// Which programs run from a file, told without a name. The review
+/// of the trial asked for it: a program's own account of where its
+/// file is can be made to lead nowhere, by a new name for the folder
+/// above, and Windows has a question that takes a handle to the file.
+fn told_without_a_name(who: &str, folder: &Path, user: Option<&second::LoggedOn>) {
+    let below = folder.join("told");
+    let _ = fs::remove_dir_all(&below);
+    let _ = fs::remove_dir_all(folder.join("told-moved"));
+    fs::create_dir_all(&below).unwrap();
+    let copy = below.join("told.exe");
+    let twin = below.join("told-twin.exe");
+    let own = std::env::current_exe().unwrap();
+    if fs::copy(&own, &copy).is_err() || fs::copy(&own, &twin).is_err() {
+        say(who, "copies of the program for this", "not made");
+        return;
+    }
+    let started = start_sleeper(&copy, SLEEPS);
+    let Some(process) = started.as_ref().ok().and_then(|_| sleeper_number(&copy)) else {
+        say(
+            who,
+            "a program started for this",
+            &format!("did not start: {started:?}"),
+        );
+        return;
+    };
+
+    // The opening of the layout's first step, and what it can be
+    // asked as it is.
+    let held = acting(user, || open(&copy, AS_THE_LAYOUT_OPENS, FILE_SHARE_READ));
+    let Ok(held) = held else {
+        say(
+            who,
+            "the first opening, while the program runs",
+            &outcome(&held),
+        );
+        let _ = end(process);
+        return;
+    };
+    say(
+        who,
+        "whether the program runs from the file, asked with the first opening as it is",
+        &acting(user, || {
+            runs_from(process, PROCESS_QUERY_INFORMATION, &held)
+        }),
+    );
+    // A second opening from the first, by no name, for the right that
+    // the question wants.
+    let narrow = acting(user, || {
+        again(&held, FILE_EXECUTE | SYNCHRONIZE, FILE_SHARE_READ)
+    });
+    say(
+        who,
+        "a second opening from the first, for the right to run the file, shared for reading",
+        &outcome(&narrow),
+    );
+    drop(narrow);
+    let to_run = acting(user, || {
+        again(
+            &held,
+            FILE_EXECUTE | SYNCHRONIZE,
+            FILE_SHARE_READ | FILE_SHARE_DELETE,
+        )
+    });
+    say(
+        who,
+        "the same, shared for reading and deleting",
+        &outcome(&to_run),
+    );
+    if let Ok(to_run) = &to_run {
+        say(
+            who,
+            "the second opening is of the same file, by the older number",
+            &format!(
+                "{}",
+                older_identity(to_run).ok() == older_identity(&held).ok()
+            ),
+        );
+        say(
+            who,
+            "whether the program runs from the file, asked with the second opening",
+            &acting(user, || {
+                runs_from(process, PROCESS_QUERY_INFORMATION, to_run)
+            }),
+        );
+        say(
+            who,
+            "the same, with the program opened for the lesser right to ask",
+            &acting(user, || {
+                runs_from(process, PROCESS_QUERY_LIMITED_INFORMATION, to_run)
+            }),
+        );
+        say(
+            who,
+            "whether this program, which runs from another file, runs from it",
+            &acting(user, || {
+                runs_from(std::process::id(), PROCESS_QUERY_INFORMATION, to_run)
+            }),
+        );
+    }
+    // Another file with the same content.
+    let of_the_twin = acting(user, || {
+        open(
+            &twin,
+            FILE_EXECUTE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            SHARED_WITH_ALL,
+        )
+    });
+    match &of_the_twin {
+        Ok(of_the_twin) => say(
+            who,
+            "whether the program runs from another file with the same content",
+            &acting(user, || {
+                runs_from(process, PROCESS_QUERY_INFORMATION, of_the_twin)
+            }),
+        ),
+        Err(error) => say(
+            who,
+            "another file with the same content, opened for the right to run it",
+            &format!("refused, {}", number(error)),
+        ),
+    }
+    drop(of_the_twin);
+    drop(to_run);
+    drop(held);
+
+    // The folder above gets a new name while the program runs. What
+    // the program's own path says then, and what the question says.
+    say(
+        who,
+        "the path that Windows gives for the program's file",
+        &image_name(process, false),
+    );
+    let moved = folder.join("told-moved");
+    let renamed = fs::rename(&below, &moved);
+    say(
+        who,
+        "the folder above the file given a new name while the program runs",
+        &outcome(&renamed),
+    );
+    if renamed.is_ok() {
+        say(
+            who,
+            "the path that Windows gives for the program's file after that",
+            &image_name(process, false),
+        );
+        say(
+            who,
+            "the same, in the form of the layer below",
+            &image_name(process, true),
+        );
+        say(
+            who,
+            "whether that path leads to a file",
+            &format!("{}", Path::new(&image_name(process, false)).exists()),
+        );
+        let held = acting(user, || {
+            open(
+                &moved.join("told.exe"),
+                AS_THE_LAYOUT_OPENS,
+                FILE_SHARE_READ,
+            )
+        });
+        match &held {
+            Ok(held) => {
+                let to_run = acting(user, || {
+                    again(
+                        held,
+                        FILE_EXECUTE | SYNCHRONIZE,
+                        FILE_SHARE_READ | FILE_SHARE_DELETE,
+                    )
+                });
+                match &to_run {
+                    Ok(to_run) => say(
+                        who,
+                        "whether the program runs from the file where it is now, asked with a handle",
+                        &acting(user, || {
+                            runs_from(process, PROCESS_QUERY_INFORMATION, to_run)
+                        }),
+                    ),
+                    Err(error) => say(
+                        who,
+                        "the second opening of the file where it is now",
+                        &format!("refused, {}", number(error)),
+                    ),
+                }
+            }
+            Err(error) => say(
+                who,
+                "the file where it is now, opened as the layout opens",
+                &format!("refused, {}", number(error)),
+            ),
+        }
+    }
+    let _ = end(process);
+    let _ = fs::remove_dir_all(&below);
+    let _ = fs::remove_dir_all(&moved);
+}
+
+/// A file with two names, and a program that runs from each. The
+/// review found that one name can go while both run, so a removal
+/// that is refused is not what tells that a program runs from a file.
+fn two_names_and_a_program_from_each(who: &str, folder: &Path) {
+    let first = folder.join("twice-a.exe");
+    let second = folder.join("twice-b.exe");
+    let _ = fs::remove_file(&first);
+    let _ = fs::remove_file(&second);
+    if fs::copy(std::env::current_exe().unwrap(), &first).is_err() {
+        say(who, "a copy of the program for two names", "not made");
+        return;
+    }
+    let (new, old) = (wide(&second), wide(&first));
+    // SAFETY: both names end in a zero and live through the call.
+    if unsafe { CreateHardLinkW(new.as_ptr(), old.as_ptr(), ptr::null()) } == 0 {
+        say(
+            who,
+            "a second name for the program's file",
+            &format!("refused, {}", number(&io::Error::last_os_error())),
+        );
+        let _ = fs::remove_file(&first);
+        return;
+    }
+    let mut running = Vec::new();
+    for copy in [&first, &second] {
+        let started = start_sleeper(copy, SLEEPS);
+        match started.as_ref().ok().and_then(|_| sleeper_number(copy)) {
+            Some(process) => running.push(process),
+            None => say(
+                who,
+                "a program started from one of two names",
+                &format!("did not start: {started:?}"),
+            ),
+        }
+    }
+    if let [from_the_first, from_the_second] = running.as_slice() {
+        let (from_the_first, from_the_second) = (*from_the_first, *from_the_second);
+        let held = open(&first, AS_THE_LAYOUT_OPENS, FILE_SHARE_READ);
+        say(
+            who,
+            "a file with two names and a program running from each: the opening of the first name for reading and deleting",
+            &outcome(&held),
+        );
+        if let Ok(held) = held {
+            say(
+                who,
+                "which programs use that file, asked of its handle",
+                &users_of(&held).map_or_else(
+                    |error| format!("not said, {}", number(&error)),
+                    |users| {
+                        format!(
+                            "{} named; the one from the first name: {}; the one from the second: {}",
+                            users.len(),
+                            users.contains(&(from_the_first as usize)),
+                            users.contains(&(from_the_second as usize))
+                        )
+                    },
+                ),
+            );
+            let usual = dispose(&held, true);
+            say(
+                who,
+                "the first name removed through the handle while both run, the usual way",
+                &outcome(&usual),
+            );
+            if usual.is_ok() {
+                // Taken back, so that the newer way is asked of the
+                // same state.
+                let _ = dispose(&held, false);
+            }
+            let newer = dispose_with(
+                &held,
+                FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+            );
+            say(who, "the same, the newer way", &outcome(&newer));
+            say(
+                who,
+                "the first name, while the handle is still open",
+                if first.exists() {
+                    "still there"
+                } else {
+                    "gone"
+                },
+            );
+            // What can be asked of the program whose name went.
+            if let Ok(to_run) = again(
+                &held,
+                FILE_EXECUTE | SYNCHRONIZE,
+                FILE_SHARE_READ | FILE_SHARE_DELETE,
+            ) {
+                say(
+                    who,
+                    "whether the program from the first name runs from the file, asked with a handle",
+                    &runs_from(from_the_first, PROCESS_QUERY_INFORMATION, &to_run),
+                );
+                say(
+                    who,
+                    "whether the program from the second name does",
+                    &runs_from(from_the_second, PROCESS_QUERY_INFORMATION, &to_run),
+                );
+            }
+            drop(held);
+            say(
+                who,
+                "after the handle is closed: the first name, the second name",
+                &format!(
+                    "{}, {}",
+                    if first.exists() {
+                        "still there"
+                    } else {
+                        "gone"
+                    },
+                    if second.exists() {
+                        "still there"
+                    } else {
+                        "gone"
+                    }
+                ),
+            );
+            say(
+                who,
+                "the two programs after that",
+                &format!(
+                    "the one from the first name runs: {}; the one from the second: {}",
+                    still_runs(from_the_first),
+                    still_runs(from_the_second)
+                ),
+            );
+            say(
+                who,
+                "the path that Windows gives for the file of the program whose name went",
+                &image_name(from_the_first, false),
+            );
+        }
+    }
+    for process in &running {
+        let _ = end(*process);
+    }
+    let _ = fs::remove_file(&first);
+    let _ = fs::remove_file(&second);
+    let _ = fs::remove_file(number_file(&first));
+    let _ = fs::remove_file(number_file(&second));
+}
+
+/// A read-only file where the file system has no removal that passes
+/// over the mark: the mark is taken off first. The review asked that
+/// no path is gone through a second time for it, so the right to
+/// change the mark comes from a second opening of the open file.
+fn read_only_by_a_second_opening(who: &str, folder: &Path, user: Option<&second::LoggedOn>) {
+    let file = folder.join("read-only-twice.bin");
+    fs::write(&file, b"a file of the trial").unwrap();
+    let mut permissions = fs::metadata(&file).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&file, permissions).unwrap();
+
+    let held = acting(user, || open(&file, AS_THE_LAYOUT_OPENS, FILE_SHARE_READ));
+    let Ok(held) = held else {
+        say(who, "a read-only file: the first opening", &outcome(&held));
+        return;
+    };
+    let narrow = acting(user, || {
+        again(&held, FILE_WRITE_ATTRIBUTES | SYNCHRONIZE, FILE_SHARE_READ)
+    });
+    say(
+        who,
+        "a read-only file: a second opening from the first, to change its attributes, shared for reading",
+        &outcome(&narrow),
+    );
+    let to_change = match narrow {
+        Ok(narrow) => Ok(narrow),
+        Err(_) => {
+            let wider = acting(user, || {
+                again(
+                    &held,
+                    FILE_WRITE_ATTRIBUTES | SYNCHRONIZE,
+                    FILE_SHARE_READ | FILE_SHARE_DELETE,
+                )
+            });
+            say(
+                who,
+                "the same, shared for reading and deleting",
+                &outcome(&wider),
+            );
+            wider
+        }
+    };
+    if let Ok(to_change) = to_change {
+        say(
+            who,
+            "its read-only mark taken off through the second opening",
+            &outcome(&not_read_only(&to_change)),
+        );
+        drop(to_change);
+        say(
+            who,
+            "the removal through the first opening after that, the usual way",
+            &outcome(&dispose(&held, true)),
+        );
+    }
+    drop(held);
+    say(
+        who,
+        "that file after both are closed",
+        if file.exists() { "still there" } else { "gone" },
+    );
+    if file.exists() {
+        let mut permissions = fs::metadata(&file).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        let _ = fs::set_permissions(&file, permissions);
+        let _ = fs::remove_file(&file);
+    }
+}
+
+/// A medium that can only be read: what the opening of the layout's
+/// first step is told there, so that the refusal can say what is the
+/// matter and not that somebody's rights did not reach.
+fn a_medium_that_can_only_be_read(who: &str, root: &Path) {
+    let file = root.join("found").join("00000.bin");
+    say(
+        who,
+        "a file on it, opened to be read",
+        &outcome(&open(
+            &file,
+            FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            FILE_SHARE_READ,
+        )),
+    );
+    say(
+        who,
+        "the same file, opened for reading and deleting as the layout opens",
+        &outcome(&open(&file, AS_THE_LAYOUT_OPENS, FILE_SHARE_READ)),
+    );
+    say(
+        who,
+        "the same file, opened for deleting alone",
+        &outcome(&open(&file, DELETE | SYNCHRONIZE, SHARED_WITH_ALL)),
+    );
+    say(
+        who,
+        "the same file, opened to change its attributes",
+        &outcome(&open(
+            &file,
+            FILE_WRITE_ATTRIBUTES | SYNCHRONIZE,
+            SHARED_WITH_ALL,
+        )),
+    );
+}
+
 /// What makes an image of a disc from a folder and has Windows show it
 /// in a drive. Windows has the parts for it: one that lays out the file
 /// system of a disc, and one that shows an image as a disc. The first
@@ -2055,6 +2610,9 @@ fn what_windows_does_where_the_layout_of_the_quarantine_says_windows_lets() {
     a_second_name("administrator", &own);
     from_an_open_folder("administrator", &own);
     a_folder_that_became_a_link(&own);
+    told_without_a_name("administrator, the disk of Windows", &own, None);
+    two_names_and_a_program_from_each("administrator, the disk of Windows", &own);
+    read_only_by_a_second_opening("administrator, the disk of Windows", &own, None);
     a_scan_through_the_service("administrator, the disk of Windows", &own);
 
     // The same openings with the second user's rights on the thread, on
@@ -2078,6 +2636,16 @@ fn what_windows_does_where_the_layout_of_the_quarantine_says_windows_lets() {
             );
             read_only_and_the_mark(
                 "second user's rights on the thread",
+                &theirs,
+                Some(logged_on),
+            );
+            told_without_a_name(
+                "second user's rights on the thread, the disk of Windows",
+                &theirs,
+                Some(logged_on),
+            );
+            read_only_by_a_second_opening(
+                "second user's rights on the thread, the disk of Windows",
                 &theirs,
                 Some(logged_on),
             );
@@ -2120,6 +2688,9 @@ fn what_windows_does_where_the_layout_of_the_quarantine_says_windows_lets() {
                 read_only_and_the_mark(&format!("administrator, {system}"), &on_it, None);
                 a_second_name(&format!("administrator, {system}"), &on_it);
                 from_an_open_folder(&format!("administrator, {system}"), &on_it);
+                told_without_a_name(&format!("administrator, {system}"), &on_it, None);
+                two_names_and_a_program_from_each(&format!("administrator, {system}"), &on_it);
+                read_only_by_a_second_opening(&format!("administrator, {system}"), &on_it, None);
                 a_scan_through_the_service(&format!("administrator, {system}"), &on_it);
             }
             Err(why) => say(
@@ -2147,6 +2718,10 @@ fn what_windows_does_where_the_layout_of_the_quarantine_says_windows_lets() {
                     ),
                 );
                 the_scans(
+                    &format!("administrator, a disc with {name}"),
+                    &disc.root().join("scanned"),
+                );
+                a_medium_that_can_only_be_read(
                     &format!("administrator, a disc with {name}"),
                     &disc.root().join("scanned"),
                 );
