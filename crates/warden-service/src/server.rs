@@ -747,7 +747,7 @@ const SETTINGS: Called = Called {
     part: "settings",
     called: "the settings",
     done: "set",
-    held: "the defaults were in use",
+    held: "the defaults were in use, with the lists of revoked certificates switched off,",
 };
 
 const EXCLUSIONS: Called = Called {
@@ -905,6 +905,17 @@ impl Server {
         self
     }
 
+    /// Whether the lists of revoked certificates are switched off by
+    /// what stands in for a file of the settings that could not be
+    /// used, and by nobody's word: the settings may not be what
+    /// somebody set, the lists are off, and the program comes with
+    /// them on.
+    fn lists_are_held_back(kept: &Kept) -> bool {
+        kept.settings.may_not_be_what_was_set()
+            && !kept.settings.get().revocation_lists
+            && Settings::default().revocation_lists
+    }
+
     /// The scanner that a scan starts with under `settings`: the one
     /// that fetches lists of revoked certificates if the service has it
     /// and the setting is on, and the service's own otherwise.
@@ -913,29 +924,6 @@ impl Server {
             Some(fetching) if settings.revocation_lists => fetching,
             _ => &self.scanner,
         }
-    }
-
-    /// The settings that a scan goes by: what is set, with one thing
-    /// held back.
-    ///
-    /// Where a file of the settings could not be used, the settings are
-    /// the defaults, and what the file held is not known. Somebody may
-    /// have set in it that no list of revoked certificates is fetched.
-    /// To fetch one against such a word cannot be taken back, and not
-    /// to fetch costs some reports. So no list is fetched until the
-    /// settings are somebody's again: an administrator has set them, or
-    /// a start of the service has read them. The notes say so.
-    fn in_force(kept: &Kept) -> Settings {
-        let mut settings = *kept.settings.get();
-        if kept.settings.may_not_be_what_was_set() {
-            settings.revocation_lists = false;
-        }
-        settings
-    }
-
-    /// The settings that a scan which starts at this moment goes by.
-    fn settings_in_force(&self) -> Settings {
-        Self::in_force(&self.kept())
     }
 
     /// The same service, which takes the count of `way` when a scan on
@@ -1145,9 +1133,12 @@ impl Server {
                 &format!("the settings that were found could not be used: {what}"),
                 SAID_CHARS,
             ));
+            // The settings as they are from here on, which is what
+            // stands in for a file that cannot be used, and not what
+            // the program comes with.
             let line = by_the_service(
                 "settings",
-                json!(Settings::default()),
+                json!(kept.settings.get()),
                 format!("the file could not be used ({what}); it was put aside as {name}"),
             );
             kept.write(&line, &self.log);
@@ -1249,20 +1240,21 @@ impl Server {
                     .to_owned(),
             );
         }
-        // What a file of the settings held is not known where it could
-        // not be used, and no list is fetched against what it may have
-        // said: see `in_force`. Said after what the settings say of
-        // their file, which is what "that" is.
-        if self.fetching.is_some()
-            && kept.settings.may_not_be_what_was_set()
-            && kept.settings.get().revocation_lists
-        {
-            notes.push(
-                "while that is so, no list of revoked certificates is fetched, whatever the \
-                 setting says: what the file held is not known, and it may have said that \
-                 none is to be"
-                    .to_owned(),
-            );
+        // Where a file of the settings could not be used, the lists of
+        // revoked certificates are switched off, by what stands in for
+        // such a file. That is another value than the program comes
+        // with, which nobody set: said after what the settings say of
+        // their file, for as long as that is said.
+        if self.fetching.is_some() && Self::lists_are_held_back(kept) {
+            notes.push(format!(
+                "the lists of revoked certificates are switched off {}: what the file held is \
+                 not known, and it may have said that none is to be fetched",
+                if kept.settings.can_be_set().is_ok() {
+                    "until an administrator switches them on"
+                } else {
+                    "while that is so"
+                }
+            ));
         }
         // A service with one way to ask about a signature goes that
         // way. Where the setting says another, a caller who reads the
@@ -1679,7 +1671,7 @@ impl Server {
                     }
                     let folders = kept.exclusions.get().folders();
                     (
-                        (*kept.settings.get(), Self::in_force(&kept)),
+                        *kept.settings.get(),
                         folders.len() as u64,
                         reads_the_list.then(|| folders.to_vec()),
                         kept.schedules.get().schedules().len() as u64,
@@ -1704,13 +1696,12 @@ impl Server {
                         jobs: self.jobs.running_of(who),
                         scans_finished: self.jobs.finished_of(who),
                         // As a scan that started at this moment would
-                        // have it: the check that the settings pick, as
-                        // they are in force.
+                        // have it: the check that the settings pick.
                         runs_with: Some(json!({
                             "detectors": self.scanner.detectors(),
-                            "trust_check": self.scanner_under(settings.1).trust_check(),
+                            "trust_check": self.scanner_under(settings).trust_check(),
                         })),
-                        settings: Some(settings.0),
+                        settings: Some(settings),
                         exclusions: Some(in_the_list),
                         exclusions_resting: stands.as_ref().map(|held| held.resting as u64),
                         exclusions_open: stands.as_ref().map(|held| held.open as u64),
@@ -1904,6 +1895,10 @@ impl Server {
         let outcome = {
             let mut kept = self.kept();
             let before = *kept.settings.get();
+            // Whether the lists are off at this moment because a file
+            // of the settings could not be used. A change ends that
+            // saying, and leaves the lists off unless it names them.
+            let held_back = Self::lists_are_held_back(&kept);
             let mut after = before;
             let (from, to) = match setting {
                 Setting::Archives(value) => {
@@ -1953,6 +1948,22 @@ impl Server {
                     }
                     self.after_the_change(&mut kept, &done, who, &SETTINGS);
                     let mut notes = self.notes_for_all(&kept);
+                    // The settings are somebody's again, and nothing
+                    // is said any more of the file that could not be
+                    // used. The lists are still off, by nobody's word,
+                    // and this answer is the last place to say so, and
+                    // which setting it is that switches them on.
+                    if self.fetching.is_some()
+                        && held_back
+                        && !matches!(setting, Setting::RevocationLists(_))
+                    {
+                        notes.push(format!(
+                            "the lists of revoked certificates stay switched off, as they have \
+                             been since a file of the settings could not be used. Switching \
+                             them on is a change of its own, of the setting {}",
+                            Setting::RevocationLists(true).name()
+                        ));
+                    }
                     // Whoever switches something off wants to know at
                     // that moment that it is not off for a scan which
                     // runs already: a scan of everything can run for
@@ -3480,7 +3491,7 @@ impl Server {
         let number = job.number();
         // The settings as they are now, for the whole of this scan: one
         // that is changed while it runs is for the next.
-        let settings = self.settings_in_force();
+        let settings = self.settings();
         // Which of the service's ways to ask about a signature this
         // scan goes, if the service has two.
         let ours = self.scanner_under(settings);

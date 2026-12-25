@@ -4851,9 +4851,9 @@ marks:
 
 Built on 2026-12-25, on `phase-6-signatures`, after the review had read
 the first two steps and said to go on. **The review has read this step
-as built, and found nothing that had to change:**
-[below](#the-review-of-the-third-step), with what was done about what
-it did find. The setting's place, when a scan reads it, and what "off"
+as built, and found nothing that had to change before it counts as
+done:** [below](#the-review-of-the-third-step), with what was done
+about what it did find, and with one run that failed on the way. The setting's place, when a scan reads it, and what "off"
 has to be were the review's, from its reading of the two steps: a
 field of the settings that only administrators change, read once at
 the start of each scan, and off exactly what the service did before.
@@ -4869,7 +4869,7 @@ The rest is the agent's.
 | What a report says | `trust_check.network`, in layout 10 of a scan's report: `never`, `listed_signers`, or `as_the_system_sees_fit` where Windows asks. A report from before says nothing there. The command line says it in the line about signatures, before the numbers |
 | What the status says | The setting, and what the service scans with as a scan that started at that moment would have it: the check that the settings name |
 | What the log says | At the end of a scan on a schedule, in the line about the check, which check the scan had: "it asks nobody about a certificate, and goes by what Windows has stored", or "it asks for the issuer's list of revoked certificates where Windows has nothing stored about a certificate of a listed publisher". That is what the check does, and not what came of it: whether a list came is in the numbers before it and in the reasons after it, which say for the first such file why not. A night in which nobody was to be asked so reads otherwise than one in which a list did not come |
-| A file of the settings that cannot be used | Leaves the settings as the program comes, and what it held is not known: somebody may have set in it that no list is fetched. So while a file of the settings is there and cannot be used, or one was put aside and no administrator has set the settings since, a scan has the check that asks nobody, whatever the setting shows, and a note says so. A request against somebody's "no" cannot be taken back, and a list that is not fetched costs some reports |
+| A file of the settings that cannot be used | Is not the same as no file. Where there never was one, nobody chose anything, and the program's own choice holds. Where there was one, what it held is not known: somebody may have set in it that no list is fetched. So what stands in for such a file is the defaults with the lists off, while the file is there and cannot be used, and while one was put aside and no administrator has set the settings since. It is one value: what a caller is shown, what a scan goes by, and what a change that does not name the lists writes. A sentence says why for as long as something is said of the file, and the answer to the change that ends that says once more that the lists stay off. They are on again when an administrator switches them on, and by nothing else. A request against somebody's "no" cannot be taken back, and a list that is not fetched costs some reports |
 | The answer to a change | Says, where scans run at that moment, how many, and that each goes on as it started: whoever switches the lists off is told then that a scan of everything which runs already goes on asking to its end |
 | What the installation says | `warden service install` has a line about the network: what the service fetches as it comes, from which computers, and the command that switches it off |
 | A service with one way | A service in a terminal has the one check that it was started with, and the setting changes nothing there. Where the setting says another thing than the service does, a note says so to every caller, in `settings` and `status`, and the log has it when the service starts. Where the two agree there is nothing to say |
@@ -4982,10 +4982,33 @@ which the log did not count.
 | What the review found | What was done |
 |---|---|
 | The line in the log said "it fetched the issuer's list of revoked certificates", from the setting alone: on a night without a network the same line would stand before "169 revocation_unknown", and not be true | The line says what the scan's check does, in the present: "it asks for the issuer's list of revoked certificates where Windows has nothing stored about a certificate of a listed publisher". Two numbers from the check itself, lists that came and requests without an answer, would close what is left; they come later, with the one number for the history |
-| A file of the settings that cannot be used left the settings as the program comes, which for this setting is on: a service that an administrator had told not to fetch would begin to, after a damaged file. It is the first setting whose default does something outside the computer | While the settings may not be what somebody set, no list is fetched, and a note says so, as the table of what is built has it. The review named two ways, this one and a note alone, and advised this one |
+| A file of the settings that cannot be used left the settings as the program comes, which for this setting is on: a service that an administrator had told not to fetch would begin to, after a damaged file. It is the first setting whose default does something outside the computer | The lists are off after such a file, as the table of what is built has it. It took two tries. The first showed the setting as on and held the lists back for scans, with a note. The review read that and found a way back to "on" that nobody chose: a change of the other setting ended the note and wrote "on" into the new file, and `settings --json` said "on" while nothing was fetched. So the value that stands in for such a file is "off" itself, and what is shown, what holds and what is written are one thing |
 | `set revocation-lists off` did not say that a scan which runs already goes on asking until it ends | The answer to a change says how many scans run and that each goes on as it started |
 | `warden service install` said nothing about the network | It has a line for it, with the computers and the command |
 | For a moment after a request has ended, and after a scan was stopped during the look-up of a name, the next question can come back as "not now" | Nothing, on the review's word: that is nobody's answer, it is not remembered as one, and the file is left as it was |
+
+The review read what was done about these, at `bac420b`. Its word:
+the four are in as asked, and the step counts as done from its side
+once that commit's run is green. Two things came of it.
+
+The run was not green. On Windows one test failed, the installed
+service's: the service of that commit said two sentences after a file
+of settings that users could change, as the first answer to the
+second row had built it, and that test still expected one. The tests
+in memory had been turned round with the change. This one runs only
+where a service may be installed, and had not been.
+[The testing document](TESTING.md#a-check-that-asks-about-listed-signers)
+has the run, under "One run of this step failed".
+
+And the review found what the second row now says: shown as on and
+held back for scans, the setting had a way back to "on" that nobody
+chose. Its answer was the smallest change that closes it, a value of
+its own for what stands in for a file that cannot be used. Both are
+in the commit after `bac420b`: the value, with the tests of it, and
+the installed service's test turned round for what the service says
+since. The answer to the change that ends the saying about the file
+says that the lists stay off, and names the setting that switches
+them on, as the review asked.
 
 Left with the author by the review, as by the agent: whether the
 setting is on or off where nobody set it, whether the branch is
@@ -5209,7 +5232,7 @@ merged, and the start of the virtual machine.
 | 2026-12-25 | Nobody is asked about a signature that Windows itself turned down because it could not find out whether a certificate was revoked, which a computer can be set to do. Windows does not say then what it missed, the signer's chain or the time stamp's, and the check does not put together an answer that Windows did not give. The agent's, put to the review with the code. |
 | 2026-12-25 | Whether a file is part of the operating system is found out without any list, on every way: a list can cost a file the trust, and is not to make it one that the quarantine takes away. And what is remembered of a package's files is kept apart from what a list said, which is asked anew by its own rules for each file that the package vouches for. Both the agent's, put to the review with the code. |
 | 2026-12-25 | The installed service goes by the check that asks about listed signers where a setting says so: `revocation_lists`, the second field of the settings, which only an administrator changes and a scan reads once, when it starts. Switched off, a scan has the scanner and the check that every scan of the service had before. The protocol is at version 6 for it, a scan's report at layout 10, which says whom its check asked (`trust_check.network`), and the file of the settings at layout 2, with a file of layout 1 still read. The setting's place, when it is read and what off has to be are the review's; the name and the rest are the agent's. Built under the author's word of 2026-12-25 to go on, on the branch that is not merged without the author's word. |
-| 2026-12-25 | While a file of the service's settings is there and cannot be used, or one was put aside and no administrator has set the settings since, no list of revoked certificates is fetched, whatever the setting shows, and a note says so. What such a file held is not known, and it may have said "off": a request against that cannot be taken back, and a list that is not fetched costs some reports. The review's advice, of two ways that it named; taken by the agent. |
+| 2026-12-25 | While a file of the service's settings is there and cannot be used, or one was put aside and no administrator has set the settings since, the lists of revoked certificates are off: shown as off, off for every scan, and written as off by a change that does not name them. An administrator switches them on again, and nothing else does. What such a file held is not known, and it may have said "off": a request against that cannot be taken back, and a list that is not fetched costs some reports. Where there never was a file of the settings, the program's own choice holds. The review's advice; taken by the agent. |
 | 2026-12-25 | Where nobody set it, that setting is on: one constant of the program. The reason is what CI's Windows showed, 0 of 169 signed files of a package cleared without the lists and 169 with them, for the account that an installed service runs as. The review's advice and the agent's. **The author's to say**, and with the open decisions until then. |
 | 2026-12-25 | CI tells its runner to trust a third root of its own making: that of a chain whose certificates name their lists at an address of the runner itself, for the test of the check that asks about listed signers. Under the condition of 2026-11-21: on a hosted runner, which is deleted after the job, and nowhere else. |
 

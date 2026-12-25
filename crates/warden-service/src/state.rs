@@ -181,6 +181,21 @@ pub trait Stored: Serialize + DeserializeOwned + Default + Clone {
     /// service has read it.
     const WHILE_UNREAD: Option<&'static str> = None;
 
+    /// What the part is while a file of it cannot be used, and for as
+    /// long as one that was put aside has not been seen to: what stands
+    /// in for what somebody may have set.
+    ///
+    /// For most parts that is what the part is without any file. It is
+    /// its own thing all the same, because the two are not the same
+    /// case. Where there never was a file, nobody chose anything, and
+    /// the program's own choice holds. Where there was one, somebody
+    /// may have chosen otherwise in it, and what the file held is not
+    /// known. A part whose default does something that cannot be taken
+    /// back says the careful value here.
+    fn in_place_of_what_was_set() -> Self {
+        Self::default()
+    }
+
     /// Brings the fields of a file of the older layout `layout` to the
     /// current one, and says whether it could. What an older program
     /// wrote has to be read by the one that comes after it: a setting
@@ -201,6 +216,25 @@ impl Stored for warden_ipc::Settings {
     const FILE: &'static str = "settings.json";
     const CALLED: &'static str = "the settings";
     const LAYOUT: u32 = 2;
+    /// Not only the defaults: see
+    /// [`in_place_of_what_was_set`](Self::in_place_of_what_was_set).
+    const DEFAULTS: &'static str =
+        "the defaults are in use, with the lists of revoked certificates switched off";
+
+    /// As the program comes, but for one thing: no list of revoked
+    /// certificates is fetched. That is the one setting which does
+    /// something outside the computer, and somebody may have switched
+    /// it off in the file that cannot be used. A request that goes out
+    /// against such a word cannot be taken back, and a list that is not
+    /// fetched costs some reports. So the lists are off until somebody
+    /// who may switches them on: shown as off, off for every scan, and
+    /// written as off by the next change that does not name them.
+    fn in_place_of_what_was_set() -> Self {
+        Self {
+            revocation_lists: false,
+            ..Self::default()
+        }
+    }
 
     /// A file of layout 1 says how archives are handled and nothing
     /// about lists of revoked certificates, which no service fetched
@@ -414,16 +448,21 @@ impl<T: Stored> Part<T> {
                 "{what}, and the file could not be put aside: {error}"
             )),
         };
+        // A file that cannot be used leaves the part as what stands in
+        // for what somebody may have set, and not as what it is where
+        // there never was a file: see `in_place_of_what_was_set`.
+        let stands_in = T::in_place_of_what_was_set;
+        let missing = matches!(read, Read_::Missing);
         let (value, standing) = match read {
             Read_::Missing => (T::default(), Standing::Sound),
             Read_::Value(value) => (value, Standing::Sound),
-            Read_::Newer(layout) => (T::default(), Standing::Newer(layout)),
-            Read_::Unreadable(error) => (T::default(), Standing::Unreadable(error.to_string())),
+            Read_::Newer(layout) => (stands_in(), Standing::Newer(layout)),
+            Read_::Unreadable(error) => (stands_in(), Standing::Unreadable(error.to_string())),
             // The service's own file, which is not what it should be.
             // If it cannot be moved, it may be only held by another
             // program at this moment: it is still in the way of a new
             // file, and still what somebody may want to look at.
-            Read_::Broken(what) => (T::default(), aside(what, Standing::Unreadable)),
+            Read_::Broken(what) => (stands_in(), aside(what, Standing::Unreadable)),
             // In a folder that the users of the computer are kept out
             // of, a file that somebody else could have written is not
             // the service's to use, and neither is one that the service
@@ -431,17 +470,26 @@ impl<T: Stored> Part<T> {
             // Nothing in such a file is the service's to go by, so if
             // it cannot be moved, the next change of the part puts a
             // new file in its place.
-            Read_::NotOurs(what) => (T::default(), aside(what, Standing::InTheWay)),
+            Read_::NotOurs(what) => (stands_in(), aside(what, Standing::InTheWay)),
             Read_::Denied(error) => (
-                T::default(),
+                stands_in(),
                 aside(not_the_services(&error), Standing::InTheWay),
             ),
+        };
+        let put_aside = files_put_aside(folder, T::FILE);
+        // No file, and one that was put aside and that nobody who may
+        // has seen to: the start after the one that moved it. What that
+        // file held is as little known now as it was then.
+        let value = if missing && !put_aside.is_empty() {
+            stands_in()
+        } else {
+            value
         };
         Self {
             folder: Some(folder.to_path_buf()),
             value,
             standing,
-            put_aside: files_put_aside(folder, T::FILE),
+            put_aside,
             just_put_aside,
             pause,
         }
@@ -494,13 +542,9 @@ impl<T: Stored> Part<T> {
 
     /// Whether the part may be other than what somebody set: a file of
     /// it is there and cannot be used, or one was put aside and nobody
-    /// who may has set the part since. The part is its defaults then,
-    /// and what the file held is not known. Somebody may have chosen
-    /// otherwise in it.
-    ///
-    /// For a part whose default does something that cannot be taken
-    /// back, which is for whoever goes by the part to hold back until
-    /// this is over.
+    /// who may has set the part since. The part is then what
+    /// [stands in](Stored::in_place_of_what_was_set) for what somebody
+    /// may have set, and what the file held is not known.
     #[must_use]
     pub fn may_not_be_what_was_set(&self) -> bool {
         !matches!(self.standing, Standing::Sound | Standing::NotKept) || !self.put_aside.is_empty()

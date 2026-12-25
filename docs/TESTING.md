@@ -5046,7 +5046,7 @@ of Microsoft's for these lists.
 **The service and its setting**, which is
 [the third step](ROADMAP.md#the-signature-checks-third-step-as-built).
 The installed service has two checks, and a setting says which of them
-a scan asks. On every system, 15 tests more:
+a scan asks. On every system, 16 tests more:
 
 | Where | What it holds |
 |---|---|
@@ -5054,7 +5054,7 @@ a scan asks. On every system, 15 tests more:
 | The check (1 test) and the layers (2 tests) | Each of the three ways says of itself which it is. The check by itself, as the service takes its second one, has the scanner's trust list |
 | The protocol (1 test) | The second setting on the wire, in version 6, and the settings with a field missing or one too many, which are none |
 | The command line (3 tests) | The line about signatures: the list, whom the check asks, then the numbers, so that what the service says it scans with is how a report's line begins. `set revocation-lists off` and `on`, by that name and by the name that the settings file has; the line among the settings and in the status; the record of who changed it; and after a restart. What an installation says about the network: the computers of the built-in list, each once, and the command for the other way |
-| The service, with two stand-ins for the checks that count how often they are asked (`tests/revocation_lists.rs`, 5 tests) | The setting says which of the two a scan asks, and the other is not asked about any file. A user is refused the change. Report and status say whom the check asks. A scan that does not unpack archives still asks the check that the other setting names. What was set is there after a restart, and the log says at the start what is not as the program comes. **One scan, one way:** a scan is held in its first question, the lists are switched off, and the scan is let go; its three files are all asked about of the check that it started with, and its report says that check. The answer to the change says that one scan runs and goes on as it started, and no other answer says it. The next scan goes the other way from its first file. **A service with one way** says so where the setting says another: ten cases, of a check that asks nobody, one for which Windows asks, one that fetches, one that cannot work on the system and none, each with the setting on and off; three of them have a sentence, in the answer to the change, in `settings`, in `status` and in the log at the start, and the scan asks the one check that there is either way. **A file of the settings that cannot be used:** one that is put aside, and one of a newer Warden, which stays. The settings that a caller is shown are as the program comes, a sentence says that no list is fetched while that is so, the status says that a scan's check asks nobody, and a scan asks the check that asks nobody. After an administrator has set the settings again, scans go by them; the newer file cannot be set over, and nothing is fetched for as long as it is there. A service with one way says nothing of it |
+| The service, with two stand-ins for the checks that count how often they are asked (`tests/revocation_lists.rs`, 6 tests) | The setting says which of the two a scan asks, and the other is not asked about any file. A user is refused the change. Report and status say whom the check asks. A scan that does not unpack archives still asks the check that the other setting names. What was set is there after a restart, and the log says at the start what is not as the program comes. **One scan, one way:** a scan is held in its first question, the lists are switched off, and the scan is let go; its three files are all asked about of the check that it started with, and its report says that check. The answer to the change says that one scan runs and goes on as it started, and no other answer says it. The next scan goes the other way from its first file. **A service with one way** says so where the setting says another: ten cases, of a check that asks nobody, one for which Windows asks, one that fetches, one that cannot work on the system and none, each with the setting on and off; three of them have a sentence, in the answer to the change, in `settings`, in `status` and in the log at the start, and the scan asks the one check that there is either way. **A file of the settings that cannot be used:** one that is put aside, and one of a newer Warden, which stays. The setting that a caller is shown is off, a sentence says why, the status says that a scan's check asks nobody, and a scan asks the check that asks nobody; the same at the start after the one that put the file aside. An administrator who then changes the other setting is told in the answer that the lists stay off, the new file says "off", the record has no change of the lists, and a scan still asks the check that asks nobody; the same after a restart. Switched on by an administrator, the lists are on, the record has that change, and a scan asks the check that fetches; that also ends it at once while the file that was put aside has not been seen to. The newer file cannot be set over, and nothing is fetched for as long as it is there. A service with one way shows the same value and has no sentence of its own for it. Where there never was a file, the lists are on. **A file of the settings that is in the way**, with the stand-ins of the settings' own tests for a file that the service may not look at and cannot move: the file says that lists are fetched, and is not read. The lists are off, with the sentence for it after the one about the file. An administrator's change of the other setting puts a new file in its place, which says "off"; the answer says that the lists stay off and which setting switches them on; the record's line about the replaced file has all the settings as they are from then on. The start after it reads that file without a word, and the lists are on once an administrator has switched them on |
 | The service's scans on a schedule (`tests/scheduled.rs`, 1 test) | A scan on a schedule goes by the setting as it is when the scan starts, and the line about its end says which check the scan had, by whom that check asks, before the reasons |
 
 On CI's Windows, two more. **A thread that acts for somebody else asks
@@ -5077,11 +5077,30 @@ lists, is
 
 The runs of the whole suite with this step, of `406b7f6` (run
 51766760516) and of `6400bc7` (run 51770526693): 1,255 tests on Linux
-and 1,354 on Windows, none failed. Two of the fifteen tests above came
-after those runs, with what the review of the step asked for: the file
-of settings that cannot be used, and what an installation says. The
-run before them, of `c554432`, was the last of the first two steps:
-1,242 and 1,339.
+and 1,354 on Windows, none failed. Three of the sixteen tests above
+came after those runs, with what the review of the step asked for: the
+two about a file of settings that cannot be used, and what an
+installation says. The run before them, of `c554432`, was the last of
+the first two steps: 1,242 and 1,339.
+
+**One run of this step failed**, that of `bac420b` (51773580544), which
+had the first answer to the review: 1,257 tests passed on Linux, and
+on Windows 1,354 passed and one did not, the test of the installed
+service, in the test job and again in the rehearsal of the service
+kit, which runs the same test. The service of that commit said two
+sentences after a file of settings that users could change, as it was
+built to, and that test still expected one:
+
+```
+started with a file of settings that users may change: the settings are Settings { archives: true, revocation_lists: true }, and the service says: ["a file of the settings that could not be used was put aside as settings.json.broken-1: what it held is not in use, and this is said until an administrator has set the settings again", "while that is so, no list of revoked certificates is fetched, whatever the setting says: what the file held is not known, and it may have said that none is to be"]
+```
+
+The tests in memory had been turned round with the change, and this
+one had not: it runs only where a service may be installed, which is
+CI's Windows and the virtual machine, and nothing on the machine that
+the change was written on runs it. It is turned round in the commit
+after `bac420b`, together with what the review said of that first
+answer: the setting is shown as off.
 
 **Not tested:** A computer that is set so that Windows turns a
 signature down when it cannot find out about revocation: the rule for

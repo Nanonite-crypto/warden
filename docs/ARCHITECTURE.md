@@ -815,17 +815,25 @@ changes the setting; every caller may read it, and the record of
 changes has who changed it. The answer to a change says how many
 scans run at that moment, since each of them goes on as it started.
 
-One thing stands above the setting. A file of the settings that
-cannot be used leaves them as the program comes, which for this
-setting is on, and what the file held is not known: somebody may have
-set "off" in it. This is the first setting whose default does
-something outside the computer, and a request that went out against
-somebody's word cannot be taken back, where a list that is not fetched
-costs some reports. So while a file of the settings is there and
-cannot be used, or one was put aside and no administrator has set the
-settings since, a scan has the check that asks nobody, whatever the
-setting shows. The service says so with what it says about the file,
-and what `status` says it scans with is that check.
+One thing stands above the default. A file of the settings that
+cannot be used is not the same as no file. Where there never was one,
+nobody chose anything, and the program's own choice holds. Where there
+was one, what it held is not known: somebody may have set "off" in it.
+This is the first setting whose default does something outside the
+computer, and a request that went out against somebody's word cannot
+be taken back, where a list that is not fetched costs some reports. So
+what stands in for such a file is not quite the defaults: the lists
+are off. That holds while a file of the settings is there and cannot
+be used, and while one was put aside and no administrator has set the
+settings since. It is one value everywhere: what a caller is shown,
+what a scan goes by, and what the next change writes. The service says
+why with what it says about the file. A change that does not name the
+lists leaves them off, and its answer says so, because nothing is said
+of the file from then on. They are on again when an administrator
+switches them on, and by nothing else. A file of the settings that is
+gone altogether, with none put aside, looks like a first start, and
+the program's own choice holds there: nothing in the folder tells the
+two apart.
 
 A service in a terminal has no second check. It was started by a
 person, with that person's rights, and Windows asks for it as it sees
@@ -861,6 +869,13 @@ Otherwise:
 | is one that the service itself is refused, the look at it or the opening (the installed service only) | Tries five times, then puts it aside in the same way |
 | is one of those two and cannot be put aside either: it is [in the way](#a-file-that-is-in-the-way) | Uses the defaults and says why at every start. It does not replace the file by itself. The next change by an administrator tries to put a new file in its place, and the record says who did that. If the new file is refused too, so is the change, with what is to be done |
 | is the service's own and marked read-only, on Windows | Reads it, and takes the mark off when the file is to be written: the mark is not what says who may change the service's files |
+
+"The defaults" in this table are not quite what the program comes
+with. One setting is off in them, the fetching of lists of revoked
+certificates, for the reason that is given
+[with that setting](#two-ways-to-ask-about-a-signature): a file that
+cannot be used may have said "off". A file that is not there, with
+none put aside, means the defaults as the program comes.
 
 In each case `status`, `settings` and the log say so for as long as it
 is so. For a file that was put aside that is until an administrator
@@ -1813,7 +1828,7 @@ service does this depends on what the file is:
 |---|---|
 | `service.log` | Puts a new log in its place and starts. The new log says so in its first line. A log's lines are worth less than a service that runs and says what it found |
 | `service.log.1` | Leaves it where it is, until the current log is full and takes its place |
-| `settings.json` | Nothing by itself: it has not read what the file holds, and that may be what somebody set. The defaults hold and every caller is told. The next change by an administrator tries to put a new file in its place. If that works, the record says who did it, what was the matter with the old file, and all the settings as they are from then on: what the old file said about each of them is not known |
+| `settings.json` | Nothing by itself: it has not read what the file holds, and that may be what somebody set. The defaults hold, with the lists of revoked certificates off, and every caller is told. The next change by an administrator tries to put a new file in its place. If that works, the record says who did it, what was the matter with the old file, and all the settings as they are from then on: what the old file said about each of them is not known |
 | `changes.jsonl` | Does not replace it, and keeps no record for this run. Changes are made and go to the log, and administrators are told to remove the file |
 | `changes.jsonl.1` | Leaves it where it is and keeps the record. Its lines are not read back, also where they could be, and whoever reads the record is told that they are missing. When the current record is full it is not put over this file: it grows on and says so, until the file is gone |
 | `scans-users.jsonl` or `scans-administrators.jsonl` | Does not replace it, and keeps no history in that file for this run. Scans run and are in the log, the other file is kept as before, and administrators are told to remove the file. The users whose scans would be in it are told that the history is not whole |

@@ -1483,7 +1483,7 @@ impl Server {
         // for a caller's. And whoever holds a file or a folder is given
         // longer to let go of it than in a scan that somebody waits
         // for.
-        let settings = self.settings_in_force();
+        let settings = self.settings();
         // Which of the service's ways to ask about a signature this
         // scan goes, if the service has two.
         let ours = self.scanner_under(settings);

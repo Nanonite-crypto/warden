@@ -34,6 +34,7 @@ use warden_engine::{NetworkUse, ScanOptions, ScanReport, Scanner, TrustAnswer};
 use warden_ipc::{
     By, Client, ClientError, ErrorCode, REVOCATION_LISTS_BY_DEFAULT, Setting, Settings, memory,
 };
+use warden_service::state::KeptVetting;
 use warden_service::{Config, Server};
 
 use common::{GivesWay, PUBLISHED, Says, administrator, caller_from, folder, text, user, zip_of};
@@ -378,97 +379,181 @@ fn a_scan_goes_one_way_from_its_start_to_its_end() {
     admin_service.join().unwrap();
 }
 
-/// A file of the settings that cannot be used leaves the settings as
-/// the program comes, and what the file held is not known. Somebody may
-/// have set in it that no list is fetched. A request that goes out
-/// against such a word cannot be taken back, and a list that is not
-/// fetched costs some reports: so until the settings are somebody's
-/// again, the service fetches none, whatever the setting that it shows
-/// says, and says so.
+/// A file of the settings that cannot be used is not the same as no
+/// file. Where there never was one, nobody chose anything, and the
+/// program's own choice holds. Where there was one, somebody may have
+/// switched the lists off in it, and what it held is not known. A
+/// request that goes out against such a word cannot be taken back, and
+/// a list that is not fetched costs some reports. So what stands in
+/// for such a file has the lists off: shown as off, off for every
+/// scan, and written as off by a change that does not name them. They
+/// are on again when an administrator switches them on, and by nothing
+/// else.
 #[test]
-fn a_file_of_settings_that_cannot_be_used_keeps_the_service_from_fetching() {
-    let held_back = "while that is so, no list of revoked certificates is fetched, whatever \
-                     the setting says: what the file held is not known, and it may have said \
-                     that none is to be";
+fn a_file_of_settings_that_cannot_be_used_leaves_the_lists_switched_off() {
+    // The test is about a program that comes with the lists on. One
+    // that comes with them off has nothing to hold back.
+    if !REVOCATION_LISTS_BY_DEFAULT {
+        return;
+    }
+    let off = "the lists of revoked certificates are switched off until an administrator \
+               switches them on: what the file held is not known, and it may have said that \
+               none is to be fetched";
+    let stay_off = "the lists of revoked certificates stay switched off, as they have been \
+                    since a file of the settings could not be used. Switching them on is a \
+                    change of its own, of the setting revocation_lists";
     let (_tool, dir) = a_tool();
 
     // A file that cannot be understood is put aside when the service
-    // starts.
+    // starts. Twice: the second service is the one after a restart,
+    // which finds no file of the settings and the one that was put
+    // aside, and has to hold the lists back as the first did.
     let (_keep, state) = folder();
     fs::write(state.join("settings.json"), "an administrator had set this").unwrap();
+    for start in 1..=2 {
+        let (nobody, fetching) = the_two();
+        let (server, log) = with_two_ways(&nobody, &fetching, &state);
+        let (mut user_, service) = caller_from(&server, user(USER));
+        // What a caller is shown is what holds: the lists are off.
+        // Two sentences say why: that a file was put aside, and what
+        // follows from that for the lists.
+        let (settings, notes) = user_.settings().unwrap();
+        assert_eq!(settings, on(false), "start {start}");
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(
+            notes[0].contains("was put aside as settings.json.broken-1"),
+            "{notes:?}"
+        );
+        assert_eq!(notes[1], off);
+        assert!(lines(&log).contains(&off.to_owned()), "{:#?}", lines(&log));
+        // The status says the same, and that a scan's check asks
+        // nobody; and a scan asks the check that asks nobody.
+        let status = user_.status().unwrap();
+        assert_eq!(status.settings, Some(on(false)));
+        assert_eq!(status.runs_with.unwrap()["trust_check"]["network"], "never");
+        let report = scan(&mut user_, &dir);
+        assert_eq!((nobody.asked(), fetching.asked()), (1, 0), "start {start}");
+        assert_eq!(
+            report.trust_check.as_ref().unwrap().network,
+            NetworkUse::Never
+        );
+        drop(user_);
+        service.join().unwrap();
+    }
+
+    // An administrator sets another setting. That is the word that
+    // somebody has seen to the file, and nothing is said of the file
+    // from here on. It is not the word that lists are to be fetched:
+    // nobody said so, and the word that may have been lost was "off".
+    // The lists stay off, the file is written so, and the answer to
+    // this change is the last place that says why.
     let (nobody, fetching) = the_two();
-    let (server, log) = with_two_ways(&nobody, &fetching, &state);
+    let (server, _log) = with_two_ways(&nobody, &fetching, &state);
     let (mut user_, user_service) = caller_from(&server, user(USER));
     let (mut admin, admin_service) = caller_from(&server, administrator(ADMINISTRATOR));
-
-    // What a caller is shown is the settings as the program comes, and
-    // two sentences: that a file was put aside, and what follows for
-    // the lists. With a program that comes with the lists off there is
-    // nothing to hold back, and one sentence.
-    let (settings, notes) = user_.settings().unwrap();
-    assert_eq!(settings, Settings::default());
-    assert!(
-        notes[0].contains("was put aside as settings.json.broken-1"),
-        "{notes:?}"
-    );
-    if REVOCATION_LISTS_BY_DEFAULT {
-        assert_eq!(notes[1..], [held_back.to_owned()], "{notes:?}");
-        assert!(
-            lines(&log).contains(&held_back.to_owned()),
-            "{:#?}",
-            lines(&log)
-        );
-    } else {
-        assert_eq!(notes.len(), 1, "{notes:?}");
-    }
-    // Whatever the setting shows, a scan asks the check that asks
-    // nobody, and the status says that this is the check of a scan.
-    let status = user_.status().unwrap();
-    assert_eq!(status.settings, Some(Settings::default()));
-    assert_eq!(status.runs_with.unwrap()["trust_check"]["network"], "never");
-    let report = scan(&mut user_, &dir);
-    assert_eq!((nobody.asked(), fetching.asked()), (1, 0));
+    let unpacked_or_not = Settings {
+        archives: false,
+        revocation_lists: false,
+    };
     assert_eq!(
-        report.trust_check.as_ref().unwrap().network,
-        NetworkUse::Never
+        admin.set(Setting::Archives(false)).unwrap(),
+        (unpacked_or_not, vec![stay_off.to_owned()])
     );
-
-    // An administrator sets the settings again, by setting any one of
-    // them: the settings are somebody's from here on, as the answer
-    // shows them, and scans go by them.
-    let (settings, notes) = admin.set(Setting::Archives(true)).unwrap();
-    assert_eq!(settings, Settings::default());
-    assert_eq!(notes, Vec::<String>::new());
+    assert_eq!(user_.settings().unwrap(), (unpacked_or_not, vec![]));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(
+            &fs::read_to_string(state.join("settings.json")).unwrap()
+        )
+        .unwrap(),
+        json!({"archives": false, "revocation_lists": false, "layout": 2})
+    );
     scan(&mut user_, &dir);
-    assert_eq!(
-        (nobody.asked(), fetching.asked()),
-        if REVOCATION_LISTS_BY_DEFAULT {
-            (1, 1)
-        } else {
-            (2, 0)
-        }
+    assert_eq!((nobody.asked(), fetching.asked()), (1, 0));
+    // The record has the change that was made, and no change of the
+    // lists: nobody changed them.
+    let record = admin.changes(0).unwrap();
+    assert!(
+        record
+            .changes
+            .iter()
+            .all(|change| change.what != "settings.revocation_lists"),
+        "{:?}",
+        record.changes
     );
     drop((user_, admin));
     user_service.join().unwrap();
     admin_service.join().unwrap();
 
+    // The same after a restart: the file is the service's own now, and
+    // says "off".
+    let (nobody, fetching) = the_two();
+    let (server, _log) = with_two_ways(&nobody, &fetching, &state);
+    let (mut user_, user_service) = caller_from(&server, user(USER));
+    let (mut admin, admin_service) = caller_from(&server, administrator(ADMINISTRATOR));
+    assert_eq!(user_.settings().unwrap(), (unpacked_or_not, vec![]));
+    scan(&mut user_, &dir);
+    assert_eq!((nobody.asked(), fetching.asked()), (1, 0));
+    // Switched on by an administrator, the lists are on, as a change
+    // of its own, which the record has.
+    assert_eq!(
+        admin.set(Setting::RevocationLists(true)).unwrap(),
+        (
+            Settings {
+                archives: false,
+                revocation_lists: true,
+            },
+            vec![]
+        )
+    );
+    scan(&mut user_, &dir);
+    assert_eq!((nobody.asked(), fetching.asked()), (1, 1));
+    let record = admin.changes(0).unwrap();
+    let last = record.changes.last().unwrap();
+    assert_eq!(last.what, "settings.revocation_lists");
+    assert_eq!((&last.from, &last.to), (&json!(false), &json!(true)));
+    drop((user_, admin));
+    user_service.join().unwrap();
+    admin_service.join().unwrap();
+
+    // Switching the lists on is also what ends it at once, while the
+    // file that was put aside has not been seen to: that is somebody's
+    // word about the lists, and it sees to the file.
+    let (_keep, state) = folder();
+    fs::write(state.join("settings.json"), "an administrator had set this").unwrap();
+    let (nobody, fetching) = the_two();
+    let (server, _log) = with_two_ways(&nobody, &fetching, &state);
+    let (mut admin, service) = caller_from(&server, administrator(ADMINISTRATOR));
+    assert_eq!(admin.settings().unwrap().0, on(false));
+    assert_eq!(
+        admin.set(Setting::RevocationLists(true)).unwrap(),
+        (on(true), vec![])
+    );
+    scan(&mut admin, &dir);
+    assert_eq!((nobody.asked(), fetching.asked()), (0, 1));
+    drop(admin);
+    service.join().unwrap();
+
     // A file of a newer Warden is left where it is, and cannot be set
-    // over: the same holds for as long as it is there.
+    // over: the lists are off for as long as it is there, and the
+    // sentence does not speak of a change that would be refused.
     let (_keep, state) = folder();
     fs::write(
         state.join("settings.json"),
-        "{\"archives\": true, \"revocation_lists\": false, \"more\": 1, \"layout\": 99}\n",
+        "{\"archives\": true, \"revocation_lists\": true, \"more\": 1, \"layout\": 99}\n",
     )
     .unwrap();
     let (nobody, fetching) = the_two();
     let (server, _log) = with_two_ways(&nobody, &fetching, &state);
     let (mut admin, service) = caller_from(&server, administrator(ADMINISTRATOR));
     let (settings, notes) = admin.settings().unwrap();
-    assert_eq!(settings, Settings::default());
+    assert_eq!(settings, on(false));
+    assert_eq!(notes.len(), 2, "{notes:?}");
     assert!(notes[0].contains("written by a newer Warden"), "{notes:?}");
-    if REVOCATION_LISTS_BY_DEFAULT {
-        assert_eq!(notes[1..], [held_back.to_owned()], "{notes:?}");
-    }
+    assert_eq!(
+        notes[1],
+        "the lists of revoked certificates are switched off while that is so: what the file \
+         held is not known, and it may have said that none is to be fetched"
+    );
     scan(&mut admin, &dir);
     assert_eq!((nobody.asked(), fetching.asked()), (1, 0));
     let (code, _) = refusal(admin.set(Setting::RevocationLists(true)));
@@ -478,18 +563,171 @@ fn a_file_of_settings_that_cannot_be_used_keeps_the_service_from_fetching() {
     drop(admin);
     service.join().unwrap();
 
-    // A service with one way has nothing to hold back, and says
-    // nothing of it.
+    // A service with one way shows the same value, which changes
+    // nothing there, and says of the file what every service says.
     let (_keep, state) = folder();
     fs::write(state.join("settings.json"), "an administrator had set this").unwrap();
-    let (server, _log) = with_one_way(
-        Some(Says::new(NetworkUse::AsTheSystemSeesFit, true)),
-        &state,
-    );
+    let (server, _log) = with_one_way(Some(Says::new(NetworkUse::Never, false)), &state);
     let (mut user_, service) = caller_from(&server, user(USER));
-    let (_, notes) = user_.settings().unwrap();
+    let (settings, notes) = user_.settings().unwrap();
+    assert_eq!(settings, on(false));
     assert_eq!(notes.len(), 1, "{notes:?}");
     drop(user_);
+    service.join().unwrap();
+
+    // And where there never was a file, the program's own choice
+    // holds: nobody chose anything.
+    let (_keep, state) = folder();
+    let (nobody, fetching) = the_two();
+    let (server, _log) = with_two_ways(&nobody, &fetching, &state);
+    let (mut user_, service) = caller_from(&server, user(USER));
+    assert_eq!(user_.settings().unwrap(), (on(true), vec![]));
+    scan(&mut user_, &dir);
+    assert_eq!((nobody.asked(), fetching.asked()), (0, 1));
+    drop(user_);
+    service.join().unwrap();
+}
+
+/// The same for a file that is in the way: one that the service is
+/// refused the look at and cannot move away, which is what CI's Windows
+/// showed for a file whose access rights give the system nothing.
+/// Nothing was put aside, and the service has not read the file. The
+/// lists are off, an administrator's change of the other setting puts
+/// a new file in its place that says "off", and the record has all the
+/// settings as they are from then on.
+///
+/// The stand-ins: a look that is refused for the file of the settings,
+/// and the last number that a file put aside can have, taken, so that
+/// the file cannot be put aside.
+#[test]
+fn settings_in_the_way_leave_the_lists_switched_off_too() {
+    if !REVOCATION_LISTS_BY_DEFAULT {
+        return;
+    }
+    let off = "the lists of revoked certificates are switched off until an administrator \
+               switches them on: what the file held is not known, and it may have said that \
+               none is to be fetched";
+    let stay_off = "the lists of revoked certificates stay switched off, as they have been \
+                    since a file of the settings could not be used. Switching them on is a \
+                    change of its own, of the setting revocation_lists";
+    let (_tool, dir) = a_tool();
+    let (_keep, state) = folder();
+    let there = "{\"archives\": false, \"revocation_lists\": true, \"layout\": 2}\n";
+    fs::write(state.join("settings.json"), there).unwrap();
+    fs::write(state.join(format!("settings.json.broken-{}", u32::MAX)), "").unwrap();
+    let refused: KeptVetting = Arc::new(|file: &Path| {
+        if file.file_name().unwrap().to_string_lossy() == "settings.json" {
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+        } else {
+            Ok(Ok(()))
+        }
+    });
+    let passes: KeptVetting = Arc::new(|_: &Path| Ok(Ok(())));
+    let closed = |own: &Says, fetching: &Says, vet: &KeptVetting| {
+        Arc::new(
+            Server::new(
+                scanner_with(Some(own.clone())),
+                Config::installed(),
+                Box::new(|_| {}),
+            )
+            .fetching_lists_with(fetching.clone())
+            .keeping_closed_state_in(&state, Arc::clone(vet)),
+        )
+    };
+
+    let (nobody, fetching) = the_two();
+    let server = closed(&nobody, &fetching, &refused);
+    let (mut admin, service) = caller_from(&server, administrator(ADMINISTRATOR));
+    // The file says that lists are fetched, and that is not read: the
+    // file is not the service's to go by, whatever it says.
+    let (settings, notes) = admin.settings().unwrap();
+    assert_eq!(settings, on(false));
+    assert!(
+        notes[0].starts_with("the file of the settings could not be used (")
+            && notes[0].contains(
+                "the defaults are in use, with the lists of revoked certificates switched off. \
+                 The next change that an administrator makes to the settings tries to put a \
+                 new file in the place of settings.json"
+            ),
+        "{notes:?}"
+    );
+    assert_eq!(notes.last().unwrap(), off, "{notes:?}");
+    scan(&mut admin, &dir);
+    assert_eq!((nobody.asked(), fetching.asked()), (1, 0));
+    assert_eq!(
+        fs::read_to_string(state.join("settings.json")).unwrap(),
+        there
+    );
+
+    // The change of the other setting puts a new file in the place of
+    // the one in the way. The lists are off in it, and the answer says
+    // that they stay off.
+    let before = admin.changes(0).unwrap().changes.len();
+    assert_eq!(
+        admin.set(Setting::Archives(false)).unwrap(),
+        (
+            Settings {
+                archives: false,
+                revocation_lists: false,
+            },
+            vec![stay_off.to_owned()]
+        )
+    );
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(
+            &fs::read_to_string(state.join("settings.json")).unwrap()
+        )
+        .unwrap(),
+        json!({"archives": false, "revocation_lists": false, "layout": 2})
+    );
+    let record = admin.changes(0).unwrap();
+    let replaced = &record.changes[before];
+    assert_eq!(replaced.what, "settings.replaced");
+    assert_eq!(
+        replaced.to,
+        json!({"archives": false, "revocation_lists": false})
+    );
+    let reason = replaced.reason.as_deref().unwrap();
+    assert!(
+        reason.ends_with(
+            ", and the defaults were in use, with the lists of revoked certificates switched \
+             off, while it was there; a new file was put in its place, and what the old one \
+             held is gone"
+        ),
+        "{reason}"
+    );
+    assert!(admin.status().unwrap().notes.is_empty());
+    scan(&mut admin, &dir);
+    assert_eq!((nobody.asked(), fetching.asked()), (2, 0));
+    drop(admin);
+    service.join().unwrap();
+
+    // The next start reads the file that the service wrote, without a
+    // word, and an administrator switches the lists on.
+    let (nobody, fetching) = the_two();
+    let server = closed(&nobody, &fetching, &passes);
+    let (mut admin, service) = caller_from(&server, administrator(ADMINISTRATOR));
+    assert_eq!(
+        admin.settings().unwrap(),
+        (
+            Settings {
+                archives: false,
+                revocation_lists: false,
+            },
+            vec![]
+        )
+    );
+    assert_eq!(
+        admin.set(Setting::Archives(true)).unwrap(),
+        (on(false), vec![])
+    );
+    assert_eq!(
+        admin.set(Setting::RevocationLists(true)).unwrap(),
+        (on(true), vec![])
+    );
+    scan(&mut admin, &dir);
+    assert_eq!((nobody.asked(), fetching.asked()), (0, 1));
+    drop(admin);
     service.join().unwrap();
 }
 
