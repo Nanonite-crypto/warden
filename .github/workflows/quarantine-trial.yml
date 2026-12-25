@@ -1,0 +1,54 @@
+name: Quarantine trial
+
+# Runs the trial for the layout of the quarantine in the service,
+# crates/warden-service/tests/quarantine_trial.rs: what Windows does at
+# the places where that layout says "Windows lets". It prints, and
+# holds Windows to nothing.
+#
+# The trial changes the machine: a second user, a folder at the top of
+# the system's drive, a task and a service that start nothing, two small
+# disks in files. Each is removed again, and the runner is thrown away
+# after the run. So it is a workflow of its own with the variable that
+# says so, and the test does nothing in the CI's own run of the tests.
+
+on:
+  pull_request:
+    paths:
+      - "crates/warden-service/tests/quarantine_trial.rs"
+      - "crates/warden-service/tests/common/second.rs"
+      - ".github/workflows/quarantine-trial.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quarantine-trial-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Keep in step with rust-toolchain.toml.
+  RUST_TOOLCHAIN: "1.97.0"
+
+jobs:
+  trial:
+    name: What Windows lets
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install the pinned toolchain
+        shell: bash
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the trial
+        run: cargo test --locked -p warden-service --test quarantine_trial --no-run
+      # One test at a time: the program has a second test, which is what
+      # a copy of it does when the trial starts it, and which returns at
+      # once here.
+      - name: Run the trial
+        run: cargo test --locked -p warden-service --test quarantine_trial -- --nocapture --test-threads=1
+        env:
+          WARDEN_QUARANTINE_TRIAL: this-machine-may-be-changed
+          WARDEN_SECOND_USER_TESTS: this-machine-may-be-changed

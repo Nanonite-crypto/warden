@@ -1,0 +1,1506 @@
+//! A trial for the layout of the quarantine in the service: what Windows
+//! does at the places where that layout says "Windows lets".
+//!
+//! The layout has a file leave its place through one handle, opened with
+//! the rights of whoever asked, and come back through folders that are
+//! opened one from the other. It was written from what is known about
+//! Windows, and reviewed by somebody who tried nine of its sentences on
+//! one machine, as an administrator. This file tries them where the
+//! tests run, as an administrator and as a second user, and tries what
+//! nobody has: a user who may delete in a folder and not the file
+//! itself, a disk with another file system, the list of tasks reached
+//! with a user's rights on the thread.
+//!
+//! It is a trial and not a test. It prints what Windows did, one line
+//! for each thing, and asserts only what it stands on itself: that its
+//! folder could be made, that its copy of a program runs. What Windows
+//! answers is what it is run to learn, and a refusal where the layout
+//! hoped for a yes is a line like any other. No code of the service is
+//! tried here, because none of the piece is written.
+//!
+//! It changes the machine: it makes a second user, a folder at the top
+//! of the system's drive, a task and a service that start nothing, and
+//! two small disks in files, and removes each again. So it runs only
+//! where a variable says in as many words that the machine may be
+//! changed, on CI's runner, and it is built so that it can go into a
+//! kit for the virtual machine: CI's machine is a Windows Server and
+//! that one a Windows 11, and these are the things in which the two may
+//! differ.
+//!
+//! The program that it runs "from a file" is a copy of this test
+//! program, started so that it runs one test that only sleeps:
+//! [`the_sleeper`]. Nothing else is started but tools of Windows.
+
+#![cfg(windows)]
+#![allow(unsafe_code)]
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use std::ffi::c_void;
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::ptr;
+use std::time::{Duration, Instant};
+
+use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
+use windows_sys::Wdk::Storage::FileSystem::{
+    FILE_CREATE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT,
+    FileProcessIdsUsingFileInformation, NtCreateFile, NtQueryInformationFile,
+};
+use windows_sys::Win32::Foundation::{
+    HANDLE, INVALID_HANDLE_VALUE, NTSTATUS, OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError,
+    UNICODE_STRING,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    BY_HANDLE_FILE_INFORMATION, CreateFileW, CreateHardLinkW, DELETE, FILE_ADD_FILE,
+    FILE_ATTRIBUTE_NORMAL, FILE_DISPOSITION_FLAG_DELETE,
+    FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+    FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
+    FILE_READ_DATA, FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_WRITE_DATA, FileDispositionInfo, FileDispositionInfoEx, FileIdInfo, FileRenameInfo,
+    GetFileInformationByHandle, GetFileInformationByHandleEx, OPEN_EXISTING, READ_CONTROL,
+    SYNCHRONIZE, SetFileInformationByHandle,
+};
+use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
+};
+
+use warden_service::places::{Started, of_this_computer};
+
+use common::second;
+
+/// The variable that switches the trial on, and what it has to say.
+const SWITCH: &str = "WARDEN_QUARANTINE_TRIAL";
+
+/// The rights that the layout's first step asks for in one opening: to
+/// read the file, to remove it, and to be told about it.
+const AS_THE_LAYOUT_OPENS: u32 =
+    DELETE | FILE_READ_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE;
+
+/// Everybody may go on doing everything with the file.
+const SHARED_WITH_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+
+/// What the copy of this program is told so that it only sleeps.
+const SLEEPS: &str = "trial-sleeper-sleeps";
+
+/// The same, and it holds its own file open and shares it with nobody.
+const HOLDS: &str = "trial-sleeper-holds";
+
+/// How long the sleeper sleeps. The trial ends it long before.
+const SLEEP: Duration = Duration::from_secs(90);
+
+/// Whether the trial runs here.
+fn switched_on() -> bool {
+    std::env::var(SWITCH).is_ok_and(|value| value == second::MAY_BE_CHANGED)
+}
+
+/// One line of what the trial learned.
+fn say(who: &str, what: &str, how: &str) {
+    println!("TRIAL [{who}] {what}: {how}");
+}
+
+/// A path as Windows' functions take one.
+fn wide(path: &Path) -> Vec<u16> {
+    path.as_os_str().encode_wide().chain(Some(0)).collect()
+}
+
+/// An error as the trial prints it: Windows' number, which reads the
+/// same in every language.
+fn number(error: &io::Error) -> String {
+    error
+        .raw_os_error()
+        .map_or_else(|| error.to_string(), |code| format!("error {code}"))
+}
+
+/// "goes", or "refused" with the number.
+fn outcome<T>(result: &io::Result<T>) -> String {
+    match result {
+        Ok(_) => "goes".to_owned(),
+        Err(error) => format!("refused, {}", number(error)),
+    }
+}
+
+/// Opens a file that is there, a link at the end not followed.
+fn open(path: &Path, access: u32, share: u32) -> io::Result<OwnedHandle> {
+    open_with(path, access, share, FILE_FLAG_OPEN_REPARSE_POINT)
+}
+
+/// Opens a folder that is there.
+fn open_folder(path: &Path, access: u32) -> io::Result<OwnedHandle> {
+    open_with(
+        path,
+        access,
+        SHARED_WITH_ALL,
+        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+    )
+}
+
+fn open_with(path: &Path, access: u32, share: u32, flags: u32) -> io::Result<OwnedHandle> {
+    let name = wide(path);
+    // SAFETY: the name ends in a zero and lives through the call. No
+    // security attributes and no template are given.
+    let handle = unsafe {
+        CreateFileW(
+            name.as_ptr(),
+            access,
+            share,
+            ptr::null(),
+            OPEN_EXISTING,
+            flags,
+            ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the call succeeded, so this is an open handle that
+    // nothing else owns.
+    Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
+}
+
+/// Tells Windows to remove the file when its last handle closes, the
+/// usual way, or takes that back.
+fn dispose(file: &OwnedHandle, remove: bool) -> io::Result<()> {
+    let how = FILE_DISPOSITION_INFO { DeleteFile: remove };
+    set(
+        file,
+        FileDispositionInfo,
+        (&raw const how).cast(),
+        size_of::<FILE_DISPOSITION_INFO>(),
+    )
+}
+
+/// The newer way, with its flags.
+fn dispose_with(file: &OwnedHandle, flags: u32) -> io::Result<()> {
+    let how = FILE_DISPOSITION_INFO_EX { Flags: flags };
+    set(
+        file,
+        FileDispositionInfoEx,
+        (&raw const how).cast(),
+        size_of::<FILE_DISPOSITION_INFO_EX>(),
+    )
+}
+
+fn set(file: &OwnedHandle, class: i32, what: *const c_void, bytes: usize) -> io::Result<()> {
+    // SAFETY: the handle is open, and `what` points to a structure of
+    // the class that is named, readable for the length that is given.
+    let done = unsafe {
+        SetFileInformationByHandle(file.as_raw_handle().cast(), class, what, bytes as u32)
+    };
+    if done == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Gives the open file another name: in the folder that `from` is open
+/// on, or without one in the folder that the file is in.
+fn rename(file: &OwnedHandle, from: Option<HANDLE>, name: &str) -> io::Result<()> {
+    let name: Vec<u16> = name.encode_utf16().collect();
+    let bytes = size_of::<FILE_RENAME_INFO>() + name.len() * 2;
+    // Words of eight bytes, so that the structure at their start is
+    // aligned as it has to be.
+    let mut room = vec![0_u64; bytes.div_ceil(8) + 1];
+    let info = room.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+    // SAFETY: `room` is zeroed, aligned for the structure and long
+    // enough for it and the name behind it. The name is written where
+    // the structure's last field begins, within the room.
+    unsafe {
+        (*info).RootDirectory = from.unwrap_or_default();
+        (*info).FileNameLength = (name.len() * 2) as u32;
+        ptr::copy_nonoverlapping(
+            name.as_ptr(),
+            (&raw mut (*info).FileName).cast::<u16>(),
+            name.len(),
+        );
+    }
+    set(file, FileRenameInfo, info.cast_const().cast(), bytes)
+}
+
+/// The identity of the open file on its volume: the volume's number
+/// and the file's.
+fn identity(file: &OwnedHandle) -> io::Result<(u64, u128)> {
+    let mut about = FILE_ID_INFO::default();
+    // SAFETY: the handle is open, and `about` is writable for the
+    // length that is given.
+    let asked = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle().cast(),
+            FileIdInfo,
+            (&raw mut about).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    if asked == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((
+        about.VolumeSerialNumber,
+        u128::from_le_bytes(about.FileId.Identifier),
+    ))
+}
+
+/// How many names the open file has.
+fn names(file: &OwnedHandle) -> io::Result<u32> {
+    let mut about = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle is open, and `about` is writable.
+    let asked = unsafe { GetFileInformationByHandle(file.as_raw_handle().cast(), &raw mut about) };
+    if asked == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(about.nNumberOfLinks)
+}
+
+fn in_words(status: NTSTATUS) -> io::Error {
+    // SAFETY: the function takes a number and gives a number.
+    io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(status) } as i32)
+}
+
+/// Which programs use the open file, as Windows says of the file's own
+/// handle: their numbers.
+fn users_of(file: &OwnedHandle) -> io::Result<Vec<usize>> {
+    // A number of how many, and then so many numbers, each a word.
+    let mut room = vec![0_usize; 512];
+    let mut how_it_went = IO_STATUS_BLOCK::default();
+    // SAFETY: the handle is open. `room` is writable for the length
+    // that is given, and `how_it_went` is a place for what the function
+    // writes.
+    let status = unsafe {
+        NtQueryInformationFile(
+            file.as_raw_handle().cast(),
+            &raw mut how_it_went,
+            room.as_mut_ptr().cast(),
+            (room.len() * size_of::<usize>()) as u32,
+            FileProcessIdsUsingFileInformation,
+        )
+    };
+    if status < 0 {
+        return Err(in_words(status));
+    }
+    // The count is the first four bytes, and the list begins at the
+    // next word.
+    let count = (room[0] & 0xffff_ffff).min(room.len() - 1);
+    Ok(room[1..=count].to_vec())
+}
+
+/// Opens or makes something by one name in Windows' layer below the
+/// usual one: in the folder that `from` is open on, or, where the name
+/// begins with a colon, a stream of the file that `from` is open on.
+fn below(from: HANDLE, name: &str, access: u32, share: u32, make: bool) -> io::Result<OwnedHandle> {
+    let name: Vec<u16> = name.encode_utf16().collect();
+    let bytes = (name.len() * 2) as u16;
+    let name = UNICODE_STRING {
+        Length: bytes,
+        MaximumLength: bytes,
+        Buffer: name.as_ptr().cast_mut(),
+    };
+    let what = OBJECT_ATTRIBUTES {
+        Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+        RootDirectory: from,
+        ObjectName: &raw const name,
+        Attributes: OBJ_CASE_INSENSITIVE,
+        SecurityDescriptor: ptr::null(),
+        SecurityQualityOfService: ptr::null(),
+    };
+    let mut handle: HANDLE = ptr::null_mut();
+    let mut how_it_went = IO_STATUS_BLOCK::default();
+    // SAFETY: `handle` and `how_it_went` are places for what the
+    // function writes. `what` and the name that it points to live
+    // through the call, and the name's buffer is readable for the
+    // length that is given with it. `from` is a handle that the caller
+    // holds open.
+    let status = unsafe {
+        NtCreateFile(
+            &raw mut handle,
+            access,
+            &raw const what,
+            &raw mut how_it_went,
+            ptr::null(),
+            FILE_ATTRIBUTE_NORMAL,
+            share,
+            if make { FILE_CREATE } else { FILE_OPEN },
+            FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT,
+            ptr::null(),
+            0,
+        )
+    };
+    if status < 0 {
+        return Err(in_words(status));
+    }
+    // SAFETY: the call succeeded, so this is an open handle that
+    // nothing else owns.
+    Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
+}
+
+/// Ends a program by its number and waits until it has ended. Returns
+/// the moment at which Windows said that it had.
+fn end(process: u32) -> io::Result<Instant> {
+    // SAFETY: a number is handed over, and a handle or nothing comes
+    // back.
+    let handle = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, process) };
+    if handle.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the call succeeded, so this is an open handle that
+    // nothing else owns.
+    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+    // SAFETY: the handle is open and was asked for the right to end.
+    if unsafe { TerminateProcess(handle.as_raw_handle().cast(), 1) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the handle is open and was asked for the right to wait.
+    unsafe { WaitForSingleObject(handle.as_raw_handle().cast(), 30_000) };
+    Ok(Instant::now())
+}
+
+/// The sleeper's arguments: one test of this program, by its whole
+/// name, and the word that makes it sleep.
+fn sleeper_arguments(word: &str) -> [&str; 4] {
+    ["the_sleeper", "--exact", "--nocapture", word]
+}
+
+/// Where a copy of this program writes its number when it sleeps.
+fn number_file(copy: &Path) -> PathBuf {
+    copy.with_extension("pid")
+}
+
+/// Waits for a sleeper to say its number, half a minute at the most.
+fn sleeper_number(copy: &Path) -> Option<u32> {
+    let file = number_file(copy);
+    let waited = Instant::now();
+    while waited.elapsed() < Duration::from_secs(30) {
+        if let Ok(text) = fs::read_to_string(&file)
+            && let Ok(process) = text.trim().parse()
+        {
+            return Some(process);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    None
+}
+
+/// Starts a copy of this program as this program's own user, so that it
+/// only sleeps. Returns its number.
+fn start_sleeper(copy: &Path, word: &str) -> io::Result<u32> {
+    let _ = fs::remove_file(number_file(copy));
+    let child = Command::new(copy)
+        .args(sleeper_arguments(word))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let process = child.id();
+    // It is ended by its number, and nothing waits for it.
+    drop(child);
+    Ok(process)
+}
+
+/// Not a test of anything: what a copy of this program does when the
+/// trial starts it. It writes its number beside itself, holds its own
+/// file if it was told to, and sleeps. Run with the other tests it
+/// returns at once.
+#[test]
+fn the_sleeper() {
+    let arguments: Vec<String> = std::env::args().collect();
+    let holds = arguments.iter().any(|argument| argument == HOLDS);
+    if !holds && !arguments.iter().any(|argument| argument == SLEEPS) {
+        return;
+    }
+    let own = std::env::current_exe().unwrap();
+    let _held = holds.then(|| open(&own, FILE_READ_DATA | SYNCHRONIZE, 0));
+    fs::write(number_file(&own), std::process::id().to_string()).unwrap();
+    std::thread::sleep(SLEEP);
+}
+
+/// A folder of the trial's own at the top of the system's drive, which
+/// the second user may read and write, removed when this goes.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn make(user: Option<&second::User>) -> Self {
+        let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_owned());
+        let path = PathBuf::from(format!(r"{drive}\warden-trial-{}", std::process::id()));
+        fs::create_dir_all(&path).unwrap();
+        if let Some(user) = user {
+            let grant = format!("*{}:(OI)(CI)M", user.sid);
+            second::icacls(&path, &["/grant", &grant]);
+        }
+        Self(path)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        // Read-only files do not go with the folder otherwise.
+        let _ = Command::new("attrib")
+            .args(["-R", "/S", "/D"])
+            .arg(self.0.join("*"))
+            .output();
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Does `what` with the second user's rights on, or as it is.
+fn acting<T>(user: Option<&second::LoggedOn>, what: impl FnOnce() -> T) -> T {
+    match user {
+        Some(user) => user.act(what),
+        None => what(),
+    }
+}
+
+/// A user who may delete in a folder and not the file itself, and the
+/// other way round, and neither: the opening of the layout's first
+/// step.
+fn who_could_delete(folder: &Path, user: &second::User, logged_on: &second::LoggedOn) {
+    let admins = format!("{}:(OI)(CI)F", second::ADMINISTRATORS);
+    let system = format!("{}:(OI)(CI)F", second::THE_SYSTEM);
+    let admins_on_the_file = format!("{}:F", second::ADMINISTRATORS);
+    // The rights by the names that `icacls` has for single ones: to
+    // read and to pass through (GR, GE), to delete what is in a folder
+    // (DC), to delete the thing itself (DE).
+    for (number, what, on_the_folder, on_the_file) in [
+        (
+            1,
+            "may delete in the folder, may read the file and not delete it",
+            "(GR,GE,DC)",
+            "(GR,GE)",
+        ),
+        (
+            2,
+            "may read the folder, may read and delete the file",
+            "(GR,GE)",
+            "(GR,GE,DE)",
+        ),
+        (3, "may read the folder and the file", "(GR,GE)", "(GR,GE)"),
+        (
+            4,
+            "may delete in the folder, may not read the file",
+            "(GR,GE,DC)",
+            "",
+        ),
+    ] {
+        let dir = folder.join(format!("could-delete-{number}"));
+        let _ = fs::create_dir_all(&dir);
+        let file = dir.join("file.bin");
+        fs::write(&file, b"a file of the trial").unwrap();
+        let for_the_folder = format!("*{}:{on_the_folder}", user.sid);
+        let for_the_file = format!("*{}:{on_the_file}", user.sid);
+        let dir_text = dir.to_str().unwrap();
+        let file_text = file.to_str().unwrap();
+        let mut on_file = vec![file_text, "/inheritance:r", "/grant", &admins_on_the_file];
+        if !on_the_file.is_empty() {
+            on_file.extend(["/grant", for_the_file.as_str()]);
+        }
+        let (file_set, file_said) = tool("icacls", &on_file);
+        let (dir_set, dir_said) = tool(
+            "icacls",
+            &[
+                dir_text,
+                "/inheritance:r",
+                "/grant",
+                &admins,
+                "/grant",
+                &system,
+                "/grant",
+                &for_the_folder,
+            ],
+        );
+        if !file_set || !dir_set {
+            say(
+                "second user",
+                &format!("a user who {what}"),
+                &format!("the rights could not be set: {file_said} {dir_said}"),
+            );
+            continue;
+        }
+        let opened = logged_on.act(|| open(&file, AS_THE_LAYOUT_OPENS, FILE_SHARE_READ));
+        say(
+            "second user",
+            &format!("a user who {what}: the opening for reading and deleting"),
+            &outcome(&opened),
+        );
+        drop(opened);
+        let to_delete = logged_on.act(|| open(&file, DELETE | SYNCHRONIZE, FILE_SHARE_READ));
+        say(
+            "second user",
+            &format!("a user who {what}: an opening for deleting alone"),
+            &outcome(&to_delete),
+        );
+        if let Ok(handle) = &to_delete {
+            say(
+                "second user",
+                &format!("a user who {what}: the removal through that handle"),
+                &outcome(&dispose(handle, true)),
+            );
+            let _ = dispose(handle, false);
+        }
+    }
+}
+
+/// A program that runs from the file: what the layout does to it, in
+/// its order.
+fn a_program_that_runs(who: &str, on: &str, folder: &Path, user: Option<&second::LoggedOn>) {
+    let who = format!("{who}, {on}");
+    let who = who.as_str();
+    let copy = folder.join("sleeper.exe");
+    if let Err(error) = fs::copy(std::env::current_exe().unwrap(), &copy) {
+        say(
+            who,
+            "a copy of the program on this disk",
+            &format!("refused, {}", number(&error)),
+        );
+        return;
+    }
+    let started = start_sleeper(&copy, SLEEPS);
+    let Some(process) = started.as_ref().ok().and_then(|_| sleeper_number(&copy)) else {
+        say(
+            who,
+            "a program started from the file",
+            &format!("did not start: {started:?}"),
+        );
+        return;
+    };
+    say(
+        who,
+        "a program started from the file",
+        &format!("runs as number {process}"),
+    );
+    // Every program that this starts, to be ended on every way out.
+    let mut running = vec![process];
+    let end_all = |running: &[u32]| {
+        for process in running {
+            let _ = end(*process);
+        }
+    };
+
+    // The opening of the layout's first step, while the program runs.
+    let held = acting(user, || open(&copy, AS_THE_LAYOUT_OPENS, FILE_SHARE_READ));
+    say(
+        who,
+        "while it runs: the opening for reading and deleting, shared for reading",
+        &outcome(&held),
+    );
+    let Ok(held) = held else {
+        end_all(&running);
+        return;
+    };
+    match identity(&held) {
+        Ok((volume, file)) => say(
+            who,
+            "the file's identity",
+            &format!("volume {volume:x}, file {file:x}"),
+        ),
+        Err(error) => say(
+            who,
+            "the file's identity",
+            &format!("not said, {}", number(&error)),
+        ),
+    }
+    say(
+        who,
+        "how many names the file has",
+        &format!("{:?}", names(&held).map_err(|error| number(&error))),
+    );
+
+    for (what, tried) in [
+        ("the usual way", dispose(&held, true)),
+        (
+            "the newer way",
+            dispose_with(
+                &held,
+                FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+            ),
+        ),
+    ] {
+        say(
+            who,
+            &format!("while it runs: the removal through the handle, {what}"),
+            &outcome(&tried),
+        );
+        if tried.is_ok() {
+            let _ = dispose(&held, false);
+        }
+    }
+
+    match users_of(&held) {
+        Ok(users) => {
+            let own = std::process::id() as usize;
+            say(
+                who,
+                "which programs use the file, asked of its handle",
+                &format!(
+                    "{} named; the one that runs from it: {}; this program, which only has it open: {}",
+                    users.len(),
+                    if users.contains(&(process as usize)) {
+                        "named"
+                    } else {
+                        "not named"
+                    },
+                    if users.contains(&own) {
+                        "named"
+                    } else {
+                        "not named"
+                    },
+                ),
+            );
+        }
+        Err(error) => say(
+            who,
+            "which programs use the file, asked of its handle",
+            &format!("not said, {}", number(&error)),
+        ),
+    }
+
+    // A start from the file while it is held like that.
+    let second_copy = start_sleeper(&copy, SLEEPS);
+    say(
+        who,
+        "a second start from the file while it is held, shared for reading",
+        &outcome(&second_copy),
+    );
+    running.extend(second_copy.ok().and_then(|_| sleeper_number(&copy)));
+
+    // Another name through the handle, while the program runs.
+    let renamed = rename(&held, None, "sleeper-renamed.exe");
+    say(
+        who,
+        "while it runs: another name through the handle",
+        &outcome(&renamed),
+    );
+    if renamed.is_ok() {
+        match identity(&held) {
+            Ok((volume, file)) => say(
+                who,
+                "the file's identity under the other name",
+                &format!("volume {volume:x}, file {file:x}"),
+            ),
+            Err(error) => say(
+                who,
+                "the file's identity under the other name",
+                &format!("not said, {}", number(&error)),
+            ),
+        }
+        say(
+            who,
+            "its old name back through the handle",
+            &outcome(&rename(&held, None, "sleeper.exe")),
+        );
+    }
+    drop(held);
+
+    // Held with nothing shared, and a start then.
+    let alone = acting(user, || open(&copy, FILE_READ_DATA | SYNCHRONIZE, 0));
+    say(
+        who,
+        "while it runs: an opening that shares nothing",
+        &outcome(&alone),
+    );
+    if alone.is_ok() {
+        let third = start_sleeper(&copy, SLEEPS);
+        say(
+            who,
+            "a start from the file while it is held with nothing shared",
+            &outcome(&third),
+        );
+        if third.is_ok()
+            && let Some(third) = sleeper_number(&copy)
+        {
+            running.push(third);
+        }
+    }
+    drop(alone);
+
+    // The end of the program, and the removal after it.
+    let held = acting(user, || open(&copy, AS_THE_LAYOUT_OPENS, FILE_SHARE_READ));
+    let Ok(held) = held else {
+        say(
+            who,
+            "the opening once more before the program is ended",
+            &outcome(&held),
+        );
+        end_all(&running);
+        return;
+    };
+    // The others first, so that the last end is the one that is timed.
+    end_all(&running[1..]);
+    let ended = match end(process) {
+        Ok(ended) => ended,
+        Err(error) => {
+            say(
+                who,
+                "ending the program",
+                &format!("refused, {}", number(&error)),
+            );
+            return;
+        }
+    };
+    let mut tries = 0_u32;
+    let removed = loop {
+        tries += 1;
+        match dispose(&held, true) {
+            Ok(()) => break Ok(ended.elapsed()),
+            Err(error) if ended.elapsed() > Duration::from_secs(20) => break Err(error),
+            Err(_) => std::thread::sleep(Duration::from_millis(1)),
+        }
+    };
+    match removed {
+        Ok(after) => say(
+            who,
+            "after its end: the removal through the handle",
+            &format!(
+                "goes at try {tries}, {:.1} ms after Windows said that the program had ended",
+                after.as_secs_f64() * 1000.0
+            ),
+        ),
+        Err(error) => say(
+            who,
+            "after its end: the removal through the handle",
+            &format!("refused for 20 s, {}", number(&error)),
+        ),
+    }
+    drop(held);
+    say(
+        who,
+        "the file after the handle is closed",
+        if copy.exists() { "still there" } else { "gone" },
+    );
+    let _ = fs::remove_file(number_file(&copy));
+}
+
+/// A program that has opened its own file and shares it with nobody.
+fn a_program_that_holds_its_file(who: &str, folder: &Path, user: Option<&second::LoggedOn>) {
+    let copy = folder.join("holder.exe");
+    fs::copy(std::env::current_exe().unwrap(), &copy).unwrap();
+    let started = start_sleeper(&copy, HOLDS);
+    let Some(process) = started.as_ref().ok().and_then(|_| sleeper_number(&copy)) else {
+        say(
+            who,
+            "a program that holds its own file",
+            &format!("did not start: {started:?}"),
+        );
+        return;
+    };
+    let whole = acting(user, || open(&copy, AS_THE_LAYOUT_OPENS, FILE_SHARE_READ));
+    say(
+        who,
+        "a program holds its own file and shares nothing: the opening for reading and deleting",
+        &outcome(&whole),
+    );
+    drop(whole);
+    let to_delete = acting(user, || open(&copy, DELETE | SYNCHRONIZE, SHARED_WITH_ALL));
+    say(
+        who,
+        "the same: an opening for deleting alone",
+        &outcome(&to_delete),
+    );
+    drop(to_delete);
+    let to_ask = acting(user, || {
+        open(&copy, FILE_READ_ATTRIBUTES | SYNCHRONIZE, SHARED_WITH_ALL)
+    });
+    say(
+        who,
+        "the same: an opening for the file's attributes alone",
+        &outcome(&to_ask),
+    );
+    if let Ok(to_ask) = &to_ask {
+        say(
+            who,
+            "the same: the file's identity through that opening",
+            &identity(to_ask).map_or_else(
+                |error| format!("not said, {}", number(&error)),
+                |_| "said".to_owned(),
+            ),
+        );
+        match users_of(to_ask) {
+            Ok(users) => say(
+                who,
+                "the same: which programs use the file, through that opening",
+                &format!(
+                    "{} named; the one that holds it: {}",
+                    users.len(),
+                    if users.contains(&(process as usize)) {
+                        "named"
+                    } else {
+                        "not named"
+                    }
+                ),
+            ),
+            Err(error) => say(
+                who,
+                "the same: which programs use the file, through that opening",
+                &format!("not said, {}", number(&error)),
+            ),
+        }
+    }
+    drop(to_ask);
+    let _ = end(process);
+    let after = acting(user, || open(&copy, AS_THE_LAYOUT_OPENS, FILE_SHARE_READ));
+    say(
+        who,
+        "after that program's end: the opening for reading and deleting",
+        &outcome(&after),
+    );
+    if let Ok(after) = &after {
+        let waited = Instant::now();
+        let mut removed = dispose(after, true);
+        while removed.is_err() && waited.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(1));
+            removed = dispose(after, true);
+        }
+        say(
+            who,
+            "after that program's end: the removal through the handle",
+            &outcome(&removed),
+        );
+    }
+    drop(after);
+    let _ = fs::remove_file(number_file(&copy));
+}
+
+/// A read-only file, and the mark that Windows keeps with a file from
+/// the internet, both through the file's own handle.
+fn read_only_and_the_mark(who: &str, folder: &Path, user: Option<&second::LoggedOn>) {
+    let file = folder.join("marked.bin");
+    fs::write(&file, b"a file of the trial").unwrap();
+    let mark = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+    let stream = PathBuf::from(format!("{}:Zone.Identifier", file.display()));
+    let written = fs::write(&stream, mark);
+    say(
+        who,
+        "a mark of the internet written by the file's name",
+        &outcome(&written),
+    );
+    let mut how = fs::metadata(&file).unwrap().permissions();
+    how.set_readonly(true);
+    fs::set_permissions(&file, how).unwrap();
+
+    let held = acting(user, || open(&file, AS_THE_LAYOUT_OPENS, FILE_SHARE_READ));
+    say(
+        who,
+        "a read-only file: the opening for reading and deleting",
+        &outcome(&held),
+    );
+    let Ok(held) = held else { return };
+    let from_the_handle = below(
+        held.as_raw_handle().cast(),
+        ":Zone.Identifier",
+        FILE_READ_DATA | SYNCHRONIZE,
+        FILE_SHARE_READ,
+        false,
+    );
+    match from_the_handle {
+        Ok(stream) => {
+            let mut read = Vec::new();
+            let got = File::from(stream).read_to_end(&mut read);
+            say(
+                who,
+                "the mark of the internet opened from the file's own handle",
+                &format!(
+                    "goes; read {:?}; it is what was written: {}",
+                    got.map_err(|error| number(&error)),
+                    read == mark
+                ),
+            );
+        }
+        Err(error) => say(
+            who,
+            "the mark of the internet opened from the file's own handle",
+            &format!("refused, {}", number(&error)),
+        ),
+    }
+    for (what, tried) in [
+        ("the usual way", dispose(&held, true)),
+        (
+            "the newer way without the flag for read-only",
+            dispose_with(&held, FILE_DISPOSITION_FLAG_DELETE),
+        ),
+        (
+            "the newer way with the flag for read-only",
+            dispose_with(
+                &held,
+                FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+            ),
+        ),
+    ] {
+        say(
+            who,
+            &format!("a read-only file: the removal through the handle, {what}"),
+            &outcome(&tried),
+        );
+    }
+    drop(held);
+    say(
+        who,
+        "the read-only file after the handle is closed",
+        if file.exists() { "still there" } else { "gone" },
+    );
+
+    // The way back: a mark made on a new file through its handle.
+    let new = folder.join("coming-back.bin");
+    fs::write(&new, b"a file of the trial").unwrap();
+    let held = acting(user, || {
+        open(
+            &new,
+            FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            FILE_SHARE_READ,
+        )
+    });
+    if let Ok(held) = &held {
+        let made = below(
+            held.as_raw_handle().cast(),
+            ":Zone.Identifier",
+            FILE_WRITE_DATA | SYNCHRONIZE,
+            0,
+            true,
+        );
+        match made {
+            Ok(stream) => {
+                let wrote = File::from(stream).write_all(mark);
+                let read = fs::read(format!("{}:Zone.Identifier", new.display()));
+                say(
+                    who,
+                    "a mark of the internet made from a new file's own handle",
+                    &format!(
+                        "goes; written: {}; read back by the name: {}",
+                        outcome(&wrote),
+                        read.is_ok_and(|read| read == mark)
+                    ),
+                );
+            }
+            Err(error) => say(
+                who,
+                "a mark of the internet made from a new file's own handle",
+                &format!("refused, {}", number(&error)),
+            ),
+        }
+    } else {
+        say(who, "a new file opened to be written", &outcome(&held));
+    }
+}
+
+/// A second name for a file, and how the two are told.
+fn a_second_name(who: &str, folder: &Path) {
+    let file = folder.join("two-names.bin");
+    fs::write(&file, b"a file of the trial").unwrap();
+    let other = folder.join("two-names-other.bin");
+    let (new, old) = (wide(&other), wide(&file));
+    // SAFETY: both names end in a zero and live through the call.
+    let linked = unsafe { CreateHardLinkW(new.as_ptr(), old.as_ptr(), ptr::null()) };
+    let linked = if linked == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    };
+    say(who, "a second name for a file", &outcome(&linked));
+    if linked.is_err() {
+        return;
+    }
+    let Ok(held) = open(&file, AS_THE_LAYOUT_OPENS, FILE_SHARE_READ) else {
+        return;
+    };
+    say(
+        who,
+        "how many names the file has then",
+        &format!("{:?}", names(&held).map_err(|error| number(&error))),
+    );
+    say(
+        who,
+        "one name removed through the handle",
+        &outcome(&dispose(&held, true)),
+    );
+    drop(held);
+    say(
+        who,
+        "after that",
+        &format!(
+            "the name that was opened is {}, the other name is {}",
+            if file.exists() { "still there" } else { "gone" },
+            if other.exists() {
+                "still there"
+            } else {
+                "gone"
+            }
+        ),
+    );
+}
+
+/// A file made and named from an open folder, on the way that the
+/// service opens to a place, and a folder above that somebody tries to
+/// rename meanwhile.
+fn from_an_open_folder(who: &str, folder: &Path) {
+    let above = folder.join("way");
+    let last = above.join("down").join("to-here");
+    fs::create_dir_all(&last).unwrap();
+    let system = of_this_computer();
+    // In the form in which every name is taken as it is written, which
+    // is the one that the service starts at.
+    let exact = PathBuf::from(format!(r"\\?\{}", last.display()));
+    let place = match system.start(&exact) {
+        Ok(Started::Folder(open)) => system.place_of(&open),
+        other => {
+            say(
+                who,
+                "the folder that a file is to come back to, opened by its path",
+                &format!("not a folder: {other:?}"),
+            );
+            return;
+        }
+    };
+    let place = match place {
+        Ok(place) => place,
+        Err(error) => {
+            say(
+                who,
+                "where that folder is",
+                &format!("not said, {}", number(&error)),
+            );
+            return;
+        }
+    };
+    say(
+        who,
+        "where that folder is, as the service asks",
+        &format!("volume {} and {} names", place.volume, place.names.len()),
+    );
+    let way = match system.open_the_way(&place) {
+        Ok(way) => way,
+        Err(error) => {
+            say(
+                who,
+                "every folder on the way opened from the top of the volume, one from the other",
+                &format!("refused: {error:?}"),
+            );
+            return;
+        }
+    };
+    say(
+        who,
+        "every folder on the way opened from the top of the volume, one from the other",
+        &format!("goes, {} folders", way.len()),
+    );
+    let Some(end_of_the_way) = way.last() else {
+        return;
+    };
+
+    // As the service holds the way today: open to be told about, and no more.
+    let made = below(
+        end_of_the_way.as_raw_handle().cast(),
+        "made-from-the-way.tmp",
+        FILE_WRITE_DATA | DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        0,
+        true,
+    );
+    say(
+        who,
+        "a file made by its name from the folder at the end of that way, which is open only to be told about",
+        &outcome(&made),
+    );
+    drop(made);
+
+    // And from a handle that was opened for adding a file.
+    let to_add = open_folder(
+        &last,
+        FILE_LIST_DIRECTORY | FILE_ADD_FILE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+    );
+    say(
+        who,
+        "the same folder opened for adding a file",
+        &outcome(&to_add),
+    );
+    if let Ok(to_add) = &to_add {
+        let made = below(
+            to_add.as_raw_handle().cast(),
+            "made-from-the-folder.tmp",
+            FILE_WRITE_DATA | DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            0,
+            true,
+        );
+        say(
+            who,
+            "a file made by its name from that handle",
+            &outcome(&made),
+        );
+        if let Ok(made) = made {
+            let named = rename(&made, Some(to_add.as_raw_handle().cast()), "final-name.bin");
+            say(
+                who,
+                "its final name given through its handle, in the open folder",
+                &outcome(&named),
+            );
+            drop(made);
+            say(
+                who,
+                "the file under its final name",
+                if last.join("final-name.bin").exists() {
+                    "there"
+                } else {
+                    "not there"
+                },
+            );
+            // A second one, and the final name is taken.
+            let again = below(
+                to_add.as_raw_handle().cast(),
+                "made-again.tmp",
+                FILE_WRITE_DATA | DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                0,
+                true,
+            );
+            if let Ok(again) = again {
+                say(
+                    who,
+                    "a final name that something has already, without replacing",
+                    &outcome(&rename(
+                        &again,
+                        Some(to_add.as_raw_handle().cast()),
+                        "final-name.bin",
+                    )),
+                );
+                let _ = dispose(&again, true);
+            }
+        }
+    }
+
+    // A folder above, while the way is held open.
+    let renamed = fs::rename(&above, folder.join("way-renamed"));
+    say(
+        who,
+        "a folder above renamed while every folder on the way is held open",
+        &outcome(&renamed),
+    );
+    if renamed.is_ok() {
+        let _ = fs::rename(folder.join("way-renamed"), &above);
+    }
+    drop(way);
+    let renamed = fs::rename(&above, folder.join("way-renamed"));
+    say(
+        who,
+        "the same once nothing on the way is held",
+        &outcome(&renamed),
+    );
+}
+
+/// Runs a tool of Windows and returns whether it said that it
+/// succeeded, with what it printed.
+fn tool(program: &str, arguments: &[&str]) -> (bool, String) {
+    match Command::new(program).args(arguments).output() {
+        Ok(output) => (
+            output.status.success(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout).trim(),
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
+        ),
+        Err(error) => (false, error.to_string()),
+    }
+}
+
+/// A task and a service of an administrator, asked to go by the code of
+/// phase 5 with the second user's rights on the thread.
+fn an_administrators_task_and_service(logged_on: &second::LoggedOn) {
+    use warden_autostart::Entry;
+
+    const TASK: &str = "WardenTrialTask";
+    const SERVICE: &str = "WardenTrialService";
+    // Neither starts anything: the task's time is one that does not
+    // come while the trial runs, and its command ends at once; the
+    // service is started on demand, and nobody demands it.
+    let harmless = r"C:\Windows\System32\cmd.exe /c exit";
+    let (made, said) = tool(
+        "schtasks",
+        &[
+            "/create", "/tn", TASK, "/tr", harmless, "/sc", "once", "/st", "23:59", "/ru",
+            "SYSTEM", "/f",
+        ],
+    );
+    say(
+        "administrator",
+        "a task that only administrators may delete, made with Windows' own tool",
+        if made { "made" } else { &said },
+    );
+    let (made, said) = tool(
+        "sc",
+        &["create", SERVICE, "binPath=", harmless, "start=", "demand"],
+    );
+    say(
+        "administrator",
+        "a service, made with Windows' own tool",
+        if made { "made" } else { &said },
+    );
+
+    let system = warden_autostart::this_system();
+    let survey = system.survey();
+    say(
+        "administrator",
+        "what starts programs, as the code of phase 5 sees it",
+        &format!(
+            "{} entries, {} things that could not be looked at",
+            survey.seen.len(),
+            survey.problems.len()
+        ),
+    );
+    let seen_by_the_user = logged_on.act(|| system.survey());
+    say(
+        "second user's rights on the thread",
+        "what starts programs, as the same code sees it then",
+        &format!(
+            "{} entries, {} things that could not be looked at{}",
+            seen_by_the_user.seen.len(),
+            seen_by_the_user.problems.len(),
+            seen_by_the_user
+                .problems
+                .first()
+                .map_or_else(String::new, |first| format!(" (the first: {first})"))
+        ),
+    );
+    for (what, entry) in [
+        (
+            "the task",
+            survey.seen.iter().find_map(|seen| match &seen.entry {
+                Entry::Task(task) if task.path.ends_with(TASK) => Some(seen.entry.clone()),
+                _ => None,
+            }),
+        ),
+        (
+            "the service",
+            survey.seen.iter().find_map(|seen| match &seen.entry {
+                Entry::Service(service) if service.name == SERVICE => Some(seen.entry.clone()),
+                _ => None,
+            }),
+        ),
+    ] {
+        let Some(entry) = entry else {
+            say(
+                "administrator",
+                &format!("{what} among what starts programs"),
+                "not seen",
+            );
+            continue;
+        };
+        let removed = logged_on.act(|| system.remove(&entry));
+        say(
+            "second user's rights on the thread",
+            &format!("{what} of an administrator, asked to go by the code of phase 5"),
+            &match &removed {
+                Ok(()) => "GOES: the user's rights on the thread did not hold it".to_owned(),
+                Err(failure) => format!(
+                    "refused (for want of rights: {}): {}",
+                    failure.needs_rights, failure.reason
+                ),
+            },
+        );
+        let still = system.current(&entry);
+        say(
+            "administrator",
+            &format!("{what} after that"),
+            &match still {
+                Ok(Some(_)) => "still there".to_owned(),
+                Ok(None) => "GONE".to_owned(),
+                Err(failure) => format!("not said: {}", failure.reason),
+            },
+        );
+    }
+    let _ = tool("schtasks", &["/delete", "/tn", TASK, "/f"]);
+    let _ = tool("sc", &["delete", SERVICE]);
+}
+
+/// A file put back by the quarantine as it is, where the folder that it
+/// came from has become a link since: what the layout's first table
+/// says of the way back, shown once on a folder of the trial's own.
+fn a_folder_that_became_a_link(folder: &Path) {
+    use warden_quarantine::{Quarantine, Reason, RestoreOptions};
+
+    let startup = folder.join("was-a-folder");
+    let elsewhere = folder.join("elsewhere");
+    fs::create_dir_all(&startup).unwrap();
+    fs::create_dir_all(&elsewhere).unwrap();
+    let file = startup.join("entry.lnk");
+    fs::write(&file, b"a file of the trial").unwrap();
+    let (quarantine, _) = Quarantine::open(folder.join("quarantine")).unwrap();
+    let entry = match quarantine.add(&file, Reason::note("the trial")) {
+        Ok(entry) => entry,
+        Err(error) => {
+            say(
+                "administrator",
+                "a file taken by the quarantine of phase 4",
+                &format!("refused: {error}"),
+            );
+            return;
+        }
+    };
+    fs::remove_dir(&startup).unwrap();
+    let (linked, said) = tool(
+        "cmd",
+        &[
+            "/c",
+            "mklink",
+            "/J",
+            startup.to_str().unwrap(),
+            elsewhere.to_str().unwrap(),
+        ],
+    );
+    if !linked {
+        say("administrator", "a link put where the folder was", &said);
+        return;
+    }
+    let restored = quarantine.restore(&entry.info.id, &RestoreOptions::default());
+    say(
+        "administrator",
+        "the quarantine of phase 4 puts a file back where its folder has become a link",
+        &match restored {
+            Ok(_) if elsewhere.join("entry.lnk").exists() => {
+                "goes, and the file lies where the link leads".to_owned()
+            }
+            Ok(_) => "goes, and the file does not lie where the link leads".to_owned(),
+            Err(error) => format!("refused: {error}"),
+        },
+    );
+    let _ = fs::remove_dir(&startup);
+}
+
+/// A small disk in a file with another file system, for as long as this
+/// value lives.
+struct Disk {
+    file: PathBuf,
+    letter: char,
+}
+
+impl Disk {
+    fn make(folder: &Path, system: &str) -> Result<Self, String> {
+        let file = folder.join(format!("disk-{system}.vhd"));
+        let letter = second::free_letter();
+        let script = folder.join(format!("make-{system}.txt"));
+        fs::write(
+            &script,
+            format!(
+                "create vdisk file=\"{}\" maximum=300 type=expandable\r\nattach vdisk\r\nconvert mbr\r\ncreate partition primary\r\nformat fs={system} quick label=WTRIAL\r\nassign letter={letter}\r\n",
+                file.display()
+            ),
+        )
+        .unwrap();
+        // From here on the disk is taken away when this value goes,
+        // however far the making came.
+        let disk = Self { file, letter };
+        let (made, said) = tool("diskpart", &["/s", script.to_str().unwrap()]);
+        if !made || !disk.root().exists() {
+            return Err(said
+                .lines()
+                .rev()
+                .find(|line| !line.trim().is_empty())
+                .unwrap_or("diskpart said nothing")
+                .trim()
+                .to_owned());
+        }
+        Ok(disk)
+    }
+
+    fn root(&self) -> PathBuf {
+        PathBuf::from(format!(r"{}:\", self.letter))
+    }
+}
+
+impl Drop for Disk {
+    fn drop(&mut self) {
+        let script = self.file.with_extension("txt");
+        let _ = fs::write(
+            &script,
+            format!(
+                "select vdisk file=\"{}\"\r\ndetach vdisk\r\n",
+                self.file.display()
+            ),
+        );
+        let _ = tool("diskpart", &["/s", script.to_str().unwrap()]);
+        let _ = fs::remove_file(&self.file);
+    }
+}
+
+#[test]
+fn what_windows_does_where_the_layout_of_the_quarantine_says_windows_lets() {
+    if !switched_on() {
+        println!("TRIAL not run here: {SWITCH} does not say that this machine may be changed");
+        return;
+    }
+    let user = second::may_be_made().then(second::User::make);
+    let logged_on = user.as_ref().map(second::User::log_on);
+    let scratch = Scratch::make(user.as_ref());
+    let folder = scratch.0.as_path();
+    say("trial", "its folder", &folder.display().to_string());
+
+    // As this program's own user, who has an administrator's rights
+    // where the trial runs.
+    let own = folder.join("administrator");
+    fs::create_dir_all(&own).unwrap();
+    a_program_that_runs("administrator", "the disk of Windows", &own, None);
+    a_program_that_holds_its_file("administrator", &own, None);
+    read_only_and_the_mark("administrator", &own, None);
+    a_second_name("administrator", &own);
+    from_an_open_folder("administrator", &own);
+    a_folder_that_became_a_link(&own);
+
+    // The same openings with the second user's rights on the thread, on
+    // files that the user may change. The programs are started by this
+    // program: who started a program does not change what Windows does
+    // with its file.
+    match (&user, &logged_on) {
+        (Some(user), Some(logged_on)) => {
+            let theirs = folder.join("second-user");
+            fs::create_dir_all(&theirs).unwrap();
+            a_program_that_runs(
+                "second user's rights on the thread",
+                "the disk of Windows",
+                &theirs,
+                Some(logged_on),
+            );
+            a_program_that_holds_its_file(
+                "second user's rights on the thread",
+                &theirs,
+                Some(logged_on),
+            );
+            read_only_and_the_mark(
+                "second user's rights on the thread",
+                &theirs,
+                Some(logged_on),
+            );
+            who_could_delete(folder, user, logged_on);
+            an_administrators_task_and_service(logged_on);
+        }
+        _ => say(
+            "trial",
+            "a second user",
+            "not made here: the variable for it does not say that one may be",
+        ),
+    }
+
+    // The two file systems that sticks have, on a small disk in a file.
+    for system in ["fat32", "exfat"] {
+        match Disk::make(folder, system) {
+            Ok(disk) => {
+                let on_it = disk.root().join("trial");
+                fs::create_dir_all(&on_it).unwrap();
+                say(
+                    "administrator",
+                    &format!("a disk with {system}"),
+                    &format!("made, as {}", disk.root().display()),
+                );
+                a_program_that_runs("administrator", system, &on_it, None);
+                read_only_and_the_mark(&format!("administrator, {system}"), &on_it, None);
+                a_second_name(&format!("administrator, {system}"), &on_it);
+                from_an_open_folder(&format!("administrator, {system}"), &on_it);
+            }
+            Err(why) => say(
+                "administrator",
+                &format!("a disk with {system}"),
+                &format!("not made: {why}"),
+            ),
+        }
+    }
+    drop(logged_on);
+    drop(user);
+}
