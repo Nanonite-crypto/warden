@@ -71,8 +71,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::core::{GUID, PCWSTR};
 
-use crate::signature::{Certificate, Found, Revocation, Signer, hex};
-use crate::verify::{Options, Os};
+use crate::signature::{Certificate, Encoded, Found, Revocation, Signer, hex};
+use crate::verify::{Network, Options, Os};
 
 /// The name that Windows is told beside the handle of a file whose
 /// signature it is asked about.
@@ -190,7 +190,11 @@ impl Windows {
         };
 
         let mut flags = WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT | WTD_DISABLE_MD2_MD4;
-        if !self.options.network {
+        // Only one of the three ways lets Windows ask whom it sees fit.
+        // On the other two it goes by what it has stored: a check that
+        // asks about listed signers asks for itself, about certificates
+        // and not about a signature.
+        if self.options.network != Network::AsWindowsSeesFit {
             flags |= WTD_CACHE_ONLY_URL_RETRIEVAL;
         }
         let mut data = WINTRUST_DATA {
@@ -647,6 +651,7 @@ unsafe fn signer_of(state: HANDLE) -> Option<Signer> {
             // SAFETY: `certificate` is a live certificate of the chain.
             subject: unsafe { name(certificate, CERT_NAME_SIMPLE_DISPLAY_TYPE, ptr::null()) },
             sha256: hex(&Sha256::digest(encoded)),
+            encoded: Encoded(encoded.to_vec()),
         });
 
         // Revocation is asked for every certificate below the root. The
@@ -1055,7 +1060,9 @@ mod tests {
     /// check's name is one that it chose.
     #[test]
     fn windows_reads_the_open_file_whatever_name_it_is_told() {
-        let windows = Windows::new(Options { network: false });
+        let windows = Windows::new(Options {
+            network: Network::Never,
+        });
         let dir = tempfile::tempdir().expect("a temporary folder");
         let nowhere = dir.path().join("no-such-folder").join("no-such-file.exe");
         let another = dir.path().join("nobody-signed-this.exe");
@@ -1771,7 +1778,9 @@ mod tests {
 
         // A file of Windows that is signed in the file itself: a copy
         // of it has that signature too.
-        let windows = Windows::new(Options { network: false });
+        let windows = Windows::new(Options {
+            network: Network::Never,
+        });
         let signed = files_of_windows().into_iter().find(|path| {
             File::open(path)
                 .is_ok_and(|file| matches!(windows.embedded(&file), Found::Valid { .. }))

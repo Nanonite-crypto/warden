@@ -154,4 +154,23 @@ pub trait TrustCheck: Send + Sync {
     /// whose rights it opens. The check is not called with those rights
     /// on.
     fn check(&self, open: &File, sha256: &Sha256, by_name: ByName<'_>) -> TrustAnswer;
+
+    /// [`check`](Self::check) for a scan that can be stopped, which is
+    /// how a scan asks: `stopped` says whether the scan was cancelled.
+    ///
+    /// A check that can take long, because it waits for somebody's
+    /// answer, looks at `stopped` and waits no longer once it says
+    /// yes. What it answers then says that it was cut short, in a
+    /// report that says of itself that the scan was cancelled. A check
+    /// that never waits need not look, and gets this for nothing.
+    fn check_while(
+        &self,
+        open: &File,
+        sha256: &Sha256,
+        by_name: ByName<'_>,
+        stopped: &dyn Fn() -> bool,
+    ) -> TrustAnswer {
+        let _ = stopped;
+        self.check(open, sha256, by_name)
+    }
 }

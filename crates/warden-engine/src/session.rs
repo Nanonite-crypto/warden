@@ -694,7 +694,7 @@ impl<'s> ScanSession<'s> {
             None if at_hand.by_its_path => ByName::AsItself(view.path()),
             None => ByName::Never,
         };
-        Some(check.check(at_hand.open, view.sha256(), by_name))
+        Some(check.check_while(at_hand.open, view.sha256(), by_name, &|| self.stopped()))
     }
 
     /// Unpacks a zip archive in memory and checks every member, going into

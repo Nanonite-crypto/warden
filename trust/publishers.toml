@@ -12,6 +12,12 @@
 #   system itself. The scan does nothing with that. The quarantine leaves
 #   such a file where it is unless it is told to take it all the same,
 #   because Windows may not start without one of its own files.
+# - It can name computers, revocation_hosts: the ones that may be asked
+#   whether a certificate of this publisher's chain was revoked, by a
+#   check that asks the network about listed signers only, which is the
+#   installed service's. A certificate that names any other computer for
+#   that is not asked about. A computer gets on here as a publisher does:
+#   by being seen, in the certificates of a real file.
 #
 # The list is compiled into the program. A valid signature of a publisher
 # that is not here changes nothing.
@@ -31,6 +37,13 @@ A rule written by hand flagged a file of the Microsoft Defender app among \
 the programs of a desktop. Without this entry the rule had to be left out \
 of the bundle, for every file."""
 added = 2026-11-21
+# Seen on 2026-12-25 on GitHub-hosted Windows runners, in a trial that
+# docs/TESTING.md records ("What Windows asks about a certificate,
+# tried"): the certificates of msedge.exe's and of pwsh.exe's chain, and
+# of the package Microsoft.UI.Xaml.CBS, name their lists of revoked
+# certificates at these two computers and nowhere else. A test on CI's
+# Windows holds this against the files that the runner has.
+revocation_hosts = ["www.microsoft.com", "crl.microsoft.com"]
 
 [[publisher.evidence]]
 file = 'C:\Program Files\WindowsApps\Microsoft.6365217CE6EB4_102.2611.9002.0_x64__8wekyb3d8bbwe\MicrosoftSecurityApp\xpdAgent.exe'
@@ -75,6 +88,11 @@ and published rules have flagged files in System32 on a hosted runner and \
 on a desktop (docs/BENCHMARKS.md). Decided on 2026-11-21: the list starts \
 with Microsoft and the Windows catalogue."""
 added = 2026-11-21
+# Seen on 2026-12-25 in the same trial as above, for the package
+# Microsoft.Windows.FilePicker: Microsoft Windows, Microsoft Windows
+# Production PCA 2026 RSA2048-SHA256, Microsoft Root Certificate
+# Authority 2010.
+revocation_hosts = ["www.microsoft.com", "crl.microsoft.com"]
 
 [[publisher.evidence]]
 file = 'C:\Windows\System32\ntdll.dll'

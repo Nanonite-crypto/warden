@@ -81,7 +81,7 @@ use warden_service::installed::{self, Source, State};
 use warden_service::packages::ByWhereItIs;
 use warden_service::places::of_this_computer;
 use warden_trust::package::{ByPlace, Sought};
-use warden_trust::{Options, Route, TrustList, Verifier};
+use warden_trust::{Network, Options, Route, TrustList, Verifier};
 
 use common::second::{self, USERS, icacls};
 use common::{folder, text, threat};
@@ -944,7 +944,10 @@ fn the_installed_service_runs_its_schedules_by_the_computers_clock() {
             .into_iter()
             .chain(no_executable)
             .collect();
-        for (network, in_words) in [(false, "without the network"), (true, "with the network")] {
+        for (network, in_words) in [
+            (Network::Never, "without the network"),
+            (Network::AsWindowsSeesFit, "with the network"),
+        ] {
             let check = Verifier::new(TrustList::builtin().unwrap(), Options { network })
                 .with_packages_by_place(way.clone());
             for file in &asked_about {

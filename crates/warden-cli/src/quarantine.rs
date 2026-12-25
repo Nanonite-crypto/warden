@@ -14,7 +14,7 @@ use warden_quarantine::{
     AddOptions, Damaged, Entry, EntryInfo, Guard, Quarantine, QuarantineError, Reason,
     RestoreOptions, Stamp, Verdict, default_dir,
 };
-use warden_trust::{Options, Origin, TrustList, Verifier};
+use warden_trust::{Network, Options, Origin, TrustList, Verifier};
 
 use crate::EXIT_ERROR;
 use crate::autostart::{print_put_back, print_record, print_removal};
@@ -224,7 +224,12 @@ impl SystemFiles {
     fn new() -> anyhow::Result<Self> {
         let list = TrustList::builtin().context("the built-in trust list is broken")?;
         Ok(Self {
-            verifier: Verifier::new(list, Options { network: false }),
+            verifier: Verifier::new(
+                list,
+                Options {
+                    network: Network::Never,
+                },
+            ),
         })
     }
 }

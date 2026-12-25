@@ -75,6 +75,7 @@
 //! # Ok::<(), warden_trust::ListError>(())
 //! ```
 
+mod asking;
 mod der;
 mod engine;
 pub mod list;
@@ -87,9 +88,10 @@ mod windows;
 
 pub use list::{Anchor, Evidence, ListError, Publisher, TrustList};
 pub use signature::{
-    Certificate, Examination, Found, Origin, Reason, Revocation, Route, RouteReport, Signer, Trust,
+    Certificate, Encoded, Examination, Found, Origin, Reason, Revocation, Route, RouteReport,
+    Signer, Trust,
 };
-pub use verify::{Options, Verifier, stand_in};
+pub use verify::{Asker, Network, Options, Verifier, stand_in};
 
 /// What answers for Windows on this system.
 #[cfg(windows)]

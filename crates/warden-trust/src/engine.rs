@@ -20,7 +20,23 @@ impl TrustCheck for Verifier {
     /// makes it trusted. A file that has other content now than
     /// `sha256` says is not trusted.
     fn check(&self, open: &File, sha256: &Sha256, by_name: ByName<'_>) -> TrustAnswer {
-        match self.examine_open(open, Some(sha256), false, by_name).trust {
+        self.check_while(open, sha256, by_name, &|| false)
+    }
+
+    /// The same for a scan that can be stopped. A check that asks an
+    /// authority about a certificate waits for no answer once `stopped`
+    /// says that its scan was.
+    fn check_while(
+        &self,
+        open: &File,
+        sha256: &Sha256,
+        by_name: ByName<'_>,
+        stopped: &dyn Fn() -> bool,
+    ) -> TrustAnswer {
+        match self
+            .examine_open_while(open, Some(sha256), false, by_name, stopped)
+            .trust
+        {
             Trust::Trusted { publisher, route } => TrustAnswer::Trusted {
                 detail: format!("signed for {publisher}, found in {}", route.in_words()),
                 publisher,

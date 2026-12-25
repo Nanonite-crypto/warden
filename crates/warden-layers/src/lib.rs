@@ -158,7 +158,11 @@ fn build(
     if layers.trust {
         let list = TrustList::builtin().map_err(Error::BuiltinTrustList)?;
         let options = warden_trust::Options {
-            network: layers.network,
+            network: if layers.network {
+                warden_trust::Network::AsWindowsSeesFit
+            } else {
+                warden_trust::Network::Never
+            },
         };
         let verifier = Verifier::new(list, options);
         builder = builder.trust(match way {
