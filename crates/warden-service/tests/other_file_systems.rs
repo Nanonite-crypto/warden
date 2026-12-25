@@ -61,6 +61,19 @@ fn tool(program: &str, arguments: &[&str]) -> (bool, String) {
     )
 }
 
+/// A folder's path as Windows writes it out, every name in full. The
+/// folder for temporary files is told to a program with a short name
+/// in it on some machines, and the tool that makes disks takes such a
+/// path when it makes a disk and does not know the disk by it again
+/// when it is to take it away: "The virtual disk is already detached",
+/// and the disk stays. The first runs of this test left a disk
+/// attached like that, and said nothing.
+fn written_out(folder: &Path) -> PathBuf {
+    let whole = fs::canonicalize(folder).unwrap();
+    let text = whole.to_str().unwrap();
+    PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(text))
+}
+
 /// Runs `diskpart` with the lines of `script`.
 fn diskpart(folder: &Path, name: &str, script: &str) -> (bool, String) {
     let file = folder.join(name);
@@ -74,6 +87,8 @@ struct Disk {
     folder: PathBuf,
     file: PathBuf,
     letter: char,
+    /// Whether it was taken away, and seen to be gone.
+    gone: bool,
 }
 
 impl Disk {
@@ -82,6 +97,7 @@ impl Disk {
             folder: folder.to_path_buf(),
             file: folder.join(format!("disk-{file_system}.vhd")),
             letter: second::free_letter(),
+            gone: false,
         };
         // A disk that was just made has no table of partitions yet.
         let (made, said) = diskpart(
@@ -103,11 +119,18 @@ impl Disk {
     fn top(&self) -> PathBuf {
         PathBuf::from(format!(r"{}:\", self.letter))
     }
-}
 
-impl Drop for Disk {
-    fn drop(&mut self) {
-        let _ = diskpart(
+    /// Takes the disk away, and looks whether it is gone.
+    ///
+    /// # Errors
+    ///
+    /// What the tool said, if it did not say that it went or the disk
+    /// is still there under its letter.
+    fn take_away(&mut self) -> Result<(), String> {
+        if self.gone {
+            return Ok(());
+        }
+        let (went, said) = diskpart(
             &self.folder,
             "take-away.txt",
             &format!(
@@ -115,7 +138,20 @@ impl Drop for Disk {
                 self.file.display()
             ),
         );
+        if !went || self.top().exists() {
+            return Err(said);
+        }
+        self.gone = true;
         let _ = fs::remove_file(&self.file);
+        Ok(())
+    }
+}
+
+impl Drop for Disk {
+    fn drop(&mut self) {
+        // The way out of a test that failed. One that went well has
+        // taken its disk away itself, and seen that it was gone.
+        let _ = self.take_away();
     }
 }
 
@@ -168,6 +204,8 @@ struct Disc {
     letter: char,
     /// What Windows calls its file system.
     called: String,
+    /// Whether it was taken away, and seen to be gone.
+    gone: bool,
 }
 
 impl Disc {
@@ -183,6 +221,7 @@ impl Disc {
             image: folder.join(format!("disc-{name}.iso")),
             letter: '?',
             called: String::new(),
+            gone: false,
         };
         let (made, said) = tool(
             "powershell",
@@ -220,9 +259,18 @@ impl Disc {
     }
 }
 
-impl Drop for Disc {
-    fn drop(&mut self) {
-        let _ = tool(
+impl Disc {
+    /// Takes the disc out of its drive, and looks whether it is gone.
+    ///
+    /// # Errors
+    ///
+    /// What the tool said, if it did not say that it went or the disc
+    /// is still there under its letter.
+    fn take_away(&mut self) -> Result<(), String> {
+        if self.gone {
+            return Ok(());
+        }
+        let (went, said) = tool(
             "powershell",
             &[
                 "-NoProfile",
@@ -233,7 +281,19 @@ impl Drop for Disc {
                 ),
             ],
         );
+        if !went || (self.letter != '?' && self.top().exists()) {
+            return Err(said);
+        }
+        self.gone = true;
         let _ = fs::remove_file(&self.image);
+        Ok(())
+    }
+}
+
+impl Drop for Disc {
+    fn drop(&mut self) {
+        // As for a disk: the way out of a test that failed.
+        let _ = self.take_away();
     }
 }
 
@@ -411,10 +471,11 @@ fn a_scan_through_the_service_goes_through_on_a_stick_and_on_a_disc() {
         return;
     }
     let (_keep, dir) = folder();
+    let dir = written_out(&dir);
 
     // The two file systems that sticks and cards have.
     for file_system in ["fat32", "exfat"] {
-        let disk = Disk::make(&dir, file_system);
+        let mut disk = Disk::make(&dir, file_system);
         tree(&disk.top().join("scanned"), 30, 4);
         scans(
             &format!("a disk with {file_system}"),
@@ -432,7 +493,12 @@ fn a_scan_through_the_service_goes_through_on_a_stick_and_on_a_disc() {
             &disk.top(),
             &format!("its file system ({called}) gives a folder no number that stays with it"),
         );
-        drop(disk);
+        // Taken away, and seen to be gone: a disk that stayed would be
+        // there under its letter for whatever comes next, and the test
+        // would have changed the machine for longer than it says.
+        if let Err(said) = disk.take_away() {
+            panic!("the disk with {file_system} could not be taken away: {said}");
+        }
     }
 
     // The two that a disc has. Nothing can be written on a disc, so
@@ -440,7 +506,7 @@ fn a_scan_through_the_service_goes_through_on_a_stick_and_on_a_disc() {
     let for_a_disc = dir.join("for-a-disc");
     tree(&for_a_disc.join("scanned"), 30, 4);
     for (name, systems, called) in [("udf", 4, "UDF"), ("cdfs", 3, "CDFS")] {
-        let disc = Disc::make(&dir, &for_a_disc, name, systems);
+        let mut disc = Disc::make(&dir, &for_a_disc, name, systems);
         println!(
             "the image of a disc, laid out as {name}: Windows shows it as {} and calls its file system {}",
             disc.top().display(),
@@ -455,6 +521,8 @@ fn a_scan_through_the_service_goes_through_on_a_stick_and_on_a_disc() {
             &disc.top(),
             &format!("its file system ({called}) does not say which number a folder has"),
         );
-        drop(disc);
+        if let Err(said) = disc.take_away() {
+            panic!("the disc with {called} could not be taken out of its drive: {said}");
+        }
     }
 }
