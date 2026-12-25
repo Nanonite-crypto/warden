@@ -2540,6 +2540,116 @@ fn a_medium_that_can_only_be_read(who: &str, root: &Path) {
     );
 }
 
+/// A schedule for a folder on a disk that the trial makes, its scan,
+/// and its scan the night after the disk was taken away. Asked for by
+/// the review of the mend for scans on such a disk, for the branch of
+/// the schedules; the trial asks first because its run is short.
+fn a_schedule_on_a_disk(folder: &Path, system: &str) {
+    let who = format!("administrator, {system}");
+    let who = who.as_str();
+    let disk = match Disk::make(folder, system) {
+        Ok(disk) => disk,
+        Err(why) => {
+            say(
+                who,
+                "a second disk, for a schedule",
+                &format!("not made: {why}"),
+            );
+            return;
+        }
+    };
+    let place = disk.root().join("scanned");
+    common::tree(&place, 5, 2);
+    let state = tempfile::tempdir().unwrap();
+    let clock = common::Turned::at("2026-12-24 02:50");
+    let (server, log) = common::server_by_the_clock(
+        common::scanner(),
+        warden_service::Config::installed(),
+        state.path(),
+        of_this_computer(),
+        clock.clone(),
+    );
+    let (mut admin, service) =
+        common::caller_from(&server, common::administrator("S-1-5-21-7-7-7-500"));
+    let minutes_pass_until = |local: &str| -> bool {
+        let format = time::macros::format_description!("[year]-[month]-[day] [hour]:[minute]");
+        let mut shown = clock.shown();
+        while shown.as_str() < local {
+            let Ok(moment) = time::PrimitiveDateTime::parse(&shown, format) else {
+                return false;
+            };
+            let Ok(next) = (moment + time::Duration::minutes(1)).format(format) else {
+                return false;
+            };
+            shown = next;
+            clock.turn_to(&shown);
+            server.look_at_the_clock();
+        }
+        server.wait_for_the_schedules(Duration::from_secs(60))
+    };
+    let set = admin.schedule(
+        warden_ipc::Days::Daily,
+        "03:00".parse().unwrap(),
+        warden_ipc::ToScan::Folders(vec![common::text(&place)]),
+    );
+    say(
+        who,
+        "a schedule for a folder on the disk",
+        &match &set {
+            Ok(_) => "taken".to_owned(),
+            Err(refused) => format!("refused: {refused}"),
+        },
+    );
+    if set.is_ok() {
+        server.look_at_the_clock();
+        let ended = minutes_pass_until("2026-12-24 03:00");
+        let told = admin.history(0);
+        say(
+            who,
+            "its scan that night",
+            &match told.as_ref().map(|told| told.scans.as_slice()) {
+                Ok([.., last]) => format!(
+                    "{:?}; ended in time: {ended}; {:?}",
+                    last.ending,
+                    last.end
+                        .as_ref()
+                        .map(|end| (end.files, end.detected, end.places_not_scanned))
+                ),
+                other => format!("no scan in the history: {other:?}"),
+            },
+        );
+        // The disk is taken away, as a stick is pulled out.
+        drop(disk);
+        let ended = minutes_pass_until("2026-12-25 03:00");
+        let told = admin.history(0);
+        say(
+            who,
+            "its scan the night after the disk was taken away",
+            &match told.as_ref().map(|told| told.scans.as_slice()) {
+                Ok([_, last]) => format!(
+                    "{:?}; ended in time: {ended}; {:?}",
+                    last.ending,
+                    last.end
+                        .as_ref()
+                        .map(|end| (end.files, end.detected, end.places_not_scanned))
+                ),
+                Ok(scans) => format!("{} scans in the history, and not two", scans.len()),
+                Err(error) => format!("the history was not told: {error}"),
+            },
+        );
+        let lines: Vec<String> = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|line| line.contains("was not scanned"))
+            .cloned()
+            .collect();
+        say(who, "what the log says of it", &format!("{lines:?}"));
+    }
+    drop(admin);
+    let _ = service.join();
+}
+
 /// What makes an image of a disc from a folder and has Windows show it
 /// in a drive. Windows has the parts for it: one that lays out the file
 /// system of a disc, and one that shows an image as a disc. The first
@@ -2776,6 +2886,9 @@ fn what_windows_does_where_the_layout_of_the_quarantine_says_windows_lets() {
                 &format!("not made: {why}"),
             ),
         }
+    }
+    for system in ["fat32", "exfat"] {
+        a_schedule_on_a_disk(folder, system);
     }
     // A disc, as an image that Windows shows in a drive. Nothing can be
     // written there, so the tree is made before, and only the scans
