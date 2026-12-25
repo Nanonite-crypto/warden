@@ -916,6 +916,250 @@ fn kept_bytes() -> u64 {
         .unwrap_or(0)
 }
 
+/// The other half of a question that is asked in a process of its own:
+/// this test does nothing unless it is told which certificates to ask
+/// about. It waits for a line first, so that whoever started it can
+/// put it under a limit before it calls anybody.
+#[test]
+fn probe_child_asks() {
+    let Ok(chain) = std::env::var("WARDEN_PROBE_CHILD_CHAIN") else {
+        return;
+    };
+    let limit = std::env::var("WARDEN_PROBE_CHILD_LIMIT")
+        .ok()
+        .and_then(|limit| limit.parse().ok())
+        .unwrap_or(6_000);
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).unwrap();
+    let chain: Vec<Vec<u8>> = chain
+        .split(';')
+        .map(|path| std::fs::read(path).unwrap())
+        .collect();
+    for line in revocation(&chain, true, limit) {
+        println!("CHILD {line}");
+    }
+    println!("CHILD done");
+}
+
+/// What a process of its own, started for one question, said, how it
+/// ended and after how long, and the most memory it had.
+struct Child {
+    said: String,
+    ended: String,
+    ms: u128,
+    peak: u64,
+}
+
+/// Asks about `chain` in a process of its own, under a job that ends
+/// with it and, if `memory` says so, lets it have no more than that.
+/// A process that has not ended after `patience` is ended.
+fn in_a_child(chain: &[PathBuf], limit: u32, memory: Option<usize>, patience: u64) -> Child {
+    use std::io::{Read, Write};
+    use std::os::windows::io::AsRawHandle;
+    use std::process::Stdio;
+
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
+    };
+
+    let paths: Vec<String> = chain
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "probe::probe_child_asks",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("WARDEN_PROBE_CHILD_CHAIN", paths.join(";"))
+        .env("WARDEN_PROBE_CHILD_LIMIT", limit.to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+
+    // SAFETY: no name and no security attributes; the handle is closed
+    // at the end of this function.
+    let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
+    assert!(!job.is_null(), "a job");
+    // SAFETY: a structure of plain numbers, for which all zeros is a
+    // value.
+    let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    limits.BasicLimitInformation.LimitFlags =
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+    limits.BasicLimitInformation.ActiveProcessLimit = 1;
+    if let Some(memory) = memory {
+        limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+        limits.ProcessMemoryLimit = memory;
+    }
+    // SAFETY: the structure is the one that this class of information
+    // takes, with its size.
+    let set = unsafe {
+        SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            (&raw const limits).cast(),
+            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )
+    };
+    assert!(set != 0, "the job's limits");
+    // SAFETY: both handles are open.
+    let assigned = unsafe { AssignProcessToJobObject(job, child.as_raw_handle().cast()) };
+    assert!(assigned != 0, "the process in the job");
+
+    // Only now is the process told to go.
+    let started = Instant::now();
+    let mut stdin = child.stdin.take().unwrap();
+    let _ = stdin.write_all(b"go\n");
+    drop(stdin);
+    let mut stdout = child.stdout.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut said = String::new();
+        let _ = stdout.read_to_string(&mut said);
+        said
+    });
+    let mut ended = None;
+    while started.elapsed().as_secs() < patience {
+        if let Ok(Some(status)) = child.try_wait() {
+            ended = Some(format!("by itself, {status}"));
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let ms = started.elapsed().as_millis();
+    let ended = ended.unwrap_or_else(|| {
+        // SAFETY: the job is open.
+        unsafe { TerminateJobObject(job, 99) };
+        let status = child.wait().unwrap();
+        format!("ENDED BY ITS PARENT after {patience} s, {status}")
+    });
+    // SAFETY: as above, to read what the job counted.
+    let mut counted: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: the structure and its size go together.
+    unsafe {
+        QueryInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            (&raw mut counted).cast(),
+            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            ptr::null_mut(),
+        );
+    }
+    let said = reader.join().unwrap();
+    // SAFETY: the job's handle, closed once.
+    unsafe { windows_sys::Win32::Foundation::CloseHandle(job) };
+    Child {
+        said: said
+            .lines()
+            .filter(|line| line.starts_with("CHILD"))
+            .collect::<Vec<_>>()
+            .join(" / "),
+        ended,
+        ms,
+        peak: counted.PeakProcessMemoryUsed as u64,
+    }
+}
+
+/// Whether a question that a process of its own asked serves the
+/// process that started it, and what a limit on such a process is
+/// worth against an address that sends without end.
+#[test]
+fn probe_what_a_child_fetches() {
+    use std::sync::atomic::Ordering;
+
+    let dir = std::env::temp_dir().join(format!("warden-probe-child-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // A signature of the runner's own, which nobody here has asked
+    // about yet: this test is the first of the three.
+    let program = Path::new(r"C:\Program Files\dotnet\dotnet.exe");
+    if program.exists() {
+        let asked = Asked::File(program);
+        let first = ask(&asked, false);
+        print_answer("G. this process, without the network", &first, false);
+        let chain: Vec<PathBuf> = first
+            .2
+            .first()
+            .and_then(|signer| signer.chain.as_ref())
+            .map(|chain| {
+                chain
+                    .elements
+                    .iter()
+                    .enumerate()
+                    .map(|(index, element)| {
+                        let path = dir.join(format!("{index}.cer"));
+                        std::fs::write(&path, &element.der).unwrap();
+                        path
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let child = in_a_child(&chain, 6_000, None, 30);
+        println!(
+            "PROBE3 a process of its own asked about that chain with the network: {}; it ended {}, after {} ms, with at most {} bytes of memory",
+            child.said, child.ended, child.ms, child.peak
+        );
+        let again = ask(&asked, false);
+        print_answer(
+            "H. this process once more, without the network, after the other one asked",
+            &again,
+            false,
+        );
+    } else {
+        println!("PROBE3 not on this machine: {}", program.display());
+    }
+
+    let Some(folder) = std::env::var_os("WARDEN_PROBE_FILES").map(PathBuf::from) else {
+        println!("PROBE3 no certificates were made for this probe");
+        return;
+    };
+    let (flooded, calls) = unkind(47917, folder.clone(), Unkind::Floods);
+    let chain = |name: &str| {
+        vec![
+            folder.join(format!("{name}.cer")),
+            folder.join(format!("root-{name}.cer")),
+        ]
+    };
+    let watch = |label: &str| {
+        for wait in [0_u64, 5, 5, 10] {
+            std::thread::sleep(std::time::Duration::from_secs(wait));
+            println!(
+                "PROBE3   {label}: sent without end so far {} bytes, in {} calls",
+                flooded.load(Ordering::SeqCst),
+                calls.load(Ordering::SeqCst)
+            );
+        }
+    };
+
+    let child = in_a_child(&chain("r"), 6_000, None, 30);
+    println!(
+        "PROBE3 an address that sends without end, asked by a process of its own with no limit on its memory: {}; it ended {}, after {} ms, with at most {} bytes of memory",
+        child.said, child.ended, child.ms, child.peak
+    );
+    watch("after that process");
+
+    let child = in_a_child(&chain("s"), 6_000, Some(64 * 1024 * 1024), 30);
+    println!(
+        "PROBE3 the same, with no more than 64 MiB for the process: {}; it ended {}, after {} ms, with at most {} bytes of memory",
+        child.said, child.ended, child.ms, child.peak
+    );
+    watch("after the process with a limit");
+
+    let child = in_a_child(&chain("t"), 6_000, Some(64 * 1024 * 1024), 2);
+    println!(
+        "PROBE3 the same, and ended by its parent after two seconds: {}; it ended {}, after {} ms, with at most {} bytes of memory",
+        child.said, child.ended, child.ms, child.peak
+    );
+    watch("after the process that was ended");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn probe_what_a_question_about_a_certificate_does() {
     use std::sync::atomic::Ordering;

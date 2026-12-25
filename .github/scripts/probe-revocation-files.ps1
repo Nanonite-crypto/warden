@@ -98,6 +98,10 @@ New-Leaf 'n' 'http://127.0.0.1:47915/n.crl' | Out-Null
 New-Leaf 'o' 'http://warden-probe.invalid/o.crl' | Out-Null
 New-Leaf 'p' 'http://127.0.0.1:47916/p.crl' | Out-Null
 New-List 'q.crl' (New-Leaf 'q' 'http://127.0.0.1:47914/q.crl') $false 7
+# For the questions that a process of its own asks: zeros without end.
+New-Leaf 'r' 'http://127.0.0.1:47917/r.crl' | Out-Null
+New-Leaf 's' 'http://127.0.0.1:47917/s.crl' | Out-Null
+New-Leaf 't' 'http://127.0.0.1:47917/t.crl' | Out-Null
 
 [IO.File]::WriteAllBytes((Join-Path $Out 'garbage.crl'), [byte[]](1..64))
 Get-ChildItem -LiteralPath $Out | ForEach-Object { Write-Host "$($_.Name): $($_.Length) bytes" }
