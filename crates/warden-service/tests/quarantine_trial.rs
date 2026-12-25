@@ -59,14 +59,15 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CreateFileW, CreateHardLinkW, DELETE, FILE_ADD_FILE,
-    FILE_ATTRIBUTE_NORMAL, FILE_BASIC_INFO, FILE_DISPOSITION_FLAG_DELETE,
+    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO, FILE_DISPOSITION_FLAG_DELETE,
     FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
     FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
     FILE_READ_DATA, FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FileBasicInfo, FileDispositionInfo,
-    FileDispositionInfoEx, FileIdInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
-    GetVolumeInformationW, OPEN_EXISTING, READ_CONTROL, SYNCHRONIZE, SetFileInformationByHandle,
+    FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FileAttributeTagInfo, FileBasicInfo,
+    FileDispositionInfo, FileDispositionInfoEx, FileIdInfo, GetFileInformationByHandle,
+    GetFileInformationByHandleEx, GetVolumeInformationW, OPEN_EXISTING, READ_CONTROL, SYNCHRONIZE,
+    SetFileInformationByHandle,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::System::Threading::{
@@ -1484,10 +1485,53 @@ fn the_file_system(top: &Path) -> String {
     )
 }
 
+/// The question that the service asks first of what it has opened:
+/// what it is, and which mark it carries if it stands for another
+/// place. Whether the file system answers it.
+fn the_first_question(opened: io::Result<OwnedHandle>) -> String {
+    let opened = match opened {
+        Ok(opened) => opened,
+        Err(error) => return format!("not opened, {}", number(&error)),
+    };
+    let mut about = FILE_ATTRIBUTE_TAG_INFO::default();
+    // SAFETY: the handle is open, and `about` is writable for the
+    // length that is given with it.
+    let asked = unsafe {
+        GetFileInformationByHandleEx(
+            opened.as_raw_handle(),
+            FileAttributeTagInfo,
+            (&raw mut about).cast::<c_void>(),
+            size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+        )
+    };
+    if asked == 0 {
+        format!("not answered, {}", number(&io::Error::last_os_error()))
+    } else {
+        format!(
+            "answered: attributes {:#x}, mark {:#x}",
+            about.FileAttributes, about.ReparseTag
+        )
+    }
+}
+
 /// The scans of a tree that is there, with 5 clean files and 2 that
 /// the signatures name.
 fn the_scans(who: &str, root: &Path) {
     let folder = root;
+    say(
+        who,
+        "the service's first question, what it is, asked of an open file",
+        &the_first_question(open(
+            &root.join("found").join("00000.bin"),
+            FILE_READ_ATTRIBUTES,
+            SHARED_WITH_ALL,
+        )),
+    );
+    say(
+        who,
+        "the service's first question, what it is, asked of an open folder",
+        &the_first_question(open_folder(root, FILE_READ_ATTRIBUTES)),
+    );
     // The walk by paths, which `warden scan` makes, as the control.
     say(
         who,
