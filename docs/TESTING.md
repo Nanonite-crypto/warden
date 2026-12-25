@@ -4222,7 +4222,7 @@ does after one shutdown, and the nine checks about it say so. A check
 that was not shown is never counted as passed. The script's last line
 counts all three, and it ends with 0 only if every check held.
 
-**On every system**, `tests/schedule_kit.rs` reads the script, 5 tests:
+**On every system**, `tests/schedule_kit.rs` reads the script, 7 tests:
 the names that the installer gives things, as the first kit's test
 holds them; the words of the service's log that the script looks for,
 which the test finds in the service's own source, so that a line which
@@ -4230,8 +4230,12 @@ is worded anew there is missed here and not in a virtual machine; the
 fields of the service's answers about schedules and about its history
 that the script takes apart, held against those answers as the
 protocol writes them; that no command line which it hands to `cmd.exe`
-has a parenthesis; and that the script is plain ASCII with Windows'
-line endings. On Windows a sixth holds the name of the test's account.
+has a parenthesis; that a run which fails keeps what the service wrote
+down before it sends its results, and the end of a session by the same
+function; that the files of the service's state which it copies then
+are called what the service calls them; and that the script is plain
+ASCII with Windows' line endings. On Windows an eighth holds the name
+of the test's account.
 
 **On CI's Windows**, a workflow of its own runs the script with
 `-Rehearsal`: where it would shut Windows down, it stops the service

@@ -30,8 +30,12 @@
       down under it: shutdown /s, which is a shutdown in full.
     Then the machine is started by hand, at the minute that the script
     has named or later: the minute of number 2 has passed by then, while
-    the machine was off. The second run may be started as late as one
-    likes: it goes by the times that the service and Windows wrote down.
+    the machine was off. The second run may be started later than that,
+    on the same day: it goes by the times that the service and Windows
+    wrote down. The schedules are daily, so a day after the minute of
+    number 1 the service scans for a new minute. A second run that
+    could reach that minute, by the limit for the scan and half an hour,
+    says of the checks about the shutdown that they were not shown.
 
     Run 2:
     - It reads in Windows' own log how often Windows has started since
@@ -51,6 +55,12 @@
       and checks that nothing is left.
     - It writes the result to C:\warden-out\schedule-kit.json, and sends
       it out through the serial port if the machine has one.
+
+    A run that fails writes down what the service and Windows have
+    written, as the end of a session does: the service's log, its
+    history, and Windows' events. Where the service does not answer,
+    the files of its state are copied as they lie. Keep the results
+    before -Reset is given: it takes the service off with its log.
 
     A check has one of three outcomes. It held. It did not hold. Or it
     was not shown: the run did not come to a state in which the check
@@ -76,7 +86,10 @@
     administrator.
 
 .PARAMETER OutDir
-    Where the results go. Defaults to warden-out on the system drive.
+    Where the results go. Defaults to warden-out on the system drive. A
+    session has the folder to itself: the first run stops where results
+    of an earlier session are in it, and the later runs need the folder
+    that the first run wrote to.
 
 .PARAMETER SerialPort
     Serial port to send the results through. Defaults to COM1. An empty
@@ -95,7 +108,8 @@
 .PARAMETER Sleep
     For the second run: suspend, hibernate or faststart. Only where
     powercfg /a, which the first run writes down, says that the machine
-    can. Without it no sleep is tried.
+    can. Without it no sleep is tried. The first run does not keep it,
+    and says so where it is given; a rehearsal tries no sleep.
 
 .PARAMETER Rehearsal
     Both runs in one, without a shutdown.
@@ -105,8 +119,14 @@
     the first run, in the place of what its log says. For rehearsing
     what the script does about a start too many.
 
+.PARAMETER RehearseServiceGone
+    Only with -Rehearsal: leave the service stopped where the rehearsal
+    would start it again, so that the second run finds no service and
+    fails. For rehearsing what a run that fails leaves behind.
+
 .PARAMETER Reset
-    Remove what an earlier run of this script made, and stop.
+    Remove what an earlier run of this script made, and stop. The
+    results stay where they are.
 #>
 [CmdletBinding()]
 param(
@@ -118,6 +138,7 @@ param(
     [string]$Sleep = '',
     [switch]$Rehearsal,
     [int]$RehearseStarts = -1,
+    [switch]$RehearseServiceGone,
     [switch]$Reset
 )
 
@@ -698,6 +719,42 @@ function Get-WindowsRecord([DateTime]$SinceUtc) {
     return $record
 }
 
+# The changes of the computer's clock that Windows wrote down since a
+# time, as one line: how many, and the largest. Event 1 of Kernel-General
+# has the new time and the old one as its first two values. Written down
+# and not judged: Windows sets its clock by a little at every start, and
+# every check here goes by that clock.
+function Format-ClockChanges([DateTime]$SinceUtc) {
+    $changes = Get-SystemEvents 'Microsoft-Windows-Kernel-General' 1 $SinceUtc
+    if ($changes -is [string]) {
+        return "Windows' System log could not be read: $changes"
+    }
+    $largest = 0.0
+    $at = $null
+    $unread = 0
+    foreach ($entry in $changes) {
+        try {
+            $new = [DateTime]$entry.Properties[0].Value
+            $old = [DateTime]$entry.Properties[1].Value
+            $by = [Math]::Abs(($new - $old).TotalSeconds)
+            if (($null -eq $at) -or ($by -gt $largest)) {
+                $largest = $by
+                $at = $entry.TimeCreated
+            }
+        } catch {
+            $unread += 1
+        }
+    }
+    $said = "Windows wrote down $($changes.Count) changes of its clock"
+    if ($null -ne $at) {
+        $said += "; the largest by $($largest.ToString('0.0', $invariant)) s, at $(Format-Utc $at)"
+    }
+    if ($unread -gt 0) {
+        $said += "; of $unread the two times could not be read"
+    }
+    return $said
+}
+
 # What Windows wrote down about its shutdowns and starts, as one line.
 function Format-Record($Record) {
     if (-not $Record.readable) {
@@ -854,6 +911,59 @@ function Get-LogLines {
     return ,$lines
 }
 
+# What the service and Windows have written down, into the results: the
+# service's log, its history, and Windows' own events since the session
+# began. Each for itself, so that one that cannot be had does not cost
+# the others. The end of a session calls this, and so does a run that
+# failed, when the service may not answer: where it does not, the files
+# of its state are copied as they lie, the small ones, for what the
+# service would have said.
+function Save-Evidence {
+    try {
+        $lines = Get-LogLines
+        Write-Utf8 (Join-Path $OutDir 'schedule-kit-service.log') (($lines -join "`n") + "`n")
+    } catch {
+        Write-Host "The service's log could not be kept: $($_.Exception.Message)" -ForegroundColor Yellow
+    }
+    $answered = $false
+    try {
+        $said = Invoke-Warden 'service history --limit 0'
+        $answered = ($LASTEXITCODE -eq 0)
+        Write-Utf8 (Join-Path $OutDir 'schedule-kit-history.txt') ($said + "`n")
+    } catch {
+        Write-Host "The service's history could not be kept: $($_.Exception.Message)" -ForegroundColor Yellow
+    }
+    if (-not $answered) {
+        foreach ($name in @('schedules.json', 'served.json', 'settings.json', 'scans-administrators.jsonl', 'scans-users.jsonl', 'changes.jsonl')) {
+            try {
+                $file = Join-Path $state $name
+                if ((Test-Path -LiteralPath $file -PathType Leaf) -and ((Get-Item -LiteralPath $file).Length -le 1048576)) {
+                    Copy-Item -LiteralPath $file -Destination (Join-Path $OutDir "schedule-kit-state-$name") -Force
+                }
+            } catch {
+                Write-Host "$name of the service's state could not be kept: $($_.Exception.Message)" -ForegroundColor Yellow
+            }
+        }
+    }
+    try {
+        $since = ConvertTo-Utc $script:times.session_started
+        if ($null -eq $since) {
+            $since = [DateTime]::UtcNow.AddDays(-1)
+        }
+        Save-WindowsEvents $since
+    } catch {
+        Write-Host "Windows' events could not be kept: $($_.Exception.Message)" -ForegroundColor Yellow
+    }
+}
+
+# The schedules are daily: a day after the first one's minute the service
+# scans for a new minute, which no check here expects. Whether so many
+# seconds from now are still before that minute.
+function Test-BeforeTheNextDay([string]$FirstMoment, [int]$Seconds) {
+    $next = (ConvertFrom-Moment $FirstMoment).AddDays(1).ToUniversalTime()
+    return ([DateTime]::UtcNow.AddSeconds($Seconds) -lt $next)
+}
+
 # The time at the head of a line of the log, in UTC, or nothing.
 function Get-LineTime([string]$Line) {
     if ($Line -match '^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z) ') {
@@ -895,11 +1005,13 @@ function Invoke-FirstRun {
     if (-not (Test-Path -LiteralPath $LongFolder -PathType Container)) {
         throw "$LongFolder is no folder."
     }
-    # The minutes of the two schedules are ten minutes from now at the
-    # most. Beside a machine they are to fall on one day, by one clock,
-    # for whoever reads the times and starts the machine again. A
-    # rehearsal starts at any hour: nobody reads a clock there, and the
-    # checks go by whole moments, each with its day.
+    # The minutes of the two schedules are some twenty minutes from now
+    # at the most: the automated test first, which takes a few minutes,
+    # and nine minutes from when they are set. Beside a machine they are
+    # to fall on one day, by one clock, for whoever reads the times and
+    # starts the machine again. A rehearsal starts at any hour: nobody
+    # reads a clock there, and the checks go by whole moments, each with
+    # its day.
     $now = Get-Date
     $nearMidnight = ($now.Hour -eq 23) -or (($now.Hour -eq 0) -and ($now.Minute -lt 15))
     if ($nearMidnight -and (-not $Rehearsal)) {
@@ -908,6 +1020,9 @@ function Invoke-FirstRun {
     $zone = [System.TimeZoneInfo]::Local
     if ($zone.GetUtcOffset($now) -ne $zone.GetUtcOffset($now.AddHours(3))) {
         throw 'the clock of this machine''s time zone changes within the next three hours. Start the script after that.'
+    }
+    if ($Sleep) {
+        Write-Host "-Sleep $Sleep is for the second run of this script, after the shutdown. This run does not keep it: give it again then. A rehearsal tries no sleep." -ForegroundColor Yellow
     }
 
     New-Item -ItemType Directory -Force -Path $work | Out-Null
@@ -919,6 +1034,7 @@ function Invoke-FirstRun {
     # the starts before this run. Written down and not judged.
     $sofar = Get-WindowsRecord ([DateTime]::UtcNow.AddDays(-30))
     Add-Note 'what Windows wrote down in the thirty days before this run' (Format-Record $sofar)
+    Add-Note 'the changes of its clock that Windows wrote down in those thirty days' (Format-ClockChanges ([DateTime]::UtcNow.AddDays(-30)))
 
     if (Test-Path -LiteralPath $tests) {
         Write-Host ''
@@ -1083,6 +1199,10 @@ function Invoke-FirstRun {
         $until = $second.AddSeconds(20)
         while ((Get-Date) -lt $until) {
             Start-Sleep -Seconds 1
+        }
+        if ($RehearseServiceGone) {
+            Write-Host 'Rehearsal: the service is left stopped, as if it had not come back' -ForegroundColor Cyan
+            return
         }
         $said = Invoke-Tool "sc.exe start $serviceName"
         $again = Wait-ServiceState 'RUNNING'
@@ -1348,11 +1468,7 @@ function Invoke-FastStart {
 function Invoke-End {
     Write-Host ''
     Write-Host 'Taking the service off' -ForegroundColor Cyan
-    $said = Invoke-Warden 'service history --limit 0'
-    Write-Utf8 (Join-Path $OutDir 'schedule-kit-history.txt') ($said + "`n")
-    $lines = Get-LogLines
-    Write-Utf8 (Join-Path $OutDir 'schedule-kit-service.log') (($lines -join "`n") + "`n")
-    Save-WindowsEvents (ConvertTo-Utc $script:times.session_started)
+    Save-Evidence
     $said = Invoke-Warden 'service uninstall --remove-state'
     $code = $LASTEXITCODE
     Write-Utf8 (Join-Path $OutDir 'schedule-kit-uninstall.txt') ($said + "`n")
@@ -1407,6 +1523,7 @@ function Invoke-SecondRun {
     $record = Get-WindowsRecord $asked
     $said = Format-Record $record
     Add-Note 'what Windows wrote down since the first run' $said
+    Add-Note 'the changes of its clock that Windows wrote down since the first run' (Format-ClockChanges $asked)
     $starts = if ($record.readable) { $record.starts.Count } else { -1 }
     if ($Rehearsal -and ($RehearseStarts -ge 0)) {
         $starts = $RehearseStarts
@@ -1431,6 +1548,16 @@ function Invoke-SecondRun {
     }
     if (($starts -eq 0) -and (-not $Rehearsal)) {
         throw "Windows has not started since the first run: the shutdown that this script asked for did not happen. $said"
+    }
+    # The schedules are daily. A run that could reach the first one's
+    # minute of the next day, with the longest that the scan once more may
+    # take and half an hour for the waiting besides, would find scans for
+    # a new minute, which the service is right to run and these checks do
+    # not expect.
+    $needs = $ScanLimitSeconds + 1800
+    if (-not (Test-BeforeTheNextDay $firstMoment $needs)) {
+        Add-AllNotShown "the first schedule is daily and was set for $firstMoment, and it is $(Get-UtcNow) now: within $needs s, which is the limit for the scan once more and half an hour, its minute comes round again or has done so, and the service scans for the new minute. These checks say nothing then"
+        return
     }
 
     $detail = "the shutdown was asked for at $(Format-Utc $asked); the second schedule is set for $secondMoment, which is $(Format-Utc $secondUtc); $said; the service's program started $(Format-Utc $started); this run of the script $(Format-Utc $scriptStarted)"
@@ -1511,6 +1638,7 @@ function Invoke-ThirdRun {
     $record = Get-WindowsRecord $asked
     $said = Format-Record $record
     Add-Note 'what Windows wrote down since the fast start was asked for' $said
+    Add-Note 'the changes of its clock that Windows wrote down since the fast start was asked for' (Format-ClockChanges $asked)
     $kind = ''
     $back = $null
     if ($record.readable -and ($record.kinds.Count -gt 0)) {
@@ -1519,6 +1647,10 @@ function Invoke-ThirdRun {
         $back = $newest.at
     }
     $name = 'the start was a fast one: Windows says so, and the minute of the third schedule passed while the machine was off'
+    if (-not (Test-BeforeTheNextDay ([string]$kept.first_moment) 900)) {
+        Add-NotShown $name "the first schedule is daily and was set for $([string]$kept.first_moment), and it is $(Get-UtcNow) now: its minute comes round again within a quarter of an hour or has done so, and its scan would be in the way of the third schedule's"
+        return
+    }
     if (($kind -ne '0x1') -or ($null -eq $back)) {
         Add-NotShown $name "Windows says '$kind' of the start, where a fast one is 0x1: what follows would not be about a fast start. $said"
         return
@@ -1587,6 +1719,25 @@ $stage = 1
 if (Test-Path -LiteralPath $stageFile) {
     $stage = [int]((Get-Content -LiteralPath $stageFile -Raw -Encoding UTF8).Trim())
 }
+# A session has its folder of results to itself. A first run stops where
+# results of an earlier session lie, before it writes anything there, and
+# a later run needs what the first run wrote.
+$refusal = ''
+if ($stage -eq 1) {
+    $old = @(Get-ChildItem -LiteralPath $OutDir -Filter 'schedule-kit*' -ErrorAction SilentlyContinue)
+    if ($old.Count -gt 0) {
+        $refusal = "$OutDir has results of an earlier session, $($old[0].Name) for one, and this session would mix with them. Move them away, or give this session a folder of its own with -OutDir. If that session left something on the machine, -Reset removes it; the results stay"
+    }
+} elseif (-not (Test-Path -LiteralPath $resultFile)) {
+    $refusal = "this is run $stage of a session, and $OutDir does not have the results of the run before it. Give the folder that the first run wrote to with -OutDir"
+}
+if ($refusal) {
+    Send-Line "WARDEN-KIT FAILED $refusal"
+    Close-Serial
+    Write-Host "FAILED: $refusal." -ForegroundColor Red
+    exit 2
+}
+
 # The checks of the runs before this one, and what they wrote down.
 $earlier = Read-Result
 if (($stage -gt 1) -and ($null -ne $earlier)) {
@@ -1616,8 +1767,12 @@ try {
         Send-Results
         if (-not $Sleep) {
             Add-Note 'the sleep' 'not tried: it was not asked for'
+        } elseif ($Rehearsal) {
+            Add-Note 'the sleep' 'not tried: a rehearsal tries none'
         } elseif (-not $script:shown) {
             Add-Note 'the sleep' 'not tried: the shutdown before it did not go as these checks need, and the machine goes back to its snapshot'
+        } elseif (-not (Test-BeforeTheNextDay ([string]$script:times.first_moment) 1800)) {
+            Add-Note 'the sleep' 'not tried: the first schedule is daily, its minute comes round again within half an hour, and its scan would be in the way'
         } elseif ($Sleep -eq 'faststart') {
             # Ends this run with a shutdown, if Windows takes it.
             Invoke-FastStart
@@ -1634,13 +1789,31 @@ try {
 }
 
 if ($failure) {
-    Save-Result $false
-    Send-Results
+    # A first run that stopped before it made anything has changed
+    # nothing, and writes no result either: the folder stays free for
+    # the next try. Every other failure is read by what the service and
+    # Windows wrote down, and -Reset takes the service's log with the
+    # service: so that is kept first, with the result.
+    $made = Test-Path -LiteralPath $madeFile
+    if ($made) {
+        Save-Result $false
+        try {
+            Save-Evidence
+        } catch {
+            Write-Host "What the service wrote down could not be kept: $($_.Exception.Message)" -ForegroundColor Yellow
+        }
+        Send-Results
+    }
     Send-Line "WARDEN-KIT FAILED $failure"
     Close-Serial
     Write-Host ''
     Write-Host "FAILED: $failure" -ForegroundColor Red
-    Write-Host 'To remove what this script has made, run it with -Reset.' -ForegroundColor Yellow
+    if ($made) {
+        Write-Host "The results are in $OutDir, with the service's log as it is now. Keep them first." -ForegroundColor Yellow
+        Write-Host 'Then, to remove what this script has made, run it with -Reset.' -ForegroundColor Yellow
+    } else {
+        Write-Host 'Nothing was made on this machine, and no result was written.' -ForegroundColor Yellow
+    }
     exit 2
 }
 

@@ -4631,7 +4631,7 @@ them came from reading; the review tried nothing in a machine.
 |---|---|
 | A start of this machine can hang and be reset by hand, and Windows can start twice by itself after an update. In a start that did not come through, the service may have run, waited its three minutes and run the scan once more; the next start then finds a second scan without an end, the checks fail, and the service did what it should | The second run reads in Windows' own log how often Windows has started since the first run. More than one start: the nine checks that need the one shutdown and the one start are **not shown**, with the times, and the machine goes back to its snapshot for another try |
 | If the shutdown takes longer than four minutes, the minute of number 2 passed while the service was still there | The check that the minute passed while the computer was off needs Windows' own record of the shutdown to be earlier than that minute, and of the start to be later. Otherwise it is not shown |
-| Whoever starts the machine may log in ten minutes later, when the scans have long run | Everything of the second run is judged by the times that the service and Windows wrote down: the log, the history, what the service says of a schedule's last scan, Windows' System log. What the script sees while it waits only tells it when to go on. The second run may be started as late as one likes |
+| Whoever starts the machine may log in ten minutes later, when the scans have long run | Everything of the second run is judged by the times that the service and Windows wrote down: the log, the history, what the service says of a schedule's last scan, Windows' System log. What the script sees while it waits only tells it when to go on. The second run may be started later, on the same day: [the review of the script](#the-review-of-the-script-as-written) found where "as late as one likes" ends |
 | Two outcomes are one too few | A check **held**, **did not hold**, or was **not shown**: the run did not come to where the check says anything. A check that was not shown is never counted as passed, the last line says how many there are, and the script ends with 0 only if every check held, with 1 if one did not hold, and with 3 if none failed and one was not shown |
 | On an ordinary Windows with hibernation, "Shut down" in the start menu is no shutdown in full: the users are logged off, and the system with its services is written to the disk and comes back at the next start. `shutdown /s` is one in full, so step 4 tests what it says, and the everyday case of a home computer is the other one | The second run reads what kind of start Windows says it was, and needs a start in full for its checks; any other kind makes them not shown. And `-Sleep faststart` is a third word for step 8: a third schedule, then `shutdown /s /hybrid`, and a third run of the script after the start by hand, which holds that Windows calls the start a fast one, that the service's program is the one from before, that its log has no line about a shutdown, and that the schedule has its one scan three minutes after the machine was back. Only where `powercfg /a` offers it; no setting is changed for it |
 | Nobody knows how long the scan of the Windows folder takes in this machine | The scan once more has an hour from its own start. Over that, the script stops the service through the service manager and starts it again, which is the one way to stop a scan that nobody asked for; the end of that scan is not shown, with how many files it had read, and the script goes on to number 2 |
@@ -4679,6 +4679,71 @@ and never in a virtual machine, and the session changes nothing about
 that. Nobody should read the session as a test of it; whether that
 branch gets a run in a machine before a release is the author's to
 say, and is with [the open decisions](#open-decisions).
+
+###### The review of the script, as written
+
+The review read the script at `4d44838` on 2026-12-25, in full, with
+its launcher, its test, the workflow and the changed parts of these
+documents. And it ran it, which nobody had: a copy, under the
+PowerShell that comes with Windows, in which every call to a tool of
+Windows, to `warden.exe` and to the sleep was replaced by a stand-in,
+and the script's own logic left as it is. The runs were separate
+processes that went by the files on disk, as they do after a
+shutdown. Nothing was installed, shut down or put to sleep. It says
+something about the script's reasoning, and nothing about Windows or
+the service. Twelve cases:
+
+| The case | What came out |
+|---|---|
+| Everything as it should be | 18 of 18 checks held, and the script ended with 0. With a fast start and a third run: 24 of 24 |
+| The shutdown lasts past the second schedule's minute; or the machine is started before it; or Windows has no entry of a shutdown | 17 held, and exactly the one check about the minute was not shown; ended with 3 |
+| Two starts; or a start that was not one in full; or Windows' log cannot be read | 9 held, 9 not shown, none failed; ended with 3 |
+| Windows' entries without their texts, as in another language | 18 of 18: nothing hangs on the wording |
+| No start since the first run | The run ends with the sentence for it and with 2, and stays the second run |
+| The service does not run | The first row of the table below |
+| Started a day later | The third row |
+
+The review also looked at how a Windows in daily use writes these
+entries, over sixty days: every start in full has an entry of the
+start and one that calls it a start in full, both later than the
+entry of the shutdown before it, and an end without a shutdown has no
+such entry and a further start. That is how the script reads them. It
+had no fast start to look at, so the time that Windows gives the
+entry about the kind of start after one is open until the virtual
+machine shows it.
+
+Its word: every point of the review of the layout is in the script,
+and the words of the log, the kind of start that the installer asks
+for and what the service does at a shutdown are what the script
+expects. As it was, it was not to go near the machine: one change to
+the script first, and one step of the session.
+
+| What the review found | What was done |
+|---|---|
+| A run that fails loses what it would be read by. The branch for a failure wrote the result and sent it; the service's log, its history and Windows' events were written only at the end of a session. In the case "the service does not run" the folder of results had none of the three, the next line on the screen recommended `-Reset`, which takes the service off with its log, and the machine goes back to its snapshot besides | One function keeps the three, each for itself, so that one that cannot be had does not cost the others. The end of a session calls it, and so does the branch for a failure, before the results are sent, where the session has made something. Where the service does not answer, the small files of its state are copied as they lie, for what it would have said: the schedules, the service's notes on them, the settings, the two files of the history and the record of changes. The hint after a failure says to keep the results first. A rehearsal of its own leaves the service stopped and holds that all of it is there |
+| The file that the machine's serial port is written to is opened anew by VirtualBox at every start of the machine, and emptied. The start by hand between the two runs wipes what the first run sent. The second run sends every file again, but if that start goes wrong, the first run is gone | Not the script's to mend. It is a step of the session, below: with the machine off, the file is copied to a name of its own, before the first start and between all runs |
+| "As late as one likes" ends after a day. The schedules are daily: started after the first one's next minute, or with a wait that reaches over it, the service rightly scans for a new minute, and "two scans for its minute and no third" is reported as not held. That would be a false finding against the service | A second run that could reach that minute says of the nine checks that they were not shown, with why: the limit for the scan once more and half an hour is what it counts as the longest that it can take. The sleep, the fast start and the third run are not tried that late either. The help text and the table above say so. A rehearsal of its own gives the scan 25 hours as its limit and holds that the nine come out as not shown and none as failed |
+| Every check goes by the machine's clock. If something sets it between the runs, the order of start, log and scan can look wrong | A condition of the session: the machine has no network, as it stands, so nothing sets its clock from outside. And the script writes down the changes of the clock that Windows notes, how many and the largest, in each run, and judges none: the review asked for no more |
+| A comment said that the schedules' minutes are ten minutes from the look at the hour at the most, which is not so with the automated test before them | The comment says what is so. The margin before midnight holds |
+| After a session, its files stay in the folder of results and mix with those of the next | A first run stops where results of an earlier session lie, before it writes anything there, and names `-OutDir`. A later run stops where the folder does not have the first run's results. So that this does not get in its own way, a first run that stopped before it made anything on the machine writes no result: the folder stays free for the next try |
+| `-Sleep` counts on the second run. Given to the first it was ignored without a word | The first run says that it does not keep it. A rehearsal tries no sleep, whatever it is given |
+
+**The session, by hand.** What the script cannot do for itself:
+
+1. The kit is built from one named commit of this branch, by the
+   author's own build.
+2. The machine has one processor, as planned, and no network, as it
+   stands, and is at its snapshot.
+3. With the machine off, the file that its serial port is written to
+   is copied to a name of its own: before the first start, and again
+   between all runs.
+4. `service-kit.cmd` first, as it is. Then the machine goes back to
+   its snapshot.
+5. `schedule-kit.cmd`. It shuts the machine down. The machine is
+   started by hand at the minute that the script names or later, on
+   the same day, and the script is run again.
+6. The machine is switched off, and what was sent through the serial
+   port is recorded with the results.
 
 ## Decisions
 
