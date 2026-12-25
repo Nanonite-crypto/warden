@@ -4771,8 +4771,9 @@ first time in the session.
   branch of the fourth piece made a disk with it on CI's runner, and
   in its run of `62096e1` the service refused a folder there with "its
   file system (ReFS) keeps no mark for a folder". That is the file
-  system of a developer's drive on Windows 11, so as the list stands,
-  nothing on such a drive can be left out. A drive that can be taken
+  system of a developer's drive on Windows 11, and what the roadmap
+  has said of it since the mark, by Microsoft's description: nothing
+  on such a drive can be left out. A drive that can be taken
   out: the sentence about one is tried with a stand-in, and CI's
   Windows said of its own disk how it is connected.
 - **A drive that is away, on a real system.** That its entry rests and
