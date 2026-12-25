@@ -5083,12 +5083,16 @@ programs without the rights: the rule of 2026-12-22.
    read-only mark, so the mark is not touched. One has Windows look
    for programs that use the file as a program or a library, whatever
    other names the file has. One takes the name when the handle is
-   closed, and not when the last reader lets go. Refused: "a program
-   uses it". Only then is Windows asked which programs have the file,
-   to have names for the answer, and if it names none, the answer has
-   none. If Windows calls the question itself wrong, on a Windows
-   that has the newer way without one of the flags, the other way is
-   gone; no other answer leads there.
+   closed, and not when the last reader lets go. Refused, which is
+   one answer of Windows and no other: "a program uses it". Only then
+   is Windows asked which programs have the file, to have names for
+   the answer; if it names none, or does not answer, the refusal has
+   no names. If Windows calls the question itself wrong, the other
+   way is taken, and no other answer leads there. That can happen:
+   by Microsoft's own list of the flags, as the review read it, the
+   one for read-only is two years younger than the newer way, so a
+   Windows of the years between has the one without the other. No
+   such Windows was asked.
    *Where it has not*, which is FAT32 and exFAT: a read-only mark is
    taken off first, through a second opening from the first that is
    closed again, and the removal is set the usual way. Refused: the
@@ -5097,10 +5101,18 @@ programs without the rights: the rule of 2026-12-22.
    while the removal is set. If it names one, the removal is taken
    back, the mark put back, and the answer is "a program uses it":
    there the name would stay for as long as that program has the
-   file, and a stick is pulled out. If it names none, the handle is
-   closed and the file is gone.
-   Wherever the file is not let go, the entry is taken out of the
-   store again and the file is where it was, with its mark.
+   file, and a stick is pulled out. If Windows does not answer that
+   question, it is as if somebody had the file: the removal is taken
+   back, and the answer says that it could not be told who has it. A
+   question that failed never counts as "nobody". If it names none,
+   the handle is closed and the file is gone.
+   On both ways, an answer of Windows that is neither "yes" nor the
+   one refusal is said as what it is, in words of its own: a stick
+   that was pulled out or a disk that fails is not a program that
+   uses the file. Wherever the file is not let go, the entry is taken
+   out of the store again and the file is where it was, with its
+   mark; and if the mark cannot be put back, the answer says that
+   too.
 7. What starts the file: see below.
 
 Between 4 and 6 nobody can have written to the file, because the
@@ -5164,15 +5176,21 @@ and the answer names every program that was stopped. A program that
 is stopped loses what it had not saved, and a restore does not undo
 that.
 
-- *Which.* The programs whose own file is the file that is taken:
-  told by the file's identity on its volume, compared with the handle
-  that the service holds, and not by a name. Windows can also be
-  asked of the file's own handle which programs use it; the review
-  tried that it names a running program, and the trial is to show
-  whether it names those too that only read the file. A program whose
-  file cannot be asked is not one of them. A library that other
-  programs have loaded is not a program: such a file is refused as in
-  use, in this piece.
+- *Which.* The programs whose own file is the file that is taken,
+  told without a name, as [the trial](#the-trial-as-run) left it.
+  Windows is asked of the file's own handle which programs use it.
+  That names a program that only reads the file as well, so it gives
+  the candidates and no more. Of each candidate Windows is then asked
+  whether it runs from this file, with a handle to the file: yes, or
+  no. Where that question answers neither, the candidate's own
+  account of its file is taken in the form of the layer below, opened,
+  and compared with the held file by its identity; on a file system
+  that gives none, by the number that it does give, at that one
+  moment. A candidate of which neither way says yes or no is not
+  dropped: it is named in the answer as one of which it could not be
+  told, and a request that would have had to stop it stops nothing. A
+  library that other programs have loaded is not a program: such a
+  file is refused as in use, in this piece.
 - *With whose rights.* The caller's. A user's programs for a user;
   what an administrator's rights can end, for an administrator.
   Windows says no for the rest, and the service asks for no privilege
@@ -5207,8 +5225,9 @@ that.
   program has ended, five seconds at the most, and then removes the
   file through the handle that it has held all along. On the review's
   machine the first try went through three to four thousandths of a
-  second after the program's end; how long it takes on a machine
-  under load is for the trial.
+  second after the program's end, and in the trial on CI's Windows a
+  fifth of a thousandth; neither machine was under load, so how long
+  it takes on one that is has still not been seen.
 - *If it comes back.* Something can start the program again in that
   moment: a watchdog, a task. While the file is open as in step 1, a
   start from it goes through, as the review tried. Then the removal
@@ -5272,7 +5291,7 @@ So, in this piece:
 | What happens | What is where afterwards | What the service does at its next start |
 |---|---|---|
 | Power goes before the entry has its name | The file at its place, a piece of a copy in the store | Removes the piece. Nothing else was touched |
-| Power goes after the entry has its name, before the file is removed | The file at its place, and a whole copy in the store | Keeps the entry, and marks it: the file may still be at its place, and names the place. It removes nothing there |
+| Power goes after the entry has its name, before the file is removed | The file at its place, and a whole copy in the store. On a file system without the newer way to remove, the file may be there without its read-only mark, which was taken off for the removal; the entry knows that it had one | Keeps the entry, and marks it: the file may still be at its place, and names the place. It removes nothing there |
 | Power goes after the file is removed | The copy in the store | Cannot tell this from the row above without looking outside, and does not look. The same mark |
 | Power goes while a file is put back, before it has its final name | The entry in the store, and a file under its name of the moment in the destination folder | Keeps the entry, and marks it with that folder and that name. Putting back again, by an administrator, replaces the leftover |
 | Power goes after the file has its final name, before the entry is removed | The file is back, and the entry is still there | The same mark. The administrator removes the entry, or is refused a second restore because something is at the place |
@@ -5588,11 +5607,22 @@ agent had put to it as the simpler build: a read-only mark belongs to
 the file and not to a name, so taking it off through one name takes
 it off the others, and a power cut then leaves it off a file that was
 never taken; it takes a right that a user who may delete need not
-have; and the name stays under a reader. Two things in this are
+have; and the name stays under a reader. One thing in this is
 reasoned and not tried: what a power cut does to a removal that waits
-for a reader, and that an older Windows can have the newer way
-without the flag for read-only. The second is to be held against
-Microsoft's documentation before the step is built.
+for a reader. That an older Windows can have the newer way without
+the flag for read-only, the review held against Microsoft's own list
+of the flags afterwards, and it is so; what such a Windows answers
+was asked of none.
+
+The review then read this section and step 6 against the trial's
+kept lines: they say what it meant. It asked for two sentences more
+in step 6, which are in: a question about who has the file that
+fails is never "nobody", and only the one refusal of Windows means
+that a program uses the file. And it found the paragraph on which
+programs are stopped still saying what the layout said before the
+trial, which is set right. It reads next when the first step of the
+building is whole: the format of an entry, and who may see which,
+are what everything after stands on.
 
 **Before the third step**, three things that the trial has not asked.
 A task that the second user may delete has to go by the way on which
