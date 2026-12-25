@@ -77,8 +77,13 @@ New-Leaf 'a' 'http://127.0.0.1:47911/a.crl' | Out-Null
 New-Leaf 'b' 'http://127.0.0.1:47912/b.crl' | Out-Null
 New-List 'c.crl' (New-Leaf 'c' 'http://127.0.0.1:47913/c.crl') $false 7
 New-List 'd.crl' (New-Leaf 'd' 'http://127.0.0.1:47913/d.crl') $true 7
-New-Leaf 'e' '' | Out-Null
-New-Leaf 'f' 'http://127.0.0.1:47913/missing.crl' | Out-Null
+New-List 'e.crl' (New-Leaf 'e' '') $false 7
+# A list for f that is not valid yet: its time begins in three days.
+$f = New-Leaf 'f' 'http://127.0.0.1:47913/missing.crl'
+$early = [System.Security.Cryptography.X509Certificates.CertificateRevocationListBuilder]::new()
+[IO.File]::WriteAllBytes(
+    (Join-Path $Out 'f-early.crl'),
+    $early.Build($f.Root, [System.Numerics.BigInteger]1, $now.AddDays(10), $sha256, $padding, $now.AddDays(3)))
 New-Leaf 'g' 'http://127.0.0.1:47913/garbage.crl' | Out-Null
 # A list whose time is over.
 New-List 'h.crl' (New-Leaf 'h' 'http://127.0.0.1:47913/h.crl') $false -1

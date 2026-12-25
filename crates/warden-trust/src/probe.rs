@@ -477,6 +477,195 @@ fn revocation(chain: &[Vec<u8>], network: bool, limit_ms: u32) -> Vec<String> {
     said
 }
 
+/// Asks Windows whether the first certificate of `chain` was revoked,
+/// without the network, and hands it `lists` in a store of its own to
+/// look in. What it said, and what became of each list on its way into
+/// the store.
+fn revocation_by_lists(chain: &[Vec<u8>], lists: &[&[u8]]) -> String {
+    use windows_sys::Win32::Security::Cryptography::{
+        CERT_STORE_ADD_ALWAYS, CERT_STORE_PROV_MEMORY, CertAddEncodedCRLToStore, CertCloseStore,
+        CertOpenStore,
+    };
+
+    let contexts: Vec<*const CERT_CONTEXT> = chain
+        .iter()
+        .map(|der| {
+            // SAFETY: the bytes and their length go together.
+            unsafe { CertCreateCertificateContext(ENCODING, der.as_ptr(), der.len() as u32) }
+                .cast_const()
+        })
+        .collect();
+    if contexts.len() < 2 || contexts.iter().any(|context| context.is_null()) {
+        return "a certificate could not be read".to_owned();
+    }
+    // SAFETY: a store in memory, which nothing else knows of.
+    let store = unsafe { CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, ptr::null()) };
+    let mut taken = Vec::new();
+    for list in lists {
+        // SAFETY: the bytes and their length go together; the store is
+        // open.
+        let added = unsafe {
+            CertAddEncodedCRLToStore(
+                store,
+                ENCODING,
+                list.as_ptr(),
+                list.len() as u32,
+                CERT_STORE_ADD_ALWAYS,
+                ptr::null_mut(),
+            )
+        };
+        // SAFETY: reads the calling thread's last error.
+        let last = unsafe { GetLastError() };
+        taken.push(if added != 0 {
+            "taken into the store".to_owned()
+        } else {
+            format!("NOT taken into the store, error 0x{last:08x}")
+        });
+    }
+    let para = RevocationPara {
+        cb_size: size_of::<RevocationPara>() as u32,
+        issuer: contexts[1],
+        stores: 0,
+        store_list: ptr::null_mut(),
+        crl_store: if lists.is_empty() {
+            ptr::null_mut()
+        } else {
+            store
+        },
+        time_to_use: ptr::null_mut(),
+        url_retrieval_timeout: 0,
+        check_freshness_time: 0,
+        freshness_time: 0,
+        current_time: ptr::null_mut(),
+        crl_info: ptr::null_mut(),
+        cache_resync: ptr::null_mut(),
+        chain_para: ptr::null_mut(),
+    };
+    let mut status = CERT_REVOCATION_STATUS {
+        cbSize: size_of::<CERT_REVOCATION_STATUS>() as u32,
+        ..Default::default()
+    };
+    let asked = [contexts[0].cast::<c_void>()];
+    let started = Instant::now();
+    // SAFETY: one live certificate, its issuer and a store in `para`,
+    // and a status of the right size. Nothing is fetched.
+    let good = unsafe {
+        CertVerifyRevocation(
+            ENCODING,
+            CERT_CONTEXT_REVOCATION_TYPE,
+            1,
+            asked.as_ptr(),
+            CERT_VERIFY_CACHE_ONLY_BASED_REVOCATION,
+            (&raw const para).cast::<CERT_REVOCATION_PARA>(),
+            &raw mut status,
+        )
+    };
+    let said = format!(
+        "{}; error 0x{:08x}, reason {}; {} ms; the lists: {}",
+        if good != 0 {
+            "not revoked"
+        } else {
+            "NO ANSWER OR REVOKED"
+        },
+        status.dwError,
+        status.dwReason,
+        started.elapsed().as_millis(),
+        if taken.is_empty() {
+            "none".to_owned()
+        } else {
+            taken.join(", ")
+        }
+    );
+    for context in contexts {
+        // SAFETY: made above.
+        unsafe { CertFreeCertificateContext(context) };
+    }
+    // SAFETY: opened above, closed once.
+    unsafe { CertCloseStore(store, 0) };
+    said
+}
+
+/// What Windows makes of a list of revoked certificates that it is
+/// handed, when it may ask nobody.
+#[test]
+fn probe_what_windows_makes_of_a_list_that_it_is_handed() {
+    let Some(folder) = std::env::var_os("WARDEN_PROBE_FILES").map(PathBuf::from) else {
+        println!("PROBE5 no certificates were made for this probe");
+        return;
+    };
+    let read = |name: &str| std::fs::read(folder.join(name)).unwrap();
+    let chain = |name: &str| {
+        vec![
+            read(&format!("{name}.cer")),
+            read(&format!("root-{name}.cer")),
+        ]
+    };
+    let say = |label: &str, said: String| println!("PROBE5 {label}: {said}");
+
+    say("1. handed nothing", revocation_by_lists(&chain("c"), &[]));
+    say(
+        "2. handed its issuer's list, which does not name it",
+        revocation_by_lists(&chain("c"), &[&read("c.crl")]),
+    );
+    say(
+        "3. the same once more, handed nothing",
+        revocation_by_lists(&chain("c"), &[]),
+    );
+    say(
+        "4. handed its issuer's list, which names it",
+        revocation_by_lists(&chain("d"), &[&read("d.crl")]),
+    );
+    say(
+        "5. the same once more, handed nothing",
+        revocation_by_lists(&chain("d"), &[]),
+    );
+    say(
+        "6. handed a list whose time is over",
+        revocation_by_lists(&chain("h"), &[&read("h.crl")]),
+    );
+    say(
+        "7. handed a list of another issuer",
+        revocation_by_lists(&chain("i"), &[&read("i.crl")]),
+    );
+    say(
+        "8. handed bytes that are no list",
+        revocation_by_lists(&chain("g"), &[&read("garbage.crl")]),
+    );
+    say(
+        "9. handed another certificate's list, which is of another issuer",
+        revocation_by_lists(&chain("d"), &[&read("c.crl")]),
+    );
+    say(
+        "10. handed two lists, of which the second is its issuer's and names it",
+        revocation_by_lists(&chain("d"), &[&read("c.crl"), &read("d.crl")]),
+    );
+    say(
+        "11. a certificate that names no address, handed its issuer's list",
+        revocation_by_lists(&chain("e"), &[&read("e.crl")]),
+    );
+    // A list that its issuer signed and that somebody changed on the
+    // way: one byte in the middle.
+    let mut changed = read("c.crl");
+    let middle = changed.len() / 2;
+    changed[middle] ^= 0x01;
+    say(
+        "12. handed its issuer's list with one byte changed",
+        revocation_by_lists(&chain("c"), &[&changed]),
+    );
+    // And the last byte, which is in the signature.
+    let mut signature = read("c.crl");
+    let last = signature.len() - 1;
+    signature[last] ^= 0x01;
+    say(
+        "13. handed its issuer's list with a byte of the signature changed",
+        revocation_by_lists(&chain("c"), &[&signature]),
+    );
+    say(
+        "14. a list that is not valid yet",
+        revocation_by_lists(&chain("f"), &[&read("f-early.crl")]),
+    );
+}
+
 /// What Windows has stored of what it fetched for this user.
 fn stored() -> BTreeSet<String> {
     let output = Command::new("certutil").arg("-urlcache").output().unwrap();
