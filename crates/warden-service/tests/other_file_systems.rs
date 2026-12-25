@@ -15,8 +15,9 @@
 //!
 //! So this test has Windows make such media, with its own tools: two
 //! small disks in files, and two images of a disc, which Windows shows
-//! in a drive. It scans on each through the service in memory and takes
-//! them away again. A disk or a disc that appears under a letter of
+//! in a drive. It scans on each through the service in memory, asks
+//! the service to leave a folder there out of its scans, which the
+//! service has to refuse, and takes the media away again. A disk or a disc that appears under a letter of
 //! its own changes the machine for as long as the test runs, and the
 //! tools need an administrator, so the test runs only where the
 //! variable `WARDEN_DISK_TESTS` says in as many words that the machine
@@ -33,10 +34,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use warden_engine::{CancelToken, NoObserver, ScanReport};
-use warden_ipc::ErrorCode;
+use warden_ipc::{ClientError, ErrorCode};
 use warden_service::Config;
 
-use common::{caller, folder, scanner, second, server, text, tree};
+use common::{
+    administrator, caller, caller_from, folder, scanner, second, server, server_keeping, text, tree,
+};
 
 /// Whether this machine may be given a disk for the length of a test.
 fn may_be_changed() -> bool {
@@ -348,6 +351,56 @@ fn scans(medium: &str, top: &Path, more: bool, links: &Path) {
     service.join().unwrap();
 }
 
+/// The list of folders that scans leave out, asked to take a folder on
+/// the medium. An entry of the list means one folder, by a number that
+/// stays with it, and none of these file systems gives a folder one.
+/// So the folder has to be refused, and scanned as before. With `said`
+/// the refusal is held to the sentence that names the file system as
+/// Windows calls it; without, to being a refusal.
+fn the_list_does_not_take_it(medium: &str, top: &Path, said: Option<&str>) {
+    let (_keep, state) = folder();
+    let (server, _log) = server_keeping(scanner(), Config::installed(), &state);
+    let (mut admin, service) = caller_from(&server, administrator("S-1-5-21-7-7-7-500"));
+    let found = top.join("scanned").join("found");
+
+    match admin.exclude(text(&found)) {
+        Err(ClientError::Service { code, message }) => {
+            println!(
+                "on {medium}, a folder named to the list of what scans leave out: refused: {message}"
+            );
+            assert_eq!(code, ErrorCode::BadRequest, "{message}");
+            if let Some(called) = said {
+                assert!(
+                    message.contains(&format!(
+                        "its file system ({called}) gives a folder no number that stays with it"
+                    )),
+                    "{message}"
+                );
+            }
+        }
+        Err(other) => panic!("on {medium}, not a refusal by the service: {other}"),
+        Ok(answer) => panic!("on {medium}, the folder was taken: {:?}", answer.folders),
+    }
+    // Nothing is in the list, and the folder is read like any other.
+    assert!(
+        admin.exclusions().unwrap().folders.is_empty(),
+        "on {medium}"
+    );
+    let result = admin
+        .scan(vec![text(&top.join("scanned"))], &mut |_| {})
+        .unwrap();
+    let report: ScanReport = serde_json::from_value(result.report).unwrap();
+    assert_eq!(report.stats.detections, 4, "on {medium}");
+    assert!(
+        report.left_out.is_empty(),
+        "on {medium}: {:?}",
+        report.left_out
+    );
+
+    drop(admin);
+    service.join().unwrap();
+}
+
 // One test, and not one for each medium: the tests of one file run at
 // the same time, and two that make disks would get in each other's way.
 #[test]
@@ -368,6 +421,16 @@ fn a_scan_through_the_service_goes_through_on_a_stick_and_on_a_disc() {
             true,
             &dir,
         );
+        let called = if file_system == "fat32" {
+            "FAT32"
+        } else {
+            "exFAT"
+        };
+        the_list_does_not_take_it(
+            &format!("a disk with {file_system}"),
+            &disk.top(),
+            Some(called),
+        );
         drop(disk);
     }
 
@@ -386,6 +449,7 @@ fn a_scan_through_the_service_goes_through_on_a_stick_and_on_a_disc() {
         // Windows is what the test is for.
         assert_eq!(disc.called, called, "the image laid out as {name}");
         scans(&format!("a disc with {called}"), &disc.top(), false, &dir);
+        the_list_does_not_take_it(&format!("a disc with {called}"), &disc.top(), None);
         drop(disc);
     }
 }

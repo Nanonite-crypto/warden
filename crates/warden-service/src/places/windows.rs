@@ -1162,7 +1162,24 @@ fn where_nothing_stands_for_another_place(handle: HANDLE) -> Option<u32> {
     // SAFETY: the handle is open for as long as the caller's file
     // lives, and `about` is writable.
     let asked = unsafe { GetFileInformationByHandle(handle, &raw mut about) };
-    (asked != 0).then_some(about.dwFileAttributes)
+    if asked == 0 {
+        return None;
+    }
+    the_plain_answer(about.dwFileAttributes)
+}
+
+/// What the plain answer is taken for. A file system that says of
+/// itself that nothing on it stands for another place, and then says
+/// of what is open that it does, contradicts itself. The file systems
+/// of Windows do not; one of another maker's can, of the kind that
+/// shows an archive, a phone or a store on the network as a drive.
+/// Such an answer would come without the mark that says what kind of
+/// thing it is, and a folder like that would be walked as a real one.
+/// So it is no answer, and what is open stays what it was before: not
+/// said to be a folder or a file. Asked for by the review, which read
+/// it and met no such file system.
+fn the_plain_answer(attributes: u32) -> Option<u32> {
+    (attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0).then_some(attributes)
 }
 
 /// Whether attributes and a mark are those of a link: of something
@@ -3451,6 +3468,26 @@ mod tests {
             )
         );
         assert!(took < Duration::from_secs(10), "it waited: {took:?}");
+    }
+
+    /// Where the first question about what is open has no answer and
+    /// the plain one is asked: an answer that says "this stands for
+    /// another place", from a file system that has said it has no such
+    /// things, is no answer. No file system of Windows gives one, so
+    /// the answers are the test's.
+    #[test]
+    fn a_plain_answer_that_contradicts_its_file_system_is_no_answer() {
+        assert_eq!(
+            the_plain_answer(FILE_ATTRIBUTE_DIRECTORY),
+            Some(FILE_ATTRIBUTE_DIRECTORY)
+        );
+        // A file: no attribute that matters here.
+        assert_eq!(the_plain_answer(0x20), Some(0x20));
+        assert_eq!(
+            the_plain_answer(FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT),
+            None
+        );
+        assert_eq!(the_plain_answer(0x20 | FILE_ATTRIBUTE_REPARSE_POINT), None);
     }
 
     /// A link can lead to a whole volume. By the reviewer's trial on a
