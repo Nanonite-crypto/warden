@@ -1,22 +1,27 @@
-//! A scan through the service on the file systems that a stick has.
+//! A scan through the service on the file systems of a stick and of a
+//! disc.
 //!
 //! Every scan through the service walks on what is open: it opens the
 //! path that its caller named, asks what was opened, and goes on from
 //! there by one name at a time. "What was opened" is asked with a
-//! question that the file system of a Windows disk answers and that
-//! FAT32 and exFAT do not answer at all. Until this test, no test had a
-//! disk of that kind, and the service refused every scan on one: "what
-//! was opened does not say whether it is a folder or a file". A trial
-//! for the quarantine found it, on a disk that it had made for
-//! another question.
+//! question that the file system of a Windows disk answers, and that
+//! four others do not answer at all: FAT32 and exFAT, which sticks and
+//! cards have, and UDF and the file system of a CD, which a disc has
+//! and the image of one that somebody opens with a double click.
+//! Until this test, no test had a medium of those kinds, and the
+//! service refused every scan on one: "what was opened does not say
+//! whether it is a folder or a file". A trial for the quarantine found
+//! it, on a disk that it had made for another question.
 //!
-//! So this test makes such a disk, small and in a file, with a tool of
-//! Windows, scans on it through the service in memory, and takes the
-//! disk away again. A disk that appears under a letter of its own
-//! changes the machine for as long as the test runs, and the tool
-//! needs an administrator, so the test runs only where the variable
-//! `WARDEN_DISK_TESTS` says in as many words that the machine may be
-//! changed: on CI's runner. On the author's desktop nothing sets it.
+//! So this test has Windows make such media, with its own tools: two
+//! small disks in files, and two images of a disc, which Windows shows
+//! in a drive. It scans on each through the service in memory and takes
+//! them away again. A disk or a disc that appears under a letter of
+//! its own changes the machine for as long as the test runs, and the
+//! tools need an administrator, so the test runs only where the
+//! variable `WARDEN_DISK_TESTS` says in as many words that the machine
+//! may be changed: on CI's runner. On the author's desktop nothing sets
+//! it.
 
 #![cfg(windows)]
 #![allow(clippy::unwrap_used)]
@@ -38,20 +43,25 @@ fn may_be_changed() -> bool {
     std::env::var("WARDEN_DISK_TESTS").is_ok_and(|value| value == second::MAY_BE_CHANGED)
 }
 
-/// Runs `diskpart` with the lines of `script`, and returns whether it
-/// said that it succeeded, with what it printed.
+/// Runs a tool of Windows, and returns whether it said that it
+/// succeeded, with what it printed.
+fn tool(program: &str, arguments: &[&str]) -> (bool, String) {
+    let output = Command::new(program).args(arguments).output().unwrap();
+    (
+        output.status.success(),
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ),
+    )
+}
+
+/// Runs `diskpart` with the lines of `script`.
 fn diskpart(folder: &Path, name: &str, script: &str) -> (bool, String) {
     let file = folder.join(name);
     fs::write(&file, script).unwrap();
-    let output = Command::new("diskpart")
-        .arg("/s")
-        .arg(&file)
-        .output()
-        .unwrap();
-    (
-        output.status.success(),
-        String::from_utf8_lossy(&output.stdout).into_owned(),
-    )
+    tool("diskpart", &["/s", file.to_str().unwrap()])
 }
 
 /// A small disk in a file with the file system that is named, under a
@@ -80,13 +90,13 @@ impl Disk {
             ),
         );
         assert!(
-            made && disk.root().exists(),
+            made && disk.top().exists(),
             "a disk with {file_system} could not be made: {said}"
         );
         disk
     }
 
-    fn root(&self) -> PathBuf {
+    fn top(&self) -> PathBuf {
         PathBuf::from(format!(r"{}:\", self.letter))
     }
 }
@@ -105,119 +115,277 @@ impl Drop for Disk {
     }
 }
 
+/// What makes the image of a disc from a folder and has Windows show it
+/// in a drive. Windows has the parts for both: one that lays out the
+/// file system of a disc, and one that shows an image as a disc. The
+/// first hands its result over in a form that a script cannot read by
+/// itself, so a few lines are compiled for that. The last two lines
+/// say under which letter the disc is, and what Windows calls its file
+/// system.
+const MAKE_A_DISC: &str = r#"param([string]$From, [string]$Image, [int]$Systems)
+$ErrorActionPreference = 'Stop'
+$parameters = New-Object System.CodeDom.Compiler.CompilerParameters
+$parameters.CompilerOptions = '/unsafe'
+Add-Type -CompilerParameters $parameters -TypeDefinition @'
+public class WardenTestImage {
+    public unsafe static void Write(string path, object stream, int blockSize, int totalBlocks) {
+        int read = 0;
+        byte[] buffer = new byte[blockSize];
+        System.IntPtr count = (System.IntPtr)(&read);
+        System.IO.FileStream file = System.IO.File.OpenWrite(path);
+        System.Runtime.InteropServices.ComTypes.IStream from =
+            stream as System.Runtime.InteropServices.ComTypes.IStream;
+        while (totalBlocks-- > 0) {
+            from.Read(buffer, blockSize, count);
+            file.Write(buffer, 0, read);
+        }
+        file.Flush();
+        file.Close();
+    }
+}
+'@
+$layout = New-Object -ComObject IMAPI2FS.MsftFileSystemImage
+$layout.FileSystemsToCreate = $Systems
+$layout.VolumeName = 'WTEST'
+$layout.Root.AddTree($From, $false)
+$result = $layout.CreateResultImage()
+[WardenTestImage]::Write($Image, $result.ImageStream, $result.BlockSize, $result.TotalBlocks)
+$shown = Mount-DiskImage -ImagePath $Image -PassThru
+$letter = ($shown | Get-Volume).DriveLetter
+Write-Output "LETTER=$letter"
+$drive = New-Object System.IO.DriveInfo ("$letter" + ':\')
+Write-Output "CALLED=$($drive.DriveFormat)"
+"#;
+
+/// The image of a disc that Windows shows in a drive, for as long as
+/// this value lives.
+struct Disc {
+    image: PathBuf,
+    letter: char,
+    /// What Windows calls its file system.
+    called: String,
+}
+
+impl Disc {
+    /// `systems` is the number that Windows' own part has for the file
+    /// systems to lay out: 4 is UDF, and 3 is the file system of a CD
+    /// with the longer names that Windows reads beside it.
+    fn make(folder: &Path, from: &Path, name: &str, systems: u32) -> Self {
+        let script = folder.join("make-a-disc.ps1");
+        fs::write(&script, MAKE_A_DISC.replace('\n', "\r\n")).unwrap();
+        // From here on the image is taken away when this value goes,
+        // however far the making came.
+        let mut disc = Self {
+            image: folder.join(format!("disc-{name}.iso")),
+            letter: '?',
+            called: String::new(),
+        };
+        let (made, said) = tool(
+            "powershell",
+            &[
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                script.to_str().unwrap(),
+                "-From",
+                from.to_str().unwrap(),
+                "-Image",
+                disc.image.to_str().unwrap(),
+                "-Systems",
+                &systems.to_string(),
+            ],
+        );
+        let answer = |word: &str| {
+            said.lines()
+                .find_map(|line| line.trim().strip_prefix(word))
+                .map(str::to_owned)
+        };
+        let letter = answer("LETTER=").and_then(|letter| letter.chars().next());
+        assert!(
+            made && letter.is_some_and(|letter| letter.is_ascii_alphabetic()),
+            "the image of a disc with {name} could not be made or shown: {said}"
+        );
+        disc.letter = letter.unwrap();
+        disc.called = answer("CALLED=").unwrap_or_default();
+        disc
+    }
+
+    fn top(&self) -> PathBuf {
+        PathBuf::from(format!(r"{}:\", self.letter))
+    }
+}
+
+impl Drop for Disc {
+    fn drop(&mut self) {
+        let _ = tool(
+            "powershell",
+            &[
+                "-NoProfile",
+                "-Command",
+                &format!(
+                    "Dismount-DiskImage -ImagePath '{}' | Out-Null",
+                    self.image.display()
+                ),
+            ],
+        );
+        let _ = fs::remove_file(&self.image);
+    }
+}
+
+/// The scans of one medium, through the service in memory. Below `top`
+/// there is a folder `scanned`, with 30 clean files in one folder and 4
+/// files that the signatures name in another. `more` says whether
+/// Windows may have put files of its own on the medium.
+fn scans(medium: &str, top: &Path, more: bool, links: &Path) {
+    let root = top.join("scanned");
+    let server = server(scanner(), Config::default());
+    let (mut client, service) = caller(&server);
+
+    // A folder as the start. The start, each folder and each file is
+    // asked what it is.
+    let result = client
+        .scan(vec![text(&root)], &mut |_| {})
+        .unwrap_or_else(|refused| panic!("a scan on {medium} was refused: {refused}"));
+    let report: ScanReport = serde_json::from_value(result.report).unwrap();
+    println!(
+        "on {medium}, a folder as the start: {} files scanned, {} detected, {} files and {} folders skipped",
+        report.stats.files_scanned,
+        report.stats.detections,
+        report.stats.files_skipped,
+        report.stats.folders_skipped
+    );
+    assert_eq!(report.stats.files_scanned, 34, "on {medium}");
+    assert_eq!(report.stats.detections, 4, "on {medium}");
+    assert_eq!(report.stats.files_skipped, 0, "on {medium}");
+    assert_eq!(report.stats.folders_skipped, 0, "on {medium}");
+
+    // The walk by paths, which `warden scan` makes, finds the same
+    // there.
+    let by_paths = scanner()
+        .scan(
+            std::slice::from_ref(&root),
+            &mut NoObserver,
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(
+        (by_paths.stats.files_scanned, by_paths.stats.detections),
+        (report.stats.files_scanned, report.stats.detections),
+        "on {medium}, the walk by paths and the walk on what is open"
+    );
+
+    // The top of the medium as the start, which is what somebody asks
+    // for who has put a stick in. On a disk Windows keeps a folder of
+    // its own at the top, so there may be more files than the test
+    // made. On a disc there is what was put on it.
+    let whole = client
+        .scan(vec![text(top)], &mut |_| {})
+        .unwrap_or_else(|refused| panic!("a scan from the top of {medium} was refused: {refused}"));
+    let whole: ScanReport = serde_json::from_value(whole.report).unwrap();
+    println!(
+        "on {medium}, the top as the start: {} files scanned, {} detected, {} files and {} folders skipped",
+        whole.stats.files_scanned,
+        whole.stats.detections,
+        whole.stats.files_skipped,
+        whole.stats.folders_skipped
+    );
+    assert_eq!(whole.stats.detections, 4, "the top of {medium}");
+    if more {
+        assert!(
+            whole.stats.files_scanned >= 34,
+            "the top of {medium}: {}",
+            whole.stats.files_scanned
+        );
+    } else {
+        assert_eq!(whole.stats.files_scanned, 34, "the top of {medium}");
+    }
+
+    // A start that is a file, and no folder.
+    let one = root.join("found").join("00000.bin");
+    let alone = client
+        .scan(vec![text(&one)], &mut |_| {})
+        .unwrap_or_else(|refused| panic!("a scan of one file on {medium} was refused: {refused}"));
+    let alone: ScanReport = serde_json::from_value(alone.report).unwrap();
+    println!(
+        "on {medium}, one file as the start: {} scanned, {} detected",
+        alone.stats.files_scanned, alone.stats.detections
+    );
+    assert_eq!(
+        (alone.stats.files_scanned, alone.stats.detections),
+        (1, 1),
+        "one file on {medium}"
+    );
+
+    // And what has to stay as it was. A link can lead to a disk as a
+    // whole, which is neither a folder nor a file, and no scan starts
+    // at one: nothing is read through such an opening. On the disk of
+    // Windows it is the question which these file systems do not
+    // answer that says so. Here the answer has to come from the
+    // second question, so it is tried here as well. The link is made
+    // where the file system has links.
+    let letter: String = top.to_string_lossy().chars().take(2).collect();
+    let link = links.join(format!(
+        "to-the-whole-of-{}",
+        medium.replace([' ', ','], "-")
+    ));
+    let made = std::os::windows::fs::symlink_file(format!(r"\\.\{letter}"), &link);
+    assert!(made.is_ok(), "the link could not be made: {made:?}");
+    let through_the_link = client.scan(vec![text(&link)], &mut |_| {});
+    println!(
+        "on {medium}, a link that leads to it as a whole, as the start: {}",
+        match &through_the_link {
+            Ok(_) => "a report".to_owned(),
+            Err(refused) => format!("refused: {refused}"),
+        }
+    );
+    let Err(refused) = through_the_link else {
+        panic!("{medium} as a whole was scanned as if it were a file");
+    };
+    assert_eq!(refused.code(), Some(ErrorCode::NotFound), "{refused}");
+
+    drop(client);
+    service.join().unwrap();
+}
+
+// One test, and not one for each medium: the tests of one file run at
+// the same time, and two that make disks would get in each other's way.
 #[test]
-fn a_scan_through_the_service_goes_through_on_the_file_systems_of_a_stick() {
+fn a_scan_through_the_service_goes_through_on_a_stick_and_on_a_disc() {
     if !may_be_changed() {
         println!("not run here: WARDEN_DISK_TESTS does not say that this machine may be changed");
         return;
     }
     let (_keep, dir) = folder();
+
+    // The two file systems that sticks and cards have.
     for file_system in ["fat32", "exfat"] {
         let disk = Disk::make(&dir, file_system);
-        // Folders below the start, and files in them: the start, each
-        // folder and each file is asked what it is.
-        let root = disk.root().join("scanned").join("tree");
-        tree(&root, 30, 4);
-
-        let server = server(scanner(), Config::default());
-        let (mut client, service) = caller(&server);
-        let result = client
-            .scan(vec![text(&root)], &mut |_| {})
-            .unwrap_or_else(|refused| panic!("a scan on {file_system} was refused: {refused}"));
-        let report: ScanReport = serde_json::from_value(result.report).unwrap();
-        println!(
-            "on {file_system}, a folder as the start: {} files scanned, {} detected, {} files and {} folders skipped",
-            report.stats.files_scanned,
-            report.stats.detections,
-            report.stats.files_skipped,
-            report.stats.folders_skipped
+        tree(&disk.top().join("scanned"), 30, 4);
+        scans(
+            &format!("a disk with {file_system}"),
+            &disk.top(),
+            true,
+            &dir,
         );
-        assert_eq!(report.stats.files_scanned, 34, "on {file_system}");
-        assert_eq!(report.stats.detections, 4, "on {file_system}");
-        assert_eq!(report.stats.files_skipped, 0, "on {file_system}");
-        assert_eq!(report.stats.folders_skipped, 0, "on {file_system}");
-
-        // The walk by paths, which `warden scan` makes, finds the same
-        // there.
-        let by_paths = scanner()
-            .scan(
-                std::slice::from_ref(&root),
-                &mut NoObserver,
-                &CancelToken::new(),
-            )
-            .unwrap();
-        assert_eq!(
-            (by_paths.stats.files_scanned, by_paths.stats.detections),
-            (report.stats.files_scanned, report.stats.detections),
-            "on {file_system}, the walk by paths and the walk on what is open"
-        );
-
-        // A start at the top of the disk itself, which is what somebody
-        // asks for who has put a stick in. Windows keeps a folder of
-        // its own at the top of a disk, so there may be more files
-        // than the test made.
-        let whole = client
-            .scan(vec![text(&disk.root())], &mut |_| {})
-            .unwrap_or_else(|refused| {
-                panic!("a scan from the top of the disk with {file_system} was refused: {refused}")
-            });
-        let whole: ScanReport = serde_json::from_value(whole.report).unwrap();
-        println!(
-            "on {file_system}, the top of the disk as the start: {} files scanned, {} detected, {} files and {} folders skipped",
-            whole.stats.files_scanned,
-            whole.stats.detections,
-            whole.stats.files_skipped,
-            whole.stats.folders_skipped
-        );
-        assert_eq!(whole.stats.detections, 4, "the top of {file_system}");
-        assert!(
-            whole.stats.files_scanned >= 34,
-            "the top of {file_system}: {}",
-            whole.stats.files_scanned
-        );
-
-        // A start that is a file, and no folder.
-        let one = root.join("found").join("00000.bin");
-        let alone = client
-            .scan(vec![text(&one)], &mut |_| {})
-            .unwrap_or_else(|refused| {
-                panic!("a scan of one file on {file_system} was refused: {refused}")
-            });
-        let alone: ScanReport = serde_json::from_value(alone.report).unwrap();
-        println!(
-            "on {file_system}, one file as the start: {} scanned, {} detected",
-            alone.stats.files_scanned, alone.stats.detections
-        );
-        assert_eq!(
-            (alone.stats.files_scanned, alone.stats.detections),
-            (1, 1),
-            "one file on {file_system}"
-        );
-
-        // And what has to stay as it was. A link can lead to a disk as
-        // a whole, which is neither a folder nor a file, and no scan
-        // starts at one: nothing is read through such an opening. On
-        // the disk of Windows it is the question which these file
-        // systems do not answer that says so. Here the answer has to
-        // come from the second question, so it is tried here as well.
-        let link = dir.join(format!("to the whole disk with {file_system}"));
-        let made = std::os::windows::fs::symlink_file(format!(r"\\.\{}:", disk.letter), &link);
-        assert!(made.is_ok(), "the link could not be made: {made:?}");
-        let through_the_link = client.scan(vec![text(&link)], &mut |_| {});
-        println!(
-            "on {file_system}, a link that leads to the disk as a whole, as the start: {}",
-            match &through_the_link {
-                Ok(_) => "a report".to_owned(),
-                Err(refused) => format!("refused: {refused}"),
-            }
-        );
-        let Err(refused) = through_the_link else {
-            panic!("a whole disk with {file_system} was scanned as if it were a file");
-        };
-        assert_eq!(refused.code(), Some(ErrorCode::NotFound), "{refused}");
-
-        drop(client);
-        service.join().unwrap();
         drop(disk);
+    }
+
+    // The two that a disc has. Nothing can be written on a disc, so
+    // the tree is made before, and the image from it.
+    let for_a_disc = dir.join("for-a-disc");
+    tree(&for_a_disc.join("scanned"), 30, 4);
+    for (name, systems, called) in [("udf", 4, "UDF"), ("cdfs", 3, "CDFS")] {
+        let disc = Disc::make(&dir, &for_a_disc, name, systems);
+        println!(
+            "the image of a disc, laid out as {name}: Windows shows it as {} and calls its file system {}",
+            disc.top().display(),
+            disc.called
+        );
+        // That the two images are read by two different parts of
+        // Windows is what the test is for.
+        assert_eq!(disc.called, called, "the image laid out as {name}");
+        scans(&format!("a disc with {called}"), &disc.top(), false, &dir);
+        drop(disc);
     }
 }
