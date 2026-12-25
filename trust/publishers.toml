@@ -13,11 +13,11 @@
 #   such a file where it is unless it is told to take it all the same,
 #   because Windows may not start without one of its own files.
 # - It can name computers, revocation_hosts: the ones that may be asked
-#   whether a certificate of this publisher's chain was revoked, by a
-#   check that asks the network about listed signers only, which is the
-#   installed service's. A certificate that names any other computer for
-#   that is not asked about. A computer gets on here as a publisher does:
-#   by being seen, in the certificates of a real file.
+#   for the lists of revoked certificates of this publisher's chain, by
+#   a check that asks the network about listed signers only. Such a
+#   check asks at no other computer, whatever a certificate names. A
+#   computer gets on here as a publisher does: by being seen, in the
+#   certificates of a real file.
 #
 # The list is compiled into the program. A valid signature of a publisher
 # that is not here changes nothing.

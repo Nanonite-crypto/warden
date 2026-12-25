@@ -754,11 +754,15 @@ fn found(checked: Checked, place: Option<String>) -> Found {
             Found::Nothing
         }
         // The signature holds as far as Windows got; what it could not
-        // find out is whether a certificate was revoked.
+        // find out is whether a certificate was revoked. Windows turned
+        // the signature down for that, and the signer says so: where
+        // exactly Windows missed an answer, in the signer's chain or
+        // beside it, cannot be told from here.
         CERT_E_REVOCATION_FAILURE | CRYPT_E_REVOCATION_OFFLINE | CRYPT_E_NO_REVOCATION_CHECK => {
             match checked.signer {
                 Some(mut signer) => {
                     signer.revocation = Revocation::Unknown;
+                    signer.accepted = false;
                     Found::Valid { signer, place }
                 }
                 None => Found::Invalid {
@@ -937,6 +941,9 @@ unsafe fn signer_of(state: HANDLE) -> Option<Signer> {
         // SAFETY: `chain` is the live chain context read above.
         microsoft_root: unsafe { ends_in_a_microsoft_root(chain) },
         revocation,
+        // Whoever reads the answer that this state belongs to says
+        // otherwise where Windows turned the signature down.
+        accepted: true,
     })
 }
 
@@ -2479,5 +2486,149 @@ mod tests {
         assert!(matches!(asked, Asked::NothingToAsk(_)), "{asked:?}");
         assert!(network.looked_up.lock().unwrap().is_empty());
         assert_eq!(listener.calls.load(Ordering::SeqCst), 0);
+    }
+
+    /// The trust list that is compiled into the program names, for each
+    /// of its publishers, the computers that may be asked for the lists
+    /// of that publisher's chain. This holds it against the files of
+    /// those publishers that this machine has, and against Microsoft's
+    /// own computers: every certificate of such a chain below its root
+    /// has to name a list at one of the computers, and what is fetched
+    /// there with the check's own request has to be a list that Windows
+    /// takes for the certificate, and that does not name it.
+    ///
+    /// Each question is put as the check puts it, with nothing left
+    /// out but the first look at what Windows has stored: so it does
+    /// not matter here what Windows knows already.
+    ///
+    /// A machine without a network, and a computer that does not
+    /// answer, are no failure: the check then leaves a file as it was.
+    /// What fails this test is a certificate that names its list at a
+    /// computer that the entry does not name, or nowhere, and a list
+    /// that names a certificate. Then Microsoft has changed something,
+    /// and `trust/publishers.toml` has to follow.
+    #[test]
+    fn the_lists_of_the_listed_publishers_chains_are_where_the_trust_list_says() {
+        let list = TrustList::builtin().expect("the built-in list");
+        let verifier = Verifier::new(
+            TrustList::builtin().expect("the built-in list"),
+            Options {
+                network: Network::Never,
+            },
+        );
+        let windows = Windows::new(Options {
+            network: Network::AboutListed,
+        });
+        let requests = Requests::new();
+        let mut files = files_of_windows();
+        files.push(
+            PathBuf::from(
+                std::env::var_os("ProgramFiles(x86)")
+                    .unwrap_or_else(|| "C:\\Program Files (x86)".into()),
+            )
+            .join("Microsoft")
+            .join("Edge")
+            .join("Application")
+            .join("msedge.exe"),
+        );
+
+        let mut asked_about = std::collections::HashSet::new();
+        let (mut chains, mut not_revoked, mut unanswered) = (0, 0, 0);
+        let mut slow_in_a_row = 0;
+        'files: for path in files {
+            if !path.exists() {
+                continue;
+            }
+            let name = file_name(&wide(&path));
+            let examination = verifier.examine(&path, None, true);
+            for report in &examination.routes {
+                let Found::Valid { signer, .. } = &report.found else {
+                    continue;
+                };
+                let Some(publisher) = list.publisher_of(signer) else {
+                    println!(
+                        "{name}, {:?}: signed for {}, which is not on the list",
+                        report.route, signer.common_name
+                    );
+                    continue;
+                };
+                chains += 1;
+                for pair in signer.chain.windows(2) {
+                    let (certificate, issuer) = (&pair[0], &pair[1]);
+                    if !asked_about.insert((certificate.sha256.clone(), issuer.sha256.clone())) {
+                        continue;
+                    }
+                    let began = Instant::now();
+                    let came = authority::ask(
+                        &requests,
+                        &windows,
+                        certificate,
+                        issuer,
+                        &publisher.revocation_hosts,
+                        Duration::from_secs(6),
+                        &|| false,
+                    );
+                    let took = began.elapsed();
+                    println!(
+                        "{name}: {}, issued by {}: {came:?} after {took:?}",
+                        certificate.subject, issuer.subject
+                    );
+                    match came {
+                        Asked::NotRevoked(until) => {
+                            not_revoked += 1;
+                            slow_in_a_row = 0;
+                            // A list of Microsoft's says when it runs
+                            // out, and that is not yet.
+                            assert!(
+                                until.is_some_and(|until| until > SystemTime::now()),
+                                "{until:?}"
+                            );
+                        }
+                        Asked::NoAnswer(why) => {
+                            assert!(
+                                !why.contains("is no list for this certificate"),
+                                "{} answered with something that Windows does not take as the list for the certificate of {}: {why}",
+                                publisher.revocation_hosts.join(" or "),
+                                certificate.subject
+                            );
+                            unanswered += 1;
+                            slow_in_a_row = if took >= Duration::from_secs(1) {
+                                slow_in_a_row + 1
+                            } else {
+                                0
+                            };
+                        }
+                        Asked::NotNow(_) => unanswered += 1,
+                        Asked::Revoked => panic!(
+                            "the list that was fetched for the certificate of {} names it, in a chain that Windows calls good for {name}",
+                            certificate.subject
+                        ),
+                        Asked::NothingToAsk(why) => panic!(
+                            "nobody can be asked about the certificate of {} in the chain of {name}: {why}. If Microsoft has moved the list, the entry for {} in trust/publishers.toml has to name the new computer",
+                            certificate.subject, publisher.name
+                        ),
+                        Asked::Stopped => unreachable!("nothing stops this question"),
+                    }
+                    // Two questions in a row that waited for nothing:
+                    // a machine without a network, and no reason to
+                    // wait for every certificate.
+                    if slow_in_a_row >= 2 {
+                        println!("no network, by the look of it: nobody else is asked");
+                        break 'files;
+                    }
+                }
+            }
+        }
+        println!(
+            "{chains} chains of listed publishers with {} certificates below a root: {not_revoked} are not on the list that was fetched for them, {unanswered} got no answer",
+            asked_about.len()
+        );
+        if std::env::var("WARDEN_REQUIRE_SIGNED_FIXTURES").is_ok_and(|value| value == "1") {
+            assert!(
+                asked_about.len() >= 3,
+                "only {} certificates of listed publishers' chains were found on this machine",
+                asked_about.len()
+            );
+        }
     }
 }

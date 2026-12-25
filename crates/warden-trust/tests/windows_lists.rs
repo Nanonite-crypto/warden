@@ -9,7 +9,7 @@
 //! The rules of that are tested on every system, with a stand-in for
 //! Windows. These tests have no stand-in.
 //!
-//! The first needs a file that nobody hands out: one signed under a
+//! The test needs a file that nobody hands out: one signed under a
 //! chain whose certificates say that their lists are at an address of
 //! this machine. CI makes it, and the lists, on a machine that is
 //! thrown away afterwards (`.github/scripts/signed-test-files.ps1` and
@@ -18,9 +18,10 @@
 //! cases calls for. Without the variable it passes with a note, unless
 //! `WARDEN_REQUIRE_SIGNED_FIXTURES` is `1`, as it is in CI.
 //!
-//! The second asks about files of Microsoft's that are on the machine,
-//! with the trust list that is compiled into the program, and so asks
-//! Microsoft's own computers for their lists.
+//! What the lists of real publishers are like, and whether the
+//! computers that the built-in trust list names serve them, is asked
+//! of Microsoft's own computers by a test beside the code that asks
+//! Windows, in `src/windows.rs`.
 
 #![cfg(windows)]
 #![allow(clippy::unwrap_used)]
@@ -263,6 +264,13 @@ fn a_listed_signers_chain_is_asked_about_and_windows_judges_what_comes() {
         ]
     );
     assert_eq!(found.revocation, Revocation::Unknown);
+    // Windows calls the signature good as it is. That is the first of
+    // the two answers which the check puts together, and a computer
+    // can be set so that Windows does not give it.
+    assert!(
+        found.accepted,
+        "Windows on this machine turns a signature down when it cannot find out whether a certificate was revoked, so the check asks nobody, and the rest of this test has nothing to show"
+    );
     let root = found.chain[2].sha256.clone();
     let sha256 = by_itself.sha256.clone().expect("the file's SHA-256");
     let here = format!("revocation_hosts = [\"127.0.0.1:{PORT}\"]");
@@ -533,137 +541,4 @@ fn a_listed_signers_chain_is_asked_about_and_windows_judges_what_comes() {
             .trust
             .is_trusted()
     );
-}
-
-/// Files of Microsoft's that a Windows has, by the two publishers on
-/// the trust list.
-fn files_of_microsofts() -> Vec<PathBuf> {
-    let of = |variable: &str, otherwise: &str| {
-        PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| otherwise.into()))
-    };
-    let windows = of("SystemRoot", "C:\\Windows");
-    let programs = of("ProgramFiles", "C:\\Program Files");
-    let programs_x86 = of("ProgramFiles(x86)", "C:\\Program Files (x86)");
-    vec![
-        windows.join("System32").join("ntdll.dll"),
-        windows.join("System32").join("kernel32.dll"),
-        windows.join("System32").join("cmd.exe"),
-        windows.join("System32").join("whoami.exe"),
-        windows.join("System32").join("notepad.exe"),
-        windows.join("explorer.exe"),
-        programs.join("PowerShell").join("7").join("pwsh.exe"),
-        programs_x86
-            .join("Microsoft")
-            .join("Edge")
-            .join("Application")
-            .join("msedge.exe"),
-    ]
-}
-
-/// The trust list that is compiled into the program names, for each of
-/// its publishers, the computers that may be asked for the lists of
-/// that publisher's chain. This holds it against the files that this
-/// machine has: every certificate of their chains has to name a list at
-/// one of those computers, and no list may call one of them revoked.
-///
-/// The check asks Microsoft's computers for this, over the network. A
-/// machine without a network, or a computer of Microsoft's that does
-/// not answer, is no failure: the file is then left as it was, which is
-/// what a check does that could not ask. What fails this test is a
-/// certificate that names its list somewhere else, or nowhere, and a
-/// list that names a certificate.
-#[test]
-fn files_of_microsofts_are_asked_about_where_the_trust_list_says() {
-    let list = || TrustList::builtin().expect("the built-in list");
-    let never = Verifier::new(
-        list(),
-        Options {
-            network: Network::Never,
-        },
-    );
-    let asking = Verifier::new(
-        list(),
-        Options {
-            network: Network::AboutListed,
-        },
-    );
-    let (mut listed, mut known, mut cleared, mut unanswered) = (0, 0, 0, 0);
-    for path in files_of_microsofts() {
-        if !path.exists() {
-            println!("{}: not on this machine", path.display());
-            continue;
-        }
-        let by_itself = never.examine(&path, None, false);
-        if !matches!(reason(&by_itself), None | Some(Reason::RevocationUnknown)) {
-            println!(
-                "{}: not a listed publisher's: {:?}",
-                path.display(),
-                by_itself.trust
-            );
-            continue;
-        }
-        listed += 1;
-        let began = Instant::now();
-        let asked = asking.examine(&path, None, false);
-        let took = began.elapsed();
-        let chain = asked
-            .routes
-            .iter()
-            .find_map(|report| match &report.found {
-                Found::Valid { signer, .. } => Some(
-                    signer
-                        .chain
-                        .iter()
-                        .map(|certificate| certificate.subject.clone())
-                        .collect::<Vec<_>>()
-                        .join(" < "),
-                ),
-                _ => None,
-            })
-            .unwrap_or_default();
-        match (reason(&by_itself), reason(&asked)) {
-            (None, None) => {
-                known += 1;
-                println!("{}: Windows knew by itself ({chain})", path.display());
-            }
-            (Some(Reason::RevocationUnknown), None) => {
-                cleared += 1;
-                println!(
-                    "{}: cleared by lists that the check fetched, in {took:?} ({chain})",
-                    path.display()
-                );
-            }
-            (_, Some(Reason::RevocationUnknown)) => {
-                let why = detail(&asked);
-                assert!(
-                    !why.contains("does not name that computer"),
-                    "{}: a certificate of its chain names a list at a computer that trust/publishers.toml does not name for its publisher. Microsoft has moved a list, and the entry has to follow. {why}",
-                    path.display()
-                );
-                assert!(
-                    !why.contains("names no list")
-                        && !why.contains("names no computer")
-                        && !why.contains("could not be read for the place of its list"),
-                    "{}: the check can never find out about this chain. {why}",
-                    path.display()
-                );
-                unanswered += 1;
-                println!("{}: no answer in {took:?}: {why} ({chain})", path.display());
-            }
-            (before, after) => panic!(
-                "{}: a list calls a certificate of its chain revoked, or the answer changed for another reason: {before:?} became {after:?}: {:?}",
-                path.display(),
-                asked.trust
-            ),
-        }
-    }
-    println!(
-        "{listed} files of listed publishers: {known} that Windows knew about by itself, {cleared} cleared by lists that the check fetched, {unanswered} without an answer"
-    );
-    if required("WARDEN_REQUIRE_SIGNED_FIXTURES") {
-        assert!(
-            listed >= 4,
-            "only {listed} files of listed publishers were found"
-        );
-    }
 }

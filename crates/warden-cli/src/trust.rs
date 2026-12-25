@@ -1164,6 +1164,7 @@ mod tests {
             ],
             microsoft_root,
             revocation: Revocation::Checked,
+            accepted: true,
         }
     }
 

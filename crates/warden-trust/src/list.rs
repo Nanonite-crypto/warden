@@ -577,6 +577,7 @@ machine = "a test"
                 .collect(),
             microsoft_root,
             revocation: Revocation::Checked,
+            accepted: true,
         }
     }
 

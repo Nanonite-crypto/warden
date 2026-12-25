@@ -642,9 +642,11 @@ impl Verifier {
     /// has stored: about the signature in the file, about the file's
     /// hash in a catalogue, or about the signature of a package that
     /// vouches for the file. If it is a signature of a listed publisher
-    /// that holds, of which Windows cannot say whether a certificate
-    /// was revoked, every certificate of the signer's chain below the
-    /// root is asked about, as [the rules](crate::asking) allow. The answer
+    /// that Windows calls good, of which Windows cannot say whether a
+    /// certificate was revoked, every certificate of the signer's chain
+    /// below the root is asked about, as [the rules](crate::asking)
+    /// allow. A signature that Windows turned down for not knowing is
+    /// not asked about: the first of the two answers is missing then. The answer
     /// is then put together from two that are Windows': the signature
     /// holds, and none of those certificates is on its issuer's list
     /// now. One that is on its list makes the signature one that does
@@ -670,7 +672,16 @@ impl Verifier {
         };
         let asked = match self.list.publisher_of(&signer) {
             Some(publisher) if signer.revocation == Revocation::Unknown => {
-                if publisher.revocation_hosts.is_empty() {
+                if !signer.accepted {
+                    // The first of the two answers is missing: Windows
+                    // did not call this signature good. It may have
+                    // missed more than the lists of the signer's chain
+                    // can tell, the time stamp's certificates for one.
+                    Outcome::Stays(
+                        "nobody was asked, because Windows itself turned the signature down for not knowing that, as this computer is set to, and the check does not overrule it"
+                            .to_owned(),
+                    )
+                } else if publisher.revocation_hosts.is_empty() {
                     Outcome::Stays(
                         "nobody was asked, because the trust list names no computer that may be asked about this publisher's certificates"
                             .to_owned(),
@@ -1315,6 +1326,7 @@ pub mod stand_in {
             ],
             microsoft_root,
             revocation: Revocation::Checked,
+            accepted: true,
         }
     }
 }
@@ -1685,6 +1697,36 @@ machine = "a test"
         assert_eq!(reason(&trust), Some(Reason::RevocationUnknown));
         assert!(detail(&trust).ends_with("was revoked"), "{trust:?}");
         assert_eq!(answers.embedded_asked.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn a_signature_that_windows_turned_down_for_not_knowing_has_nobody_asked() {
+        // A computer can be set so that Windows turns a signature down
+        // when it cannot find out whether a certificate was revoked.
+        // The check then knows who signed, and does not know what
+        // Windows missed. It asks nobody, and does not put together an
+        // answer that Windows did not give.
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let path = write(&dir, "tool.exe", &signed_executable());
+        let mut turned_down = not_known(listed());
+        turned_down.accepted = false;
+        let (verifier, answers, _) = asks(
+            list_that_names_a_computer(),
+            Answers {
+                embedded: valid(turned_down),
+                authority: Authority(Box::new(|_, _, _| panic!("nobody is asked"))),
+                ..Answers::default()
+            },
+        );
+        let trust = verifier.trust(&path, None);
+        assert_eq!(reason(&trust), Some(Reason::RevocationUnknown));
+        assert!(
+            detail(&trust).ends_with(
+                ": nobody was asked, because Windows itself turned the signature down for not knowing that, as this computer is set to, and the check does not overrule it"
+            ),
+            "{trust:?}"
+        );
+        assert_eq!(answers.authority_asked.load(Ordering::SeqCst), 0);
     }
 
     #[test]

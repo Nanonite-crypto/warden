@@ -96,6 +96,15 @@ pub struct Signer {
     pub microsoft_root: bool,
     /// Whether the chain was checked for revocation.
     pub revocation: Revocation,
+    /// Whether Windows itself called the signature good. Not so where
+    /// it turned the signature down for one thing alone, that it could
+    /// not find out whether a certificate was revoked, as a computer
+    /// can be set to do. Such a signature still says who signed, and
+    /// counts for where a file comes from. A check that asks about
+    /// listed signers does not ask about it: what exactly Windows
+    /// missed there is not for the check to guess.
+    #[serde(skip)]
+    pub accepted: bool,
 }
 
 /// What one route found.
