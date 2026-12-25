@@ -678,3 +678,161 @@ fn probe_what_windows_asks_and_of_whom() {
         seen = newly(&seen, "after F");
     }
 }
+
+/// Takes every call at `port` and never answers. Says how many came.
+fn hangs(port: u16) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let came = Arc::new(AtomicUsize::new(0));
+    let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    let count = Arc::clone(&came);
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for stream in listener.incoming().flatten() {
+            count.fetch_add(1, Ordering::SeqCst);
+            held.push(stream);
+        }
+    });
+    came
+}
+
+/// Serves the files of `folder` at `port`, one request a call, and
+/// keeps what each caller sent.
+fn serves(port: u16, folder: PathBuf) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
+    use std::io::{Read, Write};
+    use std::sync::{Arc, Mutex};
+
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    let kept = Arc::clone(&asked);
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+            let mut request = Vec::new();
+            let mut piece = [0_u8; 1024];
+            while !request.windows(4).any(|four| four == b"\r\n\r\n") && request.len() < 8192 {
+                match stream.read(&mut piece) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => request.extend_from_slice(&piece[..read]),
+                }
+            }
+            let text = String::from_utf8_lossy(&request).into_owned();
+            let path = text
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("/")
+                .trim_start_matches('/')
+                .to_owned();
+            kept.lock().unwrap().push(text.replace("\r\n", " | "));
+            let answer = match std::fs::read(folder.join(&path)) {
+                Ok(bytes) if !path.contains("..") && !path.is_empty() => {
+                    let mut answer = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/pkix-crl\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        bytes.len()
+                    )
+                    .into_bytes();
+                    answer.extend_from_slice(&bytes);
+                    answer
+                }
+                _ => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_vec(),
+            };
+            let _ = stream.write_all(&answer);
+        }
+    });
+    asked
+}
+
+#[test]
+fn probe_what_a_question_about_a_certificate_does() {
+    use std::sync::atomic::Ordering;
+
+    let Some(folder) = std::env::var_os("WARDEN_PROBE_FILES").map(PathBuf::from) else {
+        println!("PROBE2 no certificates were made for this probe");
+        return;
+    };
+    let der = |name: &str| std::fs::read(folder.join(format!("{name}.cer"))).unwrap();
+    let root = der("root");
+    let came = hangs(47912);
+    let asked = serves(47913, folder.clone());
+    let chain = |name: &str| vec![der(name), root.clone()];
+    let ask = |label: &str, name: &str, network: bool, limit: u32| {
+        let started = Instant::now();
+        for line in revocation(&chain(name), network, limit) {
+            println!("PROBE2 {label}: {line}");
+        }
+        println!(
+            "PROBE2   {} ms in all; calls taken and never answered so far: {}; requests served so far: {}",
+            started.elapsed().as_millis(),
+            came.load(Ordering::SeqCst),
+            asked.lock().unwrap().len()
+        );
+    };
+    for name in ["a", "b", "c", "d", "e", "f", "g"] {
+        for address in addresses(&der(name)) {
+            println!("PROBE2 certificate {name} names {address}");
+        }
+    }
+    let before = stored();
+
+    ask(
+        "1. nothing listens at its address, limit 5 s",
+        "a",
+        true,
+        5_000,
+    );
+    ask("2. the same once more", "a", true, 5_000);
+    ask(
+        "3. its address takes the call and never answers, limit 3 s",
+        "b",
+        true,
+        3_000,
+    );
+    ask("4. the same once more, limit 3 s", "b", true, 3_000);
+    ask("5. the same without the network", "b", false, 3_000);
+    ask(
+        "6. its address serves a list that does not name it",
+        "c",
+        true,
+        5_000,
+    );
+    ask("7. the same without the network", "c", false, 5_000);
+    ask(
+        "8. its address serves a list that names it",
+        "d",
+        true,
+        5_000,
+    );
+    ask("9. the same without the network", "d", false, 5_000);
+    ask("10. it names no address", "e", true, 5_000);
+    ask(
+        "11. its address says that there is no such list",
+        "f",
+        true,
+        5_000,
+    );
+    ask(
+        "12. its address serves bytes that are no list",
+        "g",
+        true,
+        5_000,
+    );
+    ask(
+        "13. a limit of 0, with a list that does not name it",
+        "c",
+        true,
+        0,
+    );
+
+    for request in asked.lock().unwrap().iter() {
+        println!(
+            "PROBE2 a request that was served: {}",
+            &request[..request.len().min(400)]
+        );
+    }
+    newly(
+        &before,
+        "after the questions about the certificates made here",
+    );
+}

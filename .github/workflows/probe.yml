@@ -25,5 +25,10 @@ jobs:
         shell: bash
         run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
       - uses: Swatinem/rust-cache@v2
+      - name: Make certificates that name addresses on this machine
+        shell: pwsh
+        run: ./.github/scripts/probe-revocation-files.ps1 -Out "$env:RUNNER_TEMP/warden-probe"
       - name: Run the probe
-        run: cargo test -p warden-trust --locked --lib probe -- --nocapture --test-threads=1
+        run: cargo test -p warden-trust --locked --lib probe_what_a_question -- --nocapture --test-threads=1
+        env:
+          WARDEN_PROBE_FILES: ${{ runner.temp }}/warden-probe
