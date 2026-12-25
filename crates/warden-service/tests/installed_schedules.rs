@@ -37,9 +37,10 @@
 //!   setting switched on. The service is the system then, the lists
 //!   are those of Microsoft's own computers, and Windows judges them
 //!   in the service's process. The line in the log says for how many
-//!   files more the check vouched. And a scan that a caller asks for:
-//!   the service reads for the caller with the caller's rights, and
-//!   asks about a certificate with its own.
+//!   files more the check vouched. And a scan that a caller asks for,
+//!   of a copy of a program of Windows, once with the lists off and
+//!   once with them on: the service reads for the caller with the
+//!   caller's rights, and asks about a certificate with its own.
 //! - "Everything": the installed service asks Windows which drives
 //!   there are, and starts at each. An administrator stops that scan
 //!   once it runs, since a runner's drives are large.
@@ -333,6 +334,45 @@ fn the_computers_of_the_lists() -> Vec<(String, Result<Duration, String>)> {
             (computer, reached.map(|()| began.elapsed()))
         })
         .collect()
+}
+
+/// A scan of `folder` through the installed service that a caller asks
+/// for: the second user where there is one, and the test itself where
+/// there is none. Who asked, in words, and the report or why there is
+/// none.
+fn a_callers_scan(
+    second: Option<&(second::User, second::LoggedOn)>,
+    administrator: &mut Client<Stream>,
+    endpoint: &Endpoint,
+    folder: &Path,
+) -> (String, Result<ScanReport, String>) {
+    let (who, scanned) = match second {
+        Some((user, logged_on)) => {
+            let stream = logged_on.act(|| endpoint.connect()).unwrap();
+            let mut second_user = Client::connect(stream, "test").unwrap();
+            (
+                format!("the second user, {}", user.sid),
+                second_user.scan(vec![text(folder)], &mut |_| {}),
+            )
+        }
+        None => (
+            "the test itself, with an administrator's rights".to_owned(),
+            administrator.scan(vec![text(folder)], &mut |_| {}),
+        ),
+    };
+    let report = scanned
+        .map_err(|error| error.to_string())
+        .map(|result| serde_json::from_value(result.report).unwrap());
+    (who, report)
+}
+
+/// "1 file", "2 files".
+fn files_in_words(files: u64) -> String {
+    if files == 1 {
+        "1 file".to_owned()
+    } else {
+        format!("{files} files")
+    }
 }
 
 /// The answers of the check of who signed a file in a report: for each
@@ -1224,6 +1264,70 @@ fn the_installed_service_runs_its_schedules_by_the_computers_clock() {
         }
     }
     let all_reached = !computers.is_empty() && computers.iter().all(|(_, reached)| reached.is_ok());
+
+    // A scan that a caller asks for, first with the lists still
+    // switched off: of a copy of a program of Windows, in a folder
+    // that the users of the computer can read. The rule of the bundle
+    // matches it as it matches every file. What the check says of it
+    // now is held against what it says with the lists on.
+    let signed = places.join("signed");
+    fs::create_dir(&signed).unwrap();
+    let of_windows =
+        PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()))
+            .join("System32")
+            .join("cmd.exe");
+    let copy = signed.join("a copy of a program of Windows.exe");
+    let copied = match fs::copy(&of_windows, &copy) {
+        Ok(_) => true,
+        Err(error) => {
+            println!(
+                "STEP 5 RESULT a caller's scan: NOT TRIED. {} could not be copied by the \
+                 test: {error}",
+                of_windows.display()
+            );
+            false
+        }
+    };
+    // What the check said of the copy in a report, in the report's own
+    // words.
+    let of_the_copy = |report: &ScanReport| -> Option<TrustAnswer> {
+        answers_in(report)
+            .into_iter()
+            .find(|(path, _)| path.file_name() == copy.file_name())
+            .map(|(_, answer)| answer.clone())
+    };
+    let with_the_lists_off_for_a_caller = copied
+        .then(|| a_callers_scan(second.as_ref(), &mut administrator, &endpoint, &signed))
+        .and_then(|(who, report)| match report {
+            Ok(report) => {
+                let said = of_the_copy(&report);
+                println!(
+                    "STEP 5 a caller's scan with the lists off, asked for by {who}: the check \
+                     says of itself {:?}; it was asked about {} and vouched for {}. Of the \
+                     copy of {}: {said:?}",
+                    report.trust_check,
+                    files_in_words(report.stats.trust_checks),
+                    report.stats.files_trusted,
+                    of_windows.display()
+                );
+                if report.trust_check.as_ref().map(|check| check.network) != Some(NetworkUse::Never)
+                {
+                    wrong.push(format!(
+                        "the lists were switched off, and the report of a caller's scan does \
+                         not say that its check asked nobody: {:?}",
+                        report.trust_check
+                    ));
+                }
+                said
+            }
+            Err(error) => {
+                wrong.push(format!(
+                    "a scan that {who} asked for with the lists off was not run: {error}"
+                ));
+                None
+            }
+        });
+
     let answered = administrator.set(Setting::RevocationLists(true)).unwrap();
     let scans_with = administrator
         .status()
@@ -1375,108 +1479,90 @@ fn the_installed_service_runs_its_schedules_by_the_computers_clock() {
         }
     }
 
-    // A scan that a caller asks for, with the lists on. The service
+    // The same scan of the caller's, with the lists on. The service
     // reads for a caller with the caller's rights, which it has on
     // around each opening and at no other time; the question about a
     // certificate is asked with the service's own. A check that found
     // itself asking with somebody's rights on would ask nobody, and
-    // its answer would say so. The file is a copy of a program of
-    // Windows, in a folder that the users of the computer can read,
-    // and the rule of the bundle matches it as it matches every file.
-    let signed = places.join("signed");
-    fs::create_dir(&signed).unwrap();
-    let of_windows =
-        PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()))
-            .join("System32")
-            .join("cmd.exe");
-    let copy = signed.join("a copy of a program of Windows.exe");
-    match fs::copy(&of_windows, &copy) {
-        Err(error) => println!(
-            "STEP 5 RESULT a caller's scan with the lists on: NOT TRIED. {} could not be \
-             copied by the test: {error}",
-            of_windows.display()
-        ),
-        Ok(_) => {
-            let (who, scanned) = match &second {
-                Some((user, logged_on)) => {
-                    let stream = logged_on.act(|| endpoint.connect()).unwrap();
-                    let mut second_user = Client::connect(stream, "test").unwrap();
-                    (
-                        format!("the second user, {}", user.sid),
-                        second_user.scan(vec![text(&signed)], &mut |_| {}),
-                    )
+    // its answer would say so.
+    if copied {
+        let (who, report) = a_callers_scan(second.as_ref(), &mut administrator, &endpoint, &signed);
+        match report {
+            Err(error) => wrong.push(format!(
+                "a scan that {who} asked for with the lists on was not run: {error}"
+            )),
+            Ok(report) => {
+                let said = of_the_copy(&report);
+                println!(
+                    "STEP 5 RESULT a caller's scan with the lists on, asked for by {who}: the \
+                     check says of itself {:?}; it was asked about {} and vouched for {}. Of \
+                     the copy of {}: {said:?}. With the lists off it had said: \
+                     {with_the_lists_off_for_a_caller:?}",
+                    report.trust_check,
+                    files_in_words(report.stats.trust_checks),
+                    report.stats.files_trusted,
+                    of_windows.display()
+                );
+                if report.trust_check.as_ref().map(|check| check.network)
+                    != Some(NetworkUse::ListedSigners)
+                {
+                    wrong.push(format!(
+                        "the lists were switched on, and the report of a caller's scan does \
+                         not say that its check fetches them: {:?}",
+                        report.trust_check
+                    ));
                 }
-                None => (
-                    "the test itself, with an administrator's rights".to_owned(),
-                    administrator.scan(vec![text(&signed)], &mut |_| {}),
-                ),
-            };
-            match scanned {
-                Err(error) => wrong.push(format!(
-                    "a scan that {who} asked for with the lists on was not run: {error}"
-                )),
-                Ok(result) => {
-                    let report: ScanReport = serde_json::from_value(result.report).unwrap();
-                    let answers = answers_in(&report);
-                    let of_the_copy = answers
-                        .iter()
-                        .find(|(path, _)| path.file_name() == copy.file_name())
-                        .map(|(_, answer)| *answer);
-                    println!(
-                        "STEP 5 RESULT a caller's scan with the lists on, asked for by {who}: \
-                         the check says of itself {:?}; it was asked about {} files and \
-                         vouched for {}. Of the copy of {}: {of_the_copy:?}",
-                        report.trust_check,
-                        report.stats.trust_checks,
-                        report.stats.files_trusted,
-                        of_windows.display()
-                    );
-                    if report.trust_check.as_ref().map(|check| check.network)
-                        != Some(NetworkUse::ListedSigners)
+                for (path, answer) in answers_in(&report) {
+                    if let TrustAnswer::NotTrusted { detail, .. } = answer
+                        && detail.contains("acts for somebody else")
                     {
                         wrong.push(format!(
-                            "the lists were switched on, and the report of a caller's scan \
-                             does not say that its check fetches them: {:?}",
-                            report.trust_check
+                            "in a scan that {who} asked for, the check of who signed a file \
+                             found itself with somebody's rights on when it was to ask about \
+                             a certificate, for {}: {detail}",
+                            path.display()
                         ));
                     }
-                    for (path, answer) in &answers {
-                        if let TrustAnswer::NotTrusted { detail, .. } = answer
-                            && detail.contains("acts for somebody else")
-                        {
-                            wrong.push(format!(
-                                "in a scan that {who} asked for, the check of who signed a \
-                                 file found itself with somebody's rights on when it was to \
-                                 ask about a certificate, for {}: {detail}",
-                                path.display()
-                            ));
-                        }
+                }
+                // Whether the lists made the difference for this file
+                // is known only where it was not vouched for without
+                // them: Windows may have stored what there is to know
+                // about a program of its own.
+                let was_open = matches!(
+                    &with_the_lists_off_for_a_caller,
+                    Some(TrustAnswer::NotTrusted { reason, .. }) if reason == "revocation_unknown"
+                );
+                match (&said, was_open) {
+                    (Some(TrustAnswer::Trusted { .. }), true) => println!(
+                        "STEP 5 RESULT a file of a caller's scan, cleared by a list that the \
+                         service fetched: with the lists off Windows did not know whether a \
+                         certificate of the copy's signature was revoked, and with them on \
+                         the copy was vouched for and is not reported"
+                    ),
+                    (Some(TrustAnswer::Trusted { .. }), false) => println!(
+                        "STEP 5 RESULT a file of a caller's scan, cleared by a list that the \
+                         service fetched: NOT SHOWN. The copy was vouched for with the lists \
+                         on, and nothing was open about it with the lists off"
+                    ),
+                    (Some(TrustAnswer::NotTrusted { reason, detail }), _) if all_reached => {
+                        wrong.push(format!(
+                            "a copy of a program of Windows was not vouched for in a scan \
+                             that {who} asked for with the lists on, though the test's own \
+                             process reached every computer that the trust list names: \
+                             {reason}: {detail}"
+                        ));
                     }
-                    match of_the_copy {
-                        Some(TrustAnswer::Trusted { .. }) => println!(
-                            "STEP 5 RESULT a file of a caller's scan, with the lists on: the \
-                             copy was vouched for, and is not reported"
-                        ),
-                        Some(TrustAnswer::NotTrusted { reason, detail }) if all_reached => {
-                            wrong.push(format!(
-                                "a copy of a program of Windows was not vouched for in a scan \
-                                 that {who} asked for with the lists on, though the test's own \
-                                 process reached every computer that the trust list names: \
-                                 {reason}: {detail}"
-                            ));
-                        }
-                        Some(TrustAnswer::NotTrusted { reason, detail }) => println!(
-                            "STEP 5 RESULT a file of a caller's scan, with the lists on: NOT \
-                             SHOWN. The copy was not vouched for ({reason}: {detail}), and \
-                             the test's own process did not reach every computer that the \
-                             trust list names either"
-                        ),
-                        None => wrong.push(format!(
-                            "the check of who signed a file was not asked about the copy of a \
-                             program of Windows in a scan that {who} asked for: {:?}",
-                            report.stats
-                        )),
-                    }
+                    (Some(TrustAnswer::NotTrusted { reason, detail }), _) => println!(
+                        "STEP 5 RESULT a file of a caller's scan, with the lists on: NOT \
+                         SHOWN. The copy was not vouched for ({reason}: {detail}), and the \
+                         test's own process did not reach every computer that the trust list \
+                         names either"
+                    ),
+                    (None, _) => wrong.push(format!(
+                        "the check of who signed a file was not asked about the copy of a \
+                         program of Windows in a scan that {who} asked for: {:?}",
+                        report.stats
+                    )),
                 }
             }
         }

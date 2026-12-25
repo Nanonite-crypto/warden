@@ -635,9 +635,9 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
     // The settings. They are the first thing that the service keeps
     // from one run to the next, and changing one is the first request
     // that takes an administrator's rights: it changes what the service
-    // does for everybody. The one setting so far is whether scans look
-    // inside archives, so there is a folder whose one threat is inside
-    // one. Users may read the folder.
+    // does for everybody. The setting that is tried here is whether
+    // scans look inside archives, so there is a folder whose one threat
+    // is inside one. Users may read the folder.
     let (_keep_packed, packed) = folder();
     icacls(&packed, &["/grant", &format!("{USERS}:(OI)(CI)RX")]);
     tree(&packed, 2, 0);

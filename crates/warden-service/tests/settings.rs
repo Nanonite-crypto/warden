@@ -817,8 +817,8 @@ fn a_file_of_settings_from_a_newer_warden_is_left_as_it_is() {
     let (server, log) = server_keeping(scanner(), Config::installed(), &state);
     let (mut admin, service) = caller_from(&server, administrator(ADMINISTRATOR));
 
-    // The defaults hold, which for the one setting is the safe side,
-    // and everybody who asks is told why.
+    // The defaults hold, as the program comes, and everybody who asks
+    // is told why.
     let (settings, notes) = admin.settings().unwrap();
     assert_eq!(settings, Settings::default());
     assert_eq!(notes.len(), 1);

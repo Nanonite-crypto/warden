@@ -42,12 +42,18 @@
 //!   program that runs as the system can get privileges back in other
 //!   ways.
 //!
-//! It asks nothing of the network either. The one thing a scan uses the
-//! network for is the question whether a certificate was revoked, and
-//! the address for that comes out of the file that is being scanned.
-//! The installed service goes by what Windows has stored: a certificate
-//! that Windows has nothing stored about counts as not checked, and its
-//! file is not trusted.
+//! And Windows asks nothing of the network for it. The one thing a
+//! scan uses the network for is the question whether a certificate was
+//! revoked, and the address that Windows would call for that comes out
+//! of the file that is being scanned. So Windows checks a signature for
+//! the installed service with what it has stored, and a certificate
+//! that it has nothing stored about counts as not checked. Where that
+//! is the certificate of a publisher on the trust list, in a signature
+//! that holds, the service can find out itself: it has a second check
+//! beside its scanner's own, which fetches the issuer's list of revoked
+//! certificates from a computer that the trust list names and has
+//! Windows judge it. A setting, for administrators, says whether a
+//! scan asks that check or the one that asks nobody.
 //!
 //! [`Config::installed`]: crate::Config::installed
 
