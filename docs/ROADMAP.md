@@ -3910,6 +3910,21 @@ machine. So scans on a schedule are still for nobody but a test.
 | The two files do not agree: what is remembered about a number that no schedule has is dropped. The log | When the service starts, when a schedule is set, and when one is taken back | A file of notes with two numbers that no schedule has; a start at which the two agree, which writes nothing |
 | The service is given its clock | `clock.rs`: a reading is the local date and time of day, the same instant in UTC, and a count of time that no setting of a clock moves. A local time that is more than 14 hours ahead of UTC or more than 12 behind is not believed, and UTC is taken. The computer's own clock asks Windows for the time in UTC and for what the zone that is set at that moment makes of it, and a Unix for the same after having it read its zone anew | The check, at both ends and a minute beyond each. The computer's own clock is read once by a test, on both systems, in whatever zone the machine is set to |
 
+*A folder where the file system gives no number.* When a schedule is
+set, the folder that the caller's path led to and the folder at its
+place are compared by their numbers, to see that nothing was put
+there between the two openings. On FAT32 and exFAT a folder has no
+such number, so nothing is compared there, and the schedule is taken
+all the same: it means whatever is at the place when its time comes.
+The review of [the mend for scans on such a
+disk](#after-that-a-stick-and-a-disc) read that in the code and asked
+for it with the real thing. On this branch the test of that mend sets
+a schedule for a folder on each of its two disks, lets its scan run,
+takes the disk away and lets the scan of the next night run, which
+says that the drive is not there.
+[TESTING.md](TESTING.md#scans-that-are-set-for-a-time-of-day) has
+what it holds the service to.
+
 **The third step: the way to a file's package.**
 
 | The layout asked for | What was built | Where it is shown |

@@ -3916,6 +3916,40 @@ the test makes, nine names of 200 bytes deep. That takes a path which
 Windows does not take from a program as it is, so that one test is for
 other systems.
 
+**A folder on a stick.** [The test of a stick and a
+disc](#where-a-scan-through-the-service-starts) has Windows make a
+disk with FAT32 and one with exFAT. On this branch it also sets a
+schedule for a folder on each, with the real answers of Windows about
+the folder and a clock that the test turns. When a schedule is set,
+the folder that the caller's path led to and the folder at its place
+are compared by their numbers, so that a folder which was put there
+between the two openings is seen. Neither file system gives a folder
+such a number, so there is nothing to compare, and the schedule is
+taken all the same: a schedule keeps no number, and means whatever is
+at its place when its time comes. The test holds the service to that,
+and to three things more: the scan at three reads the folder, 34
+files with the 4 that the signatures name and no place passed over;
+the disk is then taken away, with the schedule still set, as a stick
+is pulled out; and the scan of the next night reads nothing, counts
+one place that was not scanned, and has one line in the log for it,
+which ends with "the drive that it is on is not there". The review of
+the mend for such disks had read that in the code and asked for it
+with the real thing. The trial on the branch of the phase's fourth
+piece asked first, with a smaller folder, and printed in its run of
+`62096e1`, where the three numbers of a scan are its files, its
+findings and the places that it did not scan:
+
+```text
+TRIAL [administrator, fat32] a schedule for a folder on the disk: taken
+TRIAL [administrator, fat32] its scan that night: Finished; ended in time: true; Some((7, 2, 0))
+TRIAL [administrator, fat32] its scan the night after the disk was taken away: Finished; ended in time: true; Some((0, 0, 1))
+TRIAL [administrator, fat32] what the log says of it: ["scan 2: a place of schedule 1 was not scanned: \\\\?\\Volume{5bc3e332-0000-0000-0000-010000000000}\\scanned: the drive that it is on is not there", "scan 2: nothing was scanned; 1 of the 1 place of schedule 1 was not scanned"]
+TRIAL [administrator, exfat] a schedule for a folder on the disk: taken
+TRIAL [administrator, exfat] its scan that night: Finished; ended in time: true; Some((7, 2, 0))
+TRIAL [administrator, exfat] its scan the night after the disk was taken away: Finished; ended in time: true; Some((0, 0, 1))
+TRIAL [administrator, exfat] what the log says of it: ["scan 2: a place of schedule 1 was not scanned: \\\\?\\Volume{5bc3e30a-0000-0000-0000-010000000000}\\scanned: the drive that it is on is not there", "scan 2: nothing was scanned; 1 of the 1 place of schedule 1 was not scanned"]
+```
+
 **Changes to the code.** 138 were made on Linux to see whether a test
 fails: 74 to the code of the first step, which is the two files and
 the rule's question, and 64 to that of the second. Each makes a test

@@ -17,7 +17,9 @@
 //! small disks in files, and two images of a disc, which Windows shows
 //! in a drive. It scans on each through the service in memory, asks
 //! the service to leave a folder there out of its scans, which the
-//! service has to refuse, and takes the media away again. A disk or a disc that appears under a letter of
+//! service has to refuse, sets a schedule for a folder on each disk,
+//! which the service takes, and takes the media away again: a disk
+//! while its schedule is still set, to see what the next scan says. A disk or a disc that appears under a letter of
 //! its own changes the machine for as long as the test runs, and the
 //! tools need an administrator, so the test runs only where the
 //! variable `WARDEN_DISK_TESTS` says in as many words that the machine
@@ -34,11 +36,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use warden_engine::{CancelToken, NoObserver, ScanReport};
-use warden_ipc::{ClientError, ErrorCode};
+use warden_ipc::{ClientError, Days, ErrorCode, ToScan};
 use warden_service::Config;
+use warden_service::places::of_this_computer;
 
 use common::{
-    administrator, caller, caller_from, folder, scanner, second, server, server_keeping, text, tree,
+    Turned, administrator, caller, caller_from, folder, scanner, second, server,
+    server_by_the_clock, server_keeping, text, tree,
 };
 
 /// Whether this machine may be given a disk for the length of a test.
@@ -401,6 +405,106 @@ fn the_list_does_not_take_it(medium: &str, top: &Path, said: &str) {
     service.join().unwrap();
 }
 
+/// A schedule for a folder on a disk with one of the two file systems
+/// of a stick, and what its scans say: with the disk there, and after
+/// the disk was taken away. A schedule means whatever is at its place
+/// when its time comes, so it keeps no number of the folder, and a
+/// file system that gives none is no reason to refuse it. The clock is
+/// the test's: it turns it minute by minute, and the service looks at
+/// it each minute, as the program that runs it does.
+fn a_schedule_of_a_folder_on(file_system: &str, disk: Disk) {
+    let (_keep, state) = folder();
+    let clock = Turned::at("2026-12-24 02:50");
+    let (server, log) = server_by_the_clock(
+        scanner(),
+        Config::installed(),
+        &state,
+        of_this_computer(),
+        clock.clone(),
+    );
+    let (mut admin, service) = caller_from(&server, administrator("S-1-5-21-7-7-7-500"));
+    let minutes_pass_until = |local: &str| {
+        let format = time::macros::format_description!("[year]-[month]-[day] [hour]:[minute]");
+        let mut shown = clock.shown();
+        assert!(shown.as_str() <= local, "{shown} is after {local}");
+        while shown != local {
+            let moment = time::PrimitiveDateTime::parse(&shown, format).unwrap();
+            shown = (moment + time::Duration::minutes(1))
+                .format(format)
+                .unwrap();
+            clock.turn_to(&shown);
+            server.look_at_the_clock();
+        }
+        assert!(
+            server.wait_for_the_schedules(std::time::Duration::from_secs(60)),
+            "a scan on a schedule did not end"
+        );
+    };
+
+    let place = disk.top().join("scanned");
+    let set = admin.schedule(
+        Days::Daily,
+        "03:00".parse().unwrap(),
+        ToScan::Folders(vec![text(&place)]),
+    );
+    println!(
+        "on a disk with {file_system}, a schedule for a folder there: {}",
+        match &set {
+            Ok(_) => "taken".to_owned(),
+            Err(refused) => format!("refused: {refused}"),
+        }
+    );
+    assert!(set.is_ok(), "on a disk with {file_system}");
+
+    // The service has started, the wait after its start is over, and
+    // three o'clock comes.
+    server.look_at_the_clock();
+    minutes_pass_until("2026-12-24 03:00");
+    let told = admin.history(0).unwrap();
+    assert_eq!(told.scans.len(), 1, "{told:#?}");
+    let end = told.scans[0].end.as_ref().unwrap();
+    println!(
+        "on a disk with {file_system}, its scan that night: {} files, {} detected, {} places not scanned",
+        end.files, end.detected, end.places_not_scanned
+    );
+    assert_eq!(
+        (end.files, end.detected, end.places_not_scanned),
+        (34, 4, 0),
+        "on a disk with {file_system}"
+    );
+
+    // The disk is taken away, as a stick is pulled out, and the next
+    // night comes.
+    drop(disk);
+    minutes_pass_until("2026-12-25 03:00");
+    let told = admin.history(0).unwrap();
+    assert_eq!(told.scans.len(), 2, "{told:#?}");
+    let end = told.scans[1].end.as_ref().unwrap();
+    let said: Vec<String> = log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|line| line.starts_with("scan 2: a place of schedule 1 was not scanned: "))
+        .cloned()
+        .collect();
+    println!(
+        "on a disk with {file_system}, its scan the night after the disk was taken away: {} files, {} places not scanned; the log: {said:?}",
+        end.files, end.places_not_scanned
+    );
+    assert_eq!(
+        (end.files, end.detected, end.places_not_scanned),
+        (0, 0, 1),
+        "after the disk with {file_system} was taken away"
+    );
+    assert!(
+        matches!(said.as_slice(), [line] if line.ends_with(": the drive that it is on is not there")),
+        "{said:?}"
+    );
+
+    drop(admin);
+    service.join().unwrap();
+}
+
 // One test, and not one for each medium: the tests of one file run at
 // the same time, and two that make disks would get in each other's way.
 #[test]
@@ -431,7 +535,9 @@ fn a_scan_through_the_service_goes_through_on_a_stick_and_on_a_disc() {
             &disk.top(),
             &format!("its file system ({called}) gives a folder no number that stays with it"),
         );
-        drop(disk);
+        // The last thing asked of a disk, because it takes the disk
+        // away.
+        a_schedule_of_a_folder_on(file_system, disk);
     }
 
     // The two that a disc has. Nothing can be written on a disc, so
