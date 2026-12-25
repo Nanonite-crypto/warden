@@ -896,9 +896,13 @@ function Invoke-FirstRun {
         throw "$LongFolder is no folder."
     }
     # The minutes of the two schedules are ten minutes from now at the
-    # most, and have to fall on one day, by one clock.
+    # most. Beside a machine they are to fall on one day, by one clock,
+    # for whoever reads the times and starts the machine again. A
+    # rehearsal starts at any hour: nobody reads a clock there, and the
+    # checks go by whole moments, each with its day.
     $now = Get-Date
-    if (($now.Hour -eq 23) -or (($now.Hour -eq 0) -and ($now.Minute -lt 15))) {
+    $nearMidnight = ($now.Hour -eq 23) -or (($now.Hour -eq 0) -and ($now.Minute -lt 15))
+    if ($nearMidnight -and (-not $Rehearsal)) {
         throw 'it is between 23:00 and 00:15 by this machine''s clock: the minutes of the two schedules could fall on two days. Start the script later.'
     }
     $zone = [System.TimeZoneInfo]::Local
