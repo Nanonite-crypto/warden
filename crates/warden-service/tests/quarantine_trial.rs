@@ -59,8 +59,8 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CreateFileW, CreateHardLinkW, DELETE, FILE_ADD_FILE,
-    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO, FILE_DISPOSITION_FLAG_DELETE,
-    FILE_DISPOSITION_FLAG_FORCE_IMAGE_SECTION_CHECK,
+    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO,
+    FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_FORCE_IMAGE_SECTION_CHECK,
     FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
     FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_EXECUTE, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
@@ -288,6 +288,35 @@ fn not_read_only(file: &OwnedHandle) -> io::Result<()> {
         size_of::<FILE_BASIC_INFO>(),
     )
 }
+
+/// Puts the read-only mark on the open file, through its handle.
+fn read_only_again(file: &OwnedHandle) -> io::Result<()> {
+    let how = FILE_BASIC_INFO {
+        CreationTime: 0,
+        LastAccessTime: 0,
+        LastWriteTime: 0,
+        ChangeTime: 0,
+        FileAttributes: FILE_ATTRIBUTE_READONLY,
+    };
+    set(
+        file,
+        FileBasicInfo,
+        (&raw const how).cast(),
+        size_of::<FILE_BASIC_INFO>(),
+    )
+}
+
+/// The newer way of removal with the flag that passes over a read-only
+/// mark and the one that has Windows look for programs which use the
+/// file as a program or a library, whatever its other names.
+const WITH_A_LOOK: u32 = FILE_DISPOSITION_FLAG_DELETE
+    | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE
+    | FILE_DISPOSITION_FLAG_FORCE_IMAGE_SECTION_CHECK;
+
+/// The same with the flag for the way of other systems, in which the
+/// name goes when the handle is closed and not when the last reader
+/// lets go. The review of the trial asked for all three together.
+const ALL_THREE: u32 = WITH_A_LOOK | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS;
 
 /// The identity of the open file on its volume: the volume's number
 /// and the file's.
@@ -816,6 +845,10 @@ fn a_program_that_runs(who: &str, on: &str, folder: &Path, user: Option<&second:
                     | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE
                     | FILE_DISPOSITION_FLAG_FORCE_IMAGE_SECTION_CHECK,
             ),
+        ),
+        (
+            "the newer way with all three flags",
+            dispose_with(&held, ALL_THREE),
         ),
         (
             "the newer way",
@@ -2383,6 +2416,15 @@ fn two_names_and_a_program_from_each(who: &str, folder: &Path) {
             if looked_at.is_ok() {
                 let _ = dispose(&held, false);
             }
+            let all_three = dispose_with(&held, ALL_THREE);
+            say(
+                who,
+                "the same, the newer way with all three flags",
+                &outcome(&all_three),
+            );
+            if all_three.is_ok() {
+                let _ = dispose(&held, false);
+            }
             let newer = dispose_with(
                 &held,
                 FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
@@ -2529,6 +2571,241 @@ fn read_only_by_a_second_opening(who: &str, folder: &Path, user: Option<&second:
         let _ = fs::set_permissions(&file, permissions);
         let _ = fs::remove_file(&file);
     }
+}
+
+/// A file that another program only reads, with everything shared.
+/// The review found that the usual removal goes then and leaves the
+/// name where it was until the reader lets go, and that the newer way
+/// with all three flags takes the name when the handle is closed.
+fn a_file_that_a_program_only_reads(who: &str, folder: &Path, user: Option<&second::LoggedOn>) {
+    let reader = folder.join("only-reader.exe");
+    if fs::copy(std::env::current_exe().unwrap(), &reader).is_err() {
+        say(who, "a copy of the program to read with", "not made");
+        return;
+    }
+    for (what, flags) in [
+        ("the usual way", None),
+        (
+            "the newer way with the flags for read-only and for a look at running programs",
+            Some(WITH_A_LOOK),
+        ),
+        ("the newer way with all three flags", Some(ALL_THREE)),
+    ] {
+        let file = folder.join("only-read.bin");
+        let _ = fs::remove_file(&file);
+        if fs::write(&file, b"a file of the trial").is_err() {
+            say(who, "a file to be read", "not made");
+            continue;
+        }
+        let word = format!("{READS}{}", file.display());
+        let Some(read_by) = start_sleeper(&reader, &word)
+            .ok()
+            .and_then(|_| sleeper_number(&reader))
+        else {
+            say(who, "a program that only reads the file", "did not start");
+            continue;
+        };
+        let held = acting(user, || open(&file, AS_THE_LAYOUT_OPENS, FILE_SHARE_READ));
+        match held {
+            Err(error) => say(
+                who,
+                "a file that a program only reads: the opening for reading and deleting",
+                &format!("refused, {}", number(&error)),
+            ),
+            Ok(held) => {
+                let set = match flags {
+                    None => dispose(&held, true),
+                    Some(flags) => dispose_with(&held, flags),
+                };
+                say(
+                    who,
+                    &format!(
+                        "a file that a program only reads: the removal through the handle, {what}"
+                    ),
+                    &outcome(&set),
+                );
+                drop(held);
+                if set.is_ok() {
+                    let listed = fs::read_dir(folder).is_ok_and(|entries| {
+                        entries
+                            .flatten()
+                            .any(|entry| entry.file_name() == "only-read.bin")
+                    });
+                    say(
+                        who,
+                        "after that and the handle closed, while the reader still reads: the name in a listing of the folder",
+                        if listed { "still there" } else { "gone" },
+                    );
+                    say(
+                        who,
+                        "an opening of the name then",
+                        &outcome(&open(
+                            &file,
+                            FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                            SHARED_WITH_ALL,
+                        )),
+                    );
+                    let made = fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&file);
+                    say(who, "a new file made under the name then", &outcome(&made));
+                    if made.is_ok() {
+                        drop(made);
+                        let _ = fs::remove_file(&file);
+                    }
+                }
+            }
+        }
+        let _ = end(read_by);
+        say(
+            who,
+            "after the reader's end: the name",
+            if file.exists() { "still there" } else { "gone" },
+        );
+        let _ = fs::remove_file(&file);
+        let _ = fs::remove_file(number_file(&reader));
+    }
+    let _ = fs::remove_file(&reader);
+}
+
+/// The removal for a file system without the newer way, in the order
+/// that the review of the trial gave: the read-only mark off through
+/// a second opening, the usual removal set, and only then the question
+/// which programs use the file, because nobody new can open it while
+/// the removal is set. If somebody is named, the removal is taken back
+/// and the mark put back. With a program that reads the file, and
+/// without one.
+fn the_removal_with_the_mark_off_first(who: &str, folder: &Path, user: Option<&second::LoggedOn>) {
+    let reader = folder.join("mark-reader.exe");
+    if fs::copy(std::env::current_exe().unwrap(), &reader).is_err() {
+        say(who, "a copy of the program to read with", "not made");
+        return;
+    }
+    for with_a_reader in [true, false] {
+        let which = if with_a_reader {
+            "a read-only file that a program reads"
+        } else {
+            "a read-only file that nobody else has open"
+        };
+        let file = folder.join("mark-off-first.bin");
+        if fs::write(&file, b"a file of the trial").is_err() {
+            say(who, which, "not made");
+            continue;
+        }
+        let mut permissions = fs::metadata(&file).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&file, permissions).unwrap();
+        let read_by = if with_a_reader {
+            let word = format!("{READS}{}", file.display());
+            start_sleeper(&reader, &word)
+                .ok()
+                .and_then(|_| sleeper_number(&reader))
+        } else {
+            None
+        };
+        if with_a_reader && read_by.is_none() {
+            say(who, which, "the program that reads did not start");
+        }
+        let held = acting(user, || open(&file, AS_THE_LAYOUT_OPENS, FILE_SHARE_READ));
+        match held {
+            Err(error) => say(
+                who,
+                &format!("{which}: the first opening"),
+                &format!("refused, {}", number(&error)),
+            ),
+            Ok(held) => {
+                let off = acting(user, || {
+                    again(&held, FILE_WRITE_ATTRIBUTES | SYNCHRONIZE, FILE_SHARE_READ)
+                })
+                .and_then(|second| not_read_only(&second));
+                say(
+                    who,
+                    &format!(
+                        "{which}: the mark taken off through a second opening, which is closed again"
+                    ),
+                    &outcome(&off),
+                );
+                let set = dispose(&held, true);
+                say(
+                    who,
+                    &format!("{which}: the removal set through the first opening, the usual way"),
+                    &outcome(&set),
+                );
+                let users = users_of(&held);
+                say(
+                    who,
+                    &format!("{which}: which programs use it, asked while the removal is set"),
+                    &match &users {
+                        Ok(users) => format!(
+                            "{} named{}",
+                            users.len(),
+                            read_by.map_or_else(String::new, |read_by| format!(
+                                "; the one that reads it: {}",
+                                users.contains(&(read_by as usize))
+                            ))
+                        ),
+                        Err(error) => format!("not said, {}", number(error)),
+                    },
+                );
+                say(
+                    who,
+                    &format!("{which}: an opening by its name while the removal is set"),
+                    &outcome(&open(&file, FILE_READ_DATA | SYNCHRONIZE, SHARED_WITH_ALL)),
+                );
+                if users.as_ref().is_ok_and(|users| !users.is_empty()) {
+                    say(
+                        who,
+                        &format!("{which}: the removal taken back"),
+                        &outcome(&dispose(&held, false)),
+                    );
+                    let back = acting(user, || {
+                        again(&held, FILE_WRITE_ATTRIBUTES | SYNCHRONIZE, FILE_SHARE_READ)
+                    })
+                    .and_then(|second| read_only_again(&second));
+                    say(
+                        who,
+                        &format!("{which}: the mark put back through a second opening"),
+                        &outcome(&back),
+                    );
+                    drop(held);
+                    say(
+                        who,
+                        &format!("{which}: the file after that"),
+                        &format!(
+                            "{}; read-only: {:?}; an opening to read it: {}",
+                            if file.exists() { "there" } else { "gone" },
+                            fs::metadata(&file)
+                                .map(|about| about.permissions().readonly())
+                                .ok(),
+                            outcome(&open(&file, FILE_READ_DATA | SYNCHRONIZE, SHARED_WITH_ALL,))
+                        ),
+                    );
+                } else {
+                    drop(held);
+                    say(
+                        who,
+                        &format!("{which}: the file after the handle is closed"),
+                        if file.exists() { "still there" } else { "gone" },
+                    );
+                }
+            }
+        }
+        if let Some(read_by) = read_by {
+            let _ = end(read_by);
+        }
+        if file.exists() {
+            if let Ok(about) = fs::metadata(&file) {
+                let mut permissions = about.permissions();
+                #[allow(clippy::permissions_set_readonly_false)]
+                permissions.set_readonly(false);
+                let _ = fs::set_permissions(&file, permissions);
+            }
+            let _ = fs::remove_file(&file);
+        }
+        let _ = fs::remove_file(number_file(&reader));
+    }
+    let _ = fs::remove_file(&reader);
 }
 
 /// A medium that can only be read: what the opening of the layout's
@@ -2826,6 +3103,8 @@ fn what_windows_does_where_the_layout_of_the_quarantine_says_windows_lets() {
     told_without_a_name("administrator, the disk of Windows", &own, None);
     two_names_and_a_program_from_each("administrator, the disk of Windows", &own);
     read_only_by_a_second_opening("administrator, the disk of Windows", &own, None);
+    a_file_that_a_program_only_reads("administrator, the disk of Windows", &own, None);
+    the_removal_with_the_mark_off_first("administrator, the disk of Windows", &own, None);
     a_scan_through_the_service("administrator, the disk of Windows", &own);
 
     // The same openings with the second user's rights on the thread, on
@@ -2858,6 +3137,16 @@ fn what_windows_does_where_the_layout_of_the_quarantine_says_windows_lets() {
                 Some(logged_on),
             );
             read_only_by_a_second_opening(
+                "second user's rights on the thread, the disk of Windows",
+                &theirs,
+                Some(logged_on),
+            );
+            a_file_that_a_program_only_reads(
+                "second user's rights on the thread, the disk of Windows",
+                &theirs,
+                Some(logged_on),
+            );
+            the_removal_with_the_mark_off_first(
                 "second user's rights on the thread, the disk of Windows",
                 &theirs,
                 Some(logged_on),
@@ -2904,6 +3193,12 @@ fn what_windows_does_where_the_layout_of_the_quarantine_says_windows_lets() {
                 told_without_a_name(&format!("administrator, {system}"), &on_it, None);
                 two_names_and_a_program_from_each(&format!("administrator, {system}"), &on_it);
                 read_only_by_a_second_opening(&format!("administrator, {system}"), &on_it, None);
+                a_file_that_a_program_only_reads(&format!("administrator, {system}"), &on_it, None);
+                the_removal_with_the_mark_off_first(
+                    &format!("administrator, {system}"),
+                    &on_it,
+                    None,
+                );
                 a_scan_through_the_service(&format!("administrator, {system}"), &on_it);
             }
             Err(why) => say(
