@@ -245,26 +245,38 @@ pub(crate) enum Fetched {
 /// Makes requests, one at a time.
 pub(crate) struct Requests {
     network: Arc<dyn Network>,
-    /// Whether a request's thread is out.
-    out: Arc<AtomicBool>,
+    out: Arc<Out>,
+}
+
+/// What is known of the request whose thread is out.
+#[derive(Default)]
+struct Out {
+    /// Whether one is.
+    there: AtomicBool,
+    /// Whether it is past the look-up of its name. All that it does
+    /// from there on has a limit, so it ends, and can be waited for.
+    name_found: AtomicBool,
 }
 
 impl std::fmt::Debug for Requests {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("Requests")
-            .field("out", &self.out.load(Ordering::SeqCst))
+            .field("out", &self.out.there.load(Ordering::SeqCst))
             .finish()
     }
 }
 
 /// Says that a request's thread has ended, also when it ends by a
 /// fault.
-struct Out(Arc<AtomicBool>);
+struct Ended(Arc<Out>);
 
-impl Drop for Out {
+impl Drop for Ended {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::SeqCst);
+        // In this order: nobody who finds no request out finds a name
+        // that was found for the one before.
+        self.0.name_found.store(false, Ordering::SeqCst);
+        self.0.there.store(false, Ordering::SeqCst);
     }
 }
 
@@ -278,7 +290,7 @@ impl Requests {
     pub(crate) fn over(network: Arc<dyn Network>) -> Self {
         Self {
             network,
-            out: Arc::new(AtomicBool::new(false)),
+            out: Arc::default(),
         }
     }
 
@@ -294,29 +306,40 @@ impl Requests {
         if stopped() {
             return Fetched::Stopped;
         }
-        if self.out.swap(true, Ordering::SeqCst) {
-            return Fetched::NotNow(
-                "a request that was given up has not ended yet, and no other is made meanwhile"
-                    .to_owned(),
-            );
-        }
-        let ended = Out(Arc::clone(&self.out));
-        let given_up = Arc::new(AtomicBool::new(false));
-        let name_found = Arc::new(AtomicBool::new(false));
         let deadline = Instant::now() + limit;
+        // One request at a time. One that was given up can still be
+        // out. If it is past the look-up of its name, it ends soon, and
+        // is waited for inside this request's own limit. A look-up has
+        // no limit: while one is out, nobody waits and no request is
+        // made.
+        while self.out.there.swap(true, Ordering::SeqCst) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if !self.out.name_found.load(Ordering::SeqCst) || left.is_zero() {
+                return Fetched::NotNow(
+                    "a request that was given up has not ended yet, and no other is made meanwhile"
+                        .to_owned(),
+                );
+            }
+            std::thread::sleep(left.min(SLICE / 4));
+            if stopped() {
+                return Fetched::Stopped;
+            }
+        }
+        let ended = Ended(Arc::clone(&self.out));
+        let given_up = Arc::new(AtomicBool::new(false));
         let (answer, answered) = mpsc::channel();
         let started = {
-            let (network, place, given_up, name_found) = (
+            let (network, place, given_up, out) = (
                 Arc::clone(&self.network),
                 place.clone(),
                 Arc::clone(&given_up),
-                Arc::clone(&name_found),
+                Arc::clone(&self.out),
             );
             std::thread::Builder::new()
                 .name("warden-list-request".to_owned())
                 .spawn(move || {
                     let ended = ended;
-                    let came = request(&*network, &place, deadline, &given_up, &name_found);
+                    let came = request(&*network, &place, deadline, &given_up, &out.name_found);
                     // First "ended", then the answer: whoever gets the
                     // answer may ask again at once.
                     drop(ended);
@@ -350,7 +373,7 @@ impl Requests {
                 // at another place, then finds no request out. The
                 // look-up of a name has no limit, and is not waited
                 // for.
-                if name_found.load(Ordering::SeqCst) {
+                if self.out.name_found.load(Ordering::SeqCst) {
                     let _ = answered.recv_timeout(LINGER);
                 }
                 return Fetched::NoAnswer(format!(
@@ -1238,6 +1261,86 @@ pub(crate) mod tests {
         // Nobody waited for the first answer, and nobody was called
         // with it.
         assert_eq!(listener.calls.load(Ordering::SeqCst), 1);
+    }
+
+    /// A network in which one name leads to an address that does not
+    /// take the call, for as long as the call is given, and every other
+    /// name to a listener of this computer.
+    struct OneDoesNotTakeTheCall {
+        name: &'static str,
+        port: u16,
+    }
+
+    impl Network for OneDoesNotTakeTheCall {
+        fn look_up(&self, computer: &str, _: u16) -> io::Result<Vec<SocketAddr>> {
+            Ok(vec![if computer == self.name {
+                SocketAddr::from(([192, 0, 2, 1], 80))
+            } else {
+                SocketAddr::from(([127, 0, 0, 1], self.port))
+            }])
+        }
+
+        fn connect(&self, to: SocketAddr, within: Duration) -> io::Result<TcpStream> {
+            if to.port() == 80 {
+                std::thread::sleep(within);
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "nobody took the call",
+                ));
+            }
+            Direct.connect(to, within)
+        }
+    }
+
+    #[test]
+    fn a_request_waits_inside_its_own_limit_for_one_before_it_that_is_sure_to_end() {
+        // A scan is stopped while its request waits for an address to
+        // take the call. The request's thread is past the look-up of
+        // its name, so it ends when the time for the call is over, and
+        // not before. The next request, of another scan, does not come
+        // back with "not now": it waits for that, inside its own limit,
+        // and is then made.
+        let listener = Listener::that_serves(LIST);
+        let requests = Requests::over(Arc::new(OneDoesNotTakeTheCall {
+            name: "slow.example.com",
+            port: listener.port,
+        }));
+        let slow = Place::read("http://slow.example.com/a.crl").unwrap();
+        let good = Place::read("http://lists.example.com/b.crl").unwrap();
+        let began = Instant::now();
+        let stop_after = Duration::from_millis(200);
+        assert_eq!(
+            requests.fetch(&slow, A_SECOND, &|| began.elapsed() >= stop_after),
+            Fetched::Stopped
+        );
+        assert!(began.elapsed() < A_SECOND / 2, "{:?}", began.elapsed());
+
+        let fetched = requests.fetch(&good, A_SECOND * 5, &never);
+        let took = began.elapsed();
+        assert_eq!(fetched, Fetched::Bytes(LIST.to_vec()));
+        // It waited until the first one's time for the call was over.
+        assert!(took >= A_SECOND && took < A_SECOND * 3, "{took:?}");
+
+        // With a limit that is over before that, it is "not now", and
+        // nobody was called for it.
+        let began = Instant::now();
+        assert_eq!(
+            requests.fetch(&slow, A_SECOND * 2, &|| began.elapsed() >= stop_after),
+            Fetched::Stopped
+        );
+        let calls = listener.calls.load(Ordering::SeqCst);
+        match requests.fetch(&good, A_SECOND / 2, &never) {
+            Fetched::NotNow(why) => assert!(why.contains("has not ended yet"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(listener.calls.load(Ordering::SeqCst), calls);
+        // And a scan that is stopped while it waits so is stopped.
+        let began = Instant::now();
+        assert_eq!(
+            requests.fetch(&good, A_SECOND * 5, &|| began.elapsed() >= stop_after),
+            Fetched::Stopped
+        );
+        assert!(began.elapsed() < A_SECOND, "{:?}", began.elapsed());
     }
 
     /// A network that says where a name leads, and whose first

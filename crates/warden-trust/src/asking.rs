@@ -14,7 +14,8 @@
 //! asks nobody itself. A question is a function that it is handed.
 //!
 //! - **One question at a time.** A check that needs one waits for its
-//!   turn, and stops waiting when its scan is stopped.
+//!   turn, and stops waiting when its scan is stopped. A chain of which
+//!   everything is remembered needs none, and waits for nobody.
 //! - **What came of a question is remembered for a quarter of an
 //!   hour**, and "not revoked" no longer than the list that said so is
 //!   in its time. Within that, the answer serves every file, and
@@ -89,9 +90,10 @@ pub enum Asked {
 }
 
 /// That every certificate of a chain below its last was found not to
-/// be on its issuer's list, each by an answer of its own. Nothing but
-/// [`Asking::about`] can make one: a check that is handed this has
-/// not been told so by anybody else.
+/// be on its issuer's list, each by an answer of its own. Nothing
+/// outside this module can make one, and the module makes it in one
+/// place, at the end of the walk through a chain: a check that is
+/// handed this has not been told so by anybody else.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EveryOne(());
 
@@ -236,24 +238,96 @@ impl Asking {
                 "the chain has no certificate above the signer's to ask about it with".to_owned(),
             );
         }
+        // What is remembered comes first, and takes no turn: a chain
+        // that is known does not stand behind somebody else's question
+        // to a computer that does not answer.
+        if let Some(known) = self.known(chain) {
+            return known;
+        }
         let Some(turn) = self.take_turn(stopped) else {
             return Outcome::Stays(STOPPED.to_owned());
         };
         let began = self.clock.now();
-        for pair in chain.windows(2) {
+        self.through(chain, &mut |certificate, issuer| {
             let left = LIMIT.saturating_sub(self.clock.now().saturating_sub(began));
-            match turn.one(&pair[0], &pair[1], left, stopped, ask) {
+            Some(turn.one(certificate, issuer, left, stopped, ask))
+        })
+        // With the turn, something is said of every certificate.
+        .unwrap_or_else(|| Outcome::Stays("nothing came of the questions".to_owned()))
+    }
+
+    /// What a chain comes to, by what `one` says of each certificate
+    /// below its last, in their order. `None` as soon as `one` has
+    /// nothing to say of a certificate.
+    ///
+    /// The one place where a chain is called "not revoked": after every
+    /// certificate below the last was found not to be, each by an
+    /// answer of its own.
+    fn through(
+        &self,
+        chain: &[Certificate],
+        one: &mut dyn FnMut(&Certificate, &Certificate) -> Option<One>,
+    ) -> Option<Outcome> {
+        for pair in chain.windows(2) {
+            match one(&pair[0], &pair[1])? {
                 One::NotRevoked => {}
                 // One is enough, whatever the others say.
-                One::Revoked => return Outcome::Revoked(pair[0].subject.clone()),
+                One::Revoked => return Some(Outcome::Revoked(pair[0].subject.clone())),
                 // And the first of which nothing is known ends it as
                 // well: the chain cannot be known then.
-                One::Nothing(why) => return Outcome::Stays(why),
+                One::Nothing(why) => return Some(Outcome::Stays(why)),
             }
         }
-        // Only here: every certificate below the last was found not to
-        // be revoked, each by its own answer.
-        Outcome::NotRevoked(EveryOne(()))
+        Some(Outcome::NotRevoked(EveryOne(())))
+    }
+
+    /// What a chain comes to by what is remembered alone, if that
+    /// settles it without a question.
+    fn known(&self, chain: &[Certificate]) -> Option<Outcome> {
+        let state = self.lock();
+        let now = self.clock.now();
+        self.through(chain, &mut |certificate, issuer| {
+            self.remembered(
+                &state,
+                &(certificate.sha256.clone(), issuer.sha256.clone()),
+                now,
+            )
+        })
+    }
+
+    /// What is remembered of a certificate, where that settles it
+    /// without a question: an answer that is fresh, or the rest that
+    /// everybody has after two questions in a row that waited for
+    /// nothing.
+    fn remembered(&self, state: &State, key: &Key, now: Duration) -> Option<One> {
+        if let Some((at, came)) = state.remembered.get(key)
+            && now.saturating_sub(*at) < REMEMBERED_FOR
+        {
+            match came {
+                Came::Revoked => return Some(One::Revoked),
+                // A list says by the calendar when it runs out, so it
+                // is held against the calendar, each time that what it
+                // said is used.
+                Came::NotRevoked(until) if until.is_none_or(|until| self.clock.today() < until) => {
+                    return Some(One::NotRevoked);
+                }
+                // The list has run out since: asked anew.
+                Came::NotRevoked(_) => {}
+                Came::Nothing(why) => {
+                    return Some(One::Nothing(format!(
+                        "{why}; that was {} ago, and a certificate is asked about once in a quarter of an hour",
+                        in_words(now.saturating_sub(*at))
+                    )));
+                }
+            }
+        }
+        if state.rests_until.is_some_and(|until| now < until) {
+            return Some(One::Nothing(
+                "two questions in a row waited for nothing, and nobody is asked for a minute after that"
+                    .to_owned(),
+            ));
+        }
+        None
     }
 
     /// Waits until no question is out, and takes the turn. `None` if
@@ -301,36 +375,12 @@ impl Turn<'_> {
         let asking = self.0;
         let key = (certificate.sha256.clone(), issuer.sha256.clone());
         let began = {
+            // Looked at once more, with the turn: whoever had it before
+            // may have asked about this very certificate.
             let state = asking.lock();
             let now = asking.clock.now();
-            if let Some((at, came)) = state.remembered.get(&key)
-                && now.saturating_sub(*at) < REMEMBERED_FOR
-            {
-                match came {
-                    Came::Revoked => return One::Revoked,
-                    // A list says by the calendar when it runs out, so
-                    // it is held against the calendar, each time that
-                    // what it said is used.
-                    Came::NotRevoked(until)
-                        if until.is_none_or(|until| asking.clock.today() < until) =>
-                    {
-                        return One::NotRevoked;
-                    }
-                    // The list has run out since: asked anew, below.
-                    Came::NotRevoked(_) => {}
-                    Came::Nothing(why) => {
-                        return One::Nothing(format!(
-                            "{why}; that was {} ago, and a certificate is asked about once in a quarter of an hour",
-                            in_words(now.saturating_sub(*at))
-                        ));
-                    }
-                }
-            }
-            if state.rests_until.is_some_and(|until| now < until) {
-                return One::Nothing(
-                    "two questions in a row waited for nothing, and nobody is asked for a minute after that"
-                        .to_owned(),
-                );
+            if let Some(one) = asking.remembered(&state, &key, now) {
+                return one;
             }
             now
         };
@@ -1052,6 +1102,64 @@ pub(crate) mod tests {
             assert_eq!(thread.join().unwrap(), Outcome::NotRevoked(EveryOne(())));
         }
         assert_eq!(asked.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_chain_that_is_remembered_does_not_wait_behind_somebody_elses_question() {
+        // One publisher's chain is known. Another publisher's question
+        // is out, to a computer that takes its time. A file of the
+        // first publisher is answered at once, from what is remembered,
+        // and so is one whose certificate is remembered as revoked, and
+        // one of which it is remembered that no answer came.
+        let asking = Arc::new(Asking::new());
+        let known = chain(&["known", "authority", "root"]);
+        assert_eq!(
+            asking.about(&known, &never, &good),
+            Outcome::NotRevoked(EveryOne(()))
+        );
+        let revoked = chain(&["revoked", "root"]);
+        let _ = asking.about(&revoked, &never, &|_, _, _| Asked::Revoked);
+        let silent = chain(&["silent", "root"]);
+        let _ = asking.about(&silent, &never, &|_, _, _| {
+            Asked::NoAnswer("no answer".to_owned())
+        });
+
+        let (out, is_out) = mpsc::channel();
+        let (answer, answered) = mpsc::channel::<()>();
+        let slow = {
+            let asking = asking.clone();
+            std::thread::spawn(move || {
+                asking.about(&chain(&["another", "root"]), &never, &|_, _, _| {
+                    let _ = out.send(());
+                    let _ = answered.recv();
+                    Asked::NotRevoked(None)
+                })
+            })
+        };
+        is_out.recv().expect("the other question is out");
+
+        let began = Instant::now();
+        let nobody = |_: &Certificate, _: &Certificate, _: Duration| -> Asked {
+            panic!("nobody is asked about what is remembered")
+        };
+        assert_eq!(
+            asking.about(&known, &never, &nobody),
+            Outcome::NotRevoked(EveryOne(()))
+        );
+        assert_eq!(
+            asking.about(&revoked, &never, &nobody),
+            Outcome::Revoked("revoked".to_owned())
+        );
+        assert!(stays(&asking.about(&silent, &never, &nobody)).starts_with("no answer"));
+        assert!(
+            began.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            began.elapsed()
+        );
+        // The other question was out all the while.
+        assert!(!slow.is_finished());
+        answer.send(()).unwrap();
+        assert_eq!(slow.join().unwrap(), Outcome::NotRevoked(EveryOne(())));
     }
 
     #[test]

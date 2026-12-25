@@ -4787,11 +4787,12 @@ signature good and does not know whether a certificate was revoked,
 the check fetches the issuer's list of revoked certificates itself and
 has Windows say whether the certificate is on it.
 
-**On every system**, 81 tests, with a stand-in where Windows would be
+**On every system**, 84 tests, with a stand-in where Windows would be
 asked and listeners of the test's own where a computer would be:
 
-- **When a question is asked, and what is made of the answers** (27
-  tests, with a clock that the test turns): one question at a time;
+- **When a question is asked, and what is made of the answers** (28
+  tests, with a clock that the test turns): one question at a time,
+  and none for a chain of which everything is remembered;
   an answer is remembered for a quarter of an hour, "not revoked" no
   longer than its list is in its time by the calendar, and "revoked"
   as revoked; a chain is "not revoked" only if every certificate
@@ -4799,7 +4800,7 @@ asked and listeners of the test's own where a computer would be:
   everybody only after two slow questions in a row about different
   issuers; and a question that was not asked, or whose scan was
   stopped, is nobody's answer.
-- **The request** (17 tests). What is sent is five lines and names
+- **The request** (18 tests). What is sent is five lines and names
   nobody who asks. A computer that sends its callers elsewhere is not
   followed, and the place it names hears nothing. One that wants a
   login gets one request and no offer. Only a plain "200" that says
@@ -4810,18 +4811,21 @@ asked and listeners of the test's own where a computer would be:
   found costs the limit once, and nobody else is asked while that
   look-up is out. Of several addresses of one name, one that does not
   answer leaves time for the next. A request whose scan is stopped is
-  given up at once.
+  given up at once, and the next request waits, inside its own limit,
+  for one before it that is sure to end.
 - **Where a certificate says its list is** (6 tests), with
   certificates that OpenSSL made: one place, several of which some are
   no place for a whole list, none; and a certificate that is cut short
   anywhere or has any one bit changed, which is refused or read, and
   never more.
-- **The three together** (14 tests): the list is fetched where the
+- **The three together** (15 tests): the list is fetched where the
   certificate says and the judge is handed the bytes as they came;
   nobody is asked at a computer that the trust list does not name,
   also not at the same computer's other ports; of two places the
   second is asked when the first has no list; a place that does not
-  answer leaves time for the next.
+  answer leaves time for the next; and a place that was asked and
+  came to nothing is what the question came to, also where the next
+  place could not be asked.
 - **The check** (17 tests): nobody is asked about a signature that is
   no listed signer's, that does not hold, that Windows knows about
   already, or that Windows itself turned down for not knowing; nobody
@@ -4877,7 +4881,12 @@ comments can go.
 
 One test more there fetches and judges together: a listener of the
 test's own serves the made-up lists, the name in the made-up
-certificate is led to it, and the answer is Windows'.
+certificate is led to it, and the answer is Windows'. And two hold
+what is made of Windows' answer about a signature, without asking
+Windows: that a certificate which Windows has as revoked is not read
+as one of which nothing is known, whatever Windows goes on to say of
+the signature, and that a chain of a form which the check does not
+read is said to be one.
 
 **On CI's Windows, with a real signature.** The step that makes the
 signed test files also makes a chain of three: a root, an authority

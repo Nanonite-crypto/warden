@@ -95,7 +95,13 @@ pub(crate) fn ask(
                 }
             },
             Fetched::NoAnswer(why) => last = why,
-            Fetched::NotNow(why) => return Asked::NotNow(why),
+            // No request was made at this place. If none was made for
+            // this question at all, nobody was asked, and that is
+            // nobody's answer. If an earlier place was asked and came
+            // to nothing, that is what the question came to: it is
+            // remembered, and counted where it waited, like any other.
+            Fetched::NotNow(why) if last.is_empty() => return Asked::NotNow(why),
+            Fetched::NotNow(_) => break,
             Fetched::Stopped => return Asked::Stopped,
         }
     }
@@ -590,6 +596,87 @@ pub(crate) mod tests {
         assert_eq!(came, Asked::NotRevoked(None));
         let took = began.elapsed();
         assert!(took >= A_SECOND && took < A_SECOND * 4, "{took:?}");
+    }
+
+    /// A network in which the look-up of one name does not come back
+    /// until the test says so, and every other name leads to one
+    /// listener of this computer.
+    struct HangsAt {
+        name: &'static str,
+        port: u16,
+        let_go: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl Network for HangsAt {
+        fn look_up(&self, computer: &str, _: u16) -> io::Result<Vec<SocketAddr>> {
+            if computer == self.name {
+                let _ = self.let_go.lock().unwrap().recv();
+                return Err(io::Error::other("the test is over"));
+            }
+            Ok(vec![SocketAddr::from(([127, 0, 0, 1], self.port))])
+        }
+
+        fn connect(&self, to: SocketAddr, within: Duration) -> io::Result<TcpStream> {
+            TcpStream::connect_timeout(&to, within)
+        }
+    }
+
+    #[test]
+    fn a_place_whose_name_is_never_found_is_what_the_question_came_to() {
+        // Two places. The look-up of the first one's name does not come
+        // back, so the second is not asked while it is out. The
+        // question was asked all the same, at the first, and what came
+        // of that is its answer: something to remember, and no "nobody
+        // was asked".
+        let good = Listener::that_serves(LIST);
+        let (let_go, held) = std::sync::mpsc::channel();
+        let network = Arc::new(HangsAt {
+            name: "lost.example.com",
+            port: good.port,
+            let_go: Mutex::new(held),
+        });
+        let certificate = certificate_that_names(&[
+            "http://lost.example.com/a.crl".to_owned(),
+            "http://lists.example.com/b.crl".to_owned(),
+        ]);
+        let computers = vec![
+            "lost.example.com".to_owned(),
+            "lists.example.com".to_owned(),
+        ];
+        let judge = Says::that(Judged::NotRevoked(None));
+        let requests = Requests::over(network);
+        let came = ask(
+            &requests,
+            &judge,
+            &certificate,
+            &issuer(),
+            &computers,
+            A_SECOND,
+            &never,
+        );
+        match came {
+            Asked::NoAnswer(why) => assert!(
+                why.contains("lost.example.com did not answer within"),
+                "{why}"
+            ),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(good.calls.load(Ordering::SeqCst), 0);
+
+        // The next question finds that look-up still out, and no
+        // request of its own was made: that one is nobody's answer.
+        let other = certificate_that_names(&["http://lists.example.com/b.crl".to_owned()]);
+        let came = ask(
+            &requests,
+            &judge,
+            &other,
+            &issuer(),
+            &computers,
+            A_SECOND,
+            &never,
+        );
+        assert!(matches!(came, Asked::NotNow(_)), "{came:?}");
+        drop(let_go);
     }
 
     #[test]

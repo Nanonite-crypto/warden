@@ -58,7 +58,7 @@ use windows_sys::Win32::Security::Cryptography::{
     CERT_CHAIN_POLICY_MICROSOFT_ROOT, CERT_CHAIN_POLICY_PARA, CERT_CHAIN_POLICY_STATUS,
     CERT_CONTEXT, CERT_CONTEXT_REVOCATION_TYPE, CERT_NAME_ATTR_TYPE, CERT_NAME_SIMPLE_DISPLAY_TYPE,
     CERT_REVOCATION_PARA, CERT_REVOCATION_STATUS, CERT_STORE_ADD_ALWAYS, CERT_STORE_PROV_MEMORY,
-    CERT_TRUST_IS_OFFLINE_REVOCATION, CERT_TRUST_REVOCATION_STATUS_UNKNOWN,
+    CERT_TRUST_IS_OFFLINE_REVOCATION, CERT_TRUST_IS_REVOKED, CERT_TRUST_REVOCATION_STATUS_UNKNOWN,
     CERT_VERIFY_CACHE_ONLY_BASED_REVOCATION, CRL_CONTEXT, CertAddEncodedCRLToStore, CertCloseStore,
     CertCreateCertificateContext, CertFreeCRLContext, CertFreeCertificateContext,
     CertGetNameStringW, CertOpenStore, CertVerifyCertificateChainPolicy, CertVerifyRevocation,
@@ -249,8 +249,8 @@ impl Windows {
                 (&raw mut data).cast::<c_void>(),
             )
         };
-        let signer = if data.hWVTStateData.is_null() {
-            None
+        let signed = if data.hWVTStateData.is_null() {
+            Signed::Unsaid
         } else {
             // SAFETY: the call above stored a state handle, and it is
             // closed only below.
@@ -266,7 +266,7 @@ impl Windows {
                 (&raw mut data).cast::<c_void>(),
             );
         }
-        Checked { status, signer }
+        Checked { status, signed }
     }
 }
 
@@ -290,7 +290,23 @@ enum Subject<'a> {
 /// What `WinVerifyTrust` said, and who signed if it got that far.
 struct Checked {
     status: i32,
-    signer: Option<Signer>,
+    signed: Signed,
+}
+
+/// What the state of a `WinVerifyTrust` call says about who signed.
+enum Signed {
+    /// Nothing that can be read: it names no signer, or no chain.
+    Unsaid,
+    /// A chain of a form that this check does not read: one of more
+    /// than one part.
+    Unread,
+    /// The signer, and the chain that Windows built.
+    By {
+        signer: Signer,
+        /// Whether Windows itself has a certificate of the chain below
+        /// its root as revoked.
+        revoked: bool,
+    },
 }
 
 impl Os for Windows {
@@ -746,10 +762,32 @@ fn more_telling(so_far: Found, new: Found) -> Found {
 
 /// Turns what `WinVerifyTrust` said into what a route found.
 fn found(checked: Checked, place: Option<String>) -> Found {
+    let about_revocation = matches!(
+        checked.status,
+        CERT_E_REVOCATION_FAILURE | CRYPT_E_REVOCATION_OFFLINE | CRYPT_E_NO_REVOCATION_CHECK
+    );
+    // What Windows knows comes before what it lets pass. A computer can
+    // be set so that Windows calls a signature good although it has a
+    // certificate of the chain as revoked. Such a signature does not
+    // hold here, on any way, and it is not one of which revocation is
+    // "not known": nobody is to be asked about it, and no list of
+    // another day is to clear what Windows knows.
+    if (checked.status == 0 || about_revocation)
+        && matches!(checked.signed, Signed::By { revoked: true, .. })
+    {
+        return Found::Invalid {
+            why: "Windows has a certificate of the signer's chain as revoked, whatever this computer is set to make of that"
+                .to_owned(),
+        };
+    }
     match checked.status {
-        0 => match checked.signer {
-            Some(signer) => Found::Valid { signer, place },
-            None => Found::Failed {
+        0 => match checked.signed {
+            Signed::By { signer, .. } => Found::Valid { signer, place },
+            Signed::Unread => Found::Failed {
+                why: "Windows accepts the signature, and its chain of certificates has a form that this check does not read: it is of more than one part"
+                    .to_owned(),
+            },
+            Signed::Unsaid => Found::Failed {
                 why: "Windows accepts the signature and does not say who made it".to_owned(),
             },
         },
@@ -761,18 +799,16 @@ fn found(checked: Checked, place: Option<String>) -> Found {
         // the signature down for that, and the signer says so: where
         // exactly Windows missed an answer, in the signer's chain or
         // beside it, cannot be told from here.
-        CERT_E_REVOCATION_FAILURE | CRYPT_E_REVOCATION_OFFLINE | CRYPT_E_NO_REVOCATION_CHECK => {
-            match checked.signer {
-                Some(mut signer) => {
-                    signer.revocation = Revocation::Unknown;
-                    signer.accepted = false;
-                    Found::Valid { signer, place }
-                }
-                None => Found::Invalid {
-                    why: meaning(checked.status),
-                },
+        _ if about_revocation => match checked.signed {
+            Signed::By { mut signer, .. } => {
+                signer.revocation = Revocation::Unknown;
+                signer.accepted = false;
+                Found::Valid { signer, place }
             }
-        }
+            Signed::Unread | Signed::Unsaid => Found::Invalid {
+                why: meaning(checked.status),
+            },
+        },
         other => Found::Invalid {
             why: meaning(other),
         },
@@ -818,24 +854,24 @@ fn meaning(status: i32) -> String {
 /// `state` must be the state handle that a `WinVerifyTrust` call with
 /// `WTD_STATEACTION_VERIFY` stored, and that call's state must not have
 /// been closed yet.
-unsafe fn signer_of(state: HANDLE) -> Option<Signer> {
+unsafe fn signer_of(state: HANDLE) -> Signed {
     // SAFETY: `state` is a live state handle, as the caller promises. The
     // function returns a pointer into that state, or null.
     let provider = unsafe { WTHelperProvDataFromStateData(state) };
     if provider.is_null() {
-        return None;
+        return Signed::Unsaid;
     }
     // SAFETY: `provider` came from the call above. Signer number 0 is the
     // first one, and the last two arguments say "not a countersigner".
     let signer = unsafe { WTHelperGetProvSignerFromChain(provider, 0, 0, 0) };
     if signer.is_null() {
-        return None;
+        return Signed::Unsaid;
     }
     // SAFETY: not null, and it points into the state, which lives until
     // the caller closes it after this function has returned.
     let chain = unsafe { (*signer).pChainContext };
     if chain.is_null() {
-        return None;
+        return Signed::Unsaid;
     }
     // SAFETY: not null, and part of the same state. The fields read here
     // are the ones Windows documents: how many simple chains there are,
@@ -847,28 +883,32 @@ unsafe fn signer_of(state: HANDLE) -> Option<Signer> {
     // other parts would not be read here. Whoever goes by this chain
     // counts on having every certificate below the root, so such a
     // chain is not read at all.
-    if chains != 1 || first.is_null() {
-        return None;
+    if chains == 0 || first.is_null() {
+        return Signed::Unsaid;
+    }
+    if chains != 1 {
+        return Signed::Unread;
     }
     // SAFETY: the array has at least one entry, as just checked.
     let simple = unsafe { *first };
     if simple.is_null() {
-        return None;
+        return Signed::Unsaid;
     }
     // SAFETY: not null; the count and the array of the chain's elements.
     let (count, elements) = unsafe { ((*simple).cElement as usize, (*simple).rgpElement) };
     if count == 0 || count > MAX_CHAIN || elements.is_null() {
-        return None;
+        return Signed::Unsaid;
     }
     // SAFETY: `elements` points to `count` pointers, as the chain states.
     let elements = unsafe { std::slice::from_raw_parts(elements, count) };
 
     let mut certificates = Vec::with_capacity(count);
     let mut revocation = Revocation::Checked;
+    let mut revoked = false;
     let mut signer_certificate: *const CERT_CONTEXT = ptr::null();
     for (index, &element) in elements.iter().enumerate() {
         if element.is_null() {
-            return None;
+            return Signed::Unsaid;
         }
         // SAFETY: not null, one element of the chain; the fields read are
         // its certificate, its status bits and what a revocation check
@@ -881,7 +921,7 @@ unsafe fn signer_of(state: HANDLE) -> Option<Signer> {
             )
         };
         if certificate.is_null() {
-            return None;
+            return Signed::Unsaid;
         }
         if index == 0 {
             signer_certificate = certificate;
@@ -894,7 +934,7 @@ unsafe fn signer_of(state: HANDLE) -> Option<Signer> {
                 (*certificate).cbCertEncoded as usize,
             );
             if bytes.is_null() {
-                return None;
+                return Signed::Unsaid;
             }
             std::slice::from_raw_parts(bytes, length)
         };
@@ -909,20 +949,25 @@ unsafe fn signer_of(state: HANDLE) -> Option<Signer> {
         // root is the last element; nobody can revoke a root but its
         // owner, by taking it out of the store.
         if index + 1 < count {
+            // SAFETY: when it is not null, it points to the result of the
+            // revocation check for this element, inside the same chain.
+            let result = (!revocation_info.is_null())
+                .then(|| unsafe { (*revocation_info).dwRevocationResult });
+            // Revoked, by what Windows knows: that is not "not known",
+            // whatever Windows goes on to say of the signature.
+            if status & CERT_TRUST_IS_REVOKED != 0 || result == Some(CRYPT_E_REVOKED as u32) {
+                revoked = true;
+            }
             let unknown = status
                 & (CERT_TRUST_REVOCATION_STATUS_UNKNOWN | CERT_TRUST_IS_OFFLINE_REVOCATION)
                 != 0;
-            // SAFETY: when it is not null, it points to the result of the
-            // revocation check for this element, inside the same chain.
-            let checked =
-                !revocation_info.is_null() && unsafe { (*revocation_info).dwRevocationResult } == 0;
-            if unknown || !checked {
+            if unknown || result != Some(0) {
                 revocation = Revocation::Unknown;
             }
         }
     }
 
-    Some(Signer {
+    let signer = Signer {
         // SAFETY: the first element's certificate, checked not to be null
         // in the loop, which ran at least once.
         common_name: unsafe {
@@ -947,7 +992,8 @@ unsafe fn signer_of(state: HANDLE) -> Option<Signer> {
         // Whoever reads the answer that this state belongs to says
         // otherwise where Windows turned the signature down.
         accepted: true,
-    })
+    };
+    Signed::By { signer, revoked }
 }
 
 /// Asks Windows whether a chain ends in one of Microsoft's own roots.
@@ -2661,6 +2707,103 @@ mod tests {
                 "only {} certificates of listed publishers' chains were found on this machine",
                 asked_about.len()
             );
+        }
+    }
+
+    // --- What is made of Windows' answer about a signature ----------------
+
+    fn somebody() -> Signer {
+        Signer {
+            common_name: "Somebody".to_owned(),
+            organization: "Somebody Ltd".to_owned(),
+            chain: Vec::new(),
+            microsoft_root: false,
+            revocation: Revocation::Unknown,
+            accepted: true,
+        }
+    }
+
+    fn said(status: i32, revoked: bool) -> Found {
+        found(
+            Checked {
+                status,
+                signed: Signed::By {
+                    signer: somebody(),
+                    revoked,
+                },
+            },
+            None,
+        )
+    }
+
+    /// The three ways in which Windows says that it could not find out
+    /// whether a certificate was revoked, and turns a signature down
+    /// for it.
+    const NOT_FOUND_OUT: [i32; 3] = [
+        CERT_E_REVOCATION_FAILURE,
+        CRYPT_E_REVOCATION_OFFLINE,
+        CRYPT_E_NO_REVOCATION_CHECK,
+    ];
+
+    #[test]
+    fn what_windows_has_as_revoked_is_not_what_it_does_not_know() {
+        // A computer can be set so that Windows calls a signature good
+        // although it has a certificate of the chain as revoked. Read
+        // as "not known", such a signature would be one that a check
+        // asks about, and a list of another day could clear it.
+        for status in [0].into_iter().chain(NOT_FOUND_OUT) {
+            match said(status, true) {
+                Found::Invalid { why } => assert!(why.contains("as revoked"), "{why}"),
+                other => panic!("{status:#x}: {other:?}"),
+            }
+        }
+        // Without that, the same answers are a signature that holds:
+        // one that Windows calls good,
+        match said(0, false) {
+            Found::Valid { signer, .. } => assert!(signer.accepted),
+            other => panic!("{other:?}"),
+        }
+        // and one that Windows turned down for not knowing, which says
+        // who signed and that Windows did not accept it.
+        for status in NOT_FOUND_OUT {
+            match said(status, false) {
+                Found::Valid { signer, .. } => {
+                    assert!(!signer.accepted, "{status:#x}");
+                    assert_eq!(signer.revocation, Revocation::Unknown);
+                }
+                other => panic!("{status:#x}: {other:?}"),
+            }
+        }
+        // Where Windows itself says "revoked", that is what is said.
+        for revoked in [false, true] {
+            match said(CERT_E_REVOKED, revoked) {
+                Found::Invalid { why } => assert!(why.contains("has been revoked"), "{why}"),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_chain_that_the_check_does_not_read_is_said_to_be_one() {
+        let of = |status, signed| found(Checked { status, signed }, None);
+        match of(0, Signed::Unread) {
+            Found::Failed { why } => assert!(
+                why.contains("a form that this check does not read"),
+                "{why}"
+            ),
+            other => panic!("{other:?}"),
+        }
+        match of(0, Signed::Unsaid) {
+            Found::Failed { why } => assert!(why.contains("does not say who made it"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        // Turned down for not knowing, and no signer to name: that is
+        // a signature that does not hold.
+        for signed in [Signed::Unread, Signed::Unsaid] {
+            assert!(matches!(
+                of(CERT_E_REVOCATION_FAILURE, signed),
+                Found::Invalid { .. }
+            ));
         }
     }
 }

@@ -487,10 +487,16 @@ is in its time, and that it is a list for this certificate.
 Two things are different from what Windows does when it asks by
 itself, and both are on the careful side:
 
-- **Revoked now is revoked.** A certificate that is on its issuer's
-  list today costs the signature its standing, whenever the signature
-  was made. Windows lets a signature stand that was made before its
-  certificate was revoked, by the day that the list gives.
+- **Where the check asks, revoked now is revoked.** A certificate that
+  is on the list which the check fetched costs the signature its
+  standing, whenever the signature was made. Windows lets a signature
+  stand that was made before its certificate was revoked, by the day
+  that the list gives; and where Windows has the list stored itself,
+  nobody is asked, and that rule of Windows' is the one that holds. So
+  one file can be told two things: trusted on a computer where Windows
+  knows the list, and not on one where the check had to ask. The
+  computer that knows less is the stricter one, and nothing is cleared
+  by this that is not cleared today.
 - **Lists only.** Some authorities answer about one certificate at a
   time in place of keeping a list, or beside it. Such an authority is
   not asked. A certificate that names no list at a computer of the

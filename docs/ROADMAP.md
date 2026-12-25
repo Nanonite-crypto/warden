@@ -4559,13 +4559,24 @@ the trust list, a signature that does not hold and a file without one
 cause no call: the first step ends the check for them, and a
 certificate of a user's own making is one of those.
 
-In one thing the result is stricter than Windows'. A certificate that
-is on its issuer's list now makes the signature one that does not
-hold, whenever the signature was made. Windows lets a signature stand
-that was made before its certificate was revoked. The check does not
-ask when: for that it would have to read the list itself, and to go by
-the time that the signature's time stamp gives, whose own certificates
-nobody is asked about.
+In one thing the result is stricter than Windows', where the check
+asks. A certificate that is on the list which the check fetched makes
+the signature one that does not hold, whenever the signature was made.
+Windows lets a signature stand that was made before its certificate
+was revoked. The check does not ask when: for that it would have to
+read the list itself, and to go by the time that the signature's time
+stamp gives, whose own certificates nobody is asked about.
+
+That is so only where the check asks. Where Windows has the list
+stored itself, Windows' own rule holds, by the day of the revoking: it
+says of a signature that was stamped before that day that its chain
+was looked up, and then nobody is asked. The review tried that, with
+the call by which Windows builds a chain and the made-up lists of the
+tests; it is not a run of this project. So one file can be told two
+things, trusted on a computer where Windows knows the list and not on
+one where the check had to ask, and the computer that knows less is
+the stricter one. Nothing is cleared that way that is not cleared
+today.
 
 Every certificate below the root has to be accounted for. The second
 answer is about the same certificates as the first only because the
@@ -4584,6 +4595,12 @@ not accept the signature, and not what exactly it missed: the lists of
 the signer's chain, or those of the time stamp's beside it. The check
 asks nobody about such a signature and leaves the file as it was. It
 does not put together an answer that Windows did not give.
+
+Nor does it ask about what Windows knows. A computer can also be set
+so that Windows calls a signature good although it has a certificate
+of the chain as revoked. That is not "not known": such a signature
+does not hold here, on any of the three ways, and nobody is asked
+about it, so that no list of another day clears what Windows has.
 
 **The request is the check's own.** One request for a list, over plain
 HTTP, as the certificates name their lists: five lines, which say what
@@ -4686,15 +4703,16 @@ has both limits as well.
 chain was checked off the signer's chain alone, in every scan and
 since it was built: the trial showed Windows calling a signature good,
 with the signer's chain known and the time stamp's not. This leaves
-that as it is, so it asks about the signer's chain and no other. And
-since a certificate that is on its list now does not count on this
-way, whenever the signature was made, a time stamp cannot carry a
-signature past the revoking of its certificate here. What is left is
-narrow: a signature made with a listed publisher's stolen key whose
-certificate is on no list, because it ran out before anybody revoked
-it or because its issuer names it no more, and on which a time stamp
-of an authority whose own certificate was revoked gives a time when
-the certificate was still good. To close it, every scan would have to
+that as it is, so it asks about the signer's chain and no other.
+Where the check asks, a time stamp carries no signature past the
+revoking of its certificate, since a certificate that is on the
+fetched list does not count, whenever the signature was made. Where
+Windows has the list itself, a time stamp from before the revoking
+carries the signature, as on every other way. What a time stamp can
+let through that should not pass is narrow either way: a signature
+made with a listed publisher's stolen key, on which a time stamp of an
+authority whose own certificate was revoked gives a time when the
+publisher's certificate was still good, or was not revoked yet. To close it, every scan would have to
 read the time stamp's chain as well. The review's word: a piece of its
 own, after this one, since this one makes the gap no wider; and
 [the trust document](TRUST.md#limits) names it as a limit.
@@ -4772,6 +4790,26 @@ otherwise, the layout is changed first.
 
 The last run of all of it, of `c35d4ad` (run 51756437241): 1,239 tests
 on Linux and 1,334 on Windows, none failed.
+
+**The review of the first two steps**, of `c595f22`. It read the six
+files of the check in full, without most of their tests, and the
+layout, and found nothing that had to change before the third step:
+every condition that it had set was in the code as asked. It tried one
+doubt of its own, with the made-up lists of the tests and the call by
+which Windows builds a chain, and found it wrong: where a signature
+was stamped before its certificate was revoked, Windows writes that
+the chain was looked up, and nobody is asked. What it asked for with
+the third step is in, since the points are small and the check is
+better read with them:
+
+| What the review found | What was done |
+|---|---|
+| A certificate that Windows itself has as revoked, in a signature that Windows calls good because the computer is set to pass that over, was read as "not known", and so as one to ask about. An older list could have cleared it | What Windows has as revoked is read first, and makes the signature one that does not hold, on every way. A test holds each of the answers that Windows can give with it |
+| "Revoked now is revoked, whenever the signature was made" is true only where the check asks. Where Windows has the list itself, its own rule holds, so one file can be told two things on two computers | Left as built, on the review's word, since nothing is cleared by it that is not cleared today. The documents say it as it is |
+| Where a certificate names two places and the name of the first is never found, the second could not be asked, and the whole question counted as one that nobody was asked: nothing was remembered, and the wait could come back with the next file | A place that was asked and came to nothing is what the question came to. Only a question for which no request went out at all is nobody's answer |
+| A scan that is stopped leaves its request behind for as long as the call for it is given, and another scan's question was told "not now" meanwhile | A request waits for one before it that is past the look-up of its name, inside its own limit, since such a one is sure to end. While a look-up is out, nobody waits, as before |
+| A chain of which everything is remembered waited for its turn all the same, up to six seconds behind another publisher's computer that does not answer | What is remembered is looked at before a turn is taken, and takes none |
+| For a chain of more than one part, the sentence said that Windows does not say who signed, which is not so | The sentence says that the chain has a form which the check does not read |
 
 **The order**, each step with its tests, and the review at the two
 marks:
@@ -4997,7 +5035,7 @@ marks:
 | 2026-12-25 | A scan on a schedule has no longest time as a whole. The bound of 4 GiB is for one file, and the watch gives up a scan that does not move; a scan that moves all the time through terabytes is neither, and runs for as long as it takes. The review advised none for now, since the history says how long each scan ran and a real night can be looked at first. The author left the choice to the agent, who goes by that advice. |
 | 2026-12-25 | What a signature is worth to the installed service is to be worked out as the review proposed, on a branch of its own that is not merged without the author's word: the service asks without the network first, and asks the network only about a signature that holds and whose signer is on the trust list. The author was put the four ways on 2026-12-24 with the agent's and the review's advice, and left the choice to the agent. What has to be looked at before it is built is with the open decisions, and if that speaks against it, the service stays as it is. |
 | 2026-12-25 | A check that asks about listed signers fetches the list of revoked certificates itself, and Windows is handed what came and says whether the certificate is on it. Windows fetches nothing on that way. This is the third layout. The first had Windows ask about each certificate of the signer's chain; a trial on CI's Windows showed that Windows goes on reading from an address after its question is over, in the memory of the process that asked. The second had a process of its own ask, under a limit of memory; the trial then showed that Windows' own fetcher goes where an address sends it on to, and offers a login at the computer itself. The review agreed to each change before code was written for it, and its word on the second was that nothing goes over the network through Windows' own fetcher from the service. |
-| 2026-12-25 | On that way, a certificate that is on its issuer's list now costs a signature its standing, whenever the signature was made. Windows lets a signature stand that was made before its certificate was revoked; to do the same, the check would have to read the list itself, which it does not. Agreed with the review, and the sentence that a file is told says "now". |
+| 2026-12-25 | On that way, where the check asks, a certificate that is on the fetched list costs a signature its standing, whenever the signature was made. Windows lets a signature stand that was made before its certificate was revoked; to do the same, the check would have to read the list itself, which it does not. Agreed with the review, and the sentence that a file is told says "now". Where Windows has the list stored itself, nobody is asked and Windows' own rule holds, so one file can be told two things on two computers, and the one that knows less is the stricter. Left so, on the review's word: nothing is cleared by it that is not cleared today. |
 | 2026-12-25 | On that way, only lists are fetched. An authority that answers about one certificate at a time is not asked, and a certificate that names no list at a computer of the trust list leaves its file as it was. Every certificate of the listed publishers' chains that CI's runner has names a list. |
 | 2026-12-25 | An entry of the trust list names the computers that may be asked for the lists of its publisher's chain, and nobody else is asked: an address elsewhere in a certificate is passed over. The first layout had refused a certificate unless every address in it was at a named computer; since the check itself decides whom it calls, passing over is as safe and loses no file. The agent's, put to the review with the code. |
 | 2026-12-25 | Nobody is asked about a signature that Windows itself turned down because it could not find out whether a certificate was revoked, which a computer can be set to do. Windows does not say then what it missed, the signer's chain or the time stamp's, and the check does not put together an answer that Windows did not give. The agent's, put to the review with the code. |

@@ -133,9 +133,11 @@ pub enum Network {
     /// list. A file brings no address of its own choosing into this: a
     /// certificate of anybody's making is that of no listed signer.
     ///
-    /// A certificate that is on its issuer's list now is revoked for
-    /// such a check, whenever the signature was made. Windows itself
-    /// lets a signature stand that is older than the revocation.
+    /// A certificate that is on the list which the check fetched is
+    /// revoked for it, whenever the signature was made. Windows itself
+    /// lets a signature stand that is older than the revocation, and
+    /// where Windows has the list stored and says so, nobody is asked
+    /// and that stands.
     AboutListed,
     /// As Windows sees fit, with its own fetcher, in the program's own
     /// process: about the signer's chain, about the chain of a
