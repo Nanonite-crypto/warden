@@ -176,6 +176,11 @@ const FILE_SUPPORTS_OPEN_BY_FILE_ID: u32 = 0x0100_0000;
 /// same flags.
 const FILE_SUPPORTS_OBJECT_IDS: u32 = 0x0001_0000;
 
+/// What a file system says of itself when something on it can stand
+/// for another place: what Windows calls reparse points. Among the
+/// same flags.
+const FILE_SUPPORTS_REPARSE_POINTS: u32 = 0x0000_0080;
+
 /// What `GetDriveTypeW` answers for a volume that is not there, for a
 /// drive that can be taken out, for a disc, and for a disk that is made
 /// of memory.
@@ -1131,9 +1136,54 @@ fn what_it_is(handle: HANDLE) -> io::Result<(u32, u32)> {
         )
     };
     if asked == 0 {
-        return Err(io::Error::last_os_error());
+        let error = io::Error::last_os_error();
+        // The file systems that a stick has, FAT and exFAT, do not
+        // answer this question at all: they say that it is put wrongly.
+        // Nothing on them can stand for another place, so there is no
+        // mark to ask for, and what is open is asked for its attributes
+        // the plain way.
+        if error.raw_os_error().map(i32::cast_unsigned) == Some(ERROR_INVALID_PARAMETER)
+            && let Some(attributes) = where_nothing_stands_for_another_place(handle)
+        {
+            return Ok((attributes, 0));
+        }
+        return Err(error);
     }
     Ok((about.FileAttributes, about.ReparseTag))
+}
+
+/// The attributes of what is open, if it is on a volume whose file
+/// system says of itself that nothing on it stands for another place.
+/// Nothing if the file system has such things, or if either question
+/// has no answer: then the caller's question stays unanswered, as it
+/// was.
+fn where_nothing_stands_for_another_place(handle: HANDLE) -> Option<u32> {
+    let (flags, _) = volume_of(handle).ok()?;
+    if flags & FILE_SUPPORTS_REPARSE_POINTS != 0 {
+        return None;
+    }
+    let mut about = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle is open for as long as the caller's file
+    // lives, and `about` is writable.
+    let asked = unsafe { GetFileInformationByHandle(handle, &raw mut about) };
+    if asked == 0 {
+        return None;
+    }
+    the_plain_answer(about.dwFileAttributes)
+}
+
+/// What the plain answer is taken for. A file system that says of
+/// itself that nothing on it stands for another place, and then says
+/// of what is open that it does, contradicts itself. The file systems
+/// of Windows do not; one of another maker's can, of the kind that
+/// shows an archive, a phone or a store on the network as a drive.
+/// Such an answer would come without the mark that says what kind of
+/// thing it is, and a folder like that would be walked as a real one.
+/// So it is no answer, and what is open stays what it was before: not
+/// said to be a folder or a file. Asked for by the review, which read
+/// it and met no such file system.
+fn the_plain_answer(attributes: u32) -> Option<u32> {
+    (attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0).then_some(attributes)
 }
 
 /// Whether attributes and a mark are those of a link: of something
@@ -1632,7 +1682,21 @@ impl System for Windows {
             )
         };
         if asked == 0 {
-            return Err(io::Error::last_os_error());
+            let error = io::Error::last_os_error();
+            // A file system can say that its files are found by a
+            // number and still not answer this question, which asks
+            // for the number in the one form that every file system
+            // has: UDF and the file system of a CD, on a disc, say
+            // that the question is put wrongly. To whoever named the
+            // folder that comes to the same as no number, and it is
+            // said in words and not in Windows' own for a wrong
+            // question.
+            if error.raw_os_error().map(i32::cast_unsigned) == Some(ERROR_INVALID_PARAMETER) {
+                return Err(io::Error::other(format!(
+                    "its file system ({file_system}) does not say which number a folder has"
+                )));
+            }
+            return Err(error);
         }
         let mut written = format!("{:016x}-", number.VolumeSerialNumber);
         for byte in number.FileId.Identifier {
@@ -3507,6 +3571,26 @@ mod tests {
             )
         );
         assert!(took < Duration::from_secs(10), "it waited: {took:?}");
+    }
+
+    /// Where the first question about what is open has no answer and
+    /// the plain one is asked: an answer that says "this stands for
+    /// another place", from a file system that has said it has no such
+    /// things, is no answer. No file system of Windows gives one, so
+    /// the answers are the test's.
+    #[test]
+    fn a_plain_answer_that_contradicts_its_file_system_is_no_answer() {
+        assert_eq!(
+            the_plain_answer(FILE_ATTRIBUTE_DIRECTORY),
+            Some(FILE_ATTRIBUTE_DIRECTORY)
+        );
+        // A file: no attribute that matters here.
+        assert_eq!(the_plain_answer(0x20), Some(0x20));
+        assert_eq!(
+            the_plain_answer(FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT),
+            None
+        );
+        assert_eq!(the_plain_answer(0x20 | FILE_ATTRIBUTE_REPARSE_POINT), None);
     }
 
     /// A link can lead to a whole volume. By the reviewer's trial on a
