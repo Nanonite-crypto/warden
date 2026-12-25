@@ -50,6 +50,11 @@
 //! rights, and a caller without them is told `needs_administrator` and
 //! nothing else: the connection goes on, and nothing was changed.
 //!
+//! There are two settings, and a scan goes by both as they are when it
+//! starts: `archives`, whether scans look inside archives, and
+//! `revocation_lists`, whether the check of who signed a file fetches
+//! lists of revoked certificates. See [`Settings`].
+//!
 //! ```text
 //!   set 4: archives off        -->
 //!                              <--    settings 4: archives off
@@ -173,7 +178,25 @@ pub const PART_BYTES: usize = 256 * 1024;
 ///
 /// Version 5 has the scans on a schedule: setting one, taking one back,
 /// and the schedules. `status` says how many there are.
-pub const PROTOCOL: u32 = 5;
+///
+/// Version 6 has a second setting, `revocation_lists`: whether the
+/// service's check of who signed a file fetches lists of revoked
+/// certificates. The settings that a caller is told have it, `set`
+/// takes it, and what `status` says the service scans with says whom
+/// its check asks over the network.
+pub const PROTOCOL: u32 = 6;
+
+/// Whether a service's check of who signed a file fetches lists of
+/// revoked certificates where nobody has set it: what
+/// [`Settings::revocation_lists`] is by default.
+///
+/// On, because a signature whose certificates nobody could be asked
+/// about does not count, and the account that an installed service
+/// runs as has little stored about any certificate: without the lists,
+/// the match of a published rule in a file of Windows itself is
+/// reported on most computers. What is fetched, from where and with
+/// what limits is in `docs/TRUST.md`.
+pub const REVOCATION_LISTS_BY_DEFAULT: bool = true;
 
 /// What a caller sends.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -538,11 +561,32 @@ pub struct Settings {
     /// Whether scans look inside archives. A scan reads this once, when
     /// it starts, and its report says if it did not look.
     pub archives: bool,
+    /// Whether the check of who signed a file fetches lists of revoked
+    /// certificates.
+    ///
+    /// Windows is asked about a signature with what it has stored.
+    /// Where that leaves open whether a certificate in the chain of a
+    /// publisher on the trust list was revoked, a service that is set
+    /// so fetches the list that the certificate's issuer keeps, from a
+    /// computer that the trust list names for that publisher, and has
+    /// Windows judge it. Switched off, the service asks nothing of the
+    /// network, and such a signature counts as not checked: its file is
+    /// not vouched for, and a finding in it is reported.
+    ///
+    /// A scan reads this once, when it starts, and goes one way from
+    /// its start to its end; its report says whom its check asked. A
+    /// service that was started with one way of asking alone, as one
+    /// in a terminal is, goes that way whatever this says, and says so
+    /// in its notes.
+    pub revocation_lists: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { archives: true }
+        Self {
+            archives: true,
+            revocation_lists: REVOCATION_LISTS_BY_DEFAULT,
+        }
     }
 }
 
@@ -552,6 +596,9 @@ impl Default for Settings {
 pub enum Setting {
     /// Whether scans look inside archives.
     Archives(bool),
+    /// Whether the check of who signed a file fetches lists of revoked
+    /// certificates.
+    RevocationLists(bool),
 }
 
 impl Setting {
@@ -561,6 +608,7 @@ impl Setting {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Archives(_) => "archives",
+            Self::RevocationLists(_) => "revocation_lists",
         }
     }
 }
@@ -1424,7 +1472,10 @@ mod tests {
                         "detectors": [{"id": "hash", "details": {"builtin_signatures": 1}}],
                         "trust_check": null,
                     })),
-                    settings: Some(Settings { archives: false }),
+                    settings: Some(Settings {
+                        archives: false,
+                        ..Settings::default()
+                    }),
                     exclusions: Some(2),
                     exclusions_resting: Some(1),
                     exclusions_open: None,
@@ -1439,7 +1490,10 @@ mod tests {
             },
             ServerMessage::Settings {
                 id: 4,
-                settings: Settings { archives: false },
+                settings: Settings {
+                    archives: false,
+                    revocation_lists: false,
+                },
                 notes: vec!["the settings were put aside".to_owned()],
             },
             ServerMessage::Settings {
@@ -1554,7 +1608,10 @@ mod tests {
                 notes: Vec::new(),
             })
             .unwrap(),
-            json!({"type": "settings", "id": 4, "settings": {"archives": true}})
+            json!({
+                "type": "settings", "id": 4,
+                "settings": {"archives": true, "revocation_lists": REVOCATION_LISTS_BY_DEFAULT}
+            })
         );
         // The record lies flat in its message, and what is empty is
         // not sent.
@@ -1997,9 +2054,79 @@ mod tests {
             );
         }
         // And the settings themselves: a file or an answer with a field
-        // that this build does not know is not read as if it were whole.
-        assert!(serde_json::from_str::<Settings>(r#"{"archives":true,"cloud":true}"#).is_err());
-        assert!(serde_json::from_str::<Settings>(r#"{}"#).is_err());
+        // that this build does not know is not read as if it were whole,
+        // and neither is one that lacks a setting.
+        for text in [
+            r#"{"archives":true,"revocation_lists":true,"cloud":true}"#,
+            r#"{"archives":true}"#,
+            r#"{"revocation_lists":true}"#,
+            r#"{"archives":true,"revocation_lists":"on"}"#,
+            r#"{}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<Settings>(text).is_err(),
+                "{text:?} was taken for the settings"
+            );
+        }
+    }
+
+    /// What version 6 adds, on the wire: the second setting.
+    #[test]
+    fn the_second_setting_travels_under_the_name_the_document_gives() {
+        assert_eq!(PROTOCOL, 6);
+        assert_eq!(
+            serde_json::to_value(ClientMessage::Set {
+                id: 5,
+                setting: Setting::RevocationLists(false),
+            })
+            .unwrap(),
+            json!({"type": "set", "id": 5, "setting": {"revocation_lists": false}})
+        );
+        assert_eq!(
+            serde_json::from_str::<ClientMessage>(
+                r#"{"type":"set","id":7,"setting":{"revocation_lists":true}}"#
+            )
+            .unwrap(),
+            ClientMessage::Set {
+                id: 7,
+                setting: Setting::RevocationLists(true),
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(Settings {
+                archives: true,
+                revocation_lists: false,
+            })
+            .unwrap(),
+            json!({"archives": true, "revocation_lists": false})
+        );
+        assert_eq!(
+            serde_json::from_str::<Settings>(r#"{"archives":false,"revocation_lists":true}"#)
+                .unwrap(),
+            Settings {
+                archives: false,
+                revocation_lists: true,
+            }
+        );
+        // The names that the record of changes has for the two.
+        assert_eq!(Setting::Archives(true).name(), "archives");
+        assert_eq!(Setting::RevocationLists(true).name(), "revocation_lists");
+        // Where nobody has set anything, both are what the program
+        // comes with.
+        assert_eq!(
+            Settings::default(),
+            Settings {
+                archives: true,
+                revocation_lists: REVOCATION_LISTS_BY_DEFAULT,
+            }
+        );
+        // One setting with two values is none.
+        assert!(
+            serde_json::from_str::<ClientMessage>(
+                r#"{"type":"set","id":1,"setting":{"archives":true,"revocation_lists":true}}"#
+            )
+            .is_err()
+        );
     }
 
     /// The same for version 4, the folders that scans leave out.
@@ -2134,7 +2261,6 @@ mod tests {
     /// What the messages of version 5 look like on the wire.
     #[test]
     fn the_schedules_travel_under_the_names_the_document_gives() {
-        assert_eq!(PROTOCOL, 5);
         assert_eq!(
             serde_json::to_value(ClientMessage::Schedule {
                 id: 11,

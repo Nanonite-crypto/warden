@@ -194,10 +194,29 @@ pub trait Stored: Serialize + DeserializeOwned + Default + Clone {
 
 /// The settings are kept as they travel: the file has what a caller is
 /// told, and its layout's number.
+///
+/// Layout 2 has the second setting, whether lists of revoked
+/// certificates are fetched.
 impl Stored for warden_ipc::Settings {
     const FILE: &'static str = "settings.json";
     const CALLED: &'static str = "the settings";
-    const LAYOUT: u32 = 1;
+    const LAYOUT: u32 = 2;
+
+    /// A file of layout 1 says how archives are handled and nothing
+    /// about lists of revoked certificates, which no service fetched
+    /// then. Nobody set that either way, so it is what the program
+    /// comes with, as on a computer that has no file of settings: an
+    /// update must not make two computers differ by whether somebody
+    /// once changed another setting there.
+    fn from_older(layout: u32, fields: &mut serde_json::Map<String, Value>) -> bool {
+        if layout != 1 {
+            return false;
+        }
+        fields
+            .entry("revocation_lists")
+            .or_insert(Value::from(warden_ipc::REVOCATION_LISTS_BY_DEFAULT));
+        true
+    }
 }
 
 /// How a part of the state stands.

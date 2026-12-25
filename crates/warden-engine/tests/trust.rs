@@ -19,9 +19,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use warden_engine::{
-    ByName, CancelToken, Confidence, Detector, DetectorError, FileView, Finding, NoObserver,
-    ScanReport, Scanner, Session, Sha256, ThreatCategory, TrustAnswer, TrustCheck, TrustCheckInfo,
-    Verdict,
+    ByName, CancelToken, Confidence, Detector, DetectorError, FileView, Finding, NetworkUse,
+    NoObserver, ScanReport, Scanner, Session, Sha256, ThreatCategory, TrustAnswer, TrustCheck,
+    TrustCheckInfo, Verdict,
 };
 use zip::write::SimpleFileOptions;
 
@@ -128,6 +128,7 @@ impl TrustCheck for SignedByItsName {
             available: self.available,
             trust_list: "00".repeat(32),
             publishers: 1,
+            network: NetworkUse::Never,
         }
     }
 
@@ -414,10 +415,12 @@ fn the_report_says_what_was_asked_and_what_was_found() {
     let json: serde_json::Value =
         serde_json::from_str(&serde_json::to_string(&report).unwrap()).unwrap();
 
-    assert_eq!(json["schema"], 9);
+    assert_eq!(json["schema"], 10);
     assert_eq!(json["trust_check"]["available"], true);
     assert_eq!(json["trust_check"]["publishers"], 1);
     assert_eq!(json["trust_check"]["trust_list"], "00".repeat(32));
+    // And whom the check asks, in a word.
+    assert_eq!(json["trust_check"]["network"], "never");
     assert_eq!(json["stats"]["trust_checks"], 2);
     assert_eq!(json["stats"]["files_trusted"], 1);
 
@@ -444,6 +447,139 @@ fn the_report_says_what_was_asked_and_what_was_found() {
     assert_eq!(detections[1]["trust"]["reason"], "no_signature");
 }
 
+/// A check that vouches for every file, says of itself that it asks the
+/// computers of its list, and counts how often it was asked.
+struct VouchesForAll {
+    asked: Arc<AtomicUsize>,
+}
+
+impl TrustCheck for VouchesForAll {
+    fn describe(&self) -> TrustCheckInfo {
+        TrustCheckInfo {
+            available: true,
+            trust_list: "11".repeat(32),
+            publishers: 2,
+            network: NetworkUse::ListedSigners,
+        }
+    }
+
+    fn check(&self, _: &fs::File, _: &Sha256, _: ByName<'_>) -> TrustAnswer {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        TrustAnswer::Trusted {
+            publisher: "Example".to_owned(),
+            route: "embedded".into(),
+            detail: "signed for Example, found in the file itself".to_owned(),
+        }
+    }
+}
+
+/// A program that keeps one scanner for a long time, as a service does,
+/// can have a second way to ask about a signature beside the first:
+/// the scanner's sibling with another check. Each scan goes one way
+/// from its start to its end, and its report says which.
+#[test]
+fn a_scanner_with_another_check_shares_everything_but_the_check() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("tool.bin"), PUBLISHED).unwrap();
+    fs::write(dir.path().join("known.bin"), EXACT).unwrap();
+
+    let first = setup(true);
+    let asked_of_the_other = Arc::new(AtomicUsize::new(0));
+    let second = first.scanner.with_trust(VouchesForAll {
+        asked: Arc::clone(&asked_of_the_other),
+    });
+    assert_eq!(second.options(), first.scanner.options());
+    assert_eq!(
+        serde_json::to_value(second.detectors()).unwrap(),
+        serde_json::to_value(first.scanner.detectors()).unwrap()
+    );
+
+    // The scanner that was there goes on as it was: it asks its own
+    // check, which vouches for neither file.
+    let report = first.scan(dir.path());
+    assert_eq!(first.asked(), 1);
+    assert_eq!(asked_of_the_other.load(Ordering::SeqCst), 0);
+    assert_eq!(report.stats.detections, 2);
+    assert_eq!(report.stats.files_trusted, 0);
+    let says = report.trust_check.as_ref().unwrap();
+    assert_eq!(says.network, NetworkUse::Never);
+    assert_eq!(says.publishers, 1);
+
+    // Its sibling has the same detectors, so the same findings, and
+    // asks the other check about them. The finding that yields is
+    // vouched for; the one that does not yield is reported as before.
+    let report = second
+        .scan(
+            &[dir.path().to_path_buf()],
+            &mut NoObserver,
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(
+        first.asked(),
+        1,
+        "no scan of the sibling asks the first check"
+    );
+    assert_eq!(asked_of_the_other.load(Ordering::SeqCst), 1);
+    assert_eq!(report.stats.detections, 1);
+    assert_eq!(report.stats.files_trusted, 1);
+    assert_eq!(report.detections[0].findings[0].name, "Test.Exact");
+    let says = report.trust_check.as_ref().unwrap();
+    assert_eq!(says.network, NetworkUse::ListedSigners);
+    assert_eq!(says.publishers, 2);
+    assert_eq!(says.trust_list, "11".repeat(32));
+
+    // A check that cannot work on this system is described and never
+    // asked, as one that a scanner is built with.
+    let asked = Arc::new(AtomicUsize::new(0));
+    let third = second.with_trust(SignedByItsName {
+        available: false,
+        asked: Arc::clone(&asked),
+    });
+    let report = third
+        .scan(
+            &[dir.path().to_path_buf()],
+            &mut NoObserver,
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    assert_eq!(asked_of_the_other.load(Ordering::SeqCst), 1);
+    assert_eq!(report.stats.trust_checks, 0);
+    assert_eq!(report.stats.detections, 2);
+    assert!(!report.trust_check.as_ref().unwrap().available);
+}
+
+/// A report from before a check said whom it asks is read, and says
+/// that it does not say: not that nobody was asked.
+#[test]
+fn a_description_from_before_the_word_for_the_network_does_not_say() {
+    let as_it_was = serde_json::json!({
+        "available": true,
+        "trust_list": "00".repeat(32),
+        "publishers": 2,
+    });
+    let old: TrustCheckInfo = serde_json::from_value(as_it_was.clone()).unwrap();
+    assert_eq!(old.network, NetworkUse::NotSaid);
+    // Written again, it is what it was: nothing is put into an old
+    // report that it did not say.
+    assert_eq!(serde_json::to_value(&old).unwrap(), as_it_was);
+    // One that says it, says it again when it is read and written.
+    let mut says = as_it_was;
+    says["network"] = "listed_signers".into();
+    let new: TrustCheckInfo = serde_json::from_value(says.clone()).unwrap();
+    assert_eq!(new.network, NetworkUse::ListedSigners);
+    assert_eq!(serde_json::to_value(&new).unwrap(), says);
+    for (way, word) in [
+        (NetworkUse::NotSaid, "not_said"),
+        (NetworkUse::Never, "never"),
+        (NetworkUse::ListedSigners, "listed_signers"),
+        (NetworkUse::AsTheSystemSeesFit, "as_the_system_sees_fit"),
+    ] {
+        assert_eq!(serde_json::to_value(way).unwrap(), word);
+    }
+}
+
 /// A check that vouches for nothing and notes what it was told about
 /// names: the path that it may go by, if it may go by one. A path is
 /// noted in the form for people, which on Windows is another one than
@@ -459,6 +595,7 @@ impl TrustCheck for NotesItsNames {
             available: true,
             trust_list: "00".repeat(32),
             publishers: 0,
+            network: NetworkUse::Never,
         }
     }
 

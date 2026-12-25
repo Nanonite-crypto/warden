@@ -179,6 +179,7 @@ impl TrustCheck for Asked {
             available: true,
             trust_list: "00".repeat(32),
             publishers: 0,
+            network: warden_engine::NetworkUse::Never,
         }
     }
 

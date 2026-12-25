@@ -472,13 +472,34 @@ fn status_says_how_the_service_is_doing() {
         "{said}"
     );
     assert!(
-        said.contains("Archives        on: scans look inside zip archives\n"),
+        said.contains(&format!(
+            "Archives        on: scans look inside zip archives\n{LISTS_ON}"
+        )),
         "{said}"
     );
-    assert_eq!(status["settings"], json!({"archives": true}));
+    assert_eq!(
+        status["settings"],
+        json!({"archives": true, "revocation_lists": true})
+    );
+    // Whom the check of who signed a file asks is part of what the
+    // service says it scans with: this one was put together as the
+    // command line puts a scanner together.
+    assert_eq!(
+        status["runs_with"]["trust_check"]["network"],
+        "as_the_system_sees_fit"
+    );
     assert_eq!(status["runs_with"]["detectors"][0]["id"], "hash");
     assert!(status.get("notes").is_none(), "{json}");
 }
+
+/// The line about the second setting, as the program comes: lists of
+/// revoked certificates are fetched.
+const LISTS_ON: &str = "Revocation      on: where Windows has nothing stored on whether a \
+                        certificate of a listed publisher was revoked, the issuer's list is \
+                        fetched\n";
+/// And switched off.
+const LISTS_OFF: &str = "Revocation      off: no list of revoked certificates is fetched, and a \
+                         signature that Windows has nothing stored about does not count\n";
 
 /// A zip archive with one member, as bytes.
 fn zip_with(name: &str, bytes: &[u8]) -> Vec<u8> {
@@ -511,9 +532,11 @@ fn a_setting_is_shown_changed_and_kept_through_the_command_line() {
         zip_with("inside/fixture.bin", THREAT),
     )
     .unwrap();
-    let on = "Archives        on: scans look inside zip archives\n";
-    let off =
-        "Archives        off: scans do not look inside zip archives, and their reports say so\n";
+    let on = format!("Archives        on: scans look inside zip archives\n{LISTS_ON}");
+    let off = format!(
+        "Archives        off: scans do not look inside zip archives, and their reports say \
+         so\n{LISTS_ON}"
+    );
 
     {
         let service = service_keeping(scanner_with(&fixture.database), state.path());
@@ -532,12 +555,12 @@ fn a_setting_is_shown_changed_and_kept_through_the_command_line() {
         ask(&["set", "archives", "off"])
             .assert()
             .success()
-            .stdout(off)
+            .stdout(off.clone())
             .stderr("");
         assert_eq!(stdout_of(&mut ask(&["settings"])), off);
         assert_eq!(
             serde_json::from_str::<Value>(&stdout_of(&mut ask(&["settings", "--json"]))).unwrap(),
-            json!({"settings": {"archives": false}, "notes": []})
+            json!({"settings": {"archives": false, "revocation_lists": true}, "notes": []})
         );
         // The status has it too, before what it says about the folders
         // that scans leave out and about the scans that are set for a
@@ -600,7 +623,7 @@ fn a_setting_is_shown_changed_and_kept_through_the_command_line() {
     ask(&["set", "archives", "on"])
         .assert()
         .success()
-        .stdout(on);
+        .stdout(on.clone());
     ask(&["scan"]).arg(packed.path()).assert().code(1);
     let changes = stdout_of(&mut ask(&["changes"]));
     assert_eq!(changes.lines().count(), 2, "{changes}");
@@ -616,6 +639,93 @@ fn a_setting_is_shown_changed_and_kept_through_the_command_line() {
             "1 older change is in the record and not shown (--limit)",
             changes.lines().last().unwrap()
         ]
+    );
+}
+
+/// The second setting: whether lists of revoked certificates are
+/// fetched. It is set by its name, kept, and in the record of changes,
+/// as the first is. What it changes is a service's own affair, and this
+/// service, which was put together as the command line puts a scanner
+/// together, has the one way of asking that it was started with.
+#[test]
+fn the_setting_for_lists_of_revoked_certificates_is_set_shown_and_kept() {
+    let fixture = fixture();
+    let state = tempfile::tempdir().unwrap();
+    let archives = "Archives        on: scans look inside zip archives\n";
+    // Where signatures can be checked, this service's check leaves the
+    // asking to Windows, and the service says that a setting which says
+    // "nobody is asked" does not make it so.
+    let note = "Note: this service was started so that Windows itself asks about a certificate \
+                as it sees fit: that goes on, whatever the setting for the lists of revoked \
+                certificates says\n";
+    let off = if cfg!(windows) {
+        format!("{archives}{LISTS_OFF}{note}")
+    } else {
+        format!("{archives}{LISTS_OFF}")
+    };
+    {
+        let service = service_keeping(scanner_with(&fixture.database), state.path());
+        let at = &service.at.name;
+        let ask = |words: &[&str]| {
+            let mut command = warden();
+            command.arg("service").args(words).args(["--endpoint", at]);
+            command
+        };
+        assert_eq!(
+            stdout_of(&mut ask(&["settings"])),
+            format!("{archives}{LISTS_ON}")
+        );
+        ask(&["set", "revocation-lists", "off"])
+            .assert()
+            .success()
+            .stdout(off.clone())
+            .stderr("");
+        assert_eq!(stdout_of(&mut ask(&["settings"])), off);
+        let told: Value =
+            serde_json::from_str(&stdout_of(&mut ask(&["settings", "--json"]))).unwrap();
+        assert_eq!(
+            told["settings"],
+            json!({"archives": true, "revocation_lists": false})
+        );
+        assert_eq!(
+            told["notes"].as_array().unwrap().len(),
+            usize::from(cfg!(windows))
+        );
+        // The status has the line among the settings.
+        assert!(
+            stdout_of(&mut ask(&["status"])).contains(&format!("{archives}{LISTS_OFF}")),
+            "the status does not say it"
+        );
+        // Who changed what, by the name that the settings file has.
+        let changes = stdout_of(&mut ask(&["changes"]));
+        assert_eq!(changes.lines().count(), 1, "{changes}");
+        assert!(
+            changes.ends_with("  settings.revocation_lists: true -> false\n"),
+            "{changes}"
+        );
+    }
+
+    // Another service with the same folder, as after a restart: the
+    // setting is as it was left. The name that the record has is taken
+    // too.
+    let service = service_keeping(scanner_with(&fixture.database), state.path());
+    let at = &service.at.name;
+    let ask = |words: &[&str]| {
+        let mut command = warden();
+        command.arg("service").args(words).args(["--endpoint", at]);
+        command
+    };
+    assert_eq!(stdout_of(&mut ask(&["settings"])), off);
+    ask(&["set", "revocation_lists", "on"])
+        .assert()
+        .success()
+        .stdout(format!("{archives}{LISTS_ON}"))
+        .stderr("");
+    let changes = stdout_of(&mut ask(&["changes"]));
+    assert_eq!(changes.lines().count(), 2, "{changes}");
+    assert!(
+        changes.ends_with("  settings.revocation_lists: false -> true\n"),
+        "{changes}"
     );
 }
 
@@ -1007,7 +1117,7 @@ fn a_service_that_keeps_nothing_says_that_nothing_can_be_changed() {
     // It can be asked what it is set to: the defaults.
     assert_eq!(
         stdout_of(warden().args(["service", "settings", "--endpoint", at])),
-        "Archives        on: scans look inside zip archives\n"
+        format!("Archives        on: scans look inside zip archives\n{LISTS_ON}")
     );
     for words in [&["set", "archives", "off"][..], &["changes"][..]] {
         let output = warden()
@@ -1028,7 +1138,7 @@ fn a_service_that_keeps_nothing_says_that_nothing_can_be_changed() {
     // And nothing was.
     assert_eq!(
         stdout_of(warden().args(["service", "settings", "--endpoint", at])),
-        "Archives        on: scans look inside zip archives\n"
+        format!("Archives        on: scans look inside zip archives\n{LISTS_ON}")
     );
 }
 
@@ -1039,6 +1149,8 @@ fn only_a_setting_that_there_is_can_be_set_and_only_to_on_or_off() {
     let at = unused_endpoint();
     for words in [
         &["set", "archives", "perhaps"][..],
+        &["set", "revocation-lists", "perhaps"][..],
+        &["set", "revocation", "on"][..],
         &["set", "cloud", "on"][..],
         &["set", "archives"][..],
         &["set"][..],
@@ -1111,7 +1223,10 @@ fn settings_and_changes_from_the_other_end_cannot_rewrite_the_terminal() {
     let (at, serving) = stand_in(honest_hello(), |id| {
         vec![ServerMessage::Settings {
             id,
-            settings: warden_ipc::Settings { archives: false },
+            settings: warden_ipc::Settings {
+                archives: false,
+                ..warden_ipc::Settings::default()
+            },
             notes: vec![format!("a file was put aside{ESCAPE}"), "x".repeat(100_000)],
         }]
     });
@@ -1936,7 +2051,7 @@ fn text_from_the_other_end_cannot_rewrite_the_terminal() {
             "verdict": "malicious", "findings": [finding]
         });
         let report = json!({
-            "schema": 9, "engine_version": format!("9.9{ESCAPE}"),
+            "schema": 10, "engine_version": format!("9.9{ESCAPE}"),
             "started_at": "2026-12-17T10:00:00Z", "finished_at": "2026-12-17T10:00:01Z",
             "duration_ms": 1000, "cancelled": false, "roots": [format!("/x{ESCAPE}")],
             "threads": 1,

@@ -115,7 +115,7 @@ pub(crate) struct Question<'a> {
 
 /// How a check may use the network to learn whether a certificate was
 /// revoked.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Network {
     /// Not at all. Only what Windows has stored from earlier checks is
     /// used, and a certificate that is not in that store counts as
@@ -215,6 +215,9 @@ pub struct Verifier {
     /// What the check has asked of authorities, if it goes
     /// [by listed signers](Network::AboutListed).
     asking: Option<Asking>,
+    /// How the check may use the network: what it says of itself in a
+    /// report.
+    network: Network,
 }
 
 impl std::fmt::Debug for Verifier {
@@ -224,6 +227,7 @@ impl std::fmt::Debug for Verifier {
             .field("publishers", &self.list.len())
             .field("available", &self.os.available())
             .field("packages_by_place", &self.by_place.is_some())
+            .field("network", &self.network)
             .field("asking", &self.asking)
             .finish()
     }
@@ -234,12 +238,18 @@ impl Verifier {
     /// `list`.
     #[must_use]
     pub fn new(list: TrustList, options: Options) -> Self {
-        let asking = (options.network == Network::AboutListed).then(Asking::new);
+        let network = options.network;
+        let asking = (network == Network::AboutListed).then(Asking::new);
         let mut verifier = Self::with_os(list, crate::system(options));
         verifier.asking = asking;
+        verifier.network = network;
         verifier
     }
 
+    /// A verifier that asks `os` in the place of the system. What `os`
+    /// does with the network is its own affair: this verifier says of
+    /// itself that it asks nobody, unless it is made to
+    /// [ask about listed signers](Self::asking_about_listed).
     pub(crate) fn with_os(list: TrustList, os: Box<dyn Os>) -> Self {
         Self {
             list,
@@ -247,6 +257,7 @@ impl Verifier {
             packages: Mutex::new(HashMap::new()),
             by_place: None,
             asking: None,
+            network: Network::Never,
         }
     }
 
@@ -256,7 +267,14 @@ impl Verifier {
     #[cfg(test)]
     pub(crate) fn asking_about_listed(mut self, asking: Asking) -> Self {
         self.asking = Some(asking);
+        self.network = Network::AboutListed;
         self
+    }
+
+    /// How this check may use the network.
+    #[must_use]
+    pub fn network(&self) -> Network {
+        self.network
     }
 
     /// Gives the check a way to a file's package for a scan that goes

@@ -93,8 +93,8 @@ pub enum ServiceCommand {
     /// A scan goes by the settings as they are when it starts. The
     /// service keeps them from one run to the next. At a service that
     /// is installed for all users of a computer this takes an
-    /// administrator's rights: a setting that is switched off weakens
-    /// what the service does for everybody.
+    /// administrator's rights: a setting changes what the service does
+    /// for everybody.
     Set(SetArgs),
 
     /// Show who changed the service's settings, and when
@@ -243,6 +243,12 @@ enum SettingName {
     /// Whether scans look inside zip archives. Switched off, a scan
     /// says nothing about what is in an archive, and its report says so
     Archives,
+    /// Whether the check of who signed a file fetches lists of revoked
+    /// certificates, where Windows has nothing stored about a
+    /// certificate of a listed publisher. Switched off, the service
+    /// asks nothing of the network, and such a signature does not count
+    #[value(alias = "revocation_lists")]
+    RevocationLists,
 }
 
 /// On or off.
@@ -1052,6 +1058,16 @@ fn setting_lines(settings: &Settings) -> anyhow::Result<()> {
             "off: scans do not look inside zip archives, and their reports say so"
         }
     )?;
+    outln!(
+        "Revocation      {}",
+        if settings.revocation_lists {
+            "on: where Windows has nothing stored on whether a certificate of a listed \
+             publisher was revoked, the issuer's list is fetched"
+        } else {
+            "off: no list of revoked certificates is fetched, and a signature that Windows \
+             has nothing stored about does not count"
+        }
+    )?;
     Ok(())
 }
 
@@ -1117,6 +1133,7 @@ fn set(args: &SetArgs) -> anyhow::Result<ExitCode> {
     let mut client = call(&reached)?;
     let setting = match args.setting {
         SettingName::Archives => Setting::Archives(args.value == Switch::On),
+        SettingName::RevocationLists => Setting::RevocationLists(args.value == Switch::On),
     };
     let (settings, said) = client.set(setting).map_err(|error| {
         if error.code() == Some(ErrorCode::NeedsAdministrator) {

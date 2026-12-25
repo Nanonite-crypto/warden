@@ -23,14 +23,23 @@
 //! - A file of a signed package: the service comes to the package by
 //!   where the open file is, with its own rights, on a package that
 //!   Windows itself has, and going by no name, and Windows is asked
-//!   about the package's signature there. Whether that clears the file
-//!   is not this test's to say: the installed service asks nothing of
-//!   the network, so a signature counts only where Windows has stored
-//!   that its certificates were not revoked, for the account that the
-//!   service runs as. The service's log says how many files the check
-//!   vouched for and why not for the others, and the test goes by that
-//!   line. A copy of a file of the package outside the package is
-//!   reported either way.
+//!   about the package's signature there. That scan runs with the
+//!   lists of revoked certificates switched off. Whether it clears the
+//!   file is then not this test's to say: such a service asks nothing
+//!   of the network, so a signature counts only where Windows has
+//!   stored that its certificates were not revoked, for the account
+//!   that the service runs as. The service's log says how many files
+//!   the check vouched for and why not for the others, and the test
+//!   goes by that line. A copy of a file of the package outside the
+//!   package is reported either way.
+//! - The lists of revoked certificates, fetched by the installed
+//!   service: the same package once more, on a schedule, with the
+//!   setting switched on. The service is the system then, the lists
+//!   are those of Microsoft's own computers, and Windows judges them
+//!   in the service's process. The line in the log says for how many
+//!   files more the check vouched. And a scan that a caller asks for:
+//!   the service reads for the caller with the caller's rights, and
+//!   asks about a certificate with its own.
 //! - "Everything": the installed service asks Windows which drives
 //!   there are, and starts at each. An administrator stops that scan
 //!   once it runs, since a runner's drives are large.
@@ -53,6 +62,14 @@
 //! than the service's, and it is printed to be read beside what the
 //! service said, and asserts nothing.
 //!
+//! With the lists switched on, the service asks Microsoft's computers
+//! for lists of revoked certificates, over the network of the machine
+//! that the test runs on. Whether those computers can be reached is
+//! not this project's to say, so the test first tries each of them
+//! itself, with a connection that says nothing. What the service made
+//! of the lists is held against the scan before only where the test
+//! reached them all.
+//!
 //! Nothing here is malware. A "threat" is a few harmless bytes whose
 //! hash a throwaway signature database names, and the rule of the
 //! bundle matches every file there is: it stands in for a published
@@ -66,16 +83,17 @@ mod common;
 
 use std::fs;
 use std::io::Read;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use warden_engine::ByName;
+use warden_engine::{ByName, NetworkUse, ScanReport, TrustAnswer};
 use warden_ipc::{
-    Asked, Client, Days, Ending, Endpoint, ErrorCode, LastRun, PastScan, ReadAs, RunEnd, Stream,
-    TimeOfDay, ToScan,
+    Asked, Client, Days, Ending, Endpoint, ErrorCode, LastRun, PastScan, ReadAs, RunEnd, Setting,
+    Stream, TimeOfDay, ToScan,
 };
 use warden_service::installed::{self, Source, State};
 use warden_service::packages::ByWhereItIs;
@@ -276,6 +294,61 @@ impl SignaturesSaid {
     }
 }
 
+/// The computers that the trust list names for the lists of revoked
+/// certificates, each with whether the test's own process reaches it
+/// where such a list is fetched: by a connection that says nothing and
+/// is closed again. How long that took, or why not.
+fn the_computers_of_the_lists() -> Vec<(String, Result<Duration, String>)> {
+    let list = TrustList::builtin().unwrap();
+    let mut computers: Vec<String> = list
+        .publishers()
+        .iter()
+        .flat_map(|publisher| publisher.revocation_hosts.iter().cloned())
+        .collect();
+    computers.sort();
+    computers.dedup();
+    computers
+        .into_iter()
+        .map(|computer| {
+            let began = Instant::now();
+            // An entry names a computer, and a port only where it is
+            // not the one that every such list is fetched from.
+            let found = if computer.contains(':') {
+                computer.to_socket_addrs()
+            } else {
+                (computer.as_str(), 80).to_socket_addrs()
+            };
+            let reached = found
+                .map_err(|error| format!("its name was not found: {error}"))
+                .and_then(|mut addresses| {
+                    addresses
+                        .next()
+                        .ok_or_else(|| "its name leads to no address".to_owned())
+                })
+                .and_then(|address| {
+                    TcpStream::connect_timeout(&address, Duration::from_secs(10))
+                        .map(drop)
+                        .map_err(|error| format!("no connection: {error}"))
+                });
+            (computer, reached.map(|()| began.elapsed()))
+        })
+        .collect()
+}
+
+/// The answers of the check of who signed a file in a report: for each
+/// file that it was asked about, the file's path and what it said.
+fn answers_in(report: &ScanReport) -> Vec<(&Path, &TrustAnswer)> {
+    let recorded = report
+        .recorded
+        .iter()
+        .filter_map(|file| Some((file.path.as_path(), file.trust.as_ref()?)));
+    let reported = report
+        .detections
+        .iter()
+        .filter_map(|file| Some((file.path.as_path(), file.trust.as_ref()?)));
+    recorded.chain(reported).collect()
+}
+
 /// The minute of the day that the clock of the service's computer
 /// shows at this moment, as the service itself reads that clock: found
 /// through the service's own answers, so that the test needs no local
@@ -454,6 +527,29 @@ fn the_installed_service_runs_its_schedules_by_the_computers_clock() {
         "STEP 5 the installed service scans with {:?}",
         administrator.status().unwrap().runs_with
     );
+    // The second setting, as the service comes, and then switched off
+    // for the scans that follow: a service that fetches no list of
+    // revoked certificates asks nothing of the network, which is what
+    // every installed service did before there was the setting. What
+    // it does with the lists switched on is tried when those have run.
+    let as_it_comes = administrator.settings().unwrap();
+    println!("STEP 5 the installed service's settings, as it comes: {as_it_comes:?}");
+    let answered = administrator.set(Setting::RevocationLists(false)).unwrap();
+    let scans_with = administrator
+        .status()
+        .unwrap()
+        .runs_with
+        .unwrap_or_default();
+    println!(
+        "STEP 5 the test switches the lists of revoked certificates off: {answered:?}. The \
+         service's check of who signed a file says of itself: {}",
+        scans_with["trust_check"]
+    );
+    assert!(!answered.0.revocation_lists, "{answered:?}");
+    // The installed service has both ways to ask, so what the setting
+    // says is what happens, and there is nothing to be said about it.
+    assert!(answered.1.is_empty(), "{:?}", answered.1);
+    assert_eq!(scans_with["trust_check"]["network"], "never");
 
     // The folders of the test's own: one that is scanned, one that is
     // replaced by a link before its scan, and one behind that link.
@@ -747,7 +843,10 @@ fn the_installed_service_runs_its_schedules_by_the_computers_clock() {
 
     // The package. Its files have the same finding, and the service
     // asks who signed each: with its own rights, and by no name. What
-    // its package vouches for is not reported.
+    // its package vouches for is not reported. What the check said in
+    // this scan, with the lists switched off, is kept to be held
+    // against the scan with the lists switched on.
+    let mut with_the_lists_off: Option<SignaturesSaid> = None;
     if let (Some(schedule), Some((files, folder))) = (of_the_package, &package) {
         let last = until(
             Duration::from_secs(10 * 60),
@@ -838,6 +937,19 @@ fn the_installed_service_runs_its_schedules_by_the_computers_clock() {
                                 said.asked, said.line
                             ));
                         }
+                        // The line says whom the check asked, which
+                        // with the lists switched off is nobody.
+                        if !said
+                            .line
+                            .contains("; it asked nobody about a certificate, ")
+                        {
+                            wrong.push(format!(
+                                "the lists of revoked certificates were switched off, and \
+                                 the line about the scan of the package does not say that \
+                                 its check asked nobody: {}",
+                                said.line
+                            ));
+                        }
                         // A file of the package is reported for one of
                         // two reasons: Windows says that the signature
                         // holds and does not know whether a certificate
@@ -876,17 +988,19 @@ fn the_installed_service_runs_its_schedules_by_the_computers_clock() {
                         }
                         if said.vouched == 0 {
                             println!(
-                                "STEP 5 RESULT a file that its package clears: NOT SHOWN. The \
-                                 signature was found to hold for {unknown} files, and for none \
-                                 of them Windows knew whether a certificate was revoked: the \
-                                 installed service asks nothing of the network, and Windows \
-                                 had nothing stored about these certificates for the account \
-                                 that the service runs as. Every such file is reported"
+                                "STEP 5 RESULT a file that its package clears, with the lists \
+                                 switched off: NOT SHOWN. The signature was found to hold for \
+                                 {unknown} files, and for none of them Windows knew whether a \
+                                 certificate was revoked: the service was set to ask nothing \
+                                 of the network, and Windows had nothing stored about these \
+                                 certificates for the account that the service runs as. Every \
+                                 such file is reported"
                             );
                         } else {
                             println!(
-                                "STEP 5 RESULT a file that its package clears: {} files were \
-                                 vouched for, and {} files are reported of {}",
+                                "STEP 5 RESULT a file that its package clears, with the lists \
+                                 switched off: {} files were vouched for, and {} files are \
+                                 reported of {}",
                                 said.vouched, end.detected, end.files
                             );
                             // What was vouched for is not reported. The
@@ -916,6 +1030,7 @@ fn the_installed_service_runs_its_schedules_by_the_computers_clock() {
                                 }
                             }
                         }
+                        with_the_lists_off = Some(said);
                     }
                 }
             }
@@ -1090,6 +1205,284 @@ fn the_installed_service_runs_its_schedules_by_the_computers_clock() {
                 shown.stdout
             );
         }
+    }
+
+    // The lists of revoked certificates, fetched by the installed
+    // service. Whether the computers that the trust list names can be
+    // reached from this machine is found out first, by the test's own
+    // process: what the service makes of the lists is held against the
+    // scan before only where all of them could.
+    let said_so_far = wrong.len();
+    let computers = the_computers_of_the_lists();
+    for (computer, reached) in &computers {
+        match reached {
+            Ok(took) => println!(
+                "STEP 5 the test's own process reaches {computer} in {:.3} s",
+                took.as_secs_f64()
+            ),
+            Err(why) => println!("STEP 5 the test's own process does not reach {computer}: {why}"),
+        }
+    }
+    let all_reached = !computers.is_empty() && computers.iter().all(|(_, reached)| reached.is_ok());
+    let answered = administrator.set(Setting::RevocationLists(true)).unwrap();
+    let scans_with = administrator
+        .status()
+        .unwrap()
+        .runs_with
+        .unwrap_or_default();
+    println!(
+        "STEP 5 the test switches the lists of revoked certificates on: {answered:?}. The \
+         service's check of who signed a file says of itself: {}",
+        scans_with["trust_check"]
+    );
+    assert!(answered.0.revocation_lists, "{answered:?}");
+    assert!(answered.1.is_empty(), "{:?}", answered.1);
+    assert_eq!(scans_with["trust_check"]["network"], "listed_signers");
+
+    // The package once more, on a schedule for the minute after next:
+    // the same files, the same findings, and the check that fetches.
+    // The service is the system, and so are its requests and what
+    // Windows judges for it.
+    if let (Some(off), Some((_, folder))) = (&with_the_lists_off, &package) {
+        let now = the_minute_by_the_services_clock(&mut administrator, &text(&plain));
+        let at = at_minute((now + 2) % (24 * 60));
+        let again = administrator
+            .schedule(Days::Daily, at, ToScan::Folders(vec![text(folder)]))
+            .unwrap()
+            .added
+            .unwrap();
+        println!(
+            "STEP 5 the package once more, with the lists switched on: schedule {again}, set \
+             for {at} when the service's clock shows minute {now} of the day"
+        );
+        let last = until(
+            Duration::from_secs(10 * 60),
+            "the scan of the package with the lists switched on",
+            || ended(&mut administrator, again),
+        );
+        let history = administrator.history(0).unwrap();
+        let scan = scan_of(&history.scans, again)
+            .expect("the second scan of the package, in the history that an administrator is told");
+        println!(
+            "STEP 5 the second scan of the package in the history: {scan:?}; as a caller is \
+             told: {last:?}"
+        );
+        let number = scan.scan.rsplit('-').next().unwrap_or_default();
+        let log = fs::read_to_string(layout.log()).unwrap();
+        match (SignaturesSaid::in_the_log(&log, number), &scan.end) {
+            (Some(on), Some(end)) => {
+                println!(
+                    "STEP 5 RESULT the lists of revoked certificates, fetched by the installed \
+                     service as {}: with the lists off the check vouched for {} of {} files, \
+                     and with them on for {} of {}, in a scan of {} ms that reports {} of {} \
+                     files. Not vouched for, with the lists on: {:?}. The line: {}",
+                    record.account,
+                    off.vouched,
+                    off.asked,
+                    on.vouched,
+                    on.asked,
+                    end.milliseconds,
+                    end.detected,
+                    end.files,
+                    on.why_not,
+                    on.line
+                );
+                if !on
+                    .line
+                    .contains("it fetched the issuer's list of revoked certificates")
+                {
+                    wrong.push(format!(
+                        "the lists of revoked certificates were switched on, and the line \
+                         about the second scan of the package does not say that its check \
+                         fetched them: {}",
+                        on.line
+                    ));
+                }
+                let accounted_for =
+                    on.vouched + on.why_not.iter().map(|(_, files)| files).sum::<u64>();
+                if accounted_for != on.asked {
+                    wrong.push(format!(
+                        "with the lists on, the check of who signed a file was asked about {} \
+                         files, and the line about it accounts for {accounted_for}. The line: \
+                         {}",
+                        on.asked, on.line
+                    ));
+                }
+                // The same package, so the same files to ask about.
+                if on.asked != off.asked {
+                    wrong.push(format!(
+                        "the check was asked about {} files of the package with the lists \
+                         off, and about {} with them on",
+                        off.asked, on.asked
+                    ));
+                }
+                // The rule matches every file, so what is not vouched
+                // for is reported, and nothing else is.
+                if end.detected + on.vouched != end.files {
+                    wrong.push(format!(
+                        "with the lists on, {} files of the package were vouched for and {} \
+                         are reported, which is not all {} of them",
+                        on.vouched, end.detected, end.files
+                    ));
+                }
+                // A list that names a certificate takes a file's trust
+                // away, and nothing else that a list says does: so
+                // fewer files than before would be a certificate of
+                // Microsoft's that is revoked, or a fault.
+                if on.vouched < off.vouched {
+                    wrong.push(format!(
+                        "the check vouched for {} files of the package with the lists off, \
+                         and for {} with them on. The line: {}",
+                        off.vouched, on.vouched, on.line
+                    ));
+                }
+                let open = off.because("revocation_unknown");
+                if on.vouched > off.vouched {
+                    println!(
+                        "STEP 5 RESULT a file that its package clears, with the lists on: {} \
+                         files more were vouched for than with the lists off, of the {open} \
+                         whose signature held and about whose certificates Windows had \
+                         nothing stored. {} of those are left",
+                        on.vouched - off.vouched,
+                        on.because("revocation_unknown")
+                    );
+                } else if open == 0 {
+                    println!(
+                        "STEP 5 RESULT a file that its package clears, with the lists on: \
+                         NOTHING TO SHOW. With the lists off, no file was left for want of \
+                         knowing whether a certificate was revoked"
+                    );
+                } else if all_reached {
+                    wrong.push(format!(
+                        "the installed service fetched lists of revoked certificates and \
+                         vouched for no file more than without them, though the test's own \
+                         process reached every computer that the trust list names. The line: \
+                         {}",
+                        on.line
+                    ));
+                } else {
+                    println!(
+                        "STEP 5 RESULT a file that its package clears, with the lists on: NOT \
+                         SHOWN. No file more was vouched for, and the test's own process did \
+                         not reach every computer that the trust list names either"
+                    );
+                }
+            }
+            (said, end) => wrong.push(format!(
+                "the second scan of the package has no end in the history, or the log has no \
+                 line about its check of who signed a file: {said:?}, {end:?}"
+            )),
+        }
+    }
+
+    // A scan that a caller asks for, with the lists on. The service
+    // reads for a caller with the caller's rights, which it has on
+    // around each opening and at no other time; the question about a
+    // certificate is asked with the service's own. A check that found
+    // itself asking with somebody's rights on would ask nobody, and
+    // its answer would say so. The file is a copy of a program of
+    // Windows, in a folder that the users of the computer can read,
+    // and the rule of the bundle matches it as it matches every file.
+    let signed = places.join("signed");
+    fs::create_dir(&signed).unwrap();
+    let of_windows =
+        PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()))
+            .join("System32")
+            .join("cmd.exe");
+    let copy = signed.join("a copy of a program of Windows.exe");
+    match fs::copy(&of_windows, &copy) {
+        Err(error) => println!(
+            "STEP 5 RESULT a caller's scan with the lists on: NOT TRIED. {} could not be \
+             copied by the test: {error}",
+            of_windows.display()
+        ),
+        Ok(_) => {
+            let (who, scanned) = match &second {
+                Some((user, logged_on)) => {
+                    let stream = logged_on.act(|| endpoint.connect()).unwrap();
+                    let mut second_user = Client::connect(stream, "test").unwrap();
+                    (
+                        format!("the second user, {}", user.sid),
+                        second_user.scan(vec![text(&signed)], &mut |_| {}),
+                    )
+                }
+                None => (
+                    "the test itself, with an administrator's rights".to_owned(),
+                    administrator.scan(vec![text(&signed)], &mut |_| {}),
+                ),
+            };
+            match scanned {
+                Err(error) => wrong.push(format!(
+                    "a scan that {who} asked for with the lists on was not run: {error}"
+                )),
+                Ok(result) => {
+                    let report: ScanReport = serde_json::from_value(result.report).unwrap();
+                    let answers = answers_in(&report);
+                    let of_the_copy = answers
+                        .iter()
+                        .find(|(path, _)| path.file_name() == copy.file_name())
+                        .map(|(_, answer)| *answer);
+                    println!(
+                        "STEP 5 RESULT a caller's scan with the lists on, asked for by {who}: \
+                         the check says of itself {:?}; it was asked about {} files and \
+                         vouched for {}. Of the copy of {}: {of_the_copy:?}",
+                        report.trust_check,
+                        report.stats.trust_checks,
+                        report.stats.files_trusted,
+                        of_windows.display()
+                    );
+                    if report.trust_check.as_ref().map(|check| check.network)
+                        != Some(NetworkUse::ListedSigners)
+                    {
+                        wrong.push(format!(
+                            "the lists were switched on, and the report of a caller's scan \
+                             does not say that its check fetches them: {:?}",
+                            report.trust_check
+                        ));
+                    }
+                    for (path, answer) in &answers {
+                        if let TrustAnswer::NotTrusted { detail, .. } = answer
+                            && detail.contains("acts for somebody else")
+                        {
+                            wrong.push(format!(
+                                "in a scan that {who} asked for, the check of who signed a \
+                                 file found itself with somebody's rights on when it was to \
+                                 ask about a certificate, for {}: {detail}",
+                                path.display()
+                            ));
+                        }
+                    }
+                    match of_the_copy {
+                        Some(TrustAnswer::Trusted { .. }) => println!(
+                            "STEP 5 RESULT a file of a caller's scan, with the lists on: the \
+                             copy was vouched for, and is not reported"
+                        ),
+                        Some(TrustAnswer::NotTrusted { reason, detail }) if all_reached => {
+                            wrong.push(format!(
+                                "a copy of a program of Windows was not vouched for in a scan \
+                                 that {who} asked for with the lists on, though the test's own \
+                                 process reached every computer that the trust list names: \
+                                 {reason}: {detail}"
+                            ));
+                        }
+                        Some(TrustAnswer::NotTrusted { reason, detail }) => println!(
+                            "STEP 5 RESULT a file of a caller's scan, with the lists on: NOT \
+                             SHOWN. The copy was not vouched for ({reason}: {detail}), and \
+                             the test's own process did not reach every computer that the \
+                             trust list names either"
+                        ),
+                        None => wrong.push(format!(
+                            "the check of who signed a file was not asked about the copy of a \
+                             program of Windows in a scan that {who} asked for: {:?}",
+                            report.stats
+                        )),
+                    }
+                }
+            }
+        }
+    }
+    for said in &wrong[said_so_far..] {
+        println!("STEP 5 WRONG: {said}");
     }
 
     // What the service wrote into its log about all of it: every line

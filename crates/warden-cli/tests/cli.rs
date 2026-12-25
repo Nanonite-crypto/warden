@@ -221,7 +221,7 @@ fn json_output_is_the_full_report() {
             .arg(&report_file),
     );
     let json: serde_json::Value = serde_json::from_str(&output).unwrap();
-    assert_eq!(json["schema"], 9);
+    assert_eq!(json["schema"], 10);
     assert_eq!(json["archives"], true);
     assert_eq!(json["stats"]["files_scanned"], 3);
     assert_eq!(json["stats"]["detections"], 1);
@@ -233,6 +233,9 @@ fn json_output_is_the_full_report() {
         json["trust_check"]["trust_list"].as_str().unwrap().len(),
         64
     );
+    // And whom it would have asked whether a certificate was revoked:
+    // a scan of the command line leaves that to Windows.
+    assert_eq!(json["trust_check"]["network"], "as_the_system_sees_fit");
     assert_eq!(json["stats"]["trust_checks"], 0);
     assert!(json["detections"][0].get("trust").is_none());
     assert_eq!(json["detections"][0]["verdict"], "malicious");
@@ -2827,6 +2830,7 @@ fn a_scan_says_whether_it_checks_signatures_and_can_be_told_not_to() {
 
     let expected = if cfg!(windows) {
         "on the trust list; the match of a bundle's rule yields to a valid signature of one. \
+         Whether a certificate was revoked, Windows asks as it sees fit. \
          Checked for 1 file, 0 of them signed by a trusted publisher"
     } else {
         "Trust       signatures can only be checked on Windows, so no rule match yields to one"
@@ -2868,6 +2872,37 @@ fn a_scan_says_whether_it_checks_signatures_and_can_be_told_not_to() {
     assert_eq!(finding["confidence"], "high");
     assert_eq!(json["stats"]["trust_checks"], u64::from(cfg!(windows)));
     assert_eq!(json["stats"]["files_trusted"], 0);
+    // The report says whom the check asks whether a certificate was
+    // revoked: Windows, as it sees fit, unless the scan was told to
+    // leave the network alone.
+    assert_eq!(json["trust_check"]["network"], "as_the_system_sees_fit");
+    let output = warden()
+        .arg("scan")
+        .arg(&tree)
+        .arg("--rules")
+        .arg(&bundle)
+        .args(["--offline", "--json"])
+        .assert()
+        .code(1)
+        .get_output()
+        .stdout
+        .clone();
+    let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(json["trust_check"]["network"], "never");
+    if cfg!(windows) {
+        warden()
+            .arg("scan")
+            .arg(&tree)
+            .arg("--rules")
+            .arg(&bundle)
+            .arg("--offline")
+            .assert()
+            .code(1)
+            .stdout(predicate::str::contains(
+                "Whether a certificate was revoked is asked of nobody: only what Windows has \
+                 stored counts. Checked for 1 file, 0 of them signed by a trusted publisher",
+            ));
+    }
 
     // Switched off: no line, no check, and the same detection.
     warden()

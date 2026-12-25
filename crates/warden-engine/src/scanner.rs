@@ -129,12 +129,7 @@ impl ScannerBuilder {
                 .detectors
                 .iter()
                 .any(|detector| detector.needs_content());
-        // A check that cannot check anything here is described in the
-        // report and never asked.
-        let trust_info = self.trust.as_ref().map(|check| check.describe());
-        let trust = self
-            .trust
-            .filter(|_| trust_info.as_ref().is_some_and(|info| info.available));
+        let (trust, trust_info) = described(self.trust);
         Scanner {
             detectors: self.detectors,
             trust,
@@ -145,6 +140,18 @@ impl ScannerBuilder {
             second_try_after: SECOND_TRY_AFTER,
         }
     }
+}
+
+/// A check of who signed a file as a scanner holds it: the check, if it
+/// can check anything on this system, and what it says about itself
+/// either way. A check that cannot check anything here is described in
+/// the report and never asked.
+fn described(
+    check: Option<Arc<dyn TrustCheck>>,
+) -> (Option<Arc<dyn TrustCheck>>, Option<TrustCheckInfo>) {
+    let info = check.as_ref().map(|check| check.describe());
+    let check = check.filter(|_| info.as_ref().is_some_and(|info| info.available));
+    (check, info)
 }
 
 /// Runs detectors over files and collects the results.
@@ -238,6 +245,29 @@ impl Scanner {
             policy: self.policy,
             options,
             needs_content,
+            second_try_after: self.second_try_after,
+        }
+    }
+
+    /// The same scanner with another check of who signed a file.
+    ///
+    /// The detectors and the verdict policy are shared with this
+    /// scanner, and the options are the same, so the new one costs
+    /// nothing of what building the detectors cost. It is how a program
+    /// that keeps one scanner for a long time has two ways to ask about
+    /// a signature, and lets each scan go one of them from its start to
+    /// its end: the reports of the new scanner's scans describe the new
+    /// check, and no scan of this scanner asks it.
+    #[must_use]
+    pub fn with_trust(&self, check: impl TrustCheck + 'static) -> Self {
+        let (trust, trust_info) = described(Some(Arc::new(check)));
+        Self {
+            detectors: self.detectors.clone(),
+            trust,
+            trust_info,
+            policy: self.policy,
+            options: self.options.clone(),
+            needs_content: self.needs_content,
             second_try_after: self.second_try_after,
         }
     }

@@ -102,7 +102,7 @@ pub use rights::{Rights, Whose};
 pub use scanner::{SECOND_TRY_AFTER, Scanner, ScannerBuilder, Start};
 pub use session::{FileResult, ScanSession};
 pub use tree::{Entry, Kind, Listing, Tree, Unopened};
-pub use trust::{ByName, TrustAnswer, TrustCheck, TrustCheckInfo};
+pub use trust::{ByName, NetworkUse, TrustAnswer, TrustCheck, TrustCheckInfo};
 pub use verdict::VerdictPolicy;
 
 /// A SHA-256 digest.
@@ -163,7 +163,13 @@ pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// then a scan read every file to its end, whatever its size. The
 /// word is not `too_large`, which a file that was scanned in part has
 /// had since the first layout: of that one the hash was checked.
-pub const REPORT_SCHEMA: u32 = 9;
+///
+/// Version 10 says whom the check of who signed a file asks over the
+/// network (`trust_check.network`): nobody, the computers that the
+/// trust list names for a publisher, or whomever the system sees fit. A
+/// report of a version before it does not say, and is read as one that
+/// does not say.
+pub const REPORT_SCHEMA: u32 = 10;
 
 /// Computes the SHA-256 of a byte slice.
 #[must_use]

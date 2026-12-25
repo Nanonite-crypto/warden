@@ -647,8 +647,14 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
     )
     .unwrap();
     let settings_file = layout.state.join("settings.json");
-    let on = Settings { archives: true };
-    let off = Settings { archives: false };
+    let on = Settings {
+        archives: true,
+        ..Settings::default()
+    };
+    let off = Settings {
+        archives: false,
+        ..Settings::default()
+    };
     // The test's own account, as `icacls` takes one.
     let own_account = format!("*{}", caller.user);
 
@@ -754,7 +760,7 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
     println!("{} now holds:\n{on_disk}", settings_file.display());
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&on_disk).unwrap(),
-        serde_json::json!({"archives": false, "layout": 1})
+        serde_json::json!({"archives": false, "revocation_lists": true, "layout": 2})
     );
     let record = administrator.changes(0).unwrap();
     println!("the record of who changed what: {:?}", record.changes);
@@ -2102,7 +2108,7 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
         let on_disk = fs::read_to_string(&settings_file).unwrap();
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&on_disk).unwrap(),
-            serde_json::json!({"archives": false, "layout": 1})
+            serde_json::json!({"archives": false, "revocation_lists": true, "layout": 2})
         );
         let record = caller.changes(0).unwrap();
         let added = &record.changes[before.min(record.changes.len())..];
@@ -2118,7 +2124,10 @@ fn the_installed_service_runs_as_the_system_and_scans_with_each_callers_rights()
             (By::User, own_sid.as_str(), "settings.replaced")
         );
         // All the settings as they are from here on.
-        assert_eq!(replaced.to, serde_json::json!({"archives": false}));
+        assert_eq!(
+            replaced.to,
+            serde_json::json!({"archives": false, "revocation_lists": true})
+        );
         assert!(
             replaced.reason.as_deref().is_some_and(|reason| {
                 reason.starts_with(&format!(

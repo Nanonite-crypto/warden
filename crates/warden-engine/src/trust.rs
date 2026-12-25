@@ -59,7 +59,8 @@ impl TrustAnswer {
 }
 
 /// A trust check's description of itself, recorded in every report so that
-/// a result can be traced back to the list of publishers behind it.
+/// a result can be traced back to the list of publishers behind it, and
+/// to whom the check asked.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrustCheckInfo {
     /// Whether signatures can be checked on this system. Where they
@@ -70,6 +71,41 @@ pub struct TrustCheckInfo {
     pub trust_list: String,
     /// How many publishers are on it.
     pub publishers: u64,
+    /// Whom the check asks over the network. Whether a certificate was
+    /// revoked is not in a file: somebody has to be asked, or to have
+    /// been asked before. A check that asks nobody vouches for fewer
+    /// files than one that asks, and a report that did not say which
+    /// it was could not be told from the other's. A report from before
+    /// this field does not say, and is written again without it.
+    #[serde(default, skip_serializing_if = "NetworkUse::is_not_said")]
+    pub network: NetworkUse,
+}
+
+/// Whom a [`TrustCheck`] asks over the network while it checks, as it
+/// says of itself.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NetworkUse {
+    /// The description is from before a check said this.
+    #[default]
+    NotSaid,
+    /// Nobody. It goes by what the system has stored from earlier
+    /// checks, and what is not stored counts as not known.
+    Never,
+    /// The computers that its list names for a publisher, about the
+    /// certificates of that publisher's signers, and nobody else.
+    ListedSigners,
+    /// Whomever the system sees fit to ask, with the system's own
+    /// fetcher.
+    AsTheSystemSeesFit,
+}
+
+impl NetworkUse {
+    /// Whether this is the word of a description that does not say.
+    #[must_use]
+    pub fn is_not_said(&self) -> bool {
+        matches!(self, Self::NotSaid)
+    }
 }
 
 /// What a [`TrustCheck`] may do by a name, beside the file that it is

@@ -29,7 +29,7 @@
 use std::ffi::c_void;
 use std::fs::File;
 use std::io::{self, Seek, SeekFrom};
-use std::os::windows::io::{AsRawHandle, FromRawHandle};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr;
 use std::time::SystemTime;
 
@@ -42,11 +42,11 @@ use windows_sys::Wdk::Storage::FileSystem::{
 use windows_sys::Win32::Foundation::{
     CERT_E_CHAINING, CERT_E_EXPIRED, CERT_E_PURPOSE, CERT_E_REVOCATION_FAILURE, CERT_E_REVOKED,
     CERT_E_UNTRUSTEDCA, CERT_E_UNTRUSTEDROOT, CERT_E_WRONG_USAGE, CRYPT_E_NO_REVOCATION_CHECK,
-    CRYPT_E_REVOCATION_OFFLINE, CRYPT_E_REVOKED, HANDLE, INVALID_HANDLE_VALUE, NTE_BAD_ALGID,
-    NTSTATUS, RtlNtStatusToDosError, STATUS_OPLOCK_BREAK_IN_PROGRESS, TRUST_E_BAD_DIGEST,
-    TRUST_E_CERT_SIGNATURE, TRUST_E_COUNTER_SIGNER, TRUST_E_EXPLICIT_DISTRUST, TRUST_E_NOSIGNATURE,
-    TRUST_E_PROVIDER_UNKNOWN, TRUST_E_SUBJECT_FORM_UNKNOWN, TRUST_E_SUBJECT_NOT_TRUSTED,
-    UNICODE_STRING,
+    CRYPT_E_REVOCATION_OFFLINE, CRYPT_E_REVOKED, ERROR_NO_TOKEN, HANDLE, INVALID_HANDLE_VALUE,
+    NTE_BAD_ALGID, NTSTATUS, RtlNtStatusToDosError, STATUS_OPLOCK_BREAK_IN_PROGRESS,
+    TRUST_E_BAD_DIGEST, TRUST_E_CERT_SIGNATURE, TRUST_E_COUNTER_SIGNER, TRUST_E_EXPLICIT_DISTRUST,
+    TRUST_E_NOSIGNATURE, TRUST_E_PROVIDER_UNKNOWN, TRUST_E_SUBJECT_FORM_UNKNOWN,
+    TRUST_E_SUBJECT_NOT_TRUSTED, UNICODE_STRING,
 };
 use windows_sys::Win32::Security::Cryptography::Catalog::{
     CATALOG_INFO, CryptCATAdminAcquireContext2, CryptCATAdminCalcHashFromFileHandle2,
@@ -73,11 +73,14 @@ use windows_sys::Win32::Security::WinTrust::{
     WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY, WTD_UI_NONE, WTD_UICONTEXT_EXECUTE,
     WTHelperGetProvSignerFromChain, WTHelperProvDataFromStateData, WinVerifyTrust,
 };
-use windows_sys::Win32::Security::{SECURITY_QUALITY_OF_SERVICE, SecurityIdentification};
+use windows_sys::Win32::Security::{
+    SECURITY_QUALITY_OF_SERVICE, SecurityIdentification, TOKEN_QUERY,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_READ, SYNCHRONIZE,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
 use windows_sys::core::{GUID, PCWSTR};
 
 use crate::asking::Asked;
@@ -337,6 +340,32 @@ impl Os for Windows {
     }
 
     fn revoked(&self, question: &Question<'_>, stopped: &dyn Fn() -> bool) -> Asked {
+        // With no rights but the program's own. A scan that reads for
+        // a caller puts the caller's rights on around each opening and
+        // takes them off again, and a check is not called with them
+        // on. That is the engine's rule, and this is where it has to
+        // hold, so it is looked at here and not taken on trust: with a
+        // caller's rights on, the question would be the caller's
+        // errand at the publisher's computer, and Windows would judge
+        // the list as the caller. A thread that acts for somebody asks
+        // nothing, and neither does one of which Windows does not say.
+        match acts_for_nobody() {
+            Ok(true) => {}
+            Ok(false) => {
+                return Asked::NotNow(
+                    "nobody was asked, because the thread that checks acts for somebody else at \
+                     this moment, and the check asks with no rights but the program's own"
+                        .to_owned(),
+                );
+            }
+            Err(error) => {
+                return Asked::NotNow(format!(
+                    "nobody was asked, because Windows did not say for whom the thread that \
+                     checks acts ({error}), and the check asks with no rights but the program's \
+                     own"
+                ));
+            }
+        }
         // The list is fetched by this program's own request, which can
         // do nothing but fetch, and Windows is handed what came. Windows
         // itself fetches nothing here: its own fetcher goes where it is
@@ -358,6 +387,30 @@ impl Os for Windows {
 impl Judge for Windows {
     fn judged(&self, certificate: &Certificate, issuer: &Certificate, list: &[u8]) -> Judged {
         judged(&certificate.encoded.0, &issuer.encoded.0, list)
+    }
+}
+
+/// Whether the calling thread acts for nobody but the program: it has
+/// nobody's identity on. An error where Windows does not say.
+fn acts_for_nobody() -> io::Result<bool> {
+    let mut token: HANDLE = ptr::null_mut();
+    // SAFETY: the first argument stands for this thread, and `token` is
+    // a place for one handle, which the call fills in if it succeeds.
+    // The third argument has the look made with the program's own
+    // rights, so that an identity which may not look at itself does not
+    // read as none.
+    let opened = unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &raw mut token) };
+    if opened != 0 {
+        // SAFETY: the call succeeded, so `token` is an open handle that
+        // nothing else owns. It is closed here.
+        drop(unsafe { OwnedHandle::from_raw_handle(token) });
+        return Ok(false);
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error().map(i32::cast_unsigned) == Some(ERROR_NO_TOKEN) {
+        Ok(true)
+    } else {
+        Err(error)
     }
 }
 
@@ -1233,9 +1286,9 @@ mod tests {
         CloseHandle, ERROR_ACCESS_DENIED, ERROR_IO_PENDING, ERROR_SHARING_VIOLATION, WAIT_OBJECT_0,
     };
     use windows_sys::Win32::Security::{
-        ACL, ACL_REVISION, DACL_SECURITY_INFORMATION, InitializeAcl, InitializeSecurityDescriptor,
-        PROTECTED_DACL_SECURITY_INFORMATION, SECURITY_DESCRIPTOR, SetFileSecurityW,
-        SetSecurityDescriptorDacl,
+        ACL, ACL_REVISION, DACL_SECURITY_INFORMATION, ImpersonateSelf, InitializeAcl,
+        InitializeSecurityDescriptor, PROTECTED_DACL_SECURITY_INFORMATION, RevertToSelf,
+        SECURITY_DESCRIPTOR, SecurityImpersonation, SetFileSecurityW, SetSecurityDescriptorDacl,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         DELETE, FILE_FLAG_OVERLAPPED, FILE_ID_INFO, FILE_SHARE_DELETE, FILE_SHARE_WRITE,
@@ -2535,6 +2588,78 @@ mod tests {
         assert!(matches!(asked, Asked::NothingToAsk(_)), "{asked:?}");
         assert!(network.looked_up.lock().unwrap().is_empty());
         assert_eq!(listener.calls.load(Ordering::SeqCst), 0);
+    }
+
+    /// A scan that reads for a caller has the caller's rights on around
+    /// each opening. The question about a certificate is never asked
+    /// with them: a thread that has anybody's identity on asks nobody,
+    /// looks up no name and hands Windows no list. The identity that
+    /// the thread takes on here is the test's own, which Windows keeps
+    /// on a thread just as it keeps a caller's.
+    #[test]
+    fn a_thread_that_acts_for_somebody_else_asks_nobody() {
+        let (signer, root) = the_made_up_pair();
+        let computers = ["lists.warden-test.example".to_owned()];
+        let listener = Listener::that_serves(made_up::FULL);
+        let network = Arc::new(LeadsTo::the_listener_at(listener.port));
+        let windows = Windows {
+            options: Options {
+                network: Network::AboutListed,
+            },
+            requests: Requests::over(network.clone()),
+        };
+        let question = Question {
+            certificate: &signer,
+            issuer: &root,
+            computers: &computers,
+            limit: Duration::from_secs(5),
+        };
+
+        // As itself the thread asks, and Windows judges what came.
+        assert!(acts_for_nobody().unwrap());
+        assert_eq!(
+            windows.revoked(&question, &|| false),
+            Asked::NotRevoked(Some(when_the_lists_run_out()))
+        );
+        assert_eq!(listener.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(network.looked_up.lock().unwrap().len(), 1);
+
+        // With an identity on. Nothing is asserted until it is off
+        // again, so that no failure leaves the thread with it.
+        // SAFETY: the call takes a constant and changes this thread
+        // alone.
+        let taken_on = unsafe { ImpersonateSelf(SecurityImpersonation) };
+        let acts = acts_for_nobody();
+        let asked = (taken_on != 0).then(|| windows.revoked(&question, &|| false));
+        // SAFETY: the call takes nothing and changes this thread alone.
+        let laid_down = unsafe { RevertToSelf() };
+        assert_ne!(taken_on, 0, "{}", io::Error::last_os_error());
+        assert_ne!(laid_down, 0, "{}", io::Error::last_os_error());
+        assert!(!acts.unwrap());
+        match asked {
+            Some(Asked::NotNow(why)) => {
+                assert!(
+                    why.starts_with(
+                        "nobody was asked, because the thread that checks acts for somebody else"
+                    ),
+                    "{why}"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        // Nobody heard of it: no name was looked up, and no request
+        // was made.
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(listener.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(network.looked_up.lock().unwrap().len(), 1);
+
+        // And with the identity off again, the thread asks as before.
+        assert!(acts_for_nobody().unwrap());
+        assert_eq!(
+            windows.revoked(&question, &|| false),
+            Asked::NotRevoked(Some(when_the_lists_run_out()))
+        );
+        assert_eq!(listener.calls.load(Ordering::SeqCst), 2);
     }
 
     /// The trust list that is compiled into the program names, for each
