@@ -3247,6 +3247,61 @@ fn what_windows_does_where_the_layout_of_the_quarantine_says_windows_lets() {
     for system in ["fat32", "exfat"] {
         a_schedule_on_a_disk(folder, system);
     }
+    // A disk whose file lies in the folder for temporary files, by the
+    // path as the environment has it and by the path as Windows writes
+    // it out: the test on the branch of the phase keeps its disks
+    // there, and they were not gone when it took them away.
+    let temporary = std::env::temp_dir().join(format!("warden-trial-disk-{}", std::process::id()));
+    let _ = fs::create_dir_all(&temporary);
+    say(
+        "administrator",
+        "the folder for temporary files, as the environment has it",
+        &temporary.display().to_string(),
+    );
+    match Disk::make(&temporary, "fat32") {
+        Ok(disk) => {
+            say(
+                "administrator",
+                "a disk whose file lies there, by that path",
+                &format!("made, as {}", disk.root().display()),
+            );
+            drop(disk);
+        }
+        Err(why) => say(
+            "administrator",
+            "a disk whose file lies there, by that path",
+            &format!("not made: {why}"),
+        ),
+    }
+    if let Ok(written_out) = fs::canonicalize(&temporary) {
+        let written_out = PathBuf::from(
+            written_out
+                .to_string_lossy()
+                .trim_start_matches(r"\\?\")
+                .to_owned(),
+        );
+        say(
+            "administrator",
+            "the same folder, as Windows writes it out",
+            &written_out.display().to_string(),
+        );
+        match Disk::make(&written_out, "fat32") {
+            Ok(disk) => {
+                say(
+                    "administrator",
+                    "a disk whose file lies there, by the path that is written out",
+                    &format!("made, as {}", disk.root().display()),
+                );
+                drop(disk);
+            }
+            Err(why) => say(
+                "administrator",
+                "a disk whose file lies there, by the path that is written out",
+                &format!("not made: {why}"),
+            ),
+        }
+    }
+    let _ = fs::remove_dir_all(&temporary);
     // A disc, as an image that Windows shows in a drive. Nothing can be
     // written there, so the tree is made before, and only the scans
     // are asked for.
