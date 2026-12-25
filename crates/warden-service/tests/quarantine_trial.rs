@@ -60,6 +60,7 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CreateFileW, CreateHardLinkW, DELETE, FILE_ADD_FILE,
     FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO, FILE_DISPOSITION_FLAG_DELETE,
+    FILE_DISPOSITION_FLAG_FORCE_IMAGE_SECTION_CHECK,
     FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
     FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_EXECUTE, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
@@ -805,6 +806,15 @@ fn a_program_that_runs(who: &str, on: &str, folder: &Path, user: Option<&second:
             dispose_with(
                 &held,
                 FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+            ),
+        ),
+        (
+            "the newer way with the flags for read-only and for a look at running programs",
+            dispose_with(
+                &held,
+                FILE_DISPOSITION_FLAG_DELETE
+                    | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE
+                    | FILE_DISPOSITION_FLAG_FORCE_IMAGE_SECTION_CHECK,
             ),
         ),
         (
@@ -2355,6 +2365,22 @@ fn two_names_and_a_program_from_each(who: &str, folder: &Path) {
                 &outcome(&as_the_layout),
             );
             if as_the_layout.is_ok() {
+                let _ = dispose(&held, false);
+            }
+            // The same with the flag that has Windows look for programs
+            // which run from the file, whatever its other names.
+            let looked_at = dispose_with(
+                &held,
+                FILE_DISPOSITION_FLAG_DELETE
+                    | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE
+                    | FILE_DISPOSITION_FLAG_FORCE_IMAGE_SECTION_CHECK,
+            );
+            say(
+                who,
+                "the same, the newer way with the flags for read-only and for a look at running programs",
+                &outcome(&looked_at),
+            );
+            if looked_at.is_ok() {
                 let _ = dispose(&held, false);
             }
             let newer = dispose_with(
