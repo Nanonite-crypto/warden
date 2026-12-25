@@ -646,12 +646,13 @@ impl Verifier {
     /// certificate was revoked, every certificate of the signer's chain
     /// below the root is asked about, as [the rules](crate::asking)
     /// allow. A signature that Windows turned down for not knowing is
-    /// not asked about: the first of the two answers is missing then. The answer
-    /// is then put together from two that are Windows': the signature
-    /// holds, and none of those certificates is on its issuer's list
-    /// now. One that is on its list makes the signature one that does
-    /// not hold, and one that nothing is known of leaves the answer as
-    /// it was.
+    /// not asked about: the first of the two answers is missing then.
+    ///
+    /// The answer is put together from two that are Windows': the
+    /// signature holds, and none of those certificates is on its
+    /// issuer's list now. One that is on its list makes the signature
+    /// one that does not hold, and one that nothing is known of leaves
+    /// the answer as it was.
     ///
     /// The two are about the same certificates. The chain is the one
     /// that Windows built for this signature and found to hold, and a

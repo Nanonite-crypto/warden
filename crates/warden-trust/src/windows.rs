@@ -2504,9 +2504,15 @@ mod tests {
     /// A machine without a network, and a computer that does not
     /// answer, are no failure: the check then leaves a file as it was.
     /// What fails this test is a certificate that names its list at a
-    /// computer that the entry does not name, or nowhere, and a list
+    /// computer that the entry does not name, or nowhere, a computer
+    /// that serves something which Windows does not take, and a list
     /// that names a certificate. Then Microsoft has changed something,
     /// and `trust/publishers.toml` has to follow.
+    ///
+    /// A list need not say when it runs out. One of Microsoft's own
+    /// did not, on CI's Windows, and Windows took it. What such a list
+    /// said is remembered for the quarter of an hour, as everything
+    /// is.
     #[test]
     fn the_lists_of_the_listed_publishers_chains_are_where_the_trust_list_says() {
         let list = TrustList::builtin().expect("the built-in list");
@@ -2534,7 +2540,11 @@ mod tests {
 
         let mut asked_about = std::collections::HashSet::new();
         let (mut chains, mut not_revoked, mut unanswered) = (0, 0, 0);
+        let mut no_day = 0;
         let mut slow_in_a_row = 0;
+        // What speaks against the trust list, gathered, so that one run
+        // shows all of it.
+        let mut wrong: Vec<String> = Vec::new();
         'files: for path in files {
             if !path.exists() {
                 continue;
@@ -2558,6 +2568,7 @@ mod tests {
                     if !asked_about.insert((certificate.sha256.clone(), issuer.sha256.clone())) {
                         continue;
                     }
+                    let places = crate::points::lists_of(&certificate.encoded.0);
                     let began = Instant::now();
                     let came = authority::ask(
                         &requests,
@@ -2569,28 +2580,45 @@ mod tests {
                         &|| false,
                     );
                     let took = began.elapsed();
+                    let said = match &came {
+                        Asked::NotRevoked(Some(until)) => format!(
+                            "not on its list, which runs out in {} days",
+                            until
+                                .duration_since(SystemTime::now())
+                                .map_or(0, |left| left.as_secs() / 86_400)
+                        ),
+                        Asked::NotRevoked(None) => {
+                            "not on its list, which names no day on which it runs out".to_owned()
+                        }
+                        other => format!("{other:?}"),
+                    };
                     println!(
-                        "{name}: {}, issued by {}: {came:?} after {took:?}",
+                        "{name}: {}, issued by {}, names {places:?}: {said}, after {took:?}",
                         certificate.subject, issuer.subject
                     );
                     match came {
                         Asked::NotRevoked(until) => {
                             not_revoked += 1;
                             slow_in_a_row = 0;
-                            // A list of Microsoft's says when it runs
-                            // out, and that is not yet.
-                            assert!(
-                                until.is_some_and(|until| until > SystemTime::now()),
-                                "{until:?}"
-                            );
+                            match until {
+                                // A list that names a day is in its
+                                // time, or Windows had not taken it.
+                                Some(until) if until <= SystemTime::now() => wrong.push(format!(
+                                    "Windows took a list for the certificate of {} that ran out at {until:?}",
+                                    certificate.subject
+                                )),
+                                Some(_) => {}
+                                None => no_day += 1,
+                            }
                         }
                         Asked::NoAnswer(why) => {
-                            assert!(
-                                !why.contains("is no list for this certificate"),
-                                "{} answered with something that Windows does not take as the list for the certificate of {}: {why}",
-                                publisher.revocation_hosts.join(" or "),
-                                certificate.subject
-                            );
+                            if why.contains("is no list for this certificate") {
+                                wrong.push(format!(
+                                    "{} answered with something that Windows does not take as the list for the certificate of {}: {why}",
+                                    publisher.revocation_hosts.join(" or "),
+                                    certificate.subject
+                                ));
+                            }
                             unanswered += 1;
                             slow_in_a_row = if took >= Duration::from_secs(1) {
                                 slow_in_a_row + 1
@@ -2599,14 +2627,14 @@ mod tests {
                             };
                         }
                         Asked::NotNow(_) => unanswered += 1,
-                        Asked::Revoked => panic!(
+                        Asked::Revoked => wrong.push(format!(
                             "the list that was fetched for the certificate of {} names it, in a chain that Windows calls good for {name}",
                             certificate.subject
-                        ),
-                        Asked::NothingToAsk(why) => panic!(
+                        )),
+                        Asked::NothingToAsk(why) => wrong.push(format!(
                             "nobody can be asked about the certificate of {} in the chain of {name}: {why}. If Microsoft has moved the list, the entry for {} in trust/publishers.toml has to name the new computer",
                             certificate.subject, publisher.name
-                        ),
+                        )),
                         Asked::Stopped => unreachable!("nothing stops this question"),
                     }
                     // Two questions in a row that waited for nothing:
@@ -2620,9 +2648,10 @@ mod tests {
             }
         }
         println!(
-            "{chains} chains of listed publishers with {} certificates below a root: {not_revoked} are not on the list that was fetched for them, {unanswered} got no answer",
+            "{chains} chains of listed publishers with {} certificates below a root: {not_revoked} are not on the list that was fetched for them, {no_day} of those lists name no day on which they run out, and {unanswered} certificates got no answer",
             asked_about.len()
         );
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
         if std::env::var("WARDEN_REQUIRE_SIGNED_FIXTURES").is_ok_and(|value| value == "1") {
             assert!(
                 asked_about.len() >= 3,
