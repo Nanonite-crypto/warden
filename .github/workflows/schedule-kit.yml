@@ -135,7 +135,7 @@ jobs:
           $marked = @($result.checks | Where-Object { $_.check -like 'after the shutdown: *' } | ForEach-Object { $_.check })
           $needShutdown = @($wrong | Where-Object { $_ -like 'after the shutdown: *' })
           $other = @($wrong | Where-Object { $_ -notlike 'after the shutdown: *' })
-          Write-Host "$(@($result.checks).Count) checks: $($wrong.Count) did not hold, $($notShown.Count) were not shown."
+          Write-Host "$(@($result.checks).Count) checks: did not hold $($wrong.Count), not shown $($notShown.Count)."
           if (-not $result.finished) { Write-Host '::error::The rehearsal did not finish.'; exit 1 }
           if ($unknown.Count -gt 0) { Write-Host '::error::A check has an outcome that is none of the three.'; exit 1 }
           if ($marked.Count -ne 3) { Write-Host "::error::$($marked.Count) checks are marked as needing a shutdown, where the script has 3."; exit 1 }

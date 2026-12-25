@@ -4668,6 +4668,11 @@ machine of CI can do them: the shutdown, the start, the sleep and the
 fast start, and with them the third run of the script. The script was written
 without a PowerShell at hand, so nothing of it had run before its
 first rehearsal, and those parts will not have run before the session.
+One piece of them has run since: the first run writes down what
+Windows' own log has of the starts of the last thirty days, and on
+each of CI's three machines the script found three starts, three
+shutdowns and the kind of each start there. What it makes of such
+entries between its two runs is tried only with a made-up count.
 A test on every system, `tests/schedule_kit.rs`, holds the script to
 the installer's names, to the words of the service's log that it looks
 for, and to the fields of the service's answers that it reads.

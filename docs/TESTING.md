@@ -4642,13 +4642,60 @@ So a scan that was stopped with the service a second time was not run
 a third time for its minute, and the schedule behind it had its scan
 three minutes after the start.
 
+**A second run of the three**, of `ed538d8` (51787687492), came out
+with the same counts: 25 checks with 22 held and the 3 marked ones not,
+the automated test in 184.95 s; 20 with 11 held and 9 not shown; 21
+with 17 held, the 3 marked ones not and 1 not shown, the scan once more
+stopped with 3,401 files read.
+
+**Windows' own log, read.** The second run of the script goes by what
+Windows wrote down about its starts, and a runner's log has nothing
+since the script began. So since `ed538d8` the first run writes down
+what that log has of the thirty days before it, for nothing but to see
+that the script can read it. Each of the three runners had it, and the
+one of the whole run said:
+
+```text
+  noted      what Windows wrote down in the thirty days before this run: Windows wrote down 3 starts [2026-12-14T02:26:51Z, 2026-12-14T02:58:06Z, 2026-12-25T12:45:59Z], 3 shutdowns [2026-12-14T02:03:25Z, 2026-12-14T02:58:02Z, 2026-12-14T02:58:41Z], and of the kinds of start [0x0 at 2026-12-14T02:26:51Z, 0x0 at 2026-12-14T02:58:06Z, 0x0 at 2026-12-25T12:45:59Z]
+```
+
+The other two said the same of the fourteenth, and 12:47:31 for the
+start of their day. So the three kinds of entry that the second run
+goes by are found and taken apart on a real Windows: a start, a
+shutdown before it, and for each start that Windows calls it one in
+full. What the script makes of them between its two runs, the count
+of starts since the shutdown was asked for, is still tried only with a
+made-up number.
+
+**A rehearsal starts at any hour.** The first run does not start
+between 23:00 and 00:15 beside a machine, where somebody reads the
+times and starts the machine again. As first written it refused a
+rehearsal at that hour too, which would have failed a run of the
+workflow for the time of day and nothing else. It does not any more;
+no rehearsal has run across midnight yet.
+
+**With this branch's service.** The kit of the session is built from
+the branch of the scans on a schedule, whose service asks nobody about
+a certificate. On this branch the workflow rehearses the same script
+with the service that fetches lists, and in the run of `b500c8a`
+(51788423368) the three came out as they do there: 25 checks with 22
+held and the 3 marked ones not; 20 with 11 held and 9 not shown; 21
+with 17 held, the 3 marked ones not and 1 not shown. The automated
+test in the kit is this branch's. It took 302.04 s and passed: with
+the lists switched off the installed service vouched for 0 of the
+package's 170 files, and with them on for 169, in a scan of 361 ms.
+The service that the script itself installs has the lists on, as it
+comes, and the installer says so. The scans that the script sets up
+report one file, which the kit's signatures name by its hash, and the
+log has no line of the signature check for them.
+
 **Not rehearsed, and run nowhere.** The shutdown and the start; what
-the script reads in Windows' own log about them, where a runner's log
-has nothing since the script began; the sleep; the fast start, and the
-third run of the script that follows it. The script was written
-without a PowerShell at hand, so these parts will run for the first
-time in the session. A check of the quotes and brackets of the whole
-file, made for the purpose, is all that they have had.
+the script makes of Windows' own log between its two runs; the sleep;
+the fast start, and the third run of the script that follows it. The
+script was written without a PowerShell at hand, so these parts will
+run for the first time in the session. A check of the quotes and
+brackets of the whole file, made for the purpose, is all that they
+have had.
 
 ### What of the service is not tested
 
