@@ -1944,6 +1944,8 @@ $result = $layout.CreateResultImage()
 $shown = Mount-DiskImage -ImagePath $Image -PassThru
 $letter = ($shown | Get-Volume).DriveLetter
 Write-Output "LETTER=$letter"
+$drive = New-Object System.IO.DriveInfo ("$letter" + ':\')
+Write-Output "CALLED=$($drive.DriveFormat)"
 "#;
 
 /// An image of a disc that Windows shows in a drive, for as long as
@@ -1981,6 +1983,18 @@ impl Disc {
             .lines()
             .find_map(|line| line.trim().strip_prefix("LETTER="))
             .and_then(|letter| letter.chars().next());
+        // What the script itself was told the file system is called,
+        // by the part of Windows that a program asks.
+        if let Some(called) = said
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("CALLED="))
+        {
+            say(
+                "administrator",
+                &format!("the image of a disc with {name}, asked from the script"),
+                &format!("Windows calls its file system {called}"),
+            );
+        }
         match (made, letter) {
             (true, Some(letter)) => Ok(Self { image, letter }),
             _ => {
