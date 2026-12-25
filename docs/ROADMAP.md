@@ -331,7 +331,7 @@ follows is about that.
 | 1. A scan through the pipe | The service runs in a terminal, as whoever started it. `warden service scan <folder>` in a second terminal shows the scan's progress as it happens, and Ctrl+C cancels it in the service. On every system; nothing is installed | [Built](#the-first-piece-as-built) on 2026-12-17 |
 | 2. Installed, for a user without administrator rights | `warden service install` registers it with Windows. It runs as the system, and a terminal without administrator rights drives a scan. That scan sees what its user may see and nothing more | [Planned](#the-second-piece-as-planned) on 2026-12-22, in four steps. The first three are built: the service knows who is calling, it scans with the caller's rights, and `warden service install` has Windows run it as the system. The fourth is the criterion, clause by clause: [shown on CI](#the-fourth-step-so-far) but for one clause that waits for later pieces, and not yet run in the virtual machine |
 | 3. What outlasts a restart | History, settings, exclusions and schedules. A scan runs at its time with nobody logged on, and all of it is still there after a restart | [Planned](#the-third-piece-as-planned) on 2026-12-22, in five steps. [The first is built](#the-third-pieces-first-step-as-built): the service keeps its settings, with a record of who changed them, and the first setting is whether scans look inside archives. So is [the second](#the-third-pieces-second-step-as-built): every scan leaves two lines in a history, of which a user is shown that user's own scans and an administrator everybody's, and a scan that the end of the service cut off is there as one that did not finish. [The third](#the-third-pieces-third-step-as-built) is built but for the author's word on who may read its list: an administrator names folders that scans leave out, each for where it really is and for which folder it is, a scan says what it left out, and an entry ends when its folder is gone or replaced. [A review of it as built](#the-review-of-the-step-as-it-was-built) is worked in. [The fourth](#the-third-pieces-fourth-step-as-laid-out) is laid out, and a review has read it. [The first of its three parts](#the-first-part-of-it-as-built) is built, a mend of how the service opens a folder of the list. [The second](#the-second-part-of-it-as-laid-out), which a scan with the service's own rights needs, is built in its four steps: every scan through the service walks on what is open, and [nothing else in such a scan goes by a path](#the-fourth-step-of-it-as-built). Of the third, the scans on a schedule, [the first two of five steps are built](#the-third-part-of-it-so-far), on a branch of their own: a schedule as the service keeps it, and the requests that set one, take one back and show them. Nothing runs a schedule yet |
-| 4. A quarantine for the machine | The quarantine moves into the service, closed to ordinary users, with what starts a file as in phase 5. The file of a program that runs can be taken, because the service stops the program first | [Laid out](#the-fourth-piece-as-laid-out) on 2026-12-25 and [read by the review](#the-review-of-the-layout), whose points are in. Nothing of it is built; a trial of what Windows does comes first |
+| 4. A quarantine for the machine | The quarantine moves into the service, closed to ordinary users, with what starts a file as in phase 5. The file of a program that runs can be taken, because the service stops the program first | [Laid out](#the-fourth-piece-as-laid-out) on 2026-12-25 and [read by the review](#the-review-of-the-layout), whose points are in. Its first step, a trial of what Windows does, [has run on CI's Windows](#the-trial-as-run), and the layout is set right by it. Nothing else of it is built |
 
 **What it takes.**
 
@@ -4912,8 +4912,12 @@ kit waits for the virtual machine. The review asked to read the layout
 before any code, and said what it wants to find in it. It has read it
 since, and tried nine things on a real Windows:
 [what it found](#the-review-of-the-layout) is worked into the text
-below, and that section says where. Nothing below is built, and of
-what it says about Windows only what the review tried has run.
+below, and that section says where. The trial that is the piece's
+first step has run since, on CI's Windows, and
+[what it showed](#the-trial-as-run) is worked in as well: the sixth
+step of the taking, the stream in the fourth, and the paragraph on
+other file systems are as the trial left them. Nothing below is
+built.
 
 The piece ends with the fourth criterion: the dummy of phase 5 runs,
 `warden service quarantine add --stop-program` stops it and takes its
@@ -5061,18 +5065,42 @@ programs without the rights: the rule of 2026-12-22.
    asked of the open file and none by its name: its times, its
    attributes, its owner and access rights, and the mark that Windows
    keeps with a file from the internet, which lies in a stream beside
-   the content and is opened from the file's own handle. Then the
+   the content and is opened from the file's own handle. That second
+   opening has to share reading and deleting, because the first holds
+   the right to delete; the first goes on sharing reading alone, so
+   the file is held still as before. Then the
    entry gets its name, and the entry and the folder that holds it
    are written through to the disk. From here on a copy is safe, and
    everything in the table of power cuts hangs on that order: the
    copy is on the disk before the file goes.
 5. If the caller asked for it: the programs that run from the file
    are stopped. See below.
-6. The file is removed, through the handle, read-only or not: Windows
-   has a way to remove a read-only file through its handle without
-   the right to change its attributes. If Windows does not let the
-   file go, the entry is taken out of the store again and the file is
-   where it was.
+6. The file is removed, through the handle, in one of two ways,
+   chosen in one place by what the volume says of its file system.
+   [The trial](#the-trial-as-run) has why.
+   *Where the file system has the newer way to remove*, which is NTFS
+   and ReFS: that way, with three flags together. One passes over a
+   read-only mark, so the mark is not touched. One has Windows look
+   for programs that use the file as a program or a library, whatever
+   other names the file has. One takes the name when the handle is
+   closed, and not when the last reader lets go. Refused: "a program
+   uses it". Only then is Windows asked which programs have the file,
+   to have names for the answer, and if it names none, the answer has
+   none. If Windows calls the question itself wrong, on a Windows
+   that has the newer way without one of the flags, the other way is
+   gone; no other answer leads there.
+   *Where it has not*, which is FAT32 and exFAT: a read-only mark is
+   taken off first, through a second opening from the first that is
+   closed again, and the removal is set the usual way. Refused: the
+   mark is put back, and "a program uses it". Set: now Windows is
+   asked which programs have the file, because nobody new can open it
+   while the removal is set. If it names one, the removal is taken
+   back, the mark put back, and the answer is "a program uses it":
+   there the name would stay for as long as that program has the
+   file, and a stick is pulled out. If it names none, the handle is
+   closed and the file is gone.
+   Wherever the file is not let go, the entry is taken out of the
+   store again and the file is where it was, with its mark.
 7. What starts the file: see below.
 
 Between 4 and 6 nobody can have written to the file, because the
@@ -5084,7 +5112,11 @@ opening of step 1 while such a view is there.
 
 *A file with more names.* The name that the caller gave is taken, and
 the content is still on the disk under the others: a program can
-still be started from one of them. Refusing such a file would let a
+still be started from one of them. A program that runs from the file
+by any of its names keeps it from being taken, as it does for a file
+with one name: that is what the second flag of the removal is for,
+and the trial showed that without it one name goes while programs run
+from the file. Refusing such a file would let a
 second name keep any file out of the quarantine. So it is taken, and
 the answer is one of its own, with an exit code of its own: taken,
 and so many other names still lead to the content. Which names, an
@@ -5294,13 +5326,22 @@ reads what every user can read, changes nothing, and what it says is
 about a file that the caller named and could delete.
 
 **Other file systems.** A stick is where such files come from, and a
-stick is seldom the file system of a Windows disk. On the two that
-sticks have, a file has no owner, no access rights, no second name
-and no stream beside its content, and whether it has an identity
-that lasts, and can be removed through its handle, is for the trial:
-CI's Windows can make a small disk in a file and format it either
-way. The trial decides between two answers, and the layout does not
-guess: the same steps there, or a refusal that says so.
+stick is seldom the file system of a Windows disk. The trial made a
+disk with each of the two that sticks have, and decided between the
+two answers that the layout had left open: the same steps there, with
+what the file system has, and no refusal. A file there has no owner,
+no access rights, no second name, no stream beside its content and no
+identity in the form that every other file system gives, and it is
+removed the second way of step 6. The entry's note says what was not
+there to keep. A number that such a file system gives a file changes
+when the file is renamed, so it serves to compare two openings at one
+moment and is never kept. ReFS, the file system of a developer's
+drive, went through every step as the disk of Windows does. And a
+medium that can only be read, a disc or its image, refuses the
+opening of step 1 with the answer that it has for missing rights. So
+the volume is asked first whether it can only be read, and the
+refusal is one of its own: the file lies on a medium that can only be
+read.
 
 **The protocol and the command line.** Five requests more: take,
 list, look at one, put back, remove. `warden service quarantine add |
@@ -5454,6 +5495,121 @@ messages in detail, and not at Linux.
 Left with the author by the review, from this layout: that a user
 cannot get a file back without an administrator. It was settled for
 the phase; people will notice it.
+
+#### The trial, as run
+
+The piece's first step asks Windows what it does at each place where
+this layout says "Windows lets". `tests/quarantine_trial.rs` asks and
+prints, and holds Windows to nothing. It ran to its end twelve times
+on 2026-12-25 on CI's Windows, a Server 2025, as an administrator and
+with a second user's rights on the thread, on the disk of Windows and
+on media that it had Windows make: disks with FAT32, exFAT and ReFS,
+and images of a disc. The review read what it printed as it came and
+tried more on a real Windows, on NTFS as an administrator; what it
+asked for went into the next run, so that CI's Windows said it too,
+on the other media and with the user's rights.
+[TESTING.md](TESTING.md#what-windows-lets-tried-for-the-quarantine)
+has the tables, and every line of the last run is kept.
+
+**What went as the layout says.** The opening of step 1 goes while a
+program runs from the file, and the removal is refused for as long as
+it runs and goes at once after its end. A program that holds its own
+file and shares nothing refuses the opening, can still be asked
+about, and is named by Windows. A file is made by its name from an
+open folder, with the rights on the thread deciding, and gets its
+final name through its handle, never in the place of something. A
+folder above cannot be renamed while the way is held. A user who
+could delete the file can open it as step 1 does, and one who may
+only read it cannot. With a user's rights on the thread, an
+administrator's task and service are refused to the code of phase 5.
+And the quarantine of phase 4 does put a file where a link leads,
+which is what the rule of this piece is for.
+
+**What did not, and what changed.**
+
+- *A removal that is refused is not what tells that a program runs
+  from a file.* With two names and a program running from each, the
+  newer way took one name while both ran, and only the usual way was
+  refused. Windows has a flag that makes the newer way look for such
+  programs whatever the other names, and with it the removal is
+  refused for one name and for two. Step 6 asks with it.
+- *A program that only reads the file keeps its name where it was.*
+  The usual removal goes then, and so does the newer one without the
+  flag for the way of other systems, but the name stays until the
+  reader lets go: it is listed, cannot be opened, and no new file can
+  take it. The service would have said "taken" of a file that a power
+  cut brings back. With that flag the name is gone when the service
+  closes its handle. So step 6 asks with all three flags. The agent
+  had put the removal to the review without that one, and the review
+  tried it and said why not. Where the file system has no newer way,
+  step 6 asks who has the file while the removal is set, and takes
+  the removal back if somebody has.
+- *Which programs use a file is no answer to which run from it.*
+  Windows names a program that only reads the file too, and never the
+  one that asks. So that question gives names for a refusal and the
+  candidates for `--stop-program`, and decides nothing by itself: a
+  virus scanner that happens to look would otherwise fail the request.
+- *Which programs run from the file is asked with a handle and not by
+  a name.* A program's own path leads nowhere once the folder above
+  it has a new name, which any program can give it with its user's
+  rights, and on FAT32 and exFAT one form of the path follows the
+  folder and the other does not. Windows has a question that takes a
+  handle to the file and says yes or no of one program. It wants the
+  program opened with the fuller right to ask, and the file through a
+  second opening from the first, for the right to run it, which shares
+  reading and deleting. It said yes after the folder was renamed, no
+  of another file with the same content, and the same on all four file
+  systems. Microsoft does not write that question down, like the one
+  for who uses a file, so where it answers neither yes nor no, the
+  name and the file's identity are compared, and a candidate of whom
+  neither can be said is named as "could not be told" and not dropped.
+  That is so for an administrator's program asked about with a user's
+  rights. This is for the piece's fourth step; the taking needs none
+  of it.
+- *The second opening shares deleting.* For the stream beside the
+  content, and for the right to run the file: both are refused while
+  they share reading alone, because the first opening holds the right
+  to delete. The first goes on sharing reading alone. A second
+  opening for the right to change attributes goes either way.
+- *A new name needs the layer below.* The usual way to rename through
+  a handle takes no open folder to rename into.
+- *A read-only medium answers as if rights were missing*, and gets a
+  refusal of its own, by what the volume says.
+- *The service could not scan such media at all.* That was a fault in
+  what is built, found on the way, mended on the branch of the phase
+  and [written up there](#after-that-a-stick-and-a-disc).
+
+**The review's word on it.** Steps 1 and 2 may be built on this. The
+removal of step 6 is the review's: all three flags where the file
+system has the newer way, and the mark off first where it has not,
+with the question who has the file asked at the end and not at the
+beginning. It would not have the second way everywhere, which the
+agent had put to it as the simpler build: a read-only mark belongs to
+the file and not to a name, so taking it off through one name takes
+it off the others, and a power cut then leaves it off a file that was
+never taken; it takes a right that a user who may delete need not
+have; and the name stays under a reader. Two things in this are
+reasoned and not tried: what a power cut does to a removal that waits
+for a reader, and that an older Windows can have the newer way
+without the flag for read-only. The second is to be held against
+Microsoft's documentation before the step is built.
+
+**Before the third step**, three things that the trial has not asked.
+A task that the second user may delete has to go by the way on which
+the administrator's was refused, or the refusal may only mean that
+nothing goes that way. Both once from the installed service, which is
+the system and no administrator. And a Startup folder that is a link,
+with what the way back of a shortcut does there: the list above names
+it, and no run has asked.
+
+**What it cannot show.** A Windows 11: the trial is to run once in
+the virtual machine, from a kit. A stick or a disc itself. A program
+that defends itself, or that Windows protects. A resident antivirus.
+A program of the second user's own, asked about with that user's
+rights. How long Windows holds a file after a program's end on a
+machine under load: the runner had nothing else to do, and the file
+went at the first try. And a power cut at any of these moments, which
+the table of power cuts reasons about and no run has made.
 
 ## Decisions
 
@@ -5669,6 +5825,7 @@ the phase; people will notice it.
 | 2026-12-25 | The quarantine in the service has one way for a file to leave its place and one to come back: with the rights of whoever asked, through a handle that is opened once; and the service's own rights change nothing outside the service's own folder. [Laid out](#the-fourth-piece-as-laid-out) before anything is built, and read by the review. The phase's table is narrower for it: an administrator's request takes what the administrator could delete, and no longer "any file that the guards let go". On a branch of its own, and the author's to take back. |
 | 2026-12-25 | In the fourth piece, a user's request to take a file removes nothing that starts the file: the answer names it and leaves it. An administrator's request removes it and puts it back, once a trial has shown with whose rights Windows' list of tasks is reached from a service. The code of phase 5 for it was written for a program that is its user. |
 | 2026-12-25 | The machine's store has limits, so that one user cannot fill it for good: a margin of the volume that it never goes below, a share of the volume for all users' requests together, a number of entries for one user, and 4 GiB for one file. The numbers are the review's proposal. |
+| 2026-12-25 | In the fourth piece a file is removed through its handle in one of two ways, by what the volume says of its file system. Where it has the newer way to remove: with the flag that passes over a read-only mark, the flag that has Windows look for programs which use the file whatever its other names, and the flag that takes the name when the handle is closed, all three together. Where it has not: the read-only mark off through a second opening, the usual removal, and the question who has the file asked while the removal is set, which is taken back if somebody has. Which programs use a file gives names for a refusal and decides nothing: Windows names a mere reader too. The trial showed that a removal without the second flag takes one of two names while programs run from the file, and that one without the third leaves the name for as long as a reader has the file. The order is the review's, which tried it on NTFS; the trial tried it on the rest. Open to the author's word. |
 | 2026-12-25 | What a scan through the service has opened is asked what it is the plain way, where the first question has no answer and the volume's file system says of itself that nothing on it stands for another place. FAT32, exFAT, UDF and the file system of a CD do not answer the first question, so the service had refused every scan on a stick, a card, a disc and the image of a disc since scans walk on what is open. Found by a trial for the fourth piece, which had made such a disk for another question. A whole volume answers neither question and is no start, as before. |
 
 ## Open decisions

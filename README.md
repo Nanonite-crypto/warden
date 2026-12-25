@@ -759,6 +759,15 @@ it asked of what it had opened. It asks them
 and a test on CI's Windows scans through it on two such disks and two
 images of a disc that Windows makes for the test.
 
+[The fourth piece](docs/ROADMAP.md#the-fourth-piece-as-laid-out), a
+quarantine for the whole machine in the service, is laid out and has
+been read by a review. Its first step is that trial: a test that asks
+Windows what it does wherever the layout counts on Windows, and prints
+it. It has run on CI's Windows, on six kinds of medium, and
+[the layout is set right by it](docs/ROADMAP.md#the-trial-as-run):
+how a file is removed through its handle is not what was first laid
+out. Nothing else of the piece is built.
+
 ## How this project is built
 
 Warden is developed with an AI agent, Claude. The agent writes the code,

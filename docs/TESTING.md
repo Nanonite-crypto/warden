@@ -4599,6 +4599,116 @@ these parts the review has run the reasoning, with stand-ins for
 every tool; against a Windows and the service they will run for the
 first time in the session.
 
+### What Windows lets, tried for the quarantine
+
+[The layout of the phase's fourth piece](ROADMAP.md#the-fourth-piece-as-laid-out)
+says in a dozen places what Windows lets a program do: open the file
+of a program that runs, remove it through a handle, give it a name
+from an open folder, say which programs use it. Before any of the
+piece is built, a trial asked Windows. It is a test that holds Windows
+to nothing: `tests/quarantine_trial.rs` asks, and prints who asked,
+what was asked and how it went. It starts programs, makes a second
+user of the computer, registers a task and a service that start
+nothing, and has Windows make disks and show images of discs, so it
+runs only where the environment says so:
+
+```
+WARDEN_QUARANTINE_TRIAL=this-machine-may-be-changed
+```
+
+A workflow of its own sets that, on CI's Windows runner, and
+`scripts\win\check.cmd` takes the variable away. It ran to its end
+twelve times on 2026-12-25, on a Windows Server 2025, each time with
+more questions. The review read what it printed as it came, tried more
+on a real Windows, and what it asked for went into the next run.
+[Every line of the last run](benchmarks/2026-12-25-github-windows-runner-phase6-quarantine-trial.txt),
+559 of them, is kept, with what the words for the ways of removal
+mean. What follows is what they say.
+[The roadmap](ROADMAP.md#the-trial-as-run) has what it changes in the
+layout.
+
+**The file of a program.** As an administrator, and with the second
+user's rights on the thread for a file that the user may change. The
+programs were started by the trial.
+
+| What was asked | NTFS and ReFS | FAT32 and exFAT |
+|---|---|---|
+| The file of a program that runs, opened for reading and deleting and shared for reading | Goes | Goes |
+| Removed through that handle while the program runs | Refused (5): the usual way, and the newer way with every set of flags that was tried | The usual way: refused (5). The newer way is not known there (87) |
+| After the program's end | Goes at the first try, a fifth of a millisecond after Windows said that the program had ended | The same, the usual way |
+| A second start from the file while it is held like that | Goes. Held with nothing shared, which the opening allows while the program runs, a start is refused (32) | The same |
+| Another name through the handle while it runs | Goes; a start by the old path is then refused (2); the old name back goes | The same |
+| Which programs use the file, asked of its handle | The program that runs from it, and a program that only reads it. Never the one that asks | The same |
+| Whether a program runs from the file, asked of Windows with a handle to the file | Yes for the program that runs from it, no (0xC0000001) for another program and for another file with the same content. The handle has to be a second opening from the first, for the right to run the file, which shares reading and deleting; shared for reading alone it is refused (32). With the first opening as it is, and with the program opened for the lesser right to ask: refused (0xC0000022) | The same |
+| The same after the folder above the file was given a new name | Still yes. The path that Windows gives for the program's file is the old one, in both forms, and leads nowhere | Still yes. The usual form of the path follows the folder; the form of the layer below is the old one |
+| With the second user's rights on, about a program that an administrator started | The program cannot be opened to be asked (5) | Not tried |
+| A file with two names and a program running from each: one name removed through the handle | The usual way: refused (5). The newer way with the flag for read-only alone, or with the flag for the way of other systems: goes, the name is gone when the handle is closed, and both programs run on. With the flag for a look at running programs beside the one for read-only, with or without the one for the way of other systems: refused (5) | No second names (1) |
+| A program that holds its own file and shares nothing | For reading and deleting, and for deleting alone: refused (32). To be told about it: goes, and Windows names the holder. After its end both go | Asked on the disk of Windows only |
+
+**A file that nobody runs.**
+
+| What was asked | NTFS and ReFS | FAT32 and exFAT |
+|---|---|---|
+| A read-only file removed through the handle | The usual way, and the newer way without the flag for read-only: refused (5). With the flag: goes | The usual way: refused (5). The newer way: not known (87) |
+| The read-only mark taken off through a second opening from the first, for the right to change attributes | Goes, also shared for reading alone, and on the disk of Windows also with the second user's rights; the usual removal goes then | Goes, and the usual removal goes then |
+| A file that another program only reads, removed the usual way, or the newer way without the flag for the way of other systems | Goes, and the name stays for as long as the reader has the file: it is listed, an opening of it is refused (5), and no new file can take the name. It is gone after the reader's end | The usual way: the same |
+| The same with all three flags | Goes, and the name is gone when the handle is closed: an opening says that nothing is there (2), and a new file takes the name | Not known (87) |
+| The mark off first, the usual removal set, and then the question which programs use the file | With a reader: one named, the reader. The removal is taken back, the mark put back, and the file is there, read-only, and opens. With nobody else: none named, and the file is gone when the handle is closed. While the removal is set, an opening by the name is refused (5) | The same |
+| The mark of the internet, opened from the file's own handle | Shared for reading: refused (32), because the first opening holds the right to delete. Shared for reading and deleting: goes, with the 26 bytes that were written. Made on a new file through its handle: goes | No streams (3, and 123 by the name) |
+| A second name for a file | Goes; a removal through the handle takes the name that was opened, and the other stays | Refused (1) |
+| The file's identity in the form that every file system has | Said, and the same under another name | Not said (87). The older number is said, and changes when the file is given another name |
+| From an open folder: a file made by its name, given its final name through its handle | Goes. A name that something has already is not replaced (183). A folder above cannot be given a new name while the way is held open (5), and can once nothing is held | The same |
+
+**Whose rights.** On the disk of Windows.
+
+| What was asked | What Windows did |
+|---|---|
+| A user who may delete in the folder and may read the file, opening it for reading and deleting | Goes, and the removal goes |
+| A user who may read the folder, and may read and delete the file | Goes |
+| A user who may only read both | Refused (5) |
+| A user who may delete in the folder and has no rights to the file | Refused (5). The opening also asks to wait on the file, which the right over the folder does not give, so this does not show that such a user could not delete the file |
+| With the user's rights on the thread, a file made by its name from a folder that the program holds open | Where the user may add files: goes. Where the user may only read: refused (5) |
+| With the user's rights on the thread, the code of phase 5 asked to remove an administrator's task, and to open an administrator's service | Both refused, for want of rights (0x80070005), and both are still there |
+| The quarantine of phase 4, putting a file back where its folder has become a link | Goes, and the file lies where the link leads |
+
+**The media.** What Windows says of each file system, and what the
+service does there.
+
+| | NTFS | ReFS | FAT32, exFAT | UDF, the file system of a CD |
+|---|---|---|---|---|
+| Things that stand for another place | yes | yes | no | no |
+| Files found by a number | yes | yes | no | yes |
+| A mark kept for a folder | yes | no | no | no |
+| Second names | yes | yes | no | UDF yes, the other no |
+| Streams beside the content | yes | yes | no | no |
+| The newer way to remove and rename | yes | yes | no | no |
+| Only to be read | no | no | no | yes |
+| The service's first question about what is open | answered | answered | not answered (87) | not answered (87) |
+| A scan through the service: a folder, one file, the top of the medium | a folder and one file: goes. The disk of Windows was not scanned from its top | goes; at the top, the folder that Windows keeps there was closed to it | goes, with the mend | goes, with the mend |
+| A link that leads to the medium as a whole, as the start of a scan | refused | refused | refused | refused |
+| A folder named to the list of what scans leave out | taken | refused: no mark for a folder | refused: no number that stays | refused: the number is not said |
+| A schedule for a folder | not asked here | not asked | taken; scanned; after the disk was taken away, "the drive that it is on is not there" | not asked |
+| A file opened for reading and deleting, as the layout opens it | goes | goes | goes | refused (5), as for deleting alone and to change its attributes; to be read: goes |
+
+The earlier runs printed "no" for files found by a number on the two
+file systems of a disc. It had read another bit under those words,
+the one for a journal of changes, and [the test of a stick and a
+disc](#where-a-scan-through-the-service-starts) showed it: there the
+list refused a folder on a disc in Windows' words for a wrong question
+and not in the sentence for a file system without such numbers.
+
+**What it does not show.** Anything on a Windows 11: CI's Windows is a
+Server, and the trial is to run once in the virtual machine. A stick,
+a card or a disc itself. A program that defends itself against being
+stopped or against having its file opened, and a program that Windows
+protects. What a resident antivirus does to any of it. A program of
+the second user's own, asked about with that user's rights: the
+trial's programs are the administrator's. The task and the service
+with a task that the user may delete, as the control of the two
+refusals, and asked by the installed service, which is the system and
+no administrator: both are for before the piece's third step. And a
+power cut at any of these moments.
+
 ### What of the service is not tested
 
 - **Ctrl-C on Windows.** Where a test can send Ctrl-C it does, as a
