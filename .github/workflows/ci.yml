@@ -144,6 +144,13 @@ jobs:
           # is given a mark by its file system if it has none, and that
           # mark stays.
           WARDEN_SERVICE_INSTALL_TESTS: this-machine-may-be-changed
+          # And the test that scans on the file systems of a stick: it
+          # has a tool of Windows make two small disks in files, one
+          # with FAT32 and one with exFAT, each under a letter of its
+          # own for as long as it is scanned through the service, and
+          # takes them away again. Under the same condition, and it
+          # only exists on Windows.
+          WARDEN_DISK_TESTS: this-machine-may-be-changed
       # What the tests assert, for a person to read: what Warden says about
       # each of the files made above and about a few files of Windows, route
       # by route, next to what Windows itself said when they were made.

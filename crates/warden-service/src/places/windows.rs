@@ -175,6 +175,11 @@ const FILE_SUPPORTS_OPEN_BY_FILE_ID: u32 = 0x0100_0000;
 /// same flags.
 const FILE_SUPPORTS_OBJECT_IDS: u32 = 0x0001_0000;
 
+/// What a file system says of itself when something on it can stand
+/// for another place: what Windows calls reparse points. Among the
+/// same flags.
+const FILE_SUPPORTS_REPARSE_POINTS: u32 = 0x0000_0080;
+
 /// What `GetDriveTypeW` answers for a volume that is not there, for a
 /// drive that can be taken out, for a disc, and for a disk that is made
 /// of memory.
@@ -1127,9 +1132,37 @@ fn what_it_is(handle: HANDLE) -> io::Result<(u32, u32)> {
         )
     };
     if asked == 0 {
-        return Err(io::Error::last_os_error());
+        let error = io::Error::last_os_error();
+        // The file systems that a stick has, FAT and exFAT, do not
+        // answer this question at all: they say that it is put wrongly.
+        // Nothing on them can stand for another place, so there is no
+        // mark to ask for, and what is open is asked for its attributes
+        // the plain way.
+        if error.raw_os_error().map(i32::cast_unsigned) == Some(ERROR_INVALID_PARAMETER)
+            && let Some(attributes) = where_nothing_stands_for_another_place(handle)
+        {
+            return Ok((attributes, 0));
+        }
+        return Err(error);
     }
     Ok((about.FileAttributes, about.ReparseTag))
+}
+
+/// The attributes of what is open, if it is on a volume whose file
+/// system says of itself that nothing on it stands for another place.
+/// Nothing if the file system has such things, or if either question
+/// has no answer: then the caller's question stays unanswered, as it
+/// was.
+fn where_nothing_stands_for_another_place(handle: HANDLE) -> Option<u32> {
+    let (flags, _) = volume_of(handle).ok()?;
+    if flags & FILE_SUPPORTS_REPARSE_POINTS != 0 {
+        return None;
+    }
+    let mut about = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle is open for as long as the caller's file
+    // lives, and `about` is writable.
+    let asked = unsafe { GetFileInformationByHandle(handle, &raw mut about) };
+    (asked != 0).then_some(about.dwFileAttributes)
 }
 
 /// Whether attributes and a mark are those of a link: of something
