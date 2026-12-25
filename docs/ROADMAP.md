@@ -4732,24 +4732,61 @@ Both rehearsals that the table names went as they should the first
 time that they ran, in the run of `22247f1` (51798891715), with the
 three others: [the testing document](TESTING.md#the-second-kit-for-the-virtual-machine-rehearsed)
 has what they printed. `-Reset` ran there for the first time anywhere.
-The review reads the difference next, and runs its twelve cases
-again.
+
+The review read the difference, at `b85b820`, and ran its cases
+again with five more, seventeen in all, with stand-ins as before. The
+eleven that were right came out the same. With no service, the run
+ended with 2 and the log, the history, Windows' events and the files
+of the state were in the results. A day later, and 22.6 hours after
+the first minute, nine checks held, nine were not shown and none was
+wrong; with a fast start asked for that late, no second shutdown was
+asked for. A second run with another folder of results was refused
+and wrote nothing there. And it ran the reading of the clock's
+changes against the log of a real Windows: the two values are the new
+time and the old one there too. Its word: the first row of the table
+is right as built, and the script may go near the machine, from its
+side. It tried neither the real service nor a real shutdown.
+
+Two small things more, neither in the way of the session, and both
+mended in the commit after `b85b820`. Where something fails after
+the end of a session has taken the service off, what was kept would
+be kept a second time, from a log that is gone by then, and an empty
+file written over the good one: the log is written only if it has
+lines or none was kept, and the history only if the service answered
+or none was kept. And the note of what the session made lies in the
+script's own folder, which the end of a session removes, so a failure
+after that was told "nothing was made on this machine": whether
+something was made is remembered now, and not read from that file.
 
 **The session, by hand.** What the script cannot do for itself:
 
 1. The kit is built from one named commit of this branch, by the
    author's own build.
-2. The machine has one processor, as planned, and no network, as it
-   stands, and is at its snapshot.
+2. The machine is at its snapshot, and is then given one processor.
+   In that order, and again after every return to the snapshot: the
+   review read the machine's settings and found four processors, in
+   the machine and stored with the snapshot, and VirtualBox puts a
+   snapshot's settings back with it, without a word. How many it has
+   is written down before every start. The serial port and the
+   network are the same in the snapshot and in the machine: the port
+   to a file, and no cable.
 3. With the machine off, the file that its serial port is written to
    is copied to a name of its own: before the first start, and again
-   between all runs.
+   between all runs. The copies and the results lie outside of the
+   machine before it goes back to its snapshot.
 4. `service-kit.cmd` first, as it is. Then the machine goes back to
-   its snapshot.
+   its snapshot, and step 2 is done again.
 5. `schedule-kit.cmd`. It shuts the machine down. The machine is
    started by hand at the minute that the script names or later, on
    the same day, and the script is run again.
-6. The machine is switched off, and what was sent through the serial
+6. A start by hand that hangs is no finding against the service: of
+   the twenty restarts in the study of phase 5, four did not go as
+   usual, with and without Warden. The serial file is copied, the
+   machine is switched off and started again, and that is written
+   down. The script then sees a start too many and says
+   of its nine checks that they were not shown, which is right; the
+   machine goes back to its snapshot for another try.
+7. The machine is switched off, and what was sent through the serial
    port is recorded with the results.
 
 ## Decisions
