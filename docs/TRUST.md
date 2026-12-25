@@ -441,10 +441,16 @@ Store, the app's own signature of Microsoft Corporation for at least
 165 of them, and cleared none, each for the reason
 `revocation_unknown`; the same check with the network, asked about
 three of those files by the test's own process, called them trusted.
-[What is done about that](ROADMAP.md#open-decisions) is being worked
-out: to ask the network only about a signature that holds and is a
-listed publisher's. At the end of a scan on a schedule the service's
-log says how many files the check vouched for, and why not for the
+What is to be done about that is
+[laid out](ROADMAP.md#a-signature-in-the-installed-service-as-laid-out)
+and not built: to ask the network only about a signature that holds
+and is a listed publisher's, and then about the certificates of that
+signer's chain and nothing else.
+[A trial on CI's Windows](TESTING.md#what-windows-asks-about-a-certificate-tried)
+went before it: asked about a signature with the network, Windows also
+asks about the certificates of the signature's time stamp, which come
+with the file. At the end of a scan on a schedule the service's log
+says how many files the check vouched for, and why not for the
 others.
 
 ## What a trusted signature changes

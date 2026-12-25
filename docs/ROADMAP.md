@@ -4408,7 +4408,8 @@ Windows has nothing stored, the installed service clears nothing by a
 signature, and a rule that is wrong about a signed program is reported
 for every file of it. Whether that is to stay so was the author's to
 decide, and on 2026-12-25 he left it to the agent:
-[what is being worked out](#open-decisions) is the review's proposal.
+[what is laid out](#a-signature-in-the-installed-service-as-laid-out)
+is the review's proposal, changed in one thing by what a trial showed.
 
 The first run could say none of this. Nobody is handed the report of
 a scan on a schedule, in which every finding says what the check
@@ -4493,6 +4494,173 @@ came due while the machine was off, and Windows starting the service
 again. And to say beforehand what the scan of a package is expected to
 show there: a fresh machine will most likely have nothing stored
 either.
+
+###### A signature in the installed service, as laid out
+
+Laid out on 2026-12-25, on the branch `phase-6-signatures`, which
+starts from the branch of the scans on a schedule. **None of it is
+built.** A layout is read by the review before any code of it is
+written, as the two before this one were, and the review has not read
+this one. Nothing of it is merged without the author's word.
+
+**What it is for.** [The fifth step](#the-fifth-step-as-built) found
+that the installed service clears no file by a signature on a computer
+where Windows has nothing stored about the signature's certificates:
+of 169 files of a package whose signature held, none. The service asks
+nothing of the network, so that no file can make the system call a
+server of the file's choosing. The review proposed to ask in two
+steps, and on 2026-12-25 the author left the choice to the agent, who
+took that way. The review also named what had to be looked at first.
+That was done on CI's Windows, in
+[a trial of four runs](TESTING.md#what-windows-asks-about-a-certificate-tried),
+and this layout is written from what it showed.
+
+**What was looked at, and what follows from it.**
+
+| What had to be looked at | What CI's Windows showed | What the layout makes of it |
+|---|---|---|
+| Whether Windows, asked with the network, calls only addresses out of the signer's chain, or also ones that come with the file beside it, the chain of a time stamp before all | It calls others. Asked about a signature with the network, it fetched what the time stamp's certificates name, for each of the three signatures where that was not stored; and for one program, in both runs, it asked about a certificate that is in neither chain | The second question is not put to Windows as a question about the signature. It is put about the certificates of the signer's chain, one at a time, each with its issuer. Asked so, Windows called the address that the certificate itself names and nothing else: eleven addresses for six chains, each told to its certificate, and one request, or two, to a listener of the trial's own |
+| That the second question is about the same open file | | A question about a certificate is about no file. Before it and after it, Windows is asked about the file as the check holds it open, which nobody can change meanwhile |
+| A limit of time for the call, and one try for an authority in a scan | The limit that is handed over holds, and the first address gets half of it: 1.5 of 3 seconds, 3 of 6, 5 of 10. Windows remembers an address that failed, but by the address: a second certificate at the same computer waited again | A limit of six seconds for a certificate, and a memory in the check itself, which does not lean on Windows': below |
+| That the call tells a server that a file of this publisher is on this computer | The request names no file. It says where the computer is, that it is Windows' own program for this that asks, and which list is asked for. An authority that answers about one certificate at a time is told which certificate, by its number | It is the price, and the documents will say so. The authority of a publisher on the list learns that this computer asked about that publisher's certificate, and when. Nobody else is called |
+
+One thing more came out of it, which the layout stands on: what a
+question about a certificate fetched is stored by Windows, and serves
+the next question about a signature that is asked without the network.
+In all six chains where Windows had not known, it knew the signer's
+chain afterwards.
+
+**The three steps**, for each route of the check, where the check is
+set to go this way:
+
+1. Windows is asked about the signature with what it has stored, as
+   the installed service asks now.
+2. Only if that found a signature that holds, whose signer is on the
+   trust list by its names and by its chain, and of which Windows
+   could not say whether a certificate was revoked: the check asks
+   about each certificate of the signer's chain below the root, with
+   the certificate above it as its issuer, over the network. The
+   certificates are the ones that Windows read out of the signature in
+   the first step.
+3. If every one of those questions got an answer, Windows is asked
+   once more, exactly as in the first step. What it says then is the
+   answer.
+
+So the answer is Windows' own in every case, by the same rule as in
+every other scan, and where answers come, a computer that has asked
+before and one that has not say the same of a file. The check itself decides nothing about
+a certificate: a certificate that the authority calls revoked is for
+Windows to judge in the third step, which knows when the signature was
+made. Where no answer comes, the file is `revocation_unknown`, as it
+is now. A file whose signer is not on the list, a signature that does
+not hold and a file without one cause no call: the first step ends
+the check for them, and a certificate of a user's own making is one of
+those.
+
+**When a question is asked**, by rules that are the check's own, the
+same on every system, and tested on every system with something that
+stands in for Windows:
+
+- One question at a time. A check that needs one waits for its turn.
+- A certificate is asked about once in fifteen minutes, whatever came
+  of it. A scan of ten thousand files of one publisher asks about each
+  certificate of its chain once.
+- After a question that got no answer, nothing is asked for a minute,
+  of anybody. A night without a network then costs one wait a minute
+  and not one for every file, and a check waits for at most one
+  question that goes unanswered.
+- A certificate that names no place to ask is remembered as that, and
+  is no reason to stop asking others.
+- The third step is taken only if something was asked now, and
+  everything that the chain needs was answered, now or within those
+  fifteen minutes.
+- Six seconds for a certificate. A service that is stopped waits ten
+  seconds for its scans, and a scan that sits in a question hears
+  nothing until the question is over.
+
+**Who is called.** The address is written in a certificate of a chain
+that Windows found to hold, up to a root that the computer trusts, for
+a publisher that the trust list names with that chain. A user who puts
+a file on the disk cannot write that address. A user can make the
+service ask, by putting a listed publisher's program there, and then
+the service asks that publisher's authority, once in fifteen minutes
+for a certificate. What stays: an address in an old certificate may
+belong to somebody else by now. Such a server is told what an
+authority is told, and can hold one question up for its six seconds.
+A list that it serves counts for nothing, because a list counts only
+if the certificate's issuer signed it: the trial showed that for a
+list, and did not try a wrong answer of the kind that is about one
+certificate.
+
+**The time stamp is not asked about.** The check reads whether a
+chain was checked off the signer's chain alone, in every scan and
+since it was built: the trial showed Windows calling a signature good,
+with the signer's chain known and the time stamp's not. This layout
+leaves that as it is, so it asks about the signer's chain and no
+other. By what a time stamp is for, what that can let through is
+narrow: a signature made with a listed publisher's stolen key, on
+which a time stamp of an authority whose own certificate was revoked
+gives a time before the publisher's certificate ran out or was
+revoked. To close it, every scan would have
+to read the time stamp's chain as well, and the service would have to
+ask about it, which calls addresses out of certificates that the file
+brings; for that the list would have to say which authorities of time
+stamps it knows. That is a piece of its own, for every scan, and it is
+put to the review as a question: after this, or before it.
+
+**Where it is on.** A check asks in one of three ways, where it had
+two:
+
+| Way | Who goes that way | What is asked over the network |
+|---|---|---|
+| With what is stored | `--offline`, and the look at a file before it is quarantined | Nothing |
+| About listed signers | The installed service | What the three steps say |
+| As Windows sees fit | `warden scan`, `warden trust` and the service in a terminal, as before | Whatever Windows asks about a signature: the time stamp's chain as well, as the trial showed |
+
+Nothing changes for a scan from the command line. A scan's report and
+the service's status say which way their check goes. The sentence of
+`revocation_unknown` says whether somebody was asked and what Windows
+gave as the reason, and so the line that the service's log has at the
+end of a scan on a schedule says it as well. There is no setting that
+switches the second step off: that is put to the author with the
+layout.
+
+**How it is shown.**
+
+| What | Where | How |
+|---|---|---|
+| A question is asked only about a signature that holds, of a listed signer, whose revocation is not known; and never on the first of the three ways | Every system | With a stand-in for Windows that counts what it is asked. One test for each thing that keeps a question from being asked |
+| The answer is what Windows says when it is asked once more | Every system | The stand-in says something else the second time: checked, revoked, still not known |
+| The rules: one at a time, once in fifteen minutes, a minute's rest after no answer, a certificate with no place to ask | Every system | With a clock that the test turns, and with many threads at once |
+| The same with the real Windows | CI's Windows | A chain that is made on the runner, whose root the runner is told to trust as it is for the signature tests now, whose signer's certificate names an address of the runner itself, and a list of the test's own that names that signer. A listener in the test: it serves a list, and the file is trusted after one request; it serves a list that names the certificate, and the file is not; it takes the call and never answers, and the check is back within the limit and asks nothing for the next file; nothing listens. And on the first way, no request at all |
+| The installed service clears a file by a signature | CI's Windows | The test of the fifth step, as it is: the scan of a package's 170 files. Its line in the log says how many were vouched for, and whether an answer came |
+| A computer that was never asked before | The virtual machine | The same scan, if the kit carries that test by then, which is asked of the review. What it shows depends on whether the machine reaches the network, and both are said beforehand: cleared, or as now with "no answer" in the log |
+
+**Not in it.** A chain that Windows cannot build without the network,
+because a certificate between the signer and the root is not on the
+computer, stays `invalid`, as now. The one number beside a scan's end
+in the history, which the review advised, comes after this. And a
+computer behind a proxy is not tried.
+
+**What can still speak against it.** The trial asked as an
+administrator. The installed service asks as the system, and whether
+its questions are answered and stored in the same way is first shown
+when the fifth step's test runs with this built. And Windows was not
+asked about a signature after a question had stored that a certificate
+of its chain is revoked: the test with the made-up chain shows that
+before the service is set to go this way. If either turns out
+otherwise, the layout is changed first.
+
+**The order**, each step with its tests, and the review at the two
+marks:
+
+1. The three ways, the question as the check puts it to the system,
+   and the rules: on every system, with the stand-in.
+2. Windows' side of the question, and the chain made on CI's runner.
+   *The review reads the first two steps.*
+3. The installed service goes the second way. Its test on CI, the
+   documents, and what a report and the status say. *The review reads
+   it as built.*
 
 ## Decisions
 
@@ -4708,8 +4876,8 @@ either.
 
 ## Open decisions
 
-- **What a signature is worth to the installed service: being worked
-  out.** The installed service asks nothing of the network, so that a file cannot
+- **What a signature is worth to the installed service: laid out, and
+  not built.** The installed service asks nothing of the network, so that a file cannot
   make the system call a server of the file's choosing. A signature
   then counts only where Windows has stored that its certificates were
   not revoked, and [on CI's runner](#the-fifth-step-as-built) nothing
@@ -4746,9 +4914,15 @@ either.
   On 2026-12-25 the author left the choice to the agent, who took the
   fourth way. It is worked out on a branch of its own, in that order:
   what has to be looked at first, then a layout that the review reads
-  before any code, then the code. Nothing of it is built, and none of
-  it is merged without the author's word. If what is looked at first
-  speaks against it, the service stays as it is.
+  before any code, then the code. The first is done,
+  [on CI's Windows](TESTING.md#what-windows-asks-about-a-certificate-tried),
+  and it changed the proposal in one thing: asked about a signature
+  with the network, Windows calls addresses that the file brings, so
+  the second question is put about the signer's certificates and not
+  about the signature.
+  [The layout](#a-signature-in-the-installed-service-as-laid-out) is
+  written, and the review has not read it. Nothing of it is built, and
+  none of it is merged without the author's word.
 - **Real samples, scanned and never run.** Asked on 2026-11-25: whether
   Warden's detection can be measured on real malware, scanned inside the
   offline virtual machine and never executed. The evaluation says it can,

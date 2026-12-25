@@ -1801,8 +1801,11 @@ no settings and no record on its own, and says what it found.
   runner. The author left the choice of what to do about it to the
   agent on 2026-12-25. What the agent took is the review's proposal,
   to ask the network only about a signature that holds and is a listed
-  publisher's: it is [being worked out](ROADMAP.md#open-decisions) on
-  a branch of its own, and nothing of it is built.
+  publisher's: it is
+  [laid out](ROADMAP.md#a-signature-in-the-installed-service-as-laid-out)
+  on a branch of its own, after
+  [a trial](TESTING.md#what-windows-asks-about-a-certificate-tried) of
+  what Windows asks and of whom, and nothing of it is built.
 
 ## Design rules
 

@@ -4190,14 +4190,111 @@ installed service, on a package of Windows' own, for every file of
 it: 165 files that are no program had a signature found to hold, and
 only the package's does that for them. And no file was cleared by it,
 on a computer where Windows had nothing stored about the
-certificates: [what is done about that](ROADMAP.md#open-decisions) is
-being worked out.
+certificates: what is to be done about that is
+[laid out](ROADMAP.md#a-signature-in-the-installed-service-as-laid-out)
+and not built, after [a trial](#what-windows-asks-about-a-certificate-tried)
+of what Windows asks, and of whom.
 
 **Not shown.** A file that its package clears, with the installed
 service. The installed service stopped under a scan on a schedule by
 Windows' own service manager: the test stops it when nothing runs. A
 restart of the computer, and a schedule that comes due while it is
 off: those are for the virtual machine.
+
+### What Windows asks about a certificate, tried
+
+A trial, and no test of anything that is built. The installed service
+[asks nothing of the network](ARCHITECTURE.md#with-the-callers-rights)
+about a signature, and on a computer where Windows has nothing stored
+about a signature's certificates it clears no file by one:
+[the run above](#scans-on-a-schedule-with-the-installed-service)
+showed that for 169 files. The review proposed to ask in two steps,
+without the network first and with it only about a signature that
+holds and whose signer is on the trust list, and named what had to be
+looked at before anybody builds that. This is what was looked at, on
+CI's Windows, in four runs of 2026-12-25, and
+[the layout](ROADMAP.md#a-signature-in-the-installed-service-as-laid-out)
+is written from it. The trial is a test module of the signature crate
+on a branch of its own, `sig-probe`, that is not for merging. It
+asserts nothing and prints what Windows says.
+
+**Eight signatures that the runner has**, in the first run (`6cd7f92`,
+run 51729318798) and again in the fourth (`dac7f57`, run 51732595995),
+on two machines: of `dotnet.exe`, `msedge.exe`, `chrome.exe`,
+`firefox.exe`, `git.exe` and `pwsh.exe`, and of the signature files of
+two packages. Each went through six steps, and after each step the
+trial listed which addresses Windows had newly stored something from,
+as `certutil -urlcache` names them. The fourth run printed every
+certificate with the number that its issuer gave it, so that each
+stored address could be told to a certificate. The two runs agree in
+every count below.
+
+| Step | What is asked | What it showed |
+|---|---|---|
+| A | Windows, about the signature, as the check asks it without the network | "The signature holds", with the status 0, for all eight. In six of them Windows did not know of one certificate or more in the signer's chain whether it was revoked. That stands in the chain and nowhere else: as the two bits `0x01000040` and, at the certificate, the result `0x80092013`, "the server could not be reached". The other two came after a program of the same authority and found its list stored. Every signature has one signer and one time stamp, and the time stamp has a chain of its own to a root, with two or three certificates below it |
+| B | About each certificate below a root by itself, with the certificate above it as its issuer, without the network: 38 questions, the time stamps' chains included | What Windows had said: no answer for the 18 that nothing was stored about, in at most a thousandth of a second |
+| C | The same question with the network, about the signers' chains only: 20 questions | "Not revoked" for every one, in 0 to 49 thousandths of a second. Windows had newly stored something from eleven addresses then, one to three a chain. Each is a certificate's own: the list that a certificate of that signer's chain names, or the answer to a question about one such certificate, by its number. Nothing of a time stamp's chain that the signer's does not share, and no issuer's certificate was fetched |
+| D | Windows once more, as in A | The signer's chain was known now, in all six. The time stamp's chain was as before, not known in three of them, and the status was 0 all the same |
+| E | Windows with the network, as `warden scan` asks it | In those three, two more addresses each, and they are the time stamp's certificates' own. And for `firefox.exe`, in both runs, the answer to a question about a certificate that is in neither chain, at no step: number `01240afb…f4d3c0`, of the issuer that the third certificate of both chains has. So Windows, asked about a signature with the network, asks about the time stamp's certificates, which come with the file and are not the signer's, and can ask about a certificate that it shows in no chain |
+| F | Windows without the network, at the end | Everything known |
+
+**Certificates that the trial makes**, asked about as in step C, to
+see what such a question does when it is not answered. No certificate
+is added to a store for it: the question takes a certificate and its
+issuer as they are handed over. Each certificate names the place of
+its list at an address of the runner itself, and the trial listens
+there, or does not.
+
+The second run (`948aeea`, run 51730242499) had all of them under one
+issuer, and showed something that it was not written for: once Windows
+had one list of that issuer, it answered for every other certificate
+of the issuer from that list and called nobody, whatever address the
+certificate named. So the third run (`e77134d`, run 51730644591) gave
+each certificate an issuer of its own, and the fourth repeated it with
+two questions more. The times are the fourth run's; the third's are
+within a hundredth of a second of them.
+
+| The certificate's address | The limit that was set | What Windows said, and after how long |
+|---|---|---|
+| Nothing listens there | 5 s | No answer (`0x80092013`), after 2.03 s. Asked once more: the same at once, and nobody was called. Windows remembers an address that failed |
+| Something takes the call and never answers | 10 s, and 6 s for another certificate | No answer, after 5.00 s and after 3.00 s; with 3 s in the second run, after 1.51 s. The first address gets half of the limit. Asked once more: at once |
+| The same, for another certificate at the same port | 4 s | No answer, after 2.00 s. What Windows remembers is the address, and not the computer that did not answer |
+| Two addresses: the first never answers, the second serves a list | 6 s | Not revoked, after 3.01 s: the second address is asked when the first has used up its half. Asked once more: at once |
+| It serves a list that does not name the certificate | 5 s | Not revoked, after 0.01 s, with one request. Then without the network: not revoked, at once. What was fetched is stored |
+| It serves a list that names the certificate | 5 s | Revoked (`0x80092010`), with one request. The same without the network afterwards, and once more with it, without a request |
+| The certificate names no address | 5 s | `0x80092012`, "nothing to ask", at once |
+| It says that there is no such list | 5 s | No answer, at once |
+| It serves bytes that are no list | 5 s | No answer, at once |
+| It serves a list whose time is over | 5 s | No answer. Windows asked twice, the second time with the word that a store on the way is to be passed by |
+| It serves a list of another issuer | 5 s | No answer, asked twice in the same way. A list counts only if the issuer that was handed over signed it |
+
+The listener was sent nine requests in the fourth run: one or two for
+each certificate that named it, and none besides. Each was of this
+kind and no longer: `GET /c.crl HTTP/1.1`, `Connection: Keep-Alive`,
+`Accept: */*`, `User-Agent: Microsoft-CryptoAPI/10.0` and the host.
+Nothing in it says which file was looked at, or that one was. Some
+authorities answer about one certificate at a time in place of a
+list. Seven certificates of the eight signers' chains name such an
+address, and what Windows stored from there has the question in the
+address itself, which names the certificate by its issuer and its
+number. So the authority that issued a publisher's certificate can
+tell that this computer asked about that certificate.
+
+**What the trial changes on the machine.** Windows stores what it
+fetched, for the account that asked, as it does for every program that
+checks a signature. Nothing else: no certificate is added to a store,
+and the files that the trial makes are in a folder of its own.
+
+**Not shown by it.** The same questions asked by the installed
+service, which runs as the system: the trial ran as the administrator
+that CI's tests run as. What Windows says of a signature once it has
+stored that a certificate of the signer's chain is revoked: the
+question about the certificate said "revoked" from the store, and
+Windows was not asked about a signature of such a chain. Which
+certificate `firefox.exe` made Windows ask about, and where Windows
+has it from. How long Windows remembers an address that failed. What a
+revoked certificate of a time stamp does to a check, with or without
+the network. And a computer behind a proxy.
 
 ### What of the service is not tested
 
