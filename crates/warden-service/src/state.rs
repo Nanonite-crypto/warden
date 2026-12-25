@@ -492,6 +492,20 @@ impl<T: Stored> Part<T> {
         &self.standing
     }
 
+    /// Whether the part may be other than what somebody set: a file of
+    /// it is there and cannot be used, or one was put aside and nobody
+    /// who may has set the part since. The part is its defaults then,
+    /// and what the file held is not known. Somebody may have chosen
+    /// otherwise in it.
+    ///
+    /// For a part whose default does something that cannot be taken
+    /// back, which is for whoever goes by the part to hold back until
+    /// this is over.
+    #[must_use]
+    pub fn may_not_be_what_was_set(&self) -> bool {
+        !matches!(self.standing, Standing::Sound | Standing::NotKept) || !self.put_aside.is_empty()
+    }
+
     /// The file that the reading of this part put aside, by its new
     /// name, with what was wrong with it: for the one who read the part
     /// to write down that the part became the defaults just now. None

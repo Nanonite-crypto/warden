@@ -2098,7 +2098,7 @@ fn a_scan_on_a_schedule_clears_a_file_of_a_signed_package_by_where_it_is() {
         said.len() == 1
             && said[0].starts_with(
                 "scan 1: the check of who signed a file was asked about 3 files and vouched \
-                 for 1; it asked nobody about a certificate, and went by what Windows had \
+                 for 1; it asks nobody about a certificate, and goes by what Windows has \
                  stored. Why not, for those that are reported: 1 invalid (the first: "
             )
             && said[0].contains("); 1 no_signature (the first: "),
@@ -2136,7 +2136,7 @@ fn a_scan_on_a_schedule_clears_a_file_of_a_signed_package_by_where_it_is() {
         said.len() == 1
             && said[0].starts_with(
                 "scan 2: the check of who signed a file was asked about 3 files and vouched \
-                 for 0; it asked nobody about a certificate, and went by what Windows had \
+                 for 0; it asks nobody about a certificate, and goes by what Windows has \
                  stored. Why not, for those that are reported: 3 not_checked (the first: the \
                  search for the file's package ended before it came to one: "
             ),
@@ -2154,7 +2154,7 @@ fn a_scan_on_a_schedule_clears_a_file_of_a_signed_package_by_where_it_is() {
         said.len() == 1
             && said[0].starts_with(
                 "scan 3: the check of who signed a file was asked about 3 files and vouched \
-                 for 1; it asked nobody about a certificate, and went by what Windows had \
+                 for 1; it asks nobody about a certificate, and goes by what Windows has \
                  stored. "
             ),
         "{:#?}",
@@ -2392,8 +2392,8 @@ fn a_scan_on_a_schedule_asks_about_a_signature_as_the_setting_says_when_it_start
         service.logged("scan 1: the check of who signed a file"),
         [
             "scan 1: the check of who signed a file was asked about 1 file and vouched for 1; \
-             where Windows had nothing stored about a certificate of a listed publisher, it \
-             fetched the issuer's list of revoked certificates"
+             it asks for the issuer's list of revoked certificates where Windows has nothing \
+             stored about a certificate of a listed publisher"
         ]
     );
 
@@ -2411,7 +2411,7 @@ fn a_scan_on_a_schedule_asks_about_a_signature_as_the_setting_says_when_it_start
         service.logged("scan 2: the check of who signed a file"),
         [
             "scan 2: the check of who signed a file was asked about 1 file and vouched for 0; \
-             it asked nobody about a certificate, and went by what Windows had stored. Why \
+             it asks nobody about a certificate, and goes by what Windows has stored. Why \
              not, for those that are reported: 1 revocation_unknown (the first: signed for \
              Example, which is on the trust list, but it could not be found out whether a \
              certificate of the chain was revoked)"

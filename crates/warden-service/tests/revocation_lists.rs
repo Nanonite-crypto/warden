@@ -331,11 +331,22 @@ fn a_scan_goes_one_way_from_its_start_to_its_end() {
         thread::sleep(Duration::from_millis(10));
     }
 
-    // Switched off under it. A scan that started now would ask nobody.
+    // Switched off under it. A scan that started now would ask nobody,
+    // and whoever switched it off is told at that moment that the scan
+    // which runs is not such a one: it can run for hours yet.
     assert_eq!(
         admin.set(Setting::RevocationLists(false)).unwrap(),
-        (on(false), vec![])
+        (
+            on(false),
+            vec![
+                "1 scan that runs now started before this change and goes on as it started, to \
+                 its end: a scan goes by the settings as they are when it starts"
+                    .to_owned()
+            ]
+        )
     );
+    // That was the answer to the change, and is said nowhere else.
+    assert_eq!(admin.settings().unwrap(), (on(false), vec![]));
     assert_eq!(
         admin.status().unwrap().runs_with.unwrap()["trust_check"]["network"],
         "never"
@@ -365,6 +376,121 @@ fn a_scan_goes_one_way_from_its_start_to_its_end() {
     drop((user_, admin));
     user_service.join().unwrap();
     admin_service.join().unwrap();
+}
+
+/// A file of the settings that cannot be used leaves the settings as
+/// the program comes, and what the file held is not known. Somebody may
+/// have set in it that no list is fetched. A request that goes out
+/// against such a word cannot be taken back, and a list that is not
+/// fetched costs some reports: so until the settings are somebody's
+/// again, the service fetches none, whatever the setting that it shows
+/// says, and says so.
+#[test]
+fn a_file_of_settings_that_cannot_be_used_keeps_the_service_from_fetching() {
+    let held_back = "while that is so, no list of revoked certificates is fetched, whatever \
+                     the setting says: what the file held is not known, and it may have said \
+                     that none is to be";
+    let (_tool, dir) = a_tool();
+
+    // A file that cannot be understood is put aside when the service
+    // starts.
+    let (_keep, state) = folder();
+    fs::write(state.join("settings.json"), "an administrator had set this").unwrap();
+    let (nobody, fetching) = the_two();
+    let (server, log) = with_two_ways(&nobody, &fetching, &state);
+    let (mut user_, user_service) = caller_from(&server, user(USER));
+    let (mut admin, admin_service) = caller_from(&server, administrator(ADMINISTRATOR));
+
+    // What a caller is shown is the settings as the program comes, and
+    // two sentences: that a file was put aside, and what follows for
+    // the lists. With a program that comes with the lists off there is
+    // nothing to hold back, and one sentence.
+    let (settings, notes) = user_.settings().unwrap();
+    assert_eq!(settings, Settings::default());
+    assert!(
+        notes[0].contains("was put aside as settings.json.broken-1"),
+        "{notes:?}"
+    );
+    if REVOCATION_LISTS_BY_DEFAULT {
+        assert_eq!(notes[1..], [held_back.to_owned()], "{notes:?}");
+        assert!(
+            lines(&log).contains(&held_back.to_owned()),
+            "{:#?}",
+            lines(&log)
+        );
+    } else {
+        assert_eq!(notes.len(), 1, "{notes:?}");
+    }
+    // Whatever the setting shows, a scan asks the check that asks
+    // nobody, and the status says that this is the check of a scan.
+    let status = user_.status().unwrap();
+    assert_eq!(status.settings, Some(Settings::default()));
+    assert_eq!(status.runs_with.unwrap()["trust_check"]["network"], "never");
+    let report = scan(&mut user_, &dir);
+    assert_eq!((nobody.asked(), fetching.asked()), (1, 0));
+    assert_eq!(
+        report.trust_check.as_ref().unwrap().network,
+        NetworkUse::Never
+    );
+
+    // An administrator sets the settings again, by setting any one of
+    // them: the settings are somebody's from here on, as the answer
+    // shows them, and scans go by them.
+    let (settings, notes) = admin.set(Setting::Archives(true)).unwrap();
+    assert_eq!(settings, Settings::default());
+    assert_eq!(notes, Vec::<String>::new());
+    scan(&mut user_, &dir);
+    assert_eq!(
+        (nobody.asked(), fetching.asked()),
+        if REVOCATION_LISTS_BY_DEFAULT {
+            (1, 1)
+        } else {
+            (2, 0)
+        }
+    );
+    drop((user_, admin));
+    user_service.join().unwrap();
+    admin_service.join().unwrap();
+
+    // A file of a newer Warden is left where it is, and cannot be set
+    // over: the same holds for as long as it is there.
+    let (_keep, state) = folder();
+    fs::write(
+        state.join("settings.json"),
+        "{\"archives\": true, \"revocation_lists\": false, \"more\": 1, \"layout\": 99}\n",
+    )
+    .unwrap();
+    let (nobody, fetching) = the_two();
+    let (server, _log) = with_two_ways(&nobody, &fetching, &state);
+    let (mut admin, service) = caller_from(&server, administrator(ADMINISTRATOR));
+    let (settings, notes) = admin.settings().unwrap();
+    assert_eq!(settings, Settings::default());
+    assert!(notes[0].contains("written by a newer Warden"), "{notes:?}");
+    if REVOCATION_LISTS_BY_DEFAULT {
+        assert_eq!(notes[1..], [held_back.to_owned()], "{notes:?}");
+    }
+    scan(&mut admin, &dir);
+    assert_eq!((nobody.asked(), fetching.asked()), (1, 0));
+    let (code, _) = refusal(admin.set(Setting::RevocationLists(true)));
+    assert_eq!(code, ErrorCode::Unavailable);
+    scan(&mut admin, &dir);
+    assert_eq!((nobody.asked(), fetching.asked()), (2, 0));
+    drop(admin);
+    service.join().unwrap();
+
+    // A service with one way has nothing to hold back, and says
+    // nothing of it.
+    let (_keep, state) = folder();
+    fs::write(state.join("settings.json"), "an administrator had set this").unwrap();
+    let (server, _log) = with_one_way(
+        Some(Says::new(NetworkUse::AsTheSystemSeesFit, true)),
+        &state,
+    );
+    let (mut user_, service) = caller_from(&server, user(USER));
+    let (_, notes) = user_.settings().unwrap();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    drop(user_);
+    service.join().unwrap();
 }
 
 /// A service with one way to ask about a signature goes that way. A

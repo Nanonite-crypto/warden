@@ -462,20 +462,22 @@ fn signatures_in_words(report: &ScanReport) -> Option<String> {
         if asked == 1 { "file" } else { "files" },
         report.stats.files_trusted
     );
-    // Whom the check of this scan asked, which is the service's setting
-    // as it was when the scan started: a night in which nobody could be
-    // asked reads otherwise than one in which nobody was to be.
+    // Which check this scan had, by whom that check asks: the service's
+    // setting as it was when the scan started. It is said as what the
+    // check does, and not as what came of it. Whether a list came, the
+    // numbers before this and the reasons after it say: a night without
+    // a network has a check that asks, and no file that it vouched for.
     said.push_str(
         match report.trust_check.as_ref().map(|check| check.network) {
             Some(NetworkUse::Never) => {
-                "; it asked nobody about a certificate, and went by what Windows had stored"
+                "; it asks nobody about a certificate, and goes by what Windows has stored"
             }
             Some(NetworkUse::ListedSigners) => {
-                "; where Windows had nothing stored about a certificate of a listed publisher, \
-             it fetched the issuer's list of revoked certificates"
+                "; it asks for the issuer's list of revoked certificates where Windows has \
+                 nothing stored about a certificate of a listed publisher"
             }
             Some(NetworkUse::AsTheSystemSeesFit) => {
-                "; Windows asked about a certificate as it saw fit"
+                "; it leaves it to Windows to ask about a certificate, as Windows sees fit"
             }
             Some(NetworkUse::NotSaid) | None => "",
         },
@@ -1481,7 +1483,7 @@ impl Server {
         // for a caller's. And whoever holds a file or a folder is given
         // longer to let go of it than in a scan that somebody waits
         // for.
-        let settings = self.settings();
+        let settings = self.settings_in_force();
         // Which of the service's ways to ask about a signature this
         // scan goes, if the service has two.
         let ours = self.scanner_under(settings);

@@ -977,16 +977,13 @@ fn the_installed_service_runs_its_schedules_by_the_computers_clock() {
                                 said.asked, said.line
                             ));
                         }
-                        // The line says whom the check asked, which
-                        // with the lists switched off is nobody.
-                        if !said
-                            .line
-                            .contains("; it asked nobody about a certificate, ")
-                        {
+                        // The line says whom the scan's check asks,
+                        // which with the lists switched off is nobody.
+                        if !said.line.contains("; it asks nobody about a certificate, ") {
                             wrong.push(format!(
                                 "the lists of revoked certificates were switched off, and \
                                  the line about the scan of the package does not say that \
-                                 its check asked nobody: {}",
+                                 its check asks nobody: {}",
                                 said.line
                             ));
                         }
@@ -1391,14 +1388,17 @@ fn the_installed_service_runs_its_schedules_by_the_computers_clock() {
                     on.why_not,
                     on.line
                 );
+                // The line says what the scan's check does. That lists
+                // came is what the numbers say, against those of the
+                // scan before.
                 if !on
                     .line
-                    .contains("it fetched the issuer's list of revoked certificates")
+                    .contains("; it asks for the issuer's list of revoked certificates ")
                 {
                     wrong.push(format!(
                         "the lists of revoked certificates were switched on, and the line \
                          about the second scan of the package does not say that its check \
-                         fetched them: {}",
+                         asks for them: {}",
                         on.line
                     ));
                 }

@@ -915,6 +915,29 @@ impl Server {
         }
     }
 
+    /// The settings that a scan goes by: what is set, with one thing
+    /// held back.
+    ///
+    /// Where a file of the settings could not be used, the settings are
+    /// the defaults, and what the file held is not known. Somebody may
+    /// have set in it that no list of revoked certificates is fetched.
+    /// To fetch one against such a word cannot be taken back, and not
+    /// to fetch costs some reports. So no list is fetched until the
+    /// settings are somebody's again: an administrator has set them, or
+    /// a start of the service has read them. The notes say so.
+    fn in_force(kept: &Kept) -> Settings {
+        let mut settings = *kept.settings.get();
+        if kept.settings.may_not_be_what_was_set() {
+            settings.revocation_lists = false;
+        }
+        settings
+    }
+
+    /// The settings that a scan which starts at this moment goes by.
+    fn settings_in_force(&self) -> Settings {
+        Self::in_force(&self.kept())
+    }
+
     /// The same service, which takes the count of `way` when a scan on
     /// a schedule has ended: how many searches for a file's package
     /// ended before they came to one. It is the way that the scanner
@@ -1223,6 +1246,21 @@ impl Server {
             notes.push(
                 "this service was started without the unpacking of archives: its scans do \
                  not unpack them, whatever the setting says"
+                    .to_owned(),
+            );
+        }
+        // What a file of the settings held is not known where it could
+        // not be used, and no list is fetched against what it may have
+        // said: see `in_force`. Said after what the settings say of
+        // their file, which is what "that" is.
+        if self.fetching.is_some()
+            && kept.settings.may_not_be_what_was_set()
+            && kept.settings.get().revocation_lists
+        {
+            notes.push(
+                "while that is so, no list of revoked certificates is fetched, whatever the \
+                 setting says: what the file held is not known, and it may have said that \
+                 none is to be"
                     .to_owned(),
             );
         }
@@ -1641,7 +1679,7 @@ impl Server {
                     }
                     let folders = kept.exclusions.get().folders();
                     (
-                        *kept.settings.get(),
+                        (*kept.settings.get(), Self::in_force(&kept)),
                         folders.len() as u64,
                         reads_the_list.then(|| folders.to_vec()),
                         kept.schedules.get().schedules().len() as u64,
@@ -1666,12 +1704,13 @@ impl Server {
                         jobs: self.jobs.running_of(who),
                         scans_finished: self.jobs.finished_of(who),
                         // As a scan that started at this moment would
-                        // have it: the check that the settings pick.
+                        // have it: the check that the settings pick, as
+                        // they are in force.
                         runs_with: Some(json!({
                             "detectors": self.scanner.detectors(),
-                            "trust_check": self.scanner_under(settings).trust_check(),
+                            "trust_check": self.scanner_under(settings.1).trust_check(),
                         })),
-                        settings: Some(settings),
+                        settings: Some(settings.0),
                         exclusions: Some(in_the_list),
                         exclusions_resting: stands.as_ref().map(|held| held.resting as u64),
                         exclusions_open: stands.as_ref().map(|held| held.open as u64),
@@ -1854,6 +1893,11 @@ impl Server {
                  nothing was changed",
             );
         }
+        // The scans that run at this moment, as this caller may know of
+        // them: each read the settings when it started, and goes on as
+        // it started. Counted before the change, and outside the lock
+        // of the state, which the scans have a lock of their own beside.
+        let running = self.jobs.running_of(who).len();
         // The lock is held from the reading of what is there to the
         // writing of what comes of it, and let go before a word is said
         // to the caller, who may take its time.
@@ -1908,10 +1952,30 @@ impl Server {
                         kept.write(&change, &self.log);
                     }
                     self.after_the_change(&mut kept, &done, who, &SETTINGS);
+                    let mut notes = self.notes_for_all(&kept);
+                    // Whoever switches something off wants to know at
+                    // that moment that it is not off for a scan which
+                    // runs already: a scan of everything can run for
+                    // hours. Said in the answer to the change, and
+                    // nowhere else.
+                    if after != before && running > 0 {
+                        notes.push(format!(
+                            "{} started before this change and {} as {} started, to {} end: \
+                             a scan goes by the settings as they are when it starts",
+                            if running == 1 {
+                                "1 scan that runs now".to_owned()
+                            } else {
+                                format!("{running} scans that run now")
+                            },
+                            if running == 1 { "goes on" } else { "go on" },
+                            if running == 1 { "it" } else { "they" },
+                            if running == 1 { "its" } else { "their" },
+                        ));
+                    }
                     Ok(ServerMessage::Settings {
                         id,
                         settings: after,
-                        notes: self.notes_for_all(&kept),
+                        notes,
                     })
                 }
                 Err(error) => Err(error),
@@ -3416,7 +3480,7 @@ impl Server {
         let number = job.number();
         // The settings as they are now, for the whole of this scan: one
         // that is changed while it runs is for the next.
-        let settings = self.settings();
+        let settings = self.settings_in_force();
         // Which of the service's ways to ask about a signature this
         // scan goes, if the service has two.
         let ours = self.scanner_under(settings);
