@@ -5509,7 +5509,7 @@ tried more on a real Windows, on NTFS as an administrator; what it
 asked for went into the next run, so that CI's Windows said it too,
 on the other media and with the user's rights.
 [TESTING.md](TESTING.md#what-windows-lets-tried-for-the-quarantine)
-has the tables, and every line of the last run is kept.
+has the tables, and every line of the twelfth run is kept.
 
 **What went as the layout says.** The opening of step 1 goes while a
 program runs from the file, and the removal is refused for as long as

@@ -4621,9 +4621,12 @@ A workflow of its own sets that, on CI's Windows runner, and
 twelve times on 2026-12-25, on a Windows Server 2025, each time with
 more questions. The review read what it printed as it came, tried more
 on a real Windows, and what it asked for went into the next run.
-[Every line of the last run](benchmarks/2026-12-25-github-windows-runner-phase6-quarantine-trial.txt),
-559 of them, is kept, with what the words for the ways of removal
-mean. What follows is what they say.
+[Every line of the twelfth run](benchmarks/2026-12-25-github-windows-runner-phase6-quarantine-trial.txt),
+of `5ec56ea`, 559 of them, is kept, with what the words for the ways
+of removal mean. What follows is what they say. The trial has run
+since, to find why a disk of another test was not taken away, and
+says of each of its own disks how the taking away went: that is the
+one kind of line which the record does not have.
 [The roadmap](ROADMAP.md#the-trial-as-run) has what it changes in the
 layout.
 
