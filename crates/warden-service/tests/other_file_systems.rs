@@ -17,12 +17,13 @@
 //! small disks in files, and two images of a disc, which Windows shows
 //! in a drive. It scans on each through the service in memory, asks
 //! the service to leave a folder there out of its scans, which the
-//! service has to refuse, and takes the media away again. A disk or a disc that appears under a letter of
-//! its own changes the machine for as long as the test runs, and the
-//! tools need an administrator, so the test runs only where the
-//! variable `WARDEN_DISK_TESTS` says in as many words that the machine
-//! may be changed: on CI's runner. On the author's desktop nothing sets
-//! it.
+//! service has to refuse, and takes the media away again.
+//!
+//! A disk or a disc that appears under a letter of its own changes the
+//! machine for as long as the test runs, and the tools need an
+//! administrator. So the test runs only where the variable
+//! `WARDEN_DISK_TESTS` says in as many words that the machine may be
+//! changed: on CI's runner. On the author's desktop nothing sets it.
 
 #![cfg(windows)]
 #![allow(clippy::unwrap_used)]
