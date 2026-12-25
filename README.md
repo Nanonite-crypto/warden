@@ -746,7 +746,9 @@ it shuts the machine down under a scan on a schedule, has it started
 again by hand, and looks at what the service made of both. In the
 rehearsal, where the service manager stops the service in the place of
 a shutdown, the scan was run once more after the next start and to its
-end.
+end. A review has read the script and run its reasoning through twelve
+cases, with stand-ins where Windows and the service would be, and
+what it found is in.
 
 ## How this project is built
 

@@ -4728,6 +4728,13 @@ the script first, and one step of the session.
 | After a session, its files stay in the folder of results and mix with those of the next | A first run stops where results of an earlier session lie, before it writes anything there, and names `-OutDir`. A later run stops where the folder does not have the first run's results. So that this does not get in its own way, a first run that stopped before it made anything on the machine writes no result: the folder stays free for the next try |
 | `-Sleep` counts on the second run. Given to the first it was ignored without a word | The first run says that it does not keep it. A rehearsal tries no sleep, whatever it is given |
 
+Both rehearsals that the table names went as they should the first
+time that they ran, in the run of `22247f1` (51798891715), with the
+three others: [the testing document](TESTING.md#the-second-kit-for-the-virtual-machine-rehearsed)
+has what they printed. `-Reset` ran there for the first time anywhere.
+The review reads the difference next, and runs its twelve cases
+again.
+
 **The session, by hand.** What the script cannot do for itself:
 
 1. The kit is built from one named commit of this branch, by the
