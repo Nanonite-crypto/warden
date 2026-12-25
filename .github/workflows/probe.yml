@@ -37,6 +37,6 @@ jobs:
           Add-Content -LiteralPath "$env:SystemRoot\System32\drivers\etc\hosts" -Value "`n127.0.0.1 probe.warden-test.example`n127.0.0.1 probe-two.warden-test.example`n127.0.0.1 probe-short"
           Resolve-DnsName probe.warden-test.example -ErrorAction SilentlyContinue | Select-Object -First 1 | Format-List Name, IPAddress
       - name: Run the probe
-        run: cargo test -p warden-trust --locked --lib probe_what_windows_makes -- --nocapture --test-threads=1
+        run: cargo test -p warden-trust --locked --lib probe_what_windows_makes_of_the_kinds -- --nocapture --test-threads=1
         env:
           WARDEN_PROBE_FILES: ${{ runner.temp }}/warden-probe

@@ -666,6 +666,88 @@ fn probe_what_windows_makes_of_a_list_that_it_is_handed() {
     );
 }
 
+/// The kinds of list that are not a list for a signer's certificate,
+/// though its issuer signed them: handed to Windows one at a time, with
+/// nobody to ask. The certificates and the lists were made beforehand,
+/// with another program, and are files of this branch.
+#[test]
+fn probe_what_windows_makes_of_the_kinds_of_list() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/scripts/probe-lists");
+    let read = |name: &str| std::fs::read(folder.join(name)).unwrap();
+    let signer = vec![read("signer.cer"), read("root.cer")];
+    let say = |label: &str, list: &str| {
+        println!(
+            "PROBE6 {label} ({list}): {}",
+            revocation_by_lists(&signer, &[&read(list)])
+        );
+    };
+    println!(
+        "PROBE6 handed nothing: {}",
+        revocation_by_lists(&signer, &[])
+    );
+    say("a full list that does not name it", "full.crl");
+    say("a full list that names it", "names-it.crl");
+    say(
+        "a list for authorities' certificates only",
+        "idp-ca-only.crl",
+    );
+    say(
+        "the same, and it names the certificate",
+        "names-it-ca-only.crl",
+    );
+    say("a list for users' certificates only", "idp-user-only.crl");
+    say(
+        "a list for the place that the certificate names",
+        "idp-same-point.crl",
+    );
+    say(
+        "a list for another place than the certificate names",
+        "idp-other-point.crl",
+    );
+    say("a list of only some reasons", "idp-some-reasons.crl");
+    say(
+        "a list that its issuer makes for others",
+        "idp-indirect.crl",
+    );
+    say("a list of changes alone", "delta.crl");
+    say(
+        "the same, and it names the certificate",
+        "names-it-delta.crl",
+    );
+    say(
+        "a list with a part that is not known and must be",
+        "unknown-critical.crl",
+    );
+    say(
+        "a list with a part that is not known and need not be",
+        "unknown-plain.crl",
+    );
+    say("a list whose time is over", "expired.crl");
+    say("a list whose time has not come", "early.crl");
+    say(
+        "a list of another authority with the same name",
+        "other-key.crl",
+    );
+    // With the other authority's certificate handed over as the
+    // issuer, for comparison: then it is its list.
+    println!(
+        "PROBE6 the same, with that authority's certificate as the issuer: {}",
+        revocation_by_lists(
+            &[read("signer.cer"), read("other-root.cer")],
+            &[&read("other-key.crl")]
+        )
+    );
+    // Two lists at once: one that does not count, and the full one.
+    println!(
+        "PROBE6 a list of changes and the full list that names it: {}",
+        revocation_by_lists(&signer, &[&read("delta.crl"), &read("names-it.crl")])
+    );
+    println!(
+        "PROBE6 a list for authorities only and the full list: {}",
+        revocation_by_lists(&signer, &[&read("idp-ca-only.crl"), &read("full.crl")])
+    );
+}
+
 /// What Windows has stored of what it fetched for this user.
 fn stored() -> BTreeSet<String> {
     let output = Command::new("certutil").arg("-urlcache").output().unwrap();
