@@ -753,10 +753,9 @@ fn probe_what_a_question_about_a_certificate_does() {
         return;
     };
     let der = |name: &str| std::fs::read(folder.join(format!("{name}.cer"))).unwrap();
-    let root = der("root");
     let came = hangs(47912);
     let asked = serves(47913, folder.clone());
-    let chain = |name: &str| vec![der(name), root.clone()];
+    let chain = |name: &str| vec![der(name), der(&format!("root-{name}"))];
     let ask = |label: &str, name: &str, network: bool, limit: u32| {
         let started = Instant::now();
         for line in revocation(&chain(name), network, limit) {
@@ -769,7 +768,7 @@ fn probe_what_a_question_about_a_certificate_does() {
             asked.lock().unwrap().len()
         );
     };
-    for name in ["a", "b", "c", "d", "e", "f", "g"] {
+    for name in ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"] {
         for address in addresses(&der(name)) {
             println!("PROBE2 certificate {name} names {address}");
         }
@@ -784,13 +783,18 @@ fn probe_what_a_question_about_a_certificate_does() {
     );
     ask("2. the same once more", "a", true, 5_000);
     ask(
-        "3. its address takes the call and never answers, limit 3 s",
+        "3. its address takes the call and never answers, limit 10 s",
         "b",
         true,
-        3_000,
+        10_000,
     );
-    ask("4. the same once more, limit 3 s", "b", true, 3_000);
-    ask("5. the same without the network", "b", false, 3_000);
+    ask("4. the same once more, limit 10 s", "b", true, 10_000);
+    ask(
+        "5. another certificate, same kind of address, limit 4 s",
+        "j",
+        true,
+        4_000,
+    );
     ask(
         "6. its address serves a list that does not name it",
         "c",
@@ -819,11 +823,18 @@ fn probe_what_a_question_about_a_certificate_does() {
         5_000,
     );
     ask(
-        "13. a limit of 0, with a list that does not name it",
-        "c",
+        "13. its address serves a list whose time is over",
+        "h",
         true,
-        0,
+        5_000,
     );
+    ask(
+        "14. its address serves a list of another issuer",
+        "i",
+        true,
+        5_000,
+    );
+    ask("15. the list that names it, once more", "d", true, 5_000);
 
     for request in asked.lock().unwrap().iter() {
         println!(
