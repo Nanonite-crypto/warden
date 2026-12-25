@@ -4465,7 +4465,9 @@ Windows' own service manager stops the service, and which is run once
 more when it is started again: the test stops the service at its end,
 when nothing runs. That Windows starts the service again after a
 failure. And all of it in the virtual machine, whose kit does not
-carry this test.
+carry this test: a second script for that machine is
+[laid out below](#the-second-script-for-the-virtual-machine-as-laid-out),
+and not written.
 
 **What the review said of it**, at the last of its three stops, where
 it read everything since the second cut (`0aba374`): the stop is
@@ -4498,6 +4500,123 @@ came due while the machine was off, and Windows starting the service
 again. And to say beforehand what the scan of a package is expected to
 show there: a fresh machine will most likely have nothing stored
 either.
+
+###### The second script for the virtual machine, as laid out
+
+Laid out on 2026-12-25, for the review to read before a line of it is
+written. Nothing of it is built.
+
+The session in the virtual machine is one session, with a kit that is
+built at one commit of this branch, and it has two scripts.
+`service-kit.ps1` is there, is not touched, and runs first. Then the
+machine goes back to its snapshot. Then this one runs, a file of its
+own: `schedule-kit.ps1`, with a `schedule-kit.cmd` to start it. It is
+for what only a machine that can be shut down can show: the service
+told by Windows that the computer shuts down, under a scan on a
+schedule, and that scan run once more; a schedule whose minute passed
+while the machine was off; Windows starting the service by itself;
+and, where the machine can sleep, a schedule whose minute passed in a
+sleep.
+
+**What it expects.** `warden.exe` and `warden-service.exe` beside it,
+as the first script does. If `schedule-tests.exe` is beside it too, it
+runs that first: the automated test of the scans on a schedule
+(`tests/installed_schedules.rs`) built as a program, which is how the
+first script carries the test of the installed service. That test
+finds the two programs by a path from its build. For the kit it has to
+take them from the folder that `WARDEN_KIT_PROGRAMS` names, as
+`installed.rs` does, and that is the one change to a file that is
+there. The script is run as administrator, by hand, and remembers in
+`C:\warden-test` where it is.
+
+**The steps.** Two runs, with the machine shut down between them.
+
+| | What the step does | What it changes, and how that is put back | What counts as passed | How long |
+|---|---|---|---|---|
+| 1 | Runs the automated test, if the kit has it. The test installs the service with a database and a rule bundle of its own, makes a second user, sets schedules for the next minutes, has a package of the Store scanned, stops a scan of everything, and takes all of it off | The service with its two folders, and the account `warden-test-user`. The test takes them off itself; the script looks for what is left, and ends the run there if something is, as the first script does | The test's exit code is 0, it printed the line that only a run with an installed service prints, it had the second user, and nothing is left | 189 s on CI's Windows. Not known for a machine with one processor |
+| 2 | Makes `C:\warden-test\small` with two harmless files and a signature database that names one of them, and installs the service with it: `warden service install --sigdb`. No rule bundle | The registration `WardenService`, `C:\Program Files\Warden`, `C:\ProgramData\Warden`, `C:\warden-test`. Step 9 removes them; `-Reset` removes them in whichever run the script stopped | The command's exit code is 0 and Windows says that the service runs | Seconds |
+| 3 | Sets two schedules. Number 1: daily, at the first whole minute that is at least five minutes ahead, for the Windows folder, which takes a scan minutes. Number 2: daily, four minutes after number 1, for the small folder. Writes down what `powercfg /a` says | Two files in the service's state, which go with it | Both are shown with their times, to the script and to a program without administrator rights; that program is not shown the folders | Seconds |
+| 4 | Asks `warden service schedules --json` once a second until the scan of number 1 runs. Then it saves its results and tells Windows to shut down: `shutdown /s /f /t 0`. It names the minute from which the machine may be started again: the one after number 2's | The machine is off. It is started by hand, at that minute or later | The scan ran within 90 seconds of its minute, and was running when the shutdown was asked for. If it has ended by then, the run says so and stops: nothing is wrong with the service then, and nothing is shown | Up to 8 minutes from the install |
+| | *The machine is off* | | | At least 4 minutes |
+| 5 | Second run, first thing: where the service is, and when Windows and the service's program were started | Nothing | **After the shutdown:** Windows was started after number 2's minute. **After the shutdown:** the service's program was started within three minutes of Windows' own start and before this run of the script, so nobody but Windows has started it. The service runs when the script comes back | Seconds |
+| 6 | Reads the service's log and what it says of number 1 | Nothing | **After the shutdown:** the log has "the computer shuts down: scans that run are told to end", after the line of the scan's start. And one of two things is said of that scan: stopped with the service, or no end. Which of the two is written down and not judged: the service gives its scans two seconds then, and whether that is enough on a real shutdown is not known | Seconds |
+| 7 | Waits for the two scans, an hour at the most | Nothing | In the three minutes after its start the service started no scan on a schedule. Then number 1, "once more", for the minute of the first run, and to its end, with more than 1,000 files. Then number 2, after number 1 has ended: one scan, for the minute that passed while the machine was off, of 2 files with 1 detected. Two minutes later number 1 has had two scans for that minute and no third, and number 2 one | 3 minutes, then the scan of the Windows folder, which is not known for this machine, then 2 minutes |
+| 8 | Only where whoever runs it has asked for it with `-Sleep suspend` or `-Sleep hibernate`, after reading what `powercfg /a` said. Sets number 3, for the small folder, three minutes ahead, and asks Windows to sleep. The machine is woken by hand, two minutes after that minute or later, so that it has slept for longer than the service waits after a jump of its clock. The script, which slept with it, goes on | A sleep. No setting of Windows is changed | By the script's own clock the machine slept past the minute. The service's program is the one from before the sleep. Number 3 has one scan, not earlier than three minutes after the waking, to its end. What `warden service status` says in the first minute after the waking is written down and not judged | About 10 minutes |
+| 9 | Copies the log and the history, takes the service off with `warden service uninstall --remove-state`, and removes `C:\warden-test` | Everything that steps 2 to 8 made | The command's exit code is 0, and nothing is left: no service, no folder, no account | Seconds |
+
+**The network.** No step needs it, and the script asks nobody for
+anything. The service of this branch asks nobody about a certificate.
+The automated test has its own process ask Windows about three files
+of the package once more, first without the network and then with it,
+prints both and asserts nothing; in a machine without a network the
+second of these waits for computers that do not answer, which was not
+tried.
+
+**What is expected, said beforehand.** The scan of the package in
+step 1: "vouched for 0", with `revocation_unknown` for every file but
+the package's signature file, as on CI's runner. A machine that was
+installed for the purpose has asked about few certificates, and
+nothing for the account of a service. The test holds that the numbers
+add up, and nothing about which they are, so either outcome passes.
+The scan in step 4: both outcomes that step 6 names are within what is
+built. After a waking: by what is known, the count of time goes on
+during a sleep, so the first status after it may say that the service
+has not looked at its clock for some minutes. And the starts of this
+machine: its restarts hung in the study of phase 5, with and without
+Warden. This script shuts down and has the machine started cold, which
+that study did not try. A start that hangs is reset by hand as it was
+then; the checks of step 5 go by when Windows says it started.
+
+**What is written down.** In `C:\warden-out`, and sent through the
+serial port as the first script sends its files:
+
+- `schedule-kit.json`: every check with its name, whether it held and
+  a word about it; the minutes of the schedules; when the shutdown was
+  asked for, when Windows started and when the service's program did;
+  each scan's start and end as the service says them; the machine's
+  Windows and the hashes of the two programs.
+- `schedule-kit-tests.txt`: what the automated test printed, with the
+  log's line about signatures for the scan of the package.
+- `schedule-kit-schedules-*.txt`: what `warden service schedules` said
+  at each point, and `schedule-kit-status-after-the-waking.txt`.
+- `schedule-kit-history.txt`, and `schedule-kit-service.log`, which is
+  the service's log, whole.
+- `schedule-kit-powercfg.txt`, and `schedule-kit-windows.txt`: what
+  Windows' own System log has for the time of the session about this
+  service, and about the shutdown, the start, the sleep and the
+  waking.
+
+**How long.** The first run about 13 minutes, the machine off for 4 or
+more, the second run 6 minutes and the scan of the Windows folder,
+with the sleep 10 more. That scan was not timed on this machine; if
+it takes 5 to 15 minutes, the whole is 40 to 50 minutes, and the
+starts by hand besides.
+
+**The rehearsal.** With `-Rehearsal` the script does both runs in one:
+where it would shut down, it stops the service through the service
+manager, waits until number 2's minute has passed, and starts it.
+Everything has to hold there but the three checks that are marked
+"after the shutdown" above, and all three of those have to fail, as
+the first script's rehearsal has it for its restart. No sleep is tried
+there. CI runs it as a job of its own beside the others, with
+`System32` in the place of the whole Windows folder. And a test of the
+names, in a file of its own, holds the script to what the installer
+calls things, as `tests/kit.rs` does for the first script.
+
+**Four things for the review to say**, each with what is proposed:
+
+1. *The long scan.* The Windows folder, run to its end at the second
+   try, with an hour as the limit. The other way is to stop it once it
+   has been seen to start once more, which is shorter and shows less.
+2. *Off, and not a restart.* Windows tells a service that the computer
+   shuts down in both. A machine that is off until somebody starts it
+   makes "the minute passed while it was off" certain, where the
+   length of a restart is nobody's to set.
+3. *The sleep* only where it was asked for, and never by a change of
+   the machine's settings.
+4. *The whole automated test* in the kit, and not a shorter one: it
+   has passed on CI's Windows three times, and a second, shorter test
+   would be one more thing that has run nowhere.
 
 ###### A signature in the installed service, as laid out
 
