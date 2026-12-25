@@ -1026,6 +1026,25 @@ fn probe_what_a_question_about_a_certificate_does() {
     );
     ask("18. the same once more", "l", true, 6_000);
 
+    println!(
+        "PROBE2 before the listeners that do not behave: this process: {}",
+        {
+            let asked = Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                &format!(
+                    "$p = Get-Process -Id {}; \"private $($p.PrivateMemorySize64) working $($p.WorkingSet64) threads $($p.Threads.Count)\"",
+                    std::process::id()
+                ),
+            ])
+            .output();
+            match asked {
+                Ok(output) => String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+                Err(error) => format!("not asked: {error}"),
+            }
+        }
+    );
     let unkindly = |label: &str, name: &str, limit: u32| {
         let kept = kept_bytes();
         ask(label, name, true, limit);
@@ -1064,16 +1083,41 @@ fn probe_what_a_question_about_a_certificate_does() {
     );
     unkindly("25. the same once more", "o", 6_000);
     unkindly("26. a byte a second, with a limit of 20 s", "q", 20_000);
-    std::thread::sleep(std::time::Duration::from_secs(8));
-    println!(
-        "PROBE2 eight seconds later: a byte a second {} (calls {}), without end {} (calls {}), a first line {} (calls {})",
-        trickled.load(Ordering::SeqCst),
-        trickle_calls.load(Ordering::SeqCst),
-        flooded.load(Ordering::SeqCst),
-        flood_calls.load(Ordering::SeqCst),
-        stalled.load(Ordering::SeqCst),
-        stall_calls.load(Ordering::SeqCst)
-    );
+    // What goes on after a question is over: for two minutes, what the
+    // listeners were still able to send, how much memory this process
+    // has, and what Windows keeps.
+    let memory = || {
+        let asked = Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                &format!(
+                    "$p = Get-Process -Id {}; \"private $($p.PrivateMemorySize64) working $($p.WorkingSet64) threads $($p.Threads.Count)\"",
+                    std::process::id()
+                ),
+            ])
+            .output();
+        match asked {
+            Ok(output) => String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+            Err(error) => format!("not asked: {error}"),
+        }
+    };
+    let begun = Instant::now();
+    for _ in 0..13 {
+        println!(
+            "PROBE2 {} s after the last question: a byte a second {} (calls {}), without end {} (calls {}), a first line {} (calls {}); this process: {}; Windows keeps {} bytes",
+            begun.elapsed().as_secs(),
+            trickled.load(Ordering::SeqCst),
+            trickle_calls.load(Ordering::SeqCst),
+            flooded.load(Ordering::SeqCst),
+            flood_calls.load(Ordering::SeqCst),
+            stalled.load(Ordering::SeqCst),
+            stall_calls.load(Ordering::SeqCst),
+            memory(),
+            kept_bytes()
+        );
+        std::thread::sleep(std::time::Duration::from_secs(10));
+    }
 
     for request in asked.lock().unwrap().iter() {
         println!(
