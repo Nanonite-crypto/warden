@@ -105,6 +105,13 @@ New-Leaf 't' 'http://127.0.0.1:47917/t.crl' | Out-Null
 New-Leaf 'u' 'http://127.0.0.1:47918/u.crl' | Out-Null
 New-Leaf 'w' 'http://127.0.0.1:47918/w.crl' | Out-Null
 New-List 'v.crl' (New-Leaf 'v' 'http://127.0.0.1:47919/v.crl') $false 7
+# An address that sends its callers elsewhere, and one that wants them
+# to log in. The names lead to this computer, by its own list of names.
+New-List 'xa-moved.crl' (New-Leaf 'xa' 'http://127.0.0.1:47920/xa.crl') $false 7
+New-List 'xb-moved.crl' (New-Leaf 'xb' 'http://probe.warden-test.example:47920/xb.crl') $false 7
+New-Leaf 'za' 'http://127.0.0.1:47922/za.crl' | Out-Null
+New-Leaf 'zb' 'http://probe.warden-test.example:47922/zb.crl' | Out-Null
+New-Leaf 'zc' 'http://probe-short:47922/zc.crl' | Out-Null
 
 [IO.File]::WriteAllBytes((Join-Path $Out 'garbage.crl'), [byte[]](1..64))
 Get-ChildItem -LiteralPath $Out | ForEach-Object { Write-Host "$($_.Name): $($_.Length) bytes" }

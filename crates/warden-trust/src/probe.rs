@@ -1252,6 +1252,133 @@ fn probe_what_a_child_fetches() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Answers every request at `port` with `answer`, which is handed the
+/// path that was asked for, and keeps what each caller sent: every
+/// request of a call, for as long as the caller goes on.
+fn answers(port: u16, answer: fn(&str) -> String) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
+    use std::io::{Read, Write};
+    use std::sync::{Arc, Mutex};
+
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    let kept = Arc::clone(&asked);
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let kept = Arc::clone(&kept);
+            std::thread::spawn(move || {
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(8)));
+                loop {
+                    let mut request = Vec::new();
+                    let mut piece = [0_u8; 1024];
+                    while !request.windows(4).any(|four| four == b"\r\n\r\n")
+                        && request.len() < 16384
+                    {
+                        match stream.read(&mut piece) {
+                            Ok(0) | Err(_) => return,
+                            Ok(read) => request.extend_from_slice(&piece[..read]),
+                        }
+                    }
+                    let text = String::from_utf8_lossy(&request).into_owned();
+                    let path = text.split_whitespace().nth(1).unwrap_or("/").to_owned();
+                    // What a caller offers to log in with is not printed:
+                    // only that it did, with which scheme and how long.
+                    let shown: Vec<String> = text
+                        .split("\r\n")
+                        .filter(|line| !line.is_empty())
+                        .map(|line| match line.split_once(':') {
+                            Some((name, value))
+                                if name.eq_ignore_ascii_case("authorization")
+                                    || name.eq_ignore_ascii_case("proxy-authorization") =>
+                            {
+                                let value = value.trim();
+                                let scheme = value.split_whitespace().next().unwrap_or("");
+                                format!("{name}: {scheme} AND {} MORE CHARACTERS", value.len())
+                            }
+                            _ => line.to_owned(),
+                        })
+                        .collect();
+                    kept.lock().unwrap().push(shown.join(" | "));
+                    if stream.write_all(answer(&path).as_bytes()).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    asked
+}
+
+/// What an address can make Windows do beside answering: go somewhere
+/// else, and log in.
+#[test]
+fn probe_what_an_address_can_ask_for() {
+    let Some(folder) = std::env::var_os("WARDEN_PROBE_FILES").map(PathBuf::from) else {
+        println!("PROBE4 no certificates were made for this probe");
+        return;
+    };
+    let chain = |name: &str| {
+        vec![
+            std::fs::read(folder.join(format!("{name}.cer"))).unwrap(),
+            std::fs::read(folder.join(format!("root-{name}.cer"))).unwrap(),
+        ]
+    };
+    // "Go elsewhere": to another port of this computer, and to another
+    // name that leads to it.
+    let moved = answers(47920, |path| {
+        let to = match path {
+            "/xa.crl" => "http://127.0.0.1:47921/xa-moved.crl",
+            "/xb.crl" => "http://probe-two.warden-test.example:47921/xb-moved.crl",
+            _ => "http://127.0.0.1:47921/nothing.crl",
+        };
+        format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\n\r\n")
+    });
+    let served = serves(47921, folder.clone());
+    // "Log in first."
+    let login = answers(47922, |_| {
+        "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Negotiate\r\nWWW-Authenticate: NTLM\r\nContent-Length: 0\r\n\r\n".to_owned()
+    });
+
+    let ask = |label: &str, name: &str| {
+        let started = Instant::now();
+        for line in revocation(&chain(name), true, 6_000) {
+            println!("PROBE4 {label}: {line}");
+        }
+        println!("PROBE4   {} ms in all", started.elapsed().as_millis());
+    };
+    for name in ["xa", "xb", "za", "zb", "zc"] {
+        for address in addresses(&std::fs::read(folder.join(format!("{name}.cer"))).unwrap()) {
+            println!("PROBE4 certificate {name} names {address}");
+        }
+    }
+    ask(
+        "1. its address says: go to another port of this computer",
+        "xa",
+    );
+    ask("2. its address says: go to another name", "xb");
+    for request in moved.lock().unwrap().iter() {
+        println!("PROBE4   the address that sends callers on was sent: {request}");
+    }
+    for request in served.lock().unwrap().iter() {
+        println!("PROBE4   the place that callers were sent on to was sent: {request}");
+    }
+    ask(
+        "3. its address says: log in first; the address is this computer by its number",
+        "za",
+    );
+    ask(
+        "4. the same; the address is a full name that leads to this computer",
+        "zb",
+    );
+    ask(
+        "5. the same; the address is a name without a dot that leads to this computer",
+        "zc",
+    );
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    for request in login.lock().unwrap().iter() {
+        println!("PROBE4   the address that wants a login was sent: {request}");
+    }
+}
+
 #[test]
 fn probe_what_a_question_about_a_certificate_does() {
     use std::sync::atomic::Ordering;

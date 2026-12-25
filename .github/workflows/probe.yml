@@ -28,7 +28,15 @@ jobs:
       - name: Make certificates that name addresses on this machine
         shell: pwsh
         run: ./.github/scripts/probe-revocation-files.ps1 -Out "$env:RUNNER_TEMP/warden-probe"
+      # Names that lead to this machine, for the listeners of the probe.
+      # The runner is deleted after the job.
+      - name: Give this machine three names of the probe's
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'only on a hosted runner' }
+          Add-Content -LiteralPath "$env:SystemRoot\System32\drivers\etc\hosts" -Value "`n127.0.0.1 probe.warden-test.example`n127.0.0.1 probe-two.warden-test.example`n127.0.0.1 probe-short"
+          Resolve-DnsName probe.warden-test.example -ErrorAction SilentlyContinue | Select-Object -First 1 | Format-List Name, IPAddress
       - name: Run the probe
-        run: cargo test -p warden-trust --locked --lib probe_what_a_child -- --nocapture --test-threads=1
+        run: cargo test -p warden-trust --locked --lib probe_what_an_address -- --nocapture --test-threads=1
         env:
           WARDEN_PROBE_FILES: ${{ runner.temp }}/warden-probe
