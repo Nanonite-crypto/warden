@@ -4215,10 +4215,11 @@ looked at before anybody builds that. This is what was looked at, on
 CI's Windows, in twelve runs of 2026-12-25.
 [The layout](ROADMAP.md#a-signature-in-the-installed-service-as-laid-out)
 changed twice over what they showed, and the check that is built is
-written from them. The trial was a test module of the signature crate
-on a branch of its own, which was not for merging and is gone. It
-asserted nothing and printed what Windows says. What it found about a
-list that Windows is handed is held by tests of the check now, which
+written from them. The trial is a test module of the signature crate
+on a branch of its own, `sig-probe`, which is not for merging: nothing
+of it is part of the program. It asserts nothing and prints what
+Windows says. What it found about a list that Windows is handed is
+held by tests of the check now, which
 [the section on signatures](#a-check-that-asks-about-listed-signers)
 describes.
 
