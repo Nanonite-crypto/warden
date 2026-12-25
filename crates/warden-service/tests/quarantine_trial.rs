@@ -1717,6 +1717,24 @@ fn the_list_of_what_scans_leave_out(who: &str, folder: &Path) {
             &format!("refused: {error}"),
         ),
     }
+    // What the test on the branch of the phase does after that: it asks
+    // for the list, and for a scan of the folder above, of a service
+    // that scans as its caller.
+    let listed = admin.exclusions().map(|answer| answer.folders.len());
+    let scanned = folder.parent().map(|above| {
+        admin
+            .scan(vec![common::text(above)], &mut |_| {})
+            .map(|result| {
+                serde_json::from_value::<warden_engine::ScanReport>(result.report)
+                    .map(|report| report.stats.files_scanned)
+                    .ok()
+            })
+    });
+    say(
+        who,
+        "the list asked for after that, and a scan of the folder above by that service",
+        &format!("{listed:?} folders in the list; files scanned: {scanned:?}"),
+    );
     drop(admin);
     let _ = service.join();
 }
@@ -2111,8 +2129,26 @@ impl Drop for Disk {
                 self.file.display()
             ),
         );
-        let _ = tool("diskpart", &["/s", script.to_str().unwrap()]);
-        let _ = fs::remove_file(&self.file);
+        let (went, said) = tool("diskpart", &["/s", script.to_str().unwrap()]);
+        let removed = fs::remove_file(&self.file);
+        say(
+            "administrator",
+            "a disk of the trial taken away",
+            &format!(
+                "the tool says that it went: {went}; its last line: {:?}; the top of the disk after that: {}; the file of the disk removed: {}",
+                said.lines()
+                    .rev()
+                    .find(|line| !line.trim().is_empty())
+                    .unwrap_or("")
+                    .trim(),
+                if self.root().exists() {
+                    "still there"
+                } else {
+                    "gone"
+                },
+                outcome(&removed)
+            ),
+        );
     }
 }
 
