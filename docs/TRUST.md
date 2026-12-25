@@ -445,7 +445,8 @@ What is to be done about that is
 [laid out](ROADMAP.md#a-signature-in-the-installed-service-as-laid-out)
 and not built: to ask the network only about a signature that holds
 and is a listed publisher's, and then about the certificates of that
-signer's chain and nothing else.
+signer's chain and nothing else, by a process of its own, and only
+computers that the list names.
 [A trial on CI's Windows](TESTING.md#what-windows-asks-about-a-certificate-tried)
 went before it: asked about a signature with the network, Windows also
 asks about the certificates of the signature's time stamp, which come
@@ -556,6 +557,19 @@ file is part of Windows. It leaves such a file where it is
   that a rule matches is reported.
 - **Machines that are offline.** Without stored answers about revocation,
   no signature counts.
+- **The certificates of a time stamp.** A signature carries a time
+  stamp, which says when it was made, and the time stamp has a chain
+  of certificates of its own. Whether a chain was checked for
+  revocation is read off the signer's chain alone, in every scan.
+  Windows itself asks about the time stamp's certificates when it is
+  asked with the network, and
+  [on CI's Windows](TESTING.md#what-windows-asks-about-a-certificate-tried)
+  it called a signature good where it knew the signer's chain and not
+  the time stamp's. So a time stamp whose authority's certificate was
+  revoked can go unnoticed where Windows has nothing stored about it.
+  To use that, somebody needs the stolen key of a publisher on the
+  list and the key of such an authority as well. Closing it is
+  [a piece of its own](ROADMAP.md#a-signature-in-the-installed-service-as-laid-out).
 - **The machine's own Windows is believed.** Whoever controls Windows as an
   administrator controls what it answers. Such a program does not need to
   hide from a rule match.

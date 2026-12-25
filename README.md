@@ -740,7 +740,7 @@ What is to be done about that is
 [laid out](docs/ROADMAP.md#a-signature-in-the-installed-service-as-laid-out)
 and not built: to ask the network only about a signature that holds
 and is a listed publisher's, and then about that signer's certificates
-alone. The branch is not merged, and none of it has run in the
+alone, by a process of its own. The branch is not merged, and none of it has run in the
 virtual machine, so this is still for nobody but a test.
 
 ## How this project is built

@@ -4212,7 +4212,7 @@ showed that for 169 files. The review proposed to ask in two steps,
 without the network first and with it only about a signature that
 holds and whose signer is on the trust list, and named what had to be
 looked at before anybody builds that. This is what was looked at, on
-CI's Windows, in four runs of 2026-12-25, and
+CI's Windows, in eight runs of 2026-12-25, and
 [the layout](ROADMAP.md#a-signature-in-the-installed-service-as-laid-out)
 is written from it. The trial is a test module of the signature crate
 on a branch of its own, `sig-probe`, that is not for merging. It
@@ -4222,7 +4222,8 @@ asserts nothing and prints what Windows says.
 run 51729318798) and again in the fourth (`dac7f57`, run 51732595995),
 on two machines: of `dotnet.exe`, `msedge.exe`, `chrome.exe`,
 `firefox.exe`, `git.exe` and `pwsh.exe`, and of the signature files of
-two packages. Each went through six steps, and after each step the
+two packages. (One more run, of `0a64b5e`, asked only the second half
+of the fourth's questions, and none of its numbers are used.) Each went through six steps, and after each step the
 trial listed which addresses Windows had newly stored something from,
 as `certutil -urlcache` names them. The fourth run printed every
 certificate with the number that its issuer gave it, so that each
@@ -4280,21 +4281,73 @@ address itself, which names the certificate by its issuer and its
 number. So the authority that issued a publisher's certificate can
 tell that this computer asked about that certificate.
 
+**An address that does not behave**, which the review of the layout
+asked for: the limit was only shown against an address that says
+nothing, and an address in an old certificate that belongs to somebody
+else by now would not be silent. The fifth and the sixth run
+(`0f8b69e`, run 51734356469; `79f1704`, run 51734960060) put four more
+listeners behind certificates of the trial's own, each asked about
+with a limit of six seconds.
+
+| The certificate's address | What Windows said, and after how long |
+|---|---|
+| It sends a list a byte a second | No answer, after 3.00 s; with a limit of 20 s, after 10.0 s |
+| It sends the first line of an answer a byte a second | No answer, after 3.00 s |
+| It promises four gigabytes and sends zeros for as long as they are taken | No answer, after 3.02 s. It had been sent 123 MB by then |
+| It is a name that nobody knows | No answer, after 0.34 s |
+
+So the limit holds for the question, whatever the address does. **It
+does not hold for Windows.** After each of these questions had come
+back, Windows went on reading from the address, and kept what it read
+in the memory of the process that had asked. That process had 3 MB of
+memory of its own before these questions, 266 MB when the last of them
+was back, and 410 MB two minutes later, still growing by about a
+megabyte a second, while the listener that sends without end had been
+sent 203 MB and was still being read. Both calls to the listener that
+sends a byte a second were still being read after two minutes as well.
+Nothing of it was kept on the disk.
+
+That is no matter for a program that asks and ends. It is one for a
+service: whoever answers at such an address can make the process that
+asked hold more and more, and every address in the trial was one for
+plain HTTP, where somebody on the way can answer in the authority's
+place. So the layout does not let the service's own process ask.
+
+**A process of its own**, in the seventh and the eighth run
+(`07c4b15`, run 51736089650; `d5b4e24`, run 51737089686): the test
+starts itself once more for one question, as a process that is put
+into a job of Windows before it is told to go. The job lets it be one
+process, ends it when the job is closed, and in some of the cases lets
+it have no more than 64 MiB.
+
+| What the second process was asked about | Its limit of memory | What came of it |
+|---|---|---|
+| The chain of `dotnet.exe`, which the first process had just been told was not known | None | Not revoked, both certificates. It ended by itself after 0.08 s and had 2.4 MB at most. The first process, asked without the network afterwards, was told that the chain is known: what one process fetched serves another of the same account. Twice, on two machines |
+| The chain of `chrome.exe`, not known either | 64 MiB | Not revoked, all three certificates, after 0.12 s and with 2.6 MB at most; and known to the first process afterwards. The limit does not keep an honest question from being answered |
+| An address that promises four gigabytes and sends without end | None | No answer after 3.08 s. The process ended by itself after 3.16 s and had 247 MB at most. Once it was gone, the listener was not read from any more |
+| The same | 64 MiB | No answer after 0.01 s, with 2.2 MB at most: Windows gave the address up at once |
+| An address that promises no length and sends without end | 64 MiB | No answer after 3.01 s, with 52 MB at most, 24 MB sent. Not read from any more five seconds later |
+| An address that sends a list a byte a second, and a parent that ends the process after one second | 64 MiB | Ended after 1.01 s, by its parent. The listener had sent one byte and sent no more |
+
 **What the trial changes on the machine.** Windows stores what it
 fetched, for the account that asked, as it does for every program that
 checks a signature. Nothing else: no certificate is added to a store,
 and the files that the trial makes are in a folder of its own.
 
 **Not shown by it.** The same questions asked by the installed
-service, which runs as the system: the trial ran as the administrator
-that CI's tests run as. What Windows says of a signature once it has
-stored that a certificate of the signer's chain is revoked: the
-question about the certificate said "revoked" from the store, and
-Windows was not asked about a signature of such a chain. Which
-certificate `firefox.exe` made Windows ask about, and where Windows
-has it from. How long Windows remembers an address that failed. What a
-revoked certificate of a time stamp does to a check, with or without
-the network. And a computer behind a proxy.
+service, or by a process that it starts, which run as the system: the
+trial ran as the administrator that CI's tests run as. What Windows
+says of a signature once it has stored that a certificate of the
+signer's chain is revoked: the question about the certificate said
+"revoked" from the store, and Windows was not asked about a signature
+of such a chain. Which certificate `firefox.exe` made Windows ask
+about, and where Windows has it from. How long Windows remembers an
+address that failed, and for how long it goes on reading from one that
+does not end. A process that comes up to its limit of memory while it
+reads: the one sender that could have brought it there was given up at
+once, and the other was too slow for the three seconds. What a revoked
+certificate of a time stamp does to a check, with or without the
+network. And a computer behind a proxy.
 
 ### What of the service is not tested
 
