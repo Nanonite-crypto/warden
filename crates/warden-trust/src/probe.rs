@@ -804,6 +804,9 @@ enum Unkind {
     Floods,
     /// The first line of an answer, a byte a second.
     Stalls,
+    /// The head of an answer that promises no length, then zeros for
+    /// as long as they are taken.
+    FloodsUnsized,
 }
 
 /// Takes every call at `port`, reads what is asked and answers as
@@ -867,8 +870,12 @@ fn unkind(
                             std::thread::sleep(std::time::Duration::from_secs(1));
                         }
                     }
-                    Unkind::Floods => {
-                        let head = "HTTP/1.1 200 OK\r\nContent-Type: application/pkix-crl\r\nContent-Length: 4294967295\r\nConnection: close\r\n\r\n";
+                    Unkind::Floods | Unkind::FloodsUnsized => {
+                        let head = if matches!(how, Unkind::Floods) {
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/pkix-crl\r\nContent-Length: 4294967295\r\nConnection: close\r\n\r\n"
+                        } else {
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/pkix-crl\r\nConnection: close\r\n\r\n"
+                        };
                         if stream.write_all(head.as_bytes()).is_err() {
                             return;
                         }
@@ -1057,7 +1064,7 @@ fn in_a_child(chain: &[PathBuf], limit: u32, memory: Option<usize>, patience: u6
     Child {
         said: said
             .lines()
-            .filter(|line| line.starts_with("CHILD"))
+            .filter_map(|line| line.find("CHILD").map(|at| &line[at..]))
             .collect::<Vec<_>>()
             .join(" / "),
         ended,
@@ -1157,6 +1164,91 @@ fn probe_what_a_child_fetches() {
         child.said, child.ended, child.ms, child.peak
     );
     watch("after the process that was ended");
+
+    // Zeros without end and without a promised length.
+    let (unsized_sent, unsized_calls) = unkind(47918, folder.clone(), Unkind::FloodsUnsized);
+    let child = in_a_child(&chain("u"), 6_000, Some(64 * 1024 * 1024), 30);
+    println!(
+        "PROBE3 zeros without end and without a promised length, no more than 64 MiB for the process: {}; it ended {}, after {} ms, with at most {} bytes of memory; sent {} bytes in {} calls",
+        child.said,
+        child.ended,
+        child.ms,
+        child.peak,
+        unsized_sent.load(Ordering::SeqCst),
+        unsized_calls.load(Ordering::SeqCst)
+    );
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    println!(
+        "PROBE3   five seconds later: sent {} bytes in {} calls",
+        unsized_sent.load(Ordering::SeqCst),
+        unsized_calls.load(Ordering::SeqCst)
+    );
+    let child = in_a_child(&chain("w"), 6_000, None, 30);
+    println!(
+        "PROBE3 the same with no limit on the memory: {}; it ended {}, after {} ms, with at most {} bytes of memory; sent {} bytes in {} calls",
+        child.said,
+        child.ended,
+        child.ms,
+        child.peak,
+        unsized_sent.load(Ordering::SeqCst),
+        unsized_calls.load(Ordering::SeqCst)
+    );
+
+    // A byte a second, and a parent that does not wait for the limit.
+    let (trickled, trickle_calls) = unkind(47919, folder.clone(), Unkind::Trickles);
+    let child = in_a_child(&chain("v"), 6_000, Some(64 * 1024 * 1024), 1);
+    println!(
+        "PROBE3 a list a byte a second, and a parent that ends the process after one second: {}; it ended {}, after {} ms; sent {} bytes in {} calls",
+        child.said,
+        child.ended,
+        child.ms,
+        trickled.load(Ordering::SeqCst),
+        trickle_calls.load(Ordering::SeqCst)
+    );
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    println!(
+        "PROBE3   five seconds later: sent {} bytes in {} calls",
+        trickled.load(Ordering::SeqCst),
+        trickle_calls.load(Ordering::SeqCst)
+    );
+
+    // And that a limit on the memory does not keep an honest question
+    // from being answered: a chain of the runner's own that nobody has
+    // asked about yet.
+    let program = Path::new(r"C:\Program Files\Google\Chrome\Application\chrome.exe");
+    if program.exists() {
+        let asked = Asked::File(program);
+        let first = ask(&asked, false);
+        print_answer("I. this process, without the network", &first, false);
+        let chain: Vec<PathBuf> = first
+            .2
+            .first()
+            .and_then(|signer| signer.chain.as_ref())
+            .map(|chain| {
+                chain
+                    .elements
+                    .iter()
+                    .enumerate()
+                    .map(|(index, element)| {
+                        let path = dir.join(format!("chrome-{index}.cer"));
+                        std::fs::write(&path, &element.der).unwrap();
+                        path
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let child = in_a_child(&chain, 6_000, Some(64 * 1024 * 1024), 30);
+        println!(
+            "PROBE3 a process of its own with no more than 64 MiB asked about that chain: {}; it ended {}, after {} ms, with at most {} bytes of memory",
+            child.said, child.ended, child.ms, child.peak
+        );
+        let again = ask(&asked, false);
+        print_answer(
+            "J. this process once more, without the network, after the other one asked",
+            &again,
+            false,
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

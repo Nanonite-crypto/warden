@@ -102,6 +102,9 @@ New-List 'q.crl' (New-Leaf 'q' 'http://127.0.0.1:47914/q.crl') $false 7
 New-Leaf 'r' 'http://127.0.0.1:47917/r.crl' | Out-Null
 New-Leaf 's' 'http://127.0.0.1:47917/s.crl' | Out-Null
 New-Leaf 't' 'http://127.0.0.1:47917/t.crl' | Out-Null
+New-Leaf 'u' 'http://127.0.0.1:47918/u.crl' | Out-Null
+New-Leaf 'w' 'http://127.0.0.1:47918/w.crl' | Out-Null
+New-List 'v.crl' (New-Leaf 'v' 'http://127.0.0.1:47919/v.crl') $false 7
 
 [IO.File]::WriteAllBytes((Join-Path $Out 'garbage.crl'), [byte[]](1..64))
 Get-ChildItem -LiteralPath $Out | ForEach-Object { Write-Host "$($_.Name): $($_.Length) bytes" }
