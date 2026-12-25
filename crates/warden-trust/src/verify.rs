@@ -710,7 +710,9 @@ impl Verifier {
             _ => return Found::Valid { signer, place },
         };
         match asked {
-            Outcome::NotRevoked => {
+            // Asking's word for all of them, which nothing else can
+            // give.
+            Outcome::NotRevoked(_every_one) => {
                 signer.revocation = Revocation::Checked;
                 Found::Valid { signer, place }
             }

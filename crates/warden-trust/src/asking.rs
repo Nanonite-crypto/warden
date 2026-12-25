@@ -88,12 +88,19 @@ pub enum Asked {
     Stopped,
 }
 
+/// That every certificate of a chain below its last was found not to
+/// be on its issuer's list, each by an answer of its own. Nothing but
+/// [`Asking::about`] can make one: a check that is handed this has
+/// not been told so by anybody else.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EveryOne(());
+
 /// What the questions about a chain came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Outcome {
     /// Every certificate of the chain below its last is not on its
     /// issuer's list.
-    NotRevoked,
+    NotRevoked(EveryOne),
     /// One of them is on its issuer's list. With who it is for.
     Revoked(String),
     /// Neither is known, and what Windows said stands. With why, for a
@@ -246,7 +253,7 @@ impl Asking {
         }
         // Only here: every certificate below the last was found not to
         // be revoked, each by its own answer.
-        Outcome::NotRevoked
+        Outcome::NotRevoked(EveryOne(()))
     }
 
     /// Waits until no question is out, and takes the turn. `None` if
@@ -492,7 +499,7 @@ pub(crate) mod tests {
                 Asked::NotRevoked(None)
             },
         );
-        assert_eq!(outcome, Outcome::NotRevoked);
+        assert_eq!(outcome, Outcome::NotRevoked(EveryOne(())));
         assert_eq!(
             *asked.lock().unwrap(),
             [
@@ -544,7 +551,7 @@ pub(crate) mod tests {
         let (asking, _) = asking();
         assert_eq!(
             asking.about(&chain(&names), &never, &good),
-            Outcome::NotRevoked
+            Outcome::NotRevoked(EveryOne(()))
         );
     }
 
@@ -622,7 +629,7 @@ pub(crate) mod tests {
         for _ in 0..10_000 {
             assert_eq!(
                 asking.about(&publisher, &never, &answer),
-                Outcome::NotRevoked
+                Outcome::NotRevoked(EveryOne(()))
             );
         }
         assert_eq!(asked.load(Ordering::SeqCst), 1);
@@ -633,7 +640,7 @@ pub(crate) mod tests {
         clock.forward(Duration::from_secs(1));
         assert_eq!(
             asking.about(&publisher, &never, &answer),
-            Outcome::NotRevoked
+            Outcome::NotRevoked(EveryOne(()))
         );
         assert_eq!(asked.load(Ordering::SeqCst), 2);
 
@@ -671,12 +678,12 @@ pub(crate) mod tests {
         };
         assert_eq!(
             asking.about(&publisher, &never, &answer),
-            Outcome::NotRevoked
+            Outcome::NotRevoked(EveryOne(()))
         );
         clock.forward(Duration::from_secs(5 * 60 - 1));
         assert_eq!(
             asking.about(&publisher, &never, &answer),
-            Outcome::NotRevoked
+            Outcome::NotRevoked(EveryOne(()))
         );
         assert_eq!(asked.load(Ordering::SeqCst), 1);
         // The list has run out: its answer is not used any more, and
@@ -756,7 +763,7 @@ pub(crate) mod tests {
             &never,
             &answer,
         );
-        assert_eq!(outcome, Outcome::NotRevoked);
+        assert_eq!(outcome, Outcome::NotRevoked(EveryOne(())));
         assert_eq!(
             *asked.lock().unwrap(),
             ["one publisher", "authority", "another publisher"]
@@ -776,7 +783,7 @@ pub(crate) mod tests {
         let outcome = asking.about(&chain(&names), &never, &slow_but_there);
         // The third certificate's turn came with a second left, and it
         // was told so.
-        assert_eq!(outcome, Outcome::NotRevoked);
+        assert_eq!(outcome, Outcome::NotRevoked(EveryOne(())));
         assert_eq!(
             *lefts.lock().unwrap(),
             [
@@ -804,7 +811,7 @@ pub(crate) mod tests {
         assert_eq!(asked.load(Ordering::SeqCst), 3);
         assert_eq!(
             asking.about(&chain(&names), &never, &slower),
-            Outcome::NotRevoked
+            Outcome::NotRevoked(EveryOne(()))
         );
         assert_eq!(asked.load(Ordering::SeqCst), 4);
     }
@@ -821,7 +828,7 @@ pub(crate) mod tests {
 
         // Another publisher's file, right after: it is asked about.
         let outcome = asking.about(&chain(&["a program", "an authority"]), &never, &good);
-        assert_eq!(outcome, Outcome::NotRevoked);
+        assert_eq!(outcome, Outcome::NotRevoked(EveryOne(())));
     }
 
     #[test]
@@ -864,7 +871,7 @@ pub(crate) mod tests {
         let _ = asking.about(&chain(&["one", "an authority"]), &never, &slow);
         let _ = asking.about(&chain(&["two", "an authority"]), &never, &slow);
         let outcome = asking.about(&chain(&["three", "another authority"]), &never, &good);
-        assert_eq!(outcome, Outcome::NotRevoked);
+        assert_eq!(outcome, Outcome::NotRevoked(EveryOne(())));
     }
 
     #[test]
@@ -879,7 +886,7 @@ pub(crate) mod tests {
         let _ = asking.about(&chain(&["two", "another authority"]), &never, &slow);
         // Not two in a row: somebody is asked.
         let outcome = asking.about(&chain(&["three", "a third authority"]), &never, &good);
-        assert_eq!(outcome, Outcome::NotRevoked);
+        assert_eq!(outcome, Outcome::NotRevoked(EveryOne(())));
     }
 
     #[test]
@@ -897,7 +904,7 @@ pub(crate) mod tests {
             assert_eq!(stays(&outcome), "its address has no such list");
         }
         let outcome = asking.about(&chain(&["good", "a good authority"]), &never, &good);
-        assert_eq!(outcome, Outcome::NotRevoked);
+        assert_eq!(outcome, Outcome::NotRevoked(EveryOne(())));
     }
 
     #[test]
@@ -920,7 +927,7 @@ pub(crate) mod tests {
         let _ = asking.about(&chain(&["two", "another authority"]), &never, &nothing);
         assert_eq!(asked.load(Ordering::SeqCst), 2);
         let outcome = asking.about(&chain(&["good", "a good authority"]), &never, &good);
-        assert_eq!(outcome, Outcome::NotRevoked);
+        assert_eq!(outcome, Outcome::NotRevoked(EveryOne(())));
     }
 
     #[test]
@@ -949,7 +956,7 @@ pub(crate) mod tests {
         assert_eq!(asking.lock().remembered.len(), 0);
         busy.store(false, Ordering::SeqCst);
         let outcome = asking.about(&chain(&["one", "the authority of one"]), &never, &answer);
-        assert_eq!(outcome, Outcome::NotRevoked);
+        assert_eq!(outcome, Outcome::NotRevoked(EveryOne(())));
         assert_eq!(asked.load(Ordering::SeqCst), 4);
     }
 
@@ -1019,8 +1026,8 @@ pub(crate) mod tests {
         assert!(!second.is_finished());
         answer.send(()).unwrap();
         answer.send(()).unwrap();
-        assert_eq!(first.join().unwrap(), Outcome::NotRevoked);
-        assert_eq!(second.join().unwrap(), Outcome::NotRevoked);
+        assert_eq!(first.join().unwrap(), Outcome::NotRevoked(EveryOne(())));
+        assert_eq!(second.join().unwrap(), Outcome::NotRevoked(EveryOne(())));
         assert_eq!(asked.load(Ordering::SeqCst), 2);
     }
 
@@ -1042,7 +1049,7 @@ pub(crate) mod tests {
             })
             .collect();
         for thread in threads {
-            assert_eq!(thread.join().unwrap(), Outcome::NotRevoked);
+            assert_eq!(thread.join().unwrap(), Outcome::NotRevoked(EveryOne(())));
         }
         assert_eq!(asked.load(Ordering::SeqCst), 2);
     }
@@ -1110,7 +1117,10 @@ pub(crate) mod tests {
             stays(&outcome).contains("the scan was stopped"),
             "{outcome:?}"
         );
-        assert_eq!(other_scan.join().unwrap(), Outcome::NotRevoked);
+        assert_eq!(
+            other_scan.join().unwrap(),
+            Outcome::NotRevoked(EveryOne(()))
+        );
         assert_eq!(asked.load(Ordering::SeqCst), 1);
     }
 
@@ -1132,7 +1142,7 @@ pub(crate) mod tests {
         }
         assert_eq!(asking.lock().remembered.len(), 0);
         let outcome = asking.about(&chain(&["one", "the authority of one"]), &never, &good);
-        assert_eq!(outcome, Outcome::NotRevoked);
+        assert_eq!(outcome, Outcome::NotRevoked(EveryOne(())));
     }
 
     #[test]
@@ -1180,7 +1190,7 @@ pub(crate) mod tests {
         // The question is still out, and is answered.
         assert!(!asks.is_finished());
         answer.send(()).unwrap();
-        assert_eq!(asks.join().unwrap(), Outcome::NotRevoked);
+        assert_eq!(asks.join().unwrap(), Outcome::NotRevoked(EveryOne(())));
     }
 
     #[test]
@@ -1209,7 +1219,7 @@ pub(crate) mod tests {
         };
         assert!(panics.join().is_err());
         let outcome = asking.about(&chain(&["signer", "root"]), &never, &good);
-        assert_eq!(outcome, Outcome::NotRevoked);
+        assert_eq!(outcome, Outcome::NotRevoked(EveryOne(())));
     }
 
     #[test]

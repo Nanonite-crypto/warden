@@ -473,7 +473,10 @@ fn judged(certificate: &[u8], issuer: &[u8], list: &[u8]) -> Judged {
         // for a signature and found to hold, and nothing else
         // (`Verifier::settled`). It has to be so. Windows holds the
         // list against the key of the issuer that it is handed here,
-        // and does not ask whether that key signed the certificate.
+        // and does not ask whether that key signed the certificate:
+        // `docs/TESTING.md`, "What Windows asks about a certificate,
+        // tried", and the test
+        // `windows_goes_by_the_issuer_that_it_is_handed` below.
         pIssuerCert: issuer.0,
         cCertStore: 0,
         rgCertStore: ptr::null_mut(),
