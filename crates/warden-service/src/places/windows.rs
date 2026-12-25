@@ -1660,7 +1660,21 @@ impl System for Windows {
             )
         };
         if asked == 0 {
-            return Err(io::Error::last_os_error());
+            let error = io::Error::last_os_error();
+            // A file system can say that its files are found by a
+            // number and still not answer this question, which asks
+            // for the number in the one form that every file system
+            // has: UDF and the file system of a CD, on a disc, say
+            // that the question is put wrongly. To whoever named the
+            // folder that comes to the same as no number, and it is
+            // said in words and not in Windows' own for a wrong
+            // question.
+            if error.raw_os_error().map(i32::cast_unsigned) == Some(ERROR_INVALID_PARAMETER) {
+                return Err(io::Error::other(format!(
+                    "its file system ({file_system}) does not say which number a folder has"
+                )));
+            }
+            return Err(error);
         }
         let mut written = format!("{:016x}-", number.VolumeSerialNumber);
         for byte in number.FileId.Identifier {

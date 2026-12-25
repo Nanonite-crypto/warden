@@ -354,10 +354,11 @@ fn scans(medium: &str, top: &Path, more: bool, links: &Path) {
 /// The list of folders that scans leave out, asked to take a folder on
 /// the medium. An entry of the list means one folder, by a number that
 /// stays with it, and none of these file systems gives a folder one.
-/// So the folder has to be refused, and scanned as before. With `said`
-/// the refusal is held to the sentence that names the file system as
-/// Windows calls it; without, to being a refusal.
-fn the_list_does_not_take_it(medium: &str, top: &Path, said: Option<&str>) {
+/// So the folder has to be refused, in the sentence `said`, which names
+/// the file system as Windows calls it, and scanned as before. The two
+/// of a disk say that they have no such number. The two of a disc say
+/// that they have one and do not answer when they are asked for it.
+fn the_list_does_not_take_it(medium: &str, top: &Path, said: &str) {
     let (_keep, state) = folder();
     let (server, _log) = server_keeping(scanner(), Config::installed(), &state);
     let (mut admin, service) = caller_from(&server, administrator("S-1-5-21-7-7-7-500"));
@@ -369,14 +370,13 @@ fn the_list_does_not_take_it(medium: &str, top: &Path, said: Option<&str>) {
                 "on {medium}, a folder named to the list of what scans leave out: refused: {message}"
             );
             assert_eq!(code, ErrorCode::BadRequest, "{message}");
-            if let Some(called) = said {
-                assert!(
-                    message.contains(&format!(
-                        "its file system ({called}) gives a folder no number that stays with it"
-                    )),
-                    "{message}"
-                );
-            }
+            assert!(
+                message.contains(&format!(
+                    "cannot be left out: {said}, so another folder that is put in its place \
+                     could not be told from it"
+                )),
+                "{message}"
+            );
         }
         Err(other) => panic!("on {medium}, not a refusal by the service: {other}"),
         Ok(answer) => panic!("on {medium}, the folder was taken: {:?}", answer.folders),
@@ -429,7 +429,7 @@ fn a_scan_through_the_service_goes_through_on_a_stick_and_on_a_disc() {
         the_list_does_not_take_it(
             &format!("a disk with {file_system}"),
             &disk.top(),
-            Some(called),
+            &format!("its file system ({called}) gives a folder no number that stays with it"),
         );
         drop(disk);
     }
@@ -449,7 +449,11 @@ fn a_scan_through_the_service_goes_through_on_a_stick_and_on_a_disc() {
         // Windows is what the test is for.
         assert_eq!(disc.called, called, "the image laid out as {name}");
         scans(&format!("a disc with {called}"), &disc.top(), false, &dir);
-        the_list_does_not_take_it(&format!("a disc with {called}"), &disc.top(), None);
+        the_list_does_not_take_it(
+            &format!("a disc with {called}"),
+            &disc.top(),
+            &format!("its file system ({called}) does not say which number a folder has"),
+        );
         drop(disc);
     }
 }
