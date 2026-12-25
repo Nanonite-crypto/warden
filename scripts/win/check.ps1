@@ -518,6 +518,13 @@ if ($SkipTests) {
     # And one test installs Warden's service on the computer, starts it,
     # stops it and takes it off again. Never from this script either.
     Remove-Item Env:WARDEN_SERVICE_INSTALL_TESTS -ErrorAction SilentlyContinue
+    # And one test has Windows make two small disks in files, to scan on
+    # the file systems that a stick has. Never from this script either.
+    Remove-Item Env:WARDEN_DISK_TESTS -ErrorAction SilentlyContinue
+    # And a trial for the quarantine in the service starts programs, makes
+    # a user, a task, a service, disks and images of discs, to print what
+    # Windows does with them. Never from this script either.
+    Remove-Item Env:WARDEN_QUARANTINE_TRIAL -ErrorAction SilentlyContinue
     # Every test file runs, also after one of them has failed: one failure
     # should not hide what the rest would have said. And what a test prints
     # is kept for the ones that pass as well, because a test that was not
