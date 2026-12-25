@@ -1,0 +1,176 @@
+name: Schedule kit
+
+# Rehearses the second kit for the virtual machine,
+# scripts/win/schedule-kit.ps1, on a hosted runner, before anybody runs it
+# by hand.
+#
+# The kit shuts a machine down under a scan on a schedule and has it
+# started again, which a runner cannot do. With -Rehearsal the script
+# stops the service through the service manager where it would shut
+# Windows down, waits until the minute of its second schedule has passed,
+# and starts the service.
+#
+# A check of the script held, did not hold, or was not shown, and the
+# rehearsal holds the script to all three, in three runs beside each
+# other:
+#
+# - whole: the kit as it is carried to the machine, with the automated
+#   test. Everything has to hold but the three checks that only a shutdown
+#   can make true, and every one of those has to fail.
+# - second-start: the script is told that Windows has started twice since
+#   its first run. Every check that needs the one start has to come out as
+#   not shown, and none as failed.
+# - limit: the scan that is run once more is given one second. The script
+#   has to stop it, say of its end that it was not shown, and go on to the
+#   scan of the second schedule.
+#
+# Each run waits for the computer's clock several times, for more than
+# three minutes each, so this is a workflow of its own and not a step of
+# the CI: it runs beside the CI when something changed that it is about.
+
+on:
+  pull_request:
+    paths:
+      - "scripts/win/schedule-kit.ps1"
+      - "scripts/win/schedule-kit.cmd"
+      - "crates/warden-service/**"
+      - "crates/warden-ipc/**"
+      - "crates/warden-cli/src/service.rs"
+      - ".github/workflows/schedule-kit.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: schedule-kit-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Keep in step with rust-toolchain.toml.
+  RUST_TOOLCHAIN: "1.97.0"
+
+jobs:
+  rehearsal:
+    name: Rehearse the schedule kit (${{ matrix.case }})
+    runs-on: windows-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [whole, second-start, limit]
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install the pinned toolchain
+        shell: bash
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the two programs
+        run: cargo build --release --locked -p warden-cli -p warden-service
+      # The kit: the two programs, the script with its launcher, and in the
+      # whole run the automated test of the scans on a schedule built as a
+      # program. The programs go into the kit before the test is built,
+      # because the build of the test puts a warden-service.exe of its own
+      # where they were.
+      #
+      # The first schedule is for System32 here and not for the whole
+      # Windows folder: its scan has to be running a few seconds after its
+      # start, and is run to its end once more, on a runner whose disk is
+      # slow on first read.
+      - name: Rehearse the schedule kit
+        shell: pwsh
+        env:
+          REHEARSAL_CASE: ${{ matrix.case }}
+        run: |
+          $case = $env:REHEARSAL_CASE
+          $kit = Join-Path $env:RUNNER_TEMP 'schedule-kit'
+          New-Item -ItemType Directory -Force -Path $kit | Out-Null
+          Copy-Item -Path 'target\release\warden.exe', 'target\release\warden-service.exe', 'scripts\win\schedule-kit.ps1', 'scripts\win\schedule-kit.cmd' -Destination $kit
+          if ($case -eq 'whole') {
+            $built = cargo test --release --locked -p warden-service --test installed_schedules --no-run --message-format=json
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $tests = $built | ForEach-Object { try { $_ | ConvertFrom-Json } catch { } } |
+              Where-Object { $_.reason -eq 'compiler-artifact' -and $_.executable -and $_.target.name -eq 'installed_schedules' } |
+              Select-Object -Last 1 -ExpandProperty executable
+            if (-not $tests) { Write-Host '::error::cargo did not say where it put the test program.'; exit 1 }
+            Copy-Item -LiteralPath $tests -Destination (Join-Path $kit 'schedule-tests.exe')
+          }
+          $out = Join-Path "$env:SystemDrive\" 'warden-out'
+          $long = Join-Path $env:SystemRoot 'System32'
+          $arguments = @('-SerialPort', 'none', '-Rehearsal', '-LongFolder', $long)
+          if ($case -eq 'second-start') { $arguments += @('-RehearseStarts', '2') }
+          if ($case -eq 'limit') { $arguments += @('-ScanLimitSeconds', '1') }
+          Write-Host "::group::The rehearsal ($case)"
+          powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $kit 'schedule-kit.ps1') @arguments
+          $code = $LASTEXITCODE
+          Write-Host "The rehearsal ended with exit code $code."
+          Write-Host '::endgroup::'
+          Write-Host '::group::What the automated test printed'
+          Get-Content -LiteralPath (Join-Path $out 'schedule-kit-tests.txt') -ErrorAction SilentlyContinue
+          Write-Host '::endgroup::'
+          Write-Host '::group::What else was written down'
+          Get-ChildItem -LiteralPath $out -Filter 'schedule-kit-*' -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'schedule-kit-tests.txt' -and $_.Extension -ne '.code' } | Sort-Object Name | ForEach-Object {
+            Write-Host "--- $($_.Name)"
+            Get-Content -LiteralPath $_.FullName
+          }
+          Write-Host '::endgroup::'
+          $file = Join-Path $out 'schedule-kit.json'
+          if (-not (Test-Path -LiteralPath $file)) { Write-Host '::error::The rehearsal wrote no result.'; exit 1 }
+          $result = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
+          foreach ($check in @($result.checks)) {
+            if ($check.outcome -eq 'held') { Write-Host "ok         $($check.check)" }
+            elseif ($check.outcome -eq 'not shown') { Write-Host "NOT SHOWN  $($check.check): $($check.detail)" }
+            else { Write-Host "WRONG      $($check.check): $($check.detail)" }
+          }
+          Write-Host 'Written down and not judged:'
+          foreach ($part in @($result.noted, $result.times)) {
+            if ($null -ne $part) { $part.PSObject.Properties | ForEach-Object { Write-Host "  $($_.Name): $($_.Value)" } }
+          }
+          New-Item -ItemType Directory -Force -Path 'target\check' | Out-Null
+          Copy-Item -Path (Join-Path $out 'schedule-kit*') -Destination 'target\check' -ErrorAction SilentlyContinue
+          $wrong = @($result.checks | Where-Object { $_.outcome -eq 'did not hold' } | ForEach-Object { $_.check })
+          $notShown = @($result.checks | Where-Object { $_.outcome -eq 'not shown' } | ForEach-Object { $_.check })
+          $unknown = @($result.checks | Where-Object { @('held', 'did not hold', 'not shown') -notcontains $_.outcome })
+          $marked = @($result.checks | Where-Object { $_.check -like 'after the shutdown: *' } | ForEach-Object { $_.check })
+          $needShutdown = @($wrong | Where-Object { $_ -like 'after the shutdown: *' })
+          $other = @($wrong | Where-Object { $_ -notlike 'after the shutdown: *' })
+          Write-Host "$(@($result.checks).Count) checks: $($wrong.Count) did not hold, $($notShown.Count) were not shown."
+          if (-not $result.finished) { Write-Host '::error::The rehearsal did not finish.'; exit 1 }
+          if ($unknown.Count -gt 0) { Write-Host '::error::A check has an outcome that is none of the three.'; exit 1 }
+          if ($marked.Count -ne 3) { Write-Host "::error::$($marked.Count) checks are marked as needing a shutdown, where the script has 3."; exit 1 }
+          if ($other.Count -gt 0) { $other | ForEach-Object { Write-Host "::error::Did not hold: $_" }; exit 1 }
+          if ($case -eq 'second-start') {
+            # Nothing may have failed, the three marked checks included,
+            # and what was not shown is the nine checks that need the one
+            # start. The script ends with 3 then: nothing failed, and not
+            # everything was shown.
+            if ($wrong.Count -ne 0) { Write-Host "::error::$($wrong.Count) checks did not hold, where a start too many makes them not shown."; exit 1 }
+            if ($notShown.Count -ne 9) { Write-Host "::error::$($notShown.Count) checks were not shown, where a start too many leaves 9."; exit 1 }
+            if (@($marked | Where-Object { $notShown -notcontains $_ }).Count -ne 0) { Write-Host '::error::A check that needs the shutdown is not among those that were not shown.'; exit 1 }
+            if ($code -ne 3) { Write-Host "::error::The script ended with $code, where 3 says that nothing failed and something was not shown."; exit 1 }
+          } else {
+            if ($needShutdown.Count -ne 3) { Write-Host "::error::$($needShutdown.Count) of the 3 checks that need a shutdown did not hold. Without a shutdown all 3 should fail."; exit 1 }
+            if ($code -ne 1) { Write-Host "::error::The script ended with $code, where 1 says that something did not hold."; exit 1 }
+            if ($case -eq 'limit') {
+              if (($notShown.Count -ne 1) -or ($notShown[0] -notlike 'that scan ran to its end*')) { Write-Host "::error::Not shown: $($notShown -join ' | '). With the limit over it is the end of the scan once more, and nothing else."; exit 1 }
+            } elseif ($notShown.Count -ne 0) {
+              $notShown | ForEach-Object { Write-Host "::error::Not shown: $_" }
+              exit 1
+            }
+          }
+          $left = @()
+          sc.exe query WardenService | Out-Null
+          if ($LASTEXITCODE -eq 0) { $left += 'the service' }
+          foreach ($folder in @((Join-Path $env:ProgramFiles 'Warden'), (Join-Path $env:ProgramData 'Warden'), (Join-Path "$env:SystemDrive\" 'warden-test'))) {
+            if (Test-Path -LiteralPath $folder) { $left += $folder }
+          }
+          if ($left.Count -gt 0) { Write-Host "::error::Left on the machine: $($left -join ', ')"; exit 1 }
+          Write-Host "The rehearsal went as it should ($case)."
+          exit 0
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: schedule-kit-rehearsal-${{ matrix.case }}
+          path: target/check/
+          if-no-files-found: warn
