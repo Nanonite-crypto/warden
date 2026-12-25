@@ -1801,11 +1801,14 @@ no settings and no record on its own, and says what it found.
   runner. The author left the choice of what to do about it to the
   agent on 2026-12-25. What the agent took is the review's proposal,
   to ask the network only about a signature that holds and is a listed
-  publisher's: it is
-  [laid out](ROADMAP.md#a-signature-in-the-installed-service-as-laid-out)
-  on a branch of its own, after
+  publisher's. After
   [a trial](TESTING.md#what-windows-asks-about-a-certificate-tried) of
-  what Windows asks and of whom, and nothing of it is built.
+  what Windows asks and of whom, the check for it is built on a branch
+  of its own,
+  [as laid out](ROADMAP.md#a-signature-in-the-installed-service-as-laid-out):
+  it fetches the lists of revoked certificates itself and has Windows
+  judge them. Not built: that the installed service goes by it, and
+  the setting by which an administrator tells it not to.
 
 ## Design rules
 

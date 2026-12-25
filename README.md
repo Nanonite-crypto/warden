@@ -737,10 +737,13 @@ of 169 signed files of that app, a rule that matches every file was
 reported in all of them, and the same check with the network, asked
 about three of them, called them trusted.
 What is to be done about that is
-[laid out](docs/ROADMAP.md#a-signature-in-the-installed-service-as-laid-out)
-and not built: to ask the network only about a signature that holds
-and is a listed publisher's, and then about that signer's certificates
-alone, by a process of its own. The branch is not merged, and none of it has run in the
+[laid out](docs/ROADMAP.md#a-signature-in-the-installed-service-as-laid-out),
+and the check for it is built on a branch of its own: it asks only
+about a signature that holds and is a listed publisher's, fetches the
+lists of revoked certificates for that signer's chain itself, from
+computers that the trust list names, and has Windows say whether a
+certificate is on its list. The installed service does not go by it
+yet. No branch of this is merged, and none of it has run in the
 virtual machine, so this is still for nobody but a test.
 
 ## How this project is built

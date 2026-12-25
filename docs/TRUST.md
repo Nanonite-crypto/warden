@@ -334,6 +334,13 @@ An entry is a signing identity, not a company:
   unless it is taken on purpose. Only an entry with the anchor
   `"microsoft-root"` can carry the mark, and an entry without it is not
   the operating system.
+- `revocation_hosts` names the computers that may be asked for the lists
+  of revoked certificates of this identity's chain, by
+  [a check that asks about listed signers](#a-check-that-asks-about-listed-signers):
+  full names in lower case, with a port only where it is not the usual
+  one. An entry without it has nobody asked. A computer gets on here as
+  a publisher gets on the list, by being seen: in the certificates of a
+  real file.
 - `signs` says in words what this identity is used for, and what it is not.
 - `reason` says why the entry is there: which false positive it answers.
 - `evidence` is at least one real file that was seen with such a signature:
@@ -441,18 +448,63 @@ Store, the app's own signature of Microsoft Corporation for at least
 165 of them, and cleared none, each for the reason
 `revocation_unknown`; the same check with the network, asked about
 three of those files by the test's own process, called them trusted.
-What is to be done about that is
+At the end of a scan on a schedule the service's log says how many
+files the check vouched for, and why not for the others.
+
+### A check that asks about listed signers
+
+A third way between the two is built, on a branch of its own, and
 [laid out](ROADMAP.md#a-signature-in-the-installed-service-as-laid-out)
-and not built: to ask the network only about a signature that holds
-and is a listed publisher's, and then about the certificates of that
-signer's chain and nothing else, by a process of its own, and only
-computers that the list names.
+for the installed service, which does not go by it yet.
+
+Windows is asked about a signature with what it has stored, as on the
+offline way. Only where that finds a signature that holds, of a
+publisher on the trust list, and Windows cannot say whether a
+certificate of the chain was revoked, is anybody asked: for each
+certificate of the signer's chain below the root, the check fetches
+the list of revoked certificates that the certificate's issuer keeps,
+from where the certificate says that it is, and hands it to Windows,
+which says whether the certificate is on it. If none is, the signature
+counts. If one is, the signature does not hold. If nothing can be
+found out about one of them, the file is `revocation_unknown`, as
+before.
+
+Windows itself fetches nothing on this way.
 [A trial on CI's Windows](TESTING.md#what-windows-asks-about-a-certificate-tried)
-went before it: asked about a signature with the network, Windows also
-asks about the certificates of the signature's time stamp, which come
-with the file. At the end of a scan on a schedule the service's log
-says how many files the check vouched for, and why not for the
-others.
+went before it, and showed what Windows' own fetcher does with the
+rights of whoever asks: asked about a signature, it also asks about
+the certificates of the signature's time stamp, which come with the
+file; it goes where an address sends it on to; it reads on after its
+question is over, into the memory of the process that asked; and at
+the computer's own number it offers a login. So the request is the
+check's own. It goes to a computer that the publisher's entry on the
+trust list names and nowhere else, follows nothing, has no login to
+offer, takes a megabyte at most, and names no file, no certificate and
+no program. What comes back is bytes until Windows has called them a
+list: Windows checks that the certificate's issuer signed it, that it
+is in its time, and that it is a list for this certificate.
+
+Two things are different from what Windows does when it asks by
+itself, and both are on the careful side:
+
+- **Revoked now is revoked.** A certificate that is on its issuer's
+  list today costs the signature its standing, whenever the signature
+  was made. Windows lets a signature stand that was made before its
+  certificate was revoked, by the day that the list gives.
+- **Lists only.** Some authorities answer about one certificate at a
+  time in place of keeping a list, or beside it. Such an authority is
+  not asked. A certificate that names no list at a computer of the
+  trust list is not found out about, and its file is left as it was.
+
+And one thing it does not do: go against Windows. A computer can be
+set so that Windows turns a signature down when it cannot find out
+whether a certificate was revoked. Windows does not say then what
+exactly it missed, so the check asks nobody about such a signature,
+and the file is left as it was.
+
+What a question came to is remembered for a quarter of an hour, and
+"not revoked" no longer than the list that said so is in its time. A
+chain has six seconds for all of its questions.
 
 ## What a trusted signature changes
 
@@ -557,6 +609,30 @@ file is part of Windows. It leaves such a file where it is
   that a rule matches is reported.
 - **Machines that are offline.** Without stored answers about revocation,
   no signature counts.
+- **A list of revoked certificates on its way**, for
+  [a check that asks about listed signers](#a-check-that-asks-about-listed-signers).
+  The lists are fetched over plain HTTP, as the certificates name
+  them, and somebody on the way can answer in the authority's place. A
+  list of such a one's own making counts for nothing: Windows takes a
+  list only if the certificate's issuer signed it. Two things are
+  left. A list can be held back, and then the file is left as it was.
+  And an older list of the same issuer can be sent that is still in
+  its time, in which a certificate that was revoked since is not named
+  yet. How long that works is the issuer's to say, and some say
+  nothing: of the lists that Microsoft's computers served
+  [on CI's Windows](TESTING.md#a-check-that-asks-about-listed-signers),
+  one names no day on which it runs out. Such a list never grows too
+  old to be taken. Windows' own fetching has both limits. One thing
+  more is Windows' own way and is left so: a list whose time has not
+  come yet is taken as one that is in its time.
+- **The other two ways still ask through Windows.** `warden scan`,
+  `warden trust` and the service in a terminal have Windows ask the
+  network, in their own process and as whoever started them. Windows'
+  fetcher goes where an address sends it on to, as above. The process
+  ends with the scan, or is one that a person started and watches.
+- **A computer that reaches the network only through a proxy** gets no
+  answer on the way that asks about listed signers: its request goes
+  straight to the computer that is named.
 - **The certificates of a time stamp.** A signature carries a time
   stamp, which says when it was made, and the time stamp has a chain
   of certificates of its own. Whether a chain was checked for
@@ -566,9 +642,10 @@ file is part of Windows. It leaves such a file where it is
   [on CI's Windows](TESTING.md#what-windows-asks-about-a-certificate-tried)
   it called a signature good where it knew the signer's chain and not
   the time stamp's. So a time stamp whose authority's certificate was
-  revoked can go unnoticed where Windows has nothing stored about it.
-  To use that, somebody needs the stolen key of a publisher on the
-  list and the key of such an authority as well. Closing it is
+  revoked can go unnoticed where Windows has nothing stored about it,
+  and a check that asks about listed signers does not ask about it
+  either. To use that, somebody needs the stolen key of a publisher on
+  the list and the key of such an authority as well. Closing it is
   [a piece of its own](ROADMAP.md#a-signature-in-the-installed-service-as-laid-out).
 - **The machine's own Windows is believed.** Whoever controls Windows as an
   administrator controls what it answers. Such a program does not need to

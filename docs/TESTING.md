@@ -4212,11 +4212,15 @@ showed that for 169 files. The review proposed to ask in two steps,
 without the network first and with it only about a signature that
 holds and whose signer is on the trust list, and named what had to be
 looked at before anybody builds that. This is what was looked at, on
-CI's Windows, in eight runs of 2026-12-25, and
-[the layout](ROADMAP.md#a-signature-in-the-installed-service-as-laid-out)
-is written from it. The trial is a test module of the signature crate
-on a branch of its own, `sig-probe`, that is not for merging. It
-asserts nothing and prints what Windows says.
+CI's Windows, in twelve runs of 2026-12-25.
+[The layout](ROADMAP.md#a-signature-in-the-installed-service-as-laid-out)
+changed twice over what they showed, and the check that is built is
+written from them. The trial was a test module of the signature crate
+on a branch of its own, which was not for merging and is gone. It
+asserted nothing and printed what Windows says. What it found about a
+list that Windows is handed is held by tests of the check now, which
+[the section on signatures](#a-check-that-asks-about-listed-signers)
+describes.
 
 **Eight signatures that the runner has**, in the first run (`6cd7f92`,
 run 51729318798) and again in the fourth (`dac7f57`, run 51732595995),
@@ -4311,10 +4315,11 @@ That is no matter for a program that asks and ends. It is one for a
 service: whoever answers at such an address can make the process that
 asked hold more and more, and every address in the trial was one for
 plain HTTP, where somebody on the way can answer in the authority's
-place. So the layout does not let the service's own process ask.
+place. So the second layout did not let the service's own process ask.
 
 **A process of its own**, in the seventh and the eighth run
-(`07c4b15`, run 51736089650; `d5b4e24`, run 51737089686): the test
+(`07c4b15`, run 51736089650; `d5b4e24`, run 51737089686), for that
+second layout: the test
 starts itself once more for one question, as a process that is put
 into a job of Windows before it is told to go. The job lets it be one
 process, ends it when the job is closed, and in some of the cases lets
@@ -4329,25 +4334,95 @@ it have no more than 64 MiB.
 | An address that promises no length and sends without end | 64 MiB | No answer after 3.01 s, with 52 MB at most, 24 MB sent. Not read from any more five seconds later |
 | An address that sends a list a byte a second, and a parent that ends the process after one second | 64 MiB | Ended after 1.01 s, by its parent. The listener had sent one byte and sent no more |
 
+**Where Windows' own fetcher goes**, in the ninth and the tenth run
+(`dc74a6a`, run 51738528064; `85ae5a4`, run 51740933768), which the
+review of the second layout asked for before a process of the
+service's was let ask: what an address can make Windows do besides
+wait. Listeners of the trial's own again, behind certificates of its
+own. Three names that lead to the runner itself were written into the
+runner's own list of names for it, on the hosted runner and nowhere
+else.
+
+| The certificate's address | What Windows did |
+|---|---|
+| It answers: go to another port of this computer | Went there, was served the list there, and said "not revoked", after 0.02 s |
+| It answers: go to another name | Went there, and said "not revoked" |
+| It wants a login. The address is this computer by its number, `127.0.0.1` | Asked a second time, and offered one: a line `Authorization: Negotiate`, with 94 characters after it. No answer in the end |
+| It wants a login. The address is a full name that leads to this computer | Asked once, and offered nothing |
+| It wants a login. The address is a name without a dot | Asked once, and offered nothing |
+| A full name answers: go to this computer by its number, where a login is wanted | Went there, and offered the login, as above |
+| A full name answers: go to `localhost`, where a login is wanted | Went there, and offered one, with 186 characters after the word, after 2.04 s |
+| A full name answers: go to another full name, or to a name without a dot, where a login is wanted | Went there, and offered nothing |
+
+So the certificate does not decide alone what Windows' own fetcher
+asks for, and of whom. Whoever answers at the certificate's address
+decides where the fetcher goes next, and at this computer's own number
+the fetcher offers to log in, as whoever the process is that asked.
+The trial ran as an administrator and shows that the offer is made,
+and no more: what could be done with an offer that the system's
+account makes was not tried, and nothing was built to find out. It was
+reason enough for the third layout. Nothing goes over the network
+through Windows' own fetcher from the service, and the helper process
+of the second layout, which would have fetched with it, was never
+built.
+
+**A list that Windows is handed**, in the eleventh and the twelfth run
+(`4501774`, run 51741786911; `0c53c37`, run 51742086772). If the check
+fetches a list itself, somebody has to say what the list means, and
+that is not to be the check. Windows can be asked about a certificate
+with a list that it is handed and with nobody to ask:
+`CertVerifyRevocation`, told to go by what is stored, with the
+certificate, its issuer and a store in memory that holds the list. The
+trial asked so about a certificate of its own making, with lists of
+its own making, one at a time. Those of the twelfth run were made
+beforehand with another program, OpenSSL, since they are kinds of list
+that the runner's own tools do not make.
+
+| What Windows was handed | What it said of the certificate |
+|---|---|
+| Nothing | No answer (`0x80092013`) |
+| Its issuer's list, which does not name it | Not revoked. Asked once more with nothing: no answer. Windows keeps nothing of what it is handed |
+| Its issuer's list, which names it | Revoked (`0x80092010`). With nothing afterwards: no answer |
+| A list for the certificates of users only; one for the place that the certificate names; one with a part that Windows does not know and need not | Not revoked, each |
+| A list for the certificates of authorities only, and the same naming the certificate | No answer |
+| A list for another place than the certificate names | No answer |
+| A list of only some reasons; one that its issuer makes for other issuers; a list of changes alone, and the same naming the certificate | No answer, each |
+| A list with a part that Windows does not know and has to | `0x80092012`, "nothing to go by" |
+| A list whose time is over | No answer |
+| A list whose time has not come | **Not revoked** |
+| A list of another issuer; a list of another authority with the same name and another key | No answer |
+| That other authority's list, with that authority's certificate handed over as the issuer | **Not revoked** |
+| Its issuer's list with one byte changed; with a byte of its signature changed | No answer |
+| Bytes that are no list | No answer. They were not taken into the store (`0x8009310b`) |
+| A list of changes together with the full list that names it | Revoked |
+| A list for authorities only together with the full list | Not revoked |
+| For a certificate that names no place: its issuer's list | Not revoked |
+
+Two of these lines shape what is built. A list whose time has not come
+is taken: the check goes by Windows there and adds no rule of its own,
+and [the trust document](TRUST.md#limits) says so. And Windows holds a
+list against the issuer that it is handed, and does not ask whether
+that issuer made the certificate. So the issuer that the check hands
+over is never anything but the next certificate of the chain that
+Windows itself built for the signature and found to hold.
+
 **What the trial changes on the machine.** Windows stores what it
 fetched, for the account that asked, as it does for every program that
-checks a signature. Nothing else: no certificate is added to a store,
-and the files that the trial makes are in a folder of its own.
+checks a signature. For the ninth and the tenth run, three names were
+added to the list of names that the runner keeps for itself, on a
+hosted runner, which is deleted after its job. Nothing else: no
+certificate is added to a store, and the files that the trial makes
+are in a folder of its own.
 
-**Not shown by it.** The same questions asked by the installed
-service, or by a process that it starts, which run as the system: the
-trial ran as the administrator that CI's tests run as. What Windows
-says of a signature once it has stored that a certificate of the
-signer's chain is revoked: the question about the certificate said
-"revoked" from the store, and Windows was not asked about a signature
-of such a chain. Which certificate `firefox.exe` made Windows ask
-about, and where Windows has it from. How long Windows remembers an
-address that failed, and for how long it goes on reading from one that
-does not end. A process that comes up to its limit of memory while it
-reads: the one sender that could have brought it there was given up at
-once, and the other was too slow for the three seconds. What a revoked
-certificate of a time stamp does to a check, with or without the
-network. And a computer behind a proxy.
+**Not shown by it.** Anything as the system: the trial ran as the
+administrator that CI's tests run as. What Windows goes by when it has
+a list of its own stored and is handed another. What could be done
+with the login that Windows' fetcher offers. Which certificate
+`firefox.exe` made Windows ask about, and where Windows has it from.
+How long Windows remembers an address that failed, and for how long it
+goes on reading from one that does not end. What a revoked certificate
+of a time stamp does to a check, with or without the network. And a
+computer behind a proxy.
 
 ### What of the service is not tested
 
@@ -4660,7 +4735,8 @@ look through the signature table. "What Windows says" is what PowerShell's
 made.
 
 For Windows to call these signatures valid, the script tells the machine
-to trust two root certificates of its own making. That is a change to the
+to trust root certificates of its own making: two for the files above,
+and a third for [the check that asks about listed signers](#a-check-that-asks-about-listed-signers). That is a change to the
 security settings of the machine it runs on. So it runs on a GitHub-hosted
 runner, which is deleted after the job, and refuses to run anywhere else.
 It takes the roots out again at the end, and nothing it makes is uploaded.
@@ -4685,14 +4761,203 @@ well, and goes by the same two variables:
 need only Windows; they use the network, because Windows asks over it
 whether a certificate was revoked.
 
-**Not tested:** a certificate that was revoked, which nobody hands out
-either; what is tested is a certificate that names no place to ask. A
+**Not tested:** a certificate that Windows itself finds revoked when it
+asks the network: nobody hands one out, and the certificates that are
+made here name no place where Windows could ask, or one where only the
+check's own request is served. What is tested is a certificate that
+names no place to ask, and, [below](#a-check-that-asks-about-listed-signers),
+one that is on a list which the check fetched. A
 catalogue that lists a file by SHA-1 only. A machine without a network.
 A package of a publisher other than Microsoft from the Store, as a test:
 a survey of a desktop met 13,440 files in such packages and trusted none
 ([BENCHMARKS.md](BENCHMARKS.md#on-the-desktop)). In CI, no Windows other
 than the runner's Windows Server 2025; a Windows 11 desktop was checked by
 hand.
+
+### A check that asks about listed signers
+
+A third way for the check to use the network is built, on a branch of
+its own, and no program goes by it yet:
+[the roadmap](ROADMAP.md#a-signature-in-the-installed-service-as-laid-out)
+says what it is, and [TRUST.md](TRUST.md#a-check-that-asks-about-listed-signers)
+what it means for a file. In short: Windows is asked about a signature
+with what it has stored, and where it calls a listed publisher's
+signature good and does not know whether a certificate was revoked,
+the check fetches the issuer's list of revoked certificates itself and
+has Windows say whether the certificate is on it.
+
+**On every system**, 81 tests, with a stand-in where Windows would be
+asked and listeners of the test's own where a computer would be:
+
+- **When a question is asked, and what is made of the answers** (27
+  tests, with a clock that the test turns): one question at a time;
+  an answer is remembered for a quarter of an hour, "not revoked" no
+  longer than its list is in its time by the calendar, and "revoked"
+  as revoked; a chain is "not revoked" only if every certificate
+  below its last has that answer; six seconds for a chain; a rest for
+  everybody only after two slow questions in a row about different
+  issuers; and a question that was not asked, or whose scan was
+  stopped, is nobody's answer.
+- **The request** (17 tests). What is sent is five lines and names
+  nobody who asks. A computer that sends its callers elsewhere is not
+  followed, and the place it names hears nothing. One that wants a
+  login gets one request and no offer. Only a plain "200" that says
+  its length is an answer, a megabyte at most, and what follows the
+  promised length is not read. A computer that takes the call and
+  never answers, one that sends a byte at a time, and one that sends
+  without end each cost the limit and no more. A name that is never
+  found costs the limit once, and nobody else is asked while that
+  look-up is out. Of several addresses of one name, one that does not
+  answer leaves time for the next. A request whose scan is stopped is
+  given up at once.
+- **Where a certificate says its list is** (6 tests), with
+  certificates that OpenSSL made: one place, several of which some are
+  no place for a whole list, none; and a certificate that is cut short
+  anywhere or has any one bit changed, which is refused or read, and
+  never more.
+- **The three together** (14 tests): the list is fetched where the
+  certificate says and the judge is handed the bytes as they came;
+  nobody is asked at a computer that the trust list does not name,
+  also not at the same computer's other ports; of two places the
+  second is asked when the first has no list; a place that does not
+  answer leaves time for the next.
+- **The check** (17 tests): nobody is asked about a signature that is
+  no listed signer's, that does not hold, that Windows knows about
+  already, or that Windows itself turned down for not knowing; nobody
+  is asked on the other two ways, or for whether a file is part of
+  the operating system; every certificate below the root has to be
+  answered for, each with the one above it as its issuer; a
+  certificate that is on its list costs every file of it the trust,
+  the second file without a question; two files of one publisher at
+  the same time are both cleared by one question; and what is
+  remembered of a package does not outlast what is remembered of a
+  list.
+
+**On Windows, wherever the tests run there.** What Windows makes of a
+list that it is handed is asked of Windows, with certificates and
+lists that were made for it with OpenSSL and are files of the
+repository (`crates/warden-trust/tests/lists`, with the script that
+made them). They stand for nobody and no machine trusts them; the
+tests hand them to Windows and put nothing into a store. This is what
+CI's Windows said of the made-up certificate, in the run of `0ee34c8`
+(run 51747379947):
+
+| The list that was handed over, with the certificate's own authority as the issuer | What Windows said |
+|---|---|
+| The authority's full list | Not revoked, and the list runs out on 1 December 2126 |
+| The full list that names the certificate | Revoked |
+| A list for the certificates of users only; one for the place that the certificate names; one with a part that Windows does not know and need not | Not revoked |
+| A list for the certificates of authorities only, and the same naming the certificate | No answer (`0x80092013`) |
+| A list for another place than the certificate names; of only some reasons; one that its issuer makes for others; a list of changes alone, and the same naming the certificate | No answer (`0x80092013`) |
+| A list with a part that Windows does not know and has to | No answer (`0x80092012`) |
+| A list whose time is over | No answer (`0x80092013`) |
+| A list whose time is over, and which names the certificate | Revoked. What such a list names stays named |
+| A list whose time has not come | **Not revoked** |
+| A list of another authority with the same name and another key; of an authority with another name | No answer (`0x80092013`) |
+| The full list with a byte changed; with a byte of its signature changed | No answer (`0x80092013`) |
+| Bytes that are no list; no bytes; a certificate | Not read as a list (`0x8009310B`, `0x80093102`) |
+
+And with another issuer handed over:
+
+| What was handed over | What Windows said |
+|---|---|
+| The full list, with the authority of the same name and another key as the issuer; with the authority of another name; with the certificate itself | No answer |
+| The second authority's own list, with that authority as the issuer | **Not revoked** |
+| The third authority's own list, with that authority as the issuer | No answer: the names do not go together |
+
+The two lines in bold are Windows' own ways that the check lives
+with. It takes a list whose time has not come, and adds no rule of
+its own there. And it holds a list against the key of the issuer that
+it is handed, and does not ask whether that key signed the
+certificate: so the issuer is never anything but the next certificate
+of the chain that Windows itself built for the signature. Both lines
+are tests that fail if Windows changes its way, and say then that the
+comments can go.
+
+One test more there fetches and judges together: a listener of the
+test's own serves the made-up lists, the name in the made-up
+certificate is led to it, and the answer is Windows'.
+
+**On CI's Windows, with a real signature.** The step that makes the
+signed test files also makes a chain of three: a root, an authority
+under it, a publisher under that. The authority's certificate and the
+publisher's each name an address of the runner itself as the place of
+their list, the runner is told to trust the root, and a second step
+([`revocation-lists.ps1`](../.github/scripts/revocation-lists.ps1))
+signs four lists with the chain's own keys: for each of the two
+certificates one that names nothing and one that names it. The test
+listens at the address, serves what each case calls for, and has the
+check examine `listed.exe`, with a trust list of its own that names
+the publisher and the address. In the run of `7677eb2` (run
+51750580532):
+
+| What was served | What the check said of the file | Requests |
+|---|---|---|
+| Nothing was asked: a check that goes by what is stored | `revocation_unknown`, and so again after everything below. Windows keeps nothing of what it is handed | None |
+| Both lists, which name nothing | Trusted, after 0.008 s. The same check again: trusted | The publisher's list, then the authority's: two, of five lines each. None the second time |
+| The authority's list names the publisher's certificate | `invalid`: "the certificate of Warden Test Listed Publisher in the signer's chain is on its issuer's list of revoked certificates now". The same for the file a second time | One, and none the second time |
+| The root's list names the authority's certificate | `invalid`, and the sentence names the authority | Two |
+| The root's list where the authority's is asked for, and the other way round | `revocation_unknown`: "what 127.0.0.1 sent is no list for this certificate" | One, and two |
+| The trust list names another port, another computer, or none | `revocation_unknown`: the trust list does not name that computer, or names none | None |
+| The computer sends its callers elsewhere; wants a login; has no such list | `revocation_unknown`: only "200" is an answer | One each, and none to the place it was sent on to |
+| It does not say how long the list is; sends it in pieces; ends early; sends bytes that are no list | `revocation_unknown`, each with its reason | One each |
+| It takes the call and never answers | `revocation_unknown` after 6.03 s. The next file of that publisher: after 0.007 s | One, and none |
+| The same, and the scan is stopped after half a second | `revocation_unknown` after 0.52 s: the scan was stopped | One |
+
+For Windows to call that signature good, the runner is told to trust
+a third root of the script's making, under the same condition as the
+other two.
+
+**With Microsoft's own computers.** One test more puts each question
+as the check puts it, about the chains that count: for every
+certificate below a root in the chains of the listed publishers' files
+that the machine has, it fetches the list with the check's own request
+from a computer that the built-in trust list names, and has Windows
+judge it, whatever Windows has stored itself. On CI's Windows, in the
+run of `c35d4ad` (run 51756437241), seven files of Windows and of
+Microsoft's gave seven chains, with ten certificates below a root
+between them:
+
+| The certificate | Where it says its list is | What came |
+|---|---|---|
+| Microsoft Windows, issued by Microsoft Windows Production PCA 2011: two certificates, of `cmd.exe` and of `whoami.exe` | `http://www.microsoft.com/pkiops/crl/MicWinProPCA2011_2011-10-19.crl%20` | Not on its list, after 0.09 s and 0.10 s. **The list names no day on which it runs out** |
+| Microsoft Windows, issued by Microsoft Windows Production PCA 2026 RSA2048-SHA256: three certificates, of `notepad.exe`, `ntdll.dll` and `explorer.exe` | `http://www.microsoft.com/pkiops/crl/Microsoft%20Windows%20Production%20PCA%202026%20RSA2048-SHA256.crl` | Not on its list, which runs out in 23 days |
+| Microsoft Corporation, issued by Microsoft Code Signing PCA 2024: two certificates, of `pwsh.exe` and of `msedge.exe` | `http://www.microsoft.com/pkiops/crl/Microsoft%20Code%20Signing%20PCA%202024.crl` | Not on its list, which runs out in 37 days |
+| Microsoft Windows Production PCA 2011, and the one of 2026, each issued by Microsoft Root Certificate Authority 2010 | `http://crl.microsoft.com/pki/crl/products/MicRooCerAut_2010-06-23.crl` | Not on its list, which runs out in 52 days |
+| Microsoft Code Signing PCA 2024, issued by Microsoft Root Certificate Authority 2011 | `http://crl.microsoft.com/pki/crl/products/MicRooCerAut2011_2011_03_22.crl` | Not on its list, which runs out in 8 days |
+
+Each of the ten questions took between 0.01 s and 0.10 s. So
+Microsoft's computers answer a request that names no program, with a
+plain answer that says its length; every certificate of these chains
+names a list at one of the two computers that the trust list has for
+its publisher; and an address is sent as the certificate writes it,
+which for the first of them ends in a blank, written `%20`.
+
+That first list names no day on which it runs out. Windows takes it,
+and the check remembers what it said for a quarter of an hour, as it
+does with every answer. What follows from a list without a day is
+with [the limits](TRUST.md#limits).
+
+The test fails where a certificate names its list at another computer
+or nowhere, where a computer serves something that Windows does not
+take, and where a list names a certificate: then Microsoft has changed
+something, and the message says what, with the address. A machine
+without a network passes with a note, and after two questions in a
+row that waited for nothing, nobody else is asked. On a developer's
+Windows machine, `cargo test` runs it, and so asks those two computers
+of Microsoft's for these lists.
+
+The last run of the whole suite with all of this, of `c35d4ad`:
+1,239 tests on Linux and 1,334 on Windows, none failed.
+
+**Not tested:** anything as the system, which is how the installed
+service would ask. A computer that is set so that Windows turns a
+signature down when it cannot find out about revocation: the rule for
+it is tested with the stand-in, and no machine of this project is set
+so. What Windows goes by when it has a list of its own stored and is
+handed another. A chain of more than one part, which the check does
+not read. A list of a size near the megabyte that the request takes
+at most. And a computer behind a proxy.
 
 ## False positives
 
