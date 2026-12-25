@@ -4,7 +4,7 @@
 
 .DESCRIPTION
     FOR A THROWAWAY CI MACHINE ONLY. This script creates certificates and
-    adds two of them to the machine's list of trusted root certificates,
+    adds three of them to the machine's list of trusted root certificates,
     which is a change to the security settings of the machine it runs on.
     On a hosted runner that machine is deleted when the job ends. The script
     refuses to run anywhere else.
@@ -23,6 +23,12 @@
                       that carries the names Microsoft signs its applications
                       with, issued by a root made here. The machine trusts
                       that root, so Windows calls the signature valid.
+    - listed.exe      the same program, validly signed by a publisher under
+                      an authority under a root made here. The publisher's
+                      certificate and the authority's each name an address
+                      of this machine as the place of the list of revoked
+                      certificates. revocation-lists.ps1 makes such lists,
+                      and a test serves them there while it runs.
     - package\        an app package signed by the test publisher, unpacked
                       into a folder the way Windows keeps installed apps
     - package-changed\  the same with one file changed afterwards
@@ -37,7 +43,7 @@
     Folder to write to. It is created if it does not exist.
 
 .PARAMETER Remove
-    Take the two root certificates out of the machine's list again. The
+    Take the root certificates out of the machine's list again. The
     thumbprints are read from fixtures.json in the folder.
 #>
 [CmdletBinding()]
@@ -102,11 +108,46 @@ $lookalike = New-SelfSignedCertificate @key -Type CodeSigningCert `
     -Subject 'CN=Microsoft Corporation, O=Microsoft Corporation' `
     -Signer $root
 
-# This machine is told to trust both roots. That is what makes Windows call
-# the signatures below valid, and it is the reason this script runs nowhere
-# but on a machine that is thrown away.
+# A chain of three: a root made here, an authority under it, and a
+# publisher under that. The authority's certificate and the publisher's
+# each name an address of this machine as the place of the list of
+# certificates that their issuer has revoked. Nothing listens there but a
+# test, for as long as it runs.
+$listsAt = 'http://127.0.0.1:47921'
+
+# The part of a certificate that names such a place, written out byte by
+# byte: one place, with one address. Each length here fits into one byte.
+function New-ListPlace([string]$Address) {
+    $text = [Text.Encoding]::ASCII.GetBytes($Address)
+    if ($text.Length -gt 100) { throw 'The address is too long for a length of one byte.' }
+    [byte[]]$name = @(0x86, $text.Length) + $text
+    [byte[]]$names = @(0xA0, $name.Length) + $name
+    [byte[]]$place = @(0xA0, $names.Length) + $names
+    [byte[]]$one = @(0x30, $place.Length) + $place
+    [byte[]]$all = @(0x30, $one.Length) + $one
+    [System.Security.Cryptography.X509Certificates.X509Extension]::new('2.5.29.31', $all, $false)
+}
+
+$listedRoot = New-SelfSignedCertificate @key -Type Custom `
+    -Subject 'CN=Warden Test Listed Root, O=Warden Test' `
+    -KeyUsage CertSign, CRLSign, DigitalSignature `
+    -TextExtension @('2.5.29.19={critical}{text}CA=true&pathlength=1')
+$listedAuthority = New-SelfSignedCertificate @key -Type Custom `
+    -Subject 'CN=Warden Test Listed Authority, O=Warden Test' `
+    -KeyUsage CertSign, CRLSign, DigitalSignature `
+    -TextExtension @('2.5.29.19={critical}{text}CA=true&pathlength=0') `
+    -Extension @(New-ListPlace "$listsAt/authority.crl") `
+    -Signer $listedRoot
+$listed = New-SelfSignedCertificate @key -Type CodeSigningCert `
+    -Subject 'CN=Warden Test Listed Publisher, O=Warden Test' `
+    -Extension @(New-ListPlace "$listsAt/publisher.crl") `
+    -Signer $listedAuthority
+
+# This machine is told to trust the three roots. That is what makes Windows
+# call the signatures below valid, and it is the reason this script runs
+# nowhere but on a machine that is thrown away.
 $trusted = @()
-foreach ($certificate in @($publisher, $root)) {
+foreach ($certificate in @($publisher, $root, $listedRoot)) {
     $file = Join-Path $Out "$($certificate.Thumbprint).cer"
     Export-Certificate -Cert $certificate -FilePath $file | Out-Null
     Import-Certificate -FilePath $file -CertStoreLocation 'Cert:\LocalMachine\Root' | Out-Null
@@ -127,6 +168,22 @@ function New-SignedCopy([string]$Name, $Certificate) {
 
 $signed = New-SignedCopy 'signed.exe' $publisher
 New-SignedCopy 'lookalike.exe' $lookalike | Out-Null
+
+# The file of the publisher whose certificates name their lists. Nothing
+# serves those lists yet, so Windows may say of this signature that it
+# could not find out whether a certificate was revoked. What the file has
+# to have is the signature, with the authority's certificate beside it.
+$listedFile = Join-Path $Out 'listed.exe'
+Copy-Item -LiteralPath $plain -Destination $listedFile
+$result = Set-AuthenticodeSignature -LiteralPath $listedFile -Certificate $listed -HashAlgorithm SHA256
+if (-not $result.SignerCertificate) {
+    throw "Signing listed.exe gave $($result.Status): $($result.StatusMessage)"
+}
+Write-Host "Signing listed.exe gave $($result.Status)."
+foreach ($certificate in @($listedRoot, $listedAuthority, $listed)) {
+    $names = ($certificate.Extensions | ForEach-Object { $_.Oid.Value }) -join ', '
+    Write-Host "$($certificate.Subject) has the parts $names"
+}
 
 # One byte changed in the middle of the program, far from the signature.
 $bytes = [IO.File]::ReadAllBytes($signed)
@@ -243,7 +300,7 @@ if (-not $makeappx -or -not $signtool) {
 
 # --- What Windows says ---------------------------------------------------------------
 
-$said = foreach ($name in 'plain.exe', 'signed.exe', 'tampered.exe', 'padded.exe', 'lookalike.exe') {
+$said = foreach ($name in 'plain.exe', 'signed.exe', 'tampered.exe', 'padded.exe', 'lookalike.exe', 'listed.exe') {
     $signature = Get-AuthenticodeSignature -LiteralPath (Join-Path $Out $name)
     [pscustomobject]@{
         file         = $name
@@ -266,6 +323,12 @@ $made = [pscustomobject]@{
     publisher       = $publisher.Subject
     lookalike       = $lookalike.Subject
     lookalike_root  = $root.Subject
+    listed          = [pscustomobject]@{
+        publisher = $listed.Thumbprint
+        authority = $listedAuthority.Thumbprint
+        root      = $listedRoot.Thumbprint
+        lists_at  = $listsAt
+    }
     trusted_roots   = $trusted
     has_package     = [bool]$package
     windows_says    = @($said)

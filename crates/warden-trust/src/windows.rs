@@ -409,11 +409,12 @@ impl Drop for HeldList {
 /// and one with a part that has to be understood and is not. The tests
 /// below hand it each of these.
 ///
-/// What Windows does not check: that `issuer` issued the certificate.
-/// Handed another authority and that authority's list, it answers from
-/// that list (the test `windows_goes_by_the_issuer_that_it_is_handed`).
-/// So the issuer has to be right before it comes here: see
-/// [`Judge::judged`].
+/// What Windows does not check: that the key of `issuer` signed the
+/// certificate. Handed another authority of the same name, and that
+/// authority's list, it answers from that list; only an authority of
+/// another name is turned down (the test
+/// `windows_goes_by_the_issuer_that_it_is_handed`). So the issuer has
+/// to be right before it comes here: see [`Judge::judged`].
 ///
 /// The bytes of the list came over the network, from a computer that
 /// the trust list names, and are read here by Windows' own reader for
@@ -471,8 +472,8 @@ fn judged(certificate: &[u8], issuer: &[u8], list: &[u8]) -> Judged {
         // that stands above this one in the chain which Windows built
         // for a signature and found to hold, and nothing else
         // (`Verifier::settled`). It has to be so. Windows holds the
-        // list against the issuer that it is handed here, and does not
-        // ask whether that issuer made the certificate.
+        // list against the key of the issuer that it is handed here,
+        // and does not ask whether that key signed the certificate.
         pIssuerCert: issuer.0,
         cCertStore: 0,
         rgCertStore: ptr::null_mut(),
@@ -2279,7 +2280,9 @@ mod tests {
         }
 
         // A list whose time is over and which names the certificate.
-        // Whatever Windows makes of it, it is not "not revoked".
+        // Whatever Windows makes of it, it is not "not revoked". On
+        // CI's Windows it was "revoked": what such a list names stays
+        // named.
         let said = of_the_signer(
             "a list whose time is over, and it names the certificate",
             made_up::NAMES_IT_EXPIRED,
@@ -2327,8 +2330,9 @@ mod tests {
             assert!(matches!(said, Judged::NoList(_)), "{label}: {said:?}");
         }
 
-        // A wrong issuer with its own list is an answer to Windows. It
-        // does not ask whether the issuer that it is handed made the
+        // An authority of the same name with another key, handed over
+        // with its own list, is an answer to Windows. It does not ask
+        // whether the key of the issuer that it is handed signed the
         // certificate. That is why the issuer is never anything but the
         // certificate above this one in a chain that Windows built and
         // found to hold. If this fails, Windows has begun to ask, and
@@ -2343,15 +2347,14 @@ mod tests {
             Judged::NotRevoked(Some(when_the_lists_run_out())),
             "Windows now holds a list against the certificate's own issuer as well: see the comment"
         );
-        // An authority of another name, with its own list: printed, and
-        // not judged beyond this, that it does not call the certificate
-        // revoked.
+        // An authority of another name, with its own list, is not: the
+        // names have to go together.
         let said = ask(
             "the list of the authority with another name, with that authority as the issuer",
             made_up::OTHER_AUTHORITY,
             made_up::OTHER_AUTHORITYS,
         );
-        assert_ne!(said, Judged::Revoked);
+        assert!(matches!(said, Judged::NoList(_)), "{said:?}");
     }
 
     #[test]

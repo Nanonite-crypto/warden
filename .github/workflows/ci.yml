@@ -79,13 +79,23 @@ jobs:
       # was changed afterwards, one that carries Microsoft's names under a
       # root of somebody else's, and a signed app package with a file
       # changed. Nobody hands those out, so this step makes them. For that
-      # it tells the machine to trust two root certificates of its own
+      # it tells the machine to trust three root certificates of its own
       # making, which is why the script runs on a hosted runner and nowhere
       # else: the machine is deleted when the job ends.
       - name: Make signed test files
         if: runner.os == 'Windows'
         shell: cmd
         run: powershell -NoProfile -ExecutionPolicy Bypass -File .github\scripts\signed-test-files.ps1 -Out "%RUNNER_TEMP%\warden-signed"
+      # One of those files is signed under a chain whose certificates say
+      # where the lists of revoked certificates are: at an address of the
+      # runner itself. This step makes such lists, with the keys that the
+      # step above left in the runner's own store, and changes nothing on
+      # the machine. A test serves them at that address while it runs, and
+      # has the check ask for them.
+      - name: Make lists of revoked certificates for the test chain
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./.github/scripts/revocation-lists.ps1 -Out (Join-Path $env:RUNNER_TEMP 'warden-signed')
       # No `shell: bash` here. On Windows this step has to start from
       # PowerShell, the default there: Git Bash switches on the backup
       # privilege of an administrator for every program it starts, and a

@@ -655,7 +655,7 @@ impl Verifier {
     /// that Windows built for this signature and found to hold, and a
     /// certificate's issuer is the certificate after it in that chain
     /// and nothing else: Windows, handed a list, does not ask whether
-    /// the issuer that it is handed made the certificate
+    /// the key of the issuer that it is handed signed the certificate
     /// (`docs/TESTING.md`, "What Windows asks about a certificate,
     /// tried").
     ///

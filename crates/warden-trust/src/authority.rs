@@ -41,9 +41,10 @@ pub(crate) trait Judge {
     /// Whether `certificate` is on `list`, taken as the list of revoked
     /// certificates that `issuer` keeps for it.
     ///
-    /// The judge does not ask whether `issuer` issued the certificate:
-    /// on CI's Windows it took any issuer whose key the list was signed
-    /// with (`docs/TESTING.md`, "What Windows asks about a certificate,
+    /// The judge does not ask whether the key of `issuer` signed the
+    /// certificate: on CI's Windows it took an authority of the same
+    /// name with another key, with that authority's own list
+    /// (`docs/TESTING.md`, "What Windows asks about a certificate,
     /// tried"). Whoever calls this hands over the certificate that
     /// stands above `certificate` in a chain which Windows built and
     /// found to hold, and nothing else.
