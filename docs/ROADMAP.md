@@ -4463,8 +4463,9 @@ remembered, as built.
 service: Windows had nothing stored. A scan on a schedule under which
 Windows' own service manager stops the service, and which is run once
 more when it is started again: the test stops the service at its end,
-when nothing runs. That Windows starts the service again after a
-failure. And all of it in the virtual machine, whose kit does not
+when nothing runs. The rehearsal of
+[the second script](#the-second-script-as-written) has shown it since.
+That Windows starts the service again after a failure. And all of it in the virtual machine, whose kit does not
 carry this test: a second script for that machine is
 [laid out below](#the-second-script-for-the-virtual-machine-as-laid-out),
 and not written.
@@ -4503,8 +4504,12 @@ either.
 
 ###### The second script for the virtual machine, as laid out
 
-Laid out on 2026-12-25, for the review to read before a line of it is
-written. Nothing of it is built.
+Laid out on 2026-12-25, for the review to read before a line of it was
+written. The review read it and said to go on, with things that had to
+be in the script, and the script is written with them:
+[below](#the-second-script-as-written). What follows is the layout as
+the review read it; where the script differs, the section after it
+says how.
 
 The session in the virtual machine is one session, with a kit that is
 built at one commit of this branch, and it has two scripts.
@@ -4617,6 +4622,63 @@ calls things, as `tests/kit.rs` does for the first script.
 4. *The whole automated test* in the kit, and not a shorter one: it
    has passed on CI's Windows three times, and a second, shorter test
    would be one more thing that has run nowhere.
+
+###### The second script, as written
+
+Written on 2026-12-25, after the review had read the layout. Its word
+on the four things: yes to each, the Windows folder to its end with a
+limit, off and a cold start with what follows about the starts, the
+sleep only where asked for, and the whole automated test. Its other
+points are in this table, with what the script does about each. All of
+them came from reading; the review tried nothing in a machine.
+
+| What the review found | What the script does |
+|---|---|
+| A start of this machine can hang and be reset by hand, and Windows can start twice by itself after an update. In a start that did not come through, the service may have run, waited its three minutes and run the scan once more; the next start then finds a second scan without an end, the checks fail, and the service did what it should | The second run reads in Windows' own log how often Windows has started since the first run. More than one start: the nine checks that need the one shutdown and the one start are **not shown**, with the times, and the machine goes back to its snapshot for another try |
+| If the shutdown takes longer than four minutes, the minute of number 2 passed while the service was still there | The check that the minute passed while the computer was off needs Windows' own record of the shutdown to be earlier than that minute, and of the start to be later. Otherwise it is not shown |
+| Whoever starts the machine may log in ten minutes later, when the scans have long run | Everything of the second run is judged by the times that the service and Windows wrote down: the log, the history, what the service says of a schedule's last scan, Windows' System log. What the script sees while it waits only tells it when to go on. The second run may be started as late as one likes |
+| Two outcomes are one too few | A check **held**, **did not hold**, or was **not shown**: the run did not come to where the check says anything. A check that was not shown is never counted as passed, the last line says how many there are, and the script ends with 0 only if every check held, with 1 if one did not hold, and with 3 if none failed and one was not shown |
+| On an ordinary Windows with hibernation, "Shut down" in the start menu is no shutdown in full: the users are logged off, and the system with its services is written to the disk and comes back at the next start. `shutdown /s` is one in full, so step 4 tests what it says, and the everyday case of a home computer is the other one | The second run reads what kind of start Windows says it was, and needs a start in full for its checks; any other kind makes them not shown. And `-Sleep faststart` is a third word for step 8: a third schedule, then `shutdown /s /hybrid`, and a third run of the script after the start by hand, which holds that Windows calls the start a fast one, that the service's program is the one from before, that its log has no line about a shutdown, and that the schedule has its one scan three minutes after the machine was back. Only where `powercfg /a` offers it; no setting is changed for it |
+| Nobody knows how long the scan of the Windows folder takes in this machine | The scan once more has an hour from its own start. Over that, the script stops the service through the service manager and starts it again, which is the one way to stop a scan that nobody asked for; the end of that scan is not shown, with how many files it had read, and the script goes on to number 2 |
+| The clock of the machine comes from the PC after a start by hand, and can be wrong by an hour | Both runs print and write down the time by the machine's clock, the same in UTC, and the time zone. A second run whose clock is before the first run's end stops with a sentence, and changes nothing |
+| Near midnight the two minutes fall on two days | The first run does not start between 23:00 and 00:15, or within three hours before the clock of the time zone changes. A rehearsal starts at any hour: CI's machines keep UTC, and the script goes by whole moments, with their day |
+| Where the service, one of its folders or the script's folder is there before step 1, nothing of it may be touched | The script stops there, before it makes anything. And `-Reset` removes what a note of the script's own in `C:\warden-test` says that it made, a word for each thing, and nothing else. Without a note it removes nothing and says so |
+| What the script knows has to be on the disk before the shutdown is asked for | Its results, its times and the note of where it is are written into a new file, through to the disk, and put in the place of the old one |
+| On a Windows without a package of the Store the automated test passes and has tried nothing | The script reads that in what the test printed, and says the check of the package as not shown |
+| `WARDEN_KIT_PROGRAMS`: where it is set and a program is missing there, fail | It does, as `installed.rs` does: no path from the build is tried then |
+| After the automated test, Windows can keep the service on its list for a moment | The look at what is left, and the installation after it, are tried again for half a minute |
+| Three minutes from Windows' start to the service's may be short for one processor and a cold start | Five minutes is the limit, and the seconds are written down |
+
+**What is rehearsed, and what is not.** A workflow of its own runs the
+script on CI's Windows with `-Rehearsal`, in three runs beside each
+other. *Whole*, with the automated test in the kit: everything has to
+hold but the three checks that are marked "after the shutdown", and
+all three of those have to fail. *A made-up second start*: the script
+is told that Windows has started twice, and the nine checks have to
+come out as not shown, none as failed, and the script has to end with
+3. *A limit that is over*: the scan once more is given one second, the
+script has to stop it, say its end as not shown and nothing else, and
+come to the scan of number 2. All three went as they should in the
+first run of the script anywhere, of `7b7f013` (51783103888):
+[the testing document](TESTING.md#the-second-kit-for-the-virtual-machine-rehearsed)
+has what they printed, and what the whole run is the first to show of
+the installed service, a scan on a schedule that the service manager
+stops it under and that is run once more. Not rehearsed, since no
+machine of CI can do them: the shutdown, the start, the sleep and the
+fast start, and with them the third run of the script. The script was written
+without a PowerShell at hand, so nothing of it had run before its
+first rehearsal, and those parts will not have run before the session.
+A test on every system, `tests/schedule_kit.rs`, holds the script to
+the installer's names, to the words of the service's log that it looks
+for, and to the fields of the service's answers that it reads.
+
+**What the session does not cover.** The kit is built from this
+branch, whose service asks nobody about a certificate. What the branch
+of the signature check does over the network has run on CI's machines
+and never in a virtual machine, and the session changes nothing about
+that. Nobody should read the session as a test of it; whether that
+branch gets a run in a machine before a release is the author's to
+say, and is with [the open decisions](#open-decisions).
 
 ###### A signature in the installed service, as laid out
 
@@ -5421,6 +5483,15 @@ merged, and the start of the virtual machine.
   system, then cleared 169 of the 169 files where it had cleared none.
   Whether the setting is on or off where nobody chose is the author's
   to say; it is on. None of it is merged without the author's word.
+- **Whether the signature check that fetches lists gets a run in a
+  virtual machine.** The session that is planned for the virtual
+  machine has a kit from the branch of the scans on a schedule, whose
+  service asks nobody about a certificate. This branch, on which the
+  installed service fetches lists of revoked certificates, has run on
+  CI's machines and nowhere else. The review asked that this be
+  written down as open, so that the session is not read as a test of
+  it. Whether this branch gets a session of its own before a release
+  is the author's to say.
 - **Real samples, scanned and never run.** Asked on 2026-11-25: whether
   Warden's detection can be measured on real malware, scanned inside the
   offline virtual machine and never executed. The evaluation says it can,

@@ -52,8 +52,10 @@
 //! that the machine may be changed. And it waits for the computer's
 //! clock for some minutes, so it runs only where `WARDEN_SCHEDULE_TESTS`
 //! says so as well. Both are said by the test job of the continuous
-//! integration and by nothing else: the kit for the virtual machine
-//! does not carry this file.
+//! integration, and by the second kit for the virtual machine
+//! (`scripts/win/schedule-kit.ps1`), which carries this test as a
+//! program and says in `WARDEN_KIT_PROGRAMS` where it has the two
+//! programs that the test installs.
 //!
 //! It is one test, because there is one service of this name on a
 //! computer. What is not known before it has run on a Windows is said
@@ -519,13 +521,21 @@ fn the_installed_service_runs_its_schedules_by_the_computers_clock() {
     let (_keep, from) = folder();
     let database = from.join("throwaway.wdb");
     fs::write(&database, common::database_bytes()).unwrap();
-    let service = PathBuf::from(env!("CARGO_BIN_EXE_warden-service"));
+    // The two programs, as `installed.rs` finds them: next to each
+    // other where the tests of the whole workspace were built, or in
+    // the folder that a kit names, on a machine without a build.
+    let service = match std::env::var_os("WARDEN_KIT_PROGRAMS").filter(|folder| !folder.is_empty())
+    {
+        Some(folder) => PathBuf::from(folder).join(installed::SERVICE_PROGRAM),
+        None => PathBuf::from(env!("CARGO_BIN_EXE_warden-service")),
+    };
     let command_line = service.with_file_name(installed::COMMAND_LINE_PROGRAM);
     for program in [&service, &command_line] {
         assert!(
             program.is_file(),
-            "{} is not there: this test installs both programs, and is run with the tests of \
-             the whole workspace (cargo test --workspace)",
+            "{} is not there: this test installs both programs. It is run with the tests of \
+             the whole workspace (cargo test --workspace), or from a kit that says in \
+             WARDEN_KIT_PROGRAMS where it has them",
             program.display()
         );
     }

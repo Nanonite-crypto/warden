@@ -1198,6 +1198,7 @@ Warden's service was stopped and is not installed any more.
 |---|---|
 | Every system | The log: a line has its time and stays one line, whatever line breaks and control characters are in the text; the file and the one put aside never pass the limit, over two hundred lines into a file that has room for ten; a log that was full is put aside by the next run; a line that is too long is cut between two characters. The limits of the installed service, and what they do in a conversation: a user is turned away at the ninth connection while another is taken, and a caller that lends no rights gets no scan. `warden-service service` started by hand says that only Windows' service manager starts it so, and ends |
 | Every system, behind a real endpoint | A service that was told to stop before it waited for its first caller stops. Sixty callers that come and go without a word, more than the failures in a row that the service takes, do it no harm. With the variable `WARDEN_ENDPOINT` set and no service installed, the command line goes where the variable says |
+| Every system, reading only | [The second kit's script](#the-second-kit-for-the-virtual-machine-rehearsed), `tests/schedule_kit.rs`: the same for it, and besides the words of the service's log that it looks for and the fields of the service's answers that it reads |
 | Every system, reading only | The kit's script for the virtual machine names what the installer makes by the installer's own names, and is plain ASCII with Windows' line endings. No command line that it hands to `cmd.exe` has a parenthesis that `cmd.exe` would take for its own: the fault that stopped [the kit's first rehearsal](#the-kit-for-the-virtual-machine-rehearsed), and which shows only on Windows and only when the line runs |
 | Every system | A caller that the connection says runs below the level of an ordinary program is refused before it is heard and has no place. Two hundred and fifty of them leave three lines in the log, for the first, the tenth and the hundredth, and the service's two places are still there for others afterwards |
 | Windows, on every machine | A program at the low level cannot open a pipe of either kind, for the users or for the owner alone, the way a caller does that wants something: Windows says "Access is denied". The caller is the test itself, on a thread that takes on a copy of its own identity at that level, which changes nothing on the machine. A copy at the test's own level gets in, so the level is the only difference. Opened only to read, Windows lets the program at the low level in, and then the service lets it go: [see below](#a-caller-from-the-low-level-that-only-reads) |
@@ -4306,11 +4307,14 @@ So a scan that the service reads with a caller's rights had its lists
 fetched with the service's own, and no answer of the check said that
 it had found itself with anybody's rights on.
 
-**Not shown.** The installed service stopped under a scan on a
-schedule by Windows' own service manager: the test stops it when
-nothing runs. A restart of the computer, and a schedule that comes due
-while it is off: those are for the virtual machine. The installed
-service with the lists on, on a computer that is not CI's runner.
+**Not shown** by this test. The installed service stopped under a
+scan on a schedule by Windows' own service manager: the test stops it
+when nothing runs, and
+[the rehearsal of the second kit](#the-second-kit-for-the-virtual-machine-rehearsed)
+has shown it since. A shutdown of the computer, and a schedule that
+comes due while it is off: those are for the virtual machine. The
+installed service with the lists on, on a computer that is not CI's
+runner.
 
 ### What Windows asks about a certificate, tried
 
@@ -4536,6 +4540,115 @@ How long Windows remembers an address that failed, and for how long it
 goes on reading from one that does not end. What a revoked certificate
 of a time stamp does to a check, with or without the network. And a
 computer behind a proxy.
+
+### The second kit for the virtual machine, rehearsed
+
+What a hosted runner cannot show of the scans on a schedule is a
+shutdown: Windows telling the service that the computer shuts down,
+under a scan; a schedule whose minute passes while the computer is
+off; Windows starting the service by itself; a sleep. That is for the
+virtual machine, and `scripts\win\schedule-kit.cmd` is the kit for it,
+the second after [the kit of the installed service](#the-kit-for-the-virtual-machine-rehearsed),
+which it leaves as it is.
+[The roadmap](ROADMAP.md#the-second-script-as-written) has what its
+script does, step by step, and what a review of its layout asked for.
+
+**A check has one of three outcomes.** It held, it did not hold, or it
+was not shown: the run did not come to a state in which the check says
+anything. Where Windows has started twice between the script's two
+runs, for one, nothing is known from that run about what the service
+does after one shutdown, and the nine checks about it say so. A check
+that was not shown is never counted as passed. The script's last line
+counts all three, and it ends with 0 only if every check held.
+
+**On every system**, `tests/schedule_kit.rs` reads the script, 5 tests:
+the names that the installer gives things, as the first kit's test
+holds them; the words of the service's log that the script looks for,
+which the test finds in the service's own source, so that a line which
+is worded anew there is missed here and not in a virtual machine; the
+fields of the service's answers about schedules and about its history
+that the script takes apart, held against those answers as the
+protocol writes them; that no command line which it hands to `cmd.exe`
+has a parenthesis; and that the script is plain ASCII with Windows'
+line endings. On Windows a sixth holds the name of the test's account.
+
+**On CI's Windows**, a workflow of its own runs the script with
+`-Rehearsal`: where it would shut Windows down, it stops the service
+through the service manager under the scan, waits until the minute of
+its second schedule has passed, and starts the service. It runs three
+times beside each other, and all three went as they should the first
+time that the script ran anywhere, in the run of `7b7f013`
+(51783103888) on 2026-12-25. The first schedule is for `System32`
+there.
+
+*Whole*, with the automated test of the scans on a schedule in the
+kit as a program: 25 checks, of which 22 held and 3 did not, and those
+are the three that are marked "after the shutdown", as it has to be
+without one. The automated test took 185 s and passed; it found the
+two programs in the kit's folder, where `WARDEN_KIT_PROGRAMS` said.
+The service's log of that run:
+
+```text
+2026-12-25T12:37:00Z scan 1: started by schedule 1 for 2026-12-25 12:37, 1 place, with the service's own rights
+2026-12-25T12:37:04Z Windows asks the service to stop: scans that run are told to end
+2026-12-25T12:37:04Z scan 1: stopped, 3613 files, 0 detected, 3.67 s
+2026-12-25T12:37:04Z stopped
+2026-12-25T12:41:20Z Warden's service 0.1.0 starts as S-1-5-18, with the privileges SeChangeNotifyPrivilege, SeImpersonatePrivilege
+2026-12-25T12:41:20Z signatures from C:\Program Files\Warden\signatures.wdb
+2026-12-25T12:41:20Z schedules: 2 scans are set
+2026-12-25T12:41:20Z listening at \\.\pipe\ProtectedPrefix\Administrators\Warden\service
+2026-12-25T12:41:20Z schedules: the service has just looked at its clock for the first time, and does nothing about a schedule for 3 minutes
+2026-12-25T12:44:20Z scan 1: started by schedule 1 for 2026-12-25 12:37 once more (the scan before it was stopped with the service), 1 place, with the service's own rights
+2026-12-25T12:44:49Z scan 1: finished, 21572 files, 0 detected, 28.48 s, passed over: 32 files that are in use
+2026-12-25T12:44:49Z scan 2: started by schedule 2 for 2026-12-25 12:41, 1 place, with the service's own rights
+2026-12-25T12:44:49Z scan 2: finished, 2 files, 1 detected, 0.00 s
+```
+
+That is the installed service, stopped by Windows' service manager
+under a scan on a schedule, running that scan once more three minutes
+after its next start and to its end, and then the one scan of a
+schedule whose minute had passed while the service was stopped. The
+[test of the installed service](#scans-on-a-schedule-with-the-installed-service)
+stops the service when nothing runs, so this had not been seen on any
+Windows before.
+
+*A made-up second start*: the script is told that Windows has started
+twice since its first run. 20 checks, of which 11 held, none failed,
+and 9 were not shown, each with why:
+
+```text
+  NOT SHOWN  the scan of the first schedule is run once more for its minute, and the log says why
+             Windows has started 2 times since the first run, where these checks need one start: in a start before the last, the service may have run and used up the one scan more. Windows wrote down 0 starts [], 0 shutdowns [], and of the kinds of start []
+The runs are done: 20 checks, of which 11 held, 0 did not hold, and 9 were not shown.
+A check that was not shown is neither passed nor failed: the run did not come to where it says anything.
+```
+
+and the script ended with 3, which is its word for that.
+
+*A limit that is over*: the scan once more is given one second. 21
+checks, of which 17 held, the three marked ones did not, and one was
+not shown, the end of that scan:
+
+```text
+The scan has run for longer than 1 s: the script stops the service and starts it again
+  noted      the scan once more: stopped by this script when 1 s were over, with 4124 files read
+  NOT SHOWN  that scan ran to its end, over more than 1,000 files
+             it had not ended 1 s after its start, and this script stopped it with the service, with 4124 files read
+  ok         the second schedule has one scan for its minute, after the other had ended: 2 files, 1 detected
+  ok         two minutes later the first schedule has had two scans for its minute and no third, and the second schedule one
+```
+
+So a scan that was stopped with the service a second time was not run
+a third time for its minute, and the schedule behind it had its scan
+three minutes after the start.
+
+**Not rehearsed, and run nowhere.** The shutdown and the start; what
+the script reads in Windows' own log about them, where a runner's log
+has nothing since the script began; the sleep; the fast start, and the
+third run of the script that follows it. The script was written
+without a PowerShell at hand, so these parts will run for the first
+time in the session. A check of the quotes and brackets of the whole
+file, made for the purpose, is all that they have had.
 
 ### What of the service is not tested
 
