@@ -1328,6 +1328,12 @@ fn probe_what_an_address_can_ask_for() {
         let to = match path {
             "/xa.crl" => "http://127.0.0.1:47921/xa-moved.crl",
             "/xb.crl" => "http://probe-two.warden-test.example:47921/xb-moved.crl",
+            // To an address that wants a login: this computer by its
+            // number, by a name without a dot, and by a full name.
+            "/xc.crl" => "http://127.0.0.1:47922/xc-moved.crl",
+            "/xd.crl" => "http://probe-short:47922/xd-moved.crl",
+            "/xe.crl" => "http://probe-two.warden-test.example:47922/xe-moved.crl",
+            "/xf.crl" => "http://localhost:47922/xf-moved.crl",
             _ => "http://127.0.0.1:47921/nothing.crl",
         };
         format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\n\r\n")
@@ -1345,7 +1351,7 @@ fn probe_what_an_address_can_ask_for() {
         }
         println!("PROBE4   {} ms in all", started.elapsed().as_millis());
     };
-    for name in ["xa", "xb", "za", "zb", "zc"] {
+    for name in ["xa", "xb", "xc", "xd", "xe", "xf", "za", "zb", "zc"] {
         for address in addresses(&std::fs::read(folder.join(format!("{name}.cer"))).unwrap()) {
             println!("PROBE4 certificate {name} names {address}");
         }
@@ -1361,6 +1367,22 @@ fn probe_what_an_address_can_ask_for() {
     for request in served.lock().unwrap().iter() {
         println!("PROBE4   the place that callers were sent on to was sent: {request}");
     }
+    ask(
+        "2a. a full name says: go to this computer by its number, which wants a login",
+        "xc",
+    );
+    ask(
+        "2b. a full name says: go to a name without a dot, which wants a login",
+        "xd",
+    );
+    ask(
+        "2c. a full name says: go to another full name, which wants a login",
+        "xe",
+    );
+    ask(
+        "2d. a full name says: go to localhost, which wants a login",
+        "xf",
+    );
     ask(
         "3. its address says: log in first; the address is this computer by its number",
         "za",
