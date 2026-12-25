@@ -3304,6 +3304,24 @@ workflows for every variable that is given those words, and fails if
 the script does not take one of them away. It runs on every system,
 since it only reads the two.
 
+The test takes each medium away when it is done with it, and holds
+itself to that now: it looks whether the disk or the disc is gone, and
+fails if it is not. Its first runs did not look, and a disk stayed.
+The tool that makes the disks was handed the folder for temporary
+files by the path that the environment has for it, which on CI's
+runner has a short name in it. By such a path the tool makes a disk,
+and does not know the disk again when it is to take it away: "The
+virtual disk is already detached", it says, and the disk is still
+there. It can be read off the lines above, where the second disk is
+`Y:`, because the first was still `Z:`; nobody read it so until a
+test on the branch of the scheduled scans took a disk away on purpose,
+to see what a schedule says then, and the scan of the next night read
+the disk. The trial found the cause in two runs, by making a disk
+under each form of the path and printing what the tool said. The
+folder is handed over with every name written out now. A runner is
+deleted with its job, so nothing was left anywhere; on a machine that
+stays, a test like that would have left a disk attached.
+
 **The second user's own drive letter.** In the test of the installed
 service the second user gives a folder a drive letter in a session of
 its own and asks for a scan of that letter. With the new opening, from
