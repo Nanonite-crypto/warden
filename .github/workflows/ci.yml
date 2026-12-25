@@ -144,6 +144,22 @@ jobs:
           # is given a mark by its file system if it has none, and that
           # mark stays.
           WARDEN_SERVICE_INSTALL_TESTS: this-machine-may-be-changed
+          # And the tests of the scheduled scans that wait for the
+          # computer's own clock: the service's program is started, a
+          # schedule is set for the minute after next, and the scan
+          # comes when the three minutes are over for which a service
+          # that has just started does nothing about a schedule. They
+          # take minutes, so elsewhere they say that they were not run.
+          # Two of them start the program in a terminal and change
+          # nothing on the machine. The third is for the installed
+          # service, and runs only where the variable above says as
+          # well that the machine may be changed: it installs the
+          # service once more, with a rule bundle of its own, has it
+          # run three schedules, one of them over a package of the
+          # Store that the runner has and one over every drive, which
+          # the test stops once it runs, and takes everything off
+          # again. It only exists on Windows.
+          WARDEN_SCHEDULE_TESTS: wait-for-the-clock
           # And the test that scans on the file systems of a stick and
           # of a disc: it has tools of Windows make two small disks in
           # files, one with FAT32 and one with exFAT, and two images of

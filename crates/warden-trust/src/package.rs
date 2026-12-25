@@ -66,8 +66,10 @@ const MAX_SIGNATURE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_BLOCK_MAP_BYTES: u64 = 32 * 1024 * 1024;
 /// Most elements a block map may have.
 const MAX_BLOCK_MAP_NODES: u32 = 2_000_000;
-/// How far up from a file its package's folder is looked for.
-const MAX_LEVELS_UP: usize = 32;
+/// How many folders are asked whether they are a file's package: the
+/// file's own, and those above it. By names, in [`locate`], and by where
+/// an open file is, in whatever answers as [`ByPlace`].
+pub const FOLDERS_ASKED: usize = 32;
 
 /// The start of the list of digests that a package's signature signs.
 const DIGESTS_MAGIC: &[u8; 4] = b"APPX";
@@ -436,7 +438,7 @@ pub(crate) fn not_taken_on(error: &io::Error) -> io::Error {
 pub fn locate(path: &Path) -> Option<(PathBuf, String)> {
     let mut inside: Vec<&str> = vec![path.file_name()?.to_str()?];
     let mut folder = path.parent()?;
-    for _ in 0..MAX_LEVELS_UP {
+    for _ in 0..FOLDERS_ASKED {
         if folder.join(BLOCK_MAP_FILE).is_file() && folder.join(SIGNATURE_FILE).is_file() {
             inside.reverse();
             return Some((folder.to_path_buf(), inside.join("\\")));
@@ -448,6 +450,75 @@ pub fn locate(path: &Path) -> Option<(PathBuf, String)> {
         folder = folder.parent()?;
     }
     None
+}
+
+/// A package that was come to by where an open file is, and not by a
+/// name: see [`ByPlace`].
+#[derive(Debug)]
+pub struct Reached {
+    /// The package's signature file, open to be read from its start.
+    pub signature: File,
+    /// The package's block map, open to be read from its start.
+    pub block_map: File,
+    /// The name of the file that was asked about, inside the package:
+    /// the names that lead from the package's folder to the file, with
+    /// a backslash between them, as a block map writes names.
+    pub name: String,
+    /// Where the package's folder is, as it is written for a person.
+    pub place: String,
+}
+
+/// What a search for a file's package by where the open file is came
+/// to: see [`ByPlace`].
+#[derive(Debug)]
+pub enum Sought {
+    /// None of the folders that were asked has both files of a
+    /// package.
+    NoPackage,
+    /// The nearest folder above the file that has both, with the two
+    /// files open. Nothing above it was asked.
+    Package(Reached),
+    /// The search ended before it came to an answer, and no package
+    /// vouches for the file: why, to follow a colon.
+    Ended(String),
+}
+
+/// A way to a file's package that goes by no name.
+///
+/// [`locate`] finds a package by the names of the folders above a
+/// file's path, and whatever it asks, it asks with the rights that the
+/// thread has on. A program that reads with more rights than the
+/// people who can write where it scans must not go by a path so: a
+/// path is gone through anew at every opening, and can lead to what
+/// none of those people may read. Such a scan is handed its files
+/// open, and its check may go by no name.
+///
+/// What cannot be made up is what the system says of a file that is
+/// open: where it is. So a program that can ask the system that, and
+/// that can open a folder from the one above it, one name at a time
+/// and through no link, hands the check something that answers here.
+/// An implementation keeps to this:
+///
+/// - It goes by what the system says of `open`, and by nothing that
+///   anybody wrote.
+/// - It opens the folders that are on the real way from the top of the
+///   file's volume to the file, each from the one before it and as what
+///   it is, and in them the two names [`BLOCK_MAP_FILE`] and
+///   [`SIGNATURE_FILE`]. It opens nothing else.
+/// - The package is the nearest folder above the file that has both
+///   files, the file's own folder first, and at most [`FOLDERS_ASKED`]
+///   folders are asked. Nothing above the one that has both is asked.
+/// - No link is gone through, and no program that holds something back
+///   is waited for.
+///
+/// Nothing is trusted for where it lies. Whoever can write above a
+/// file can put two such files there. They are read with the same
+/// bounds as on the other way, the signature has to hold and to lead
+/// to a publisher of the list, and the bytes of the file that was
+/// scanned have to be the ones that the signed block map describes.
+pub trait ByPlace: Send + Sync {
+    /// Looks for the package of the file that `open` is.
+    fn package_of(&self, open: &File) -> Sought;
 }
 
 /// The two files of a package's folder that vouch for the others, read
@@ -483,16 +554,41 @@ impl PackageFiles {
         let signature = read_bounded(
             &folder.join(SIGNATURE_FILE),
             MAX_SIGNATURE_BYTES,
-            "the package's signature",
+            SIGNATURE,
             rights,
         )?;
         let signed = digests(&signature)?;
         let block_map = read_bounded(
             &folder.join(BLOCK_MAP_FILE),
             MAX_BLOCK_MAP_BYTES,
-            "the package's block map",
+            BLOCK_MAP,
             rights,
         )?;
+        Self::of(signature, signed, block_map)
+    }
+
+    /// [`read`](Self::read), from the two files as they were handed
+    /// over open: for a check that goes by no name, see [`ByPlace`].
+    /// Each is read from where it stands, which is its start for a file
+    /// that was just opened, with the same bounds as by a name.
+    ///
+    /// # Errors
+    ///
+    /// As [`read`](Self::read).
+    pub fn read_open(signature: File, block_map: File) -> Result<Self, PackageError> {
+        let signature = read_whole(signature, MAX_SIGNATURE_BYTES, SIGNATURE)?;
+        let signed = digests(&signature)?;
+        let block_map = read_whole(block_map, MAX_BLOCK_MAP_BYTES, BLOCK_MAP)?;
+        Self::of(signature, signed, block_map)
+    }
+
+    /// The two files as they were read, if the block map is the one
+    /// that the signature names.
+    fn of(
+        signature: Vec<u8>,
+        signed: PackageDigests,
+        block_map: Vec<u8>,
+    ) -> Result<Self, PackageError> {
         let found: [u8; 32] = Sha256::digest(&block_map).into();
         if found != signed.block_map {
             return Err(PackageError::BlockMap(
@@ -545,6 +641,16 @@ fn read_bounded(
     let file = warden_engine::rights::with(rights, || File::open(path))
         .map_err(|error| failed(not_taken_on(&error)))?
         .map_err(failed)?;
+    read_whole(file, limit, what)
+}
+
+/// What the two files are called where one of them could not be read.
+const SIGNATURE: &str = "the package's signature";
+const BLOCK_MAP: &str = "the package's block map";
+
+/// Reads all of an open file, unless it is larger than `limit`.
+fn read_whole(file: File, limit: u64, what: &'static str) -> Result<Vec<u8>, PackageError> {
+    let failed = |source| PackageError::Io { what, source };
     let mut bytes = Vec::new();
     // One byte more than the limit shows whether the file fits, whatever
     // the directory says about its size.
@@ -870,6 +976,105 @@ mod tests {
         // A folder with only one of the two files is no package.
         std::fs::remove_file(root.join(SIGNATURE_FILE)).expect("removed");
         assert_eq!(locate(&file), None);
+    }
+
+    #[test]
+    fn a_package_folder_is_looked_for_in_so_many_folders_and_no_further_up() {
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let root = dir.path().join("app");
+        std::fs::create_dir(&root).expect("folder");
+        std::fs::write(root.join(BLOCK_MAP_FILE), b"").expect("file");
+        std::fs::write(root.join(SIGNATURE_FILE), b"").expect("file");
+        // A file whose own folder is so many folders below the
+        // package's.
+        let below = |folders: usize| {
+            let mut folder = root.clone();
+            folder.extend(std::iter::repeat_n("d", folders));
+            std::fs::create_dir_all(&folder).expect("folders");
+            let file = folder.join("tool.exe");
+            std::fs::write(&file, b"MZ").expect("file");
+            file
+        };
+
+        // The file's own folder and 31 above it: the last of them is
+        // the package's.
+        let mut name = vec!["d"; FOLDERS_ASKED - 1];
+        name.push("tool.exe");
+        assert_eq!(
+            locate(&below(FOLDERS_ASKED - 1)),
+            Some((root.clone(), name.join("\\")))
+        );
+        // One folder further down, the package's folder would be the
+        // 33rd, and is not asked.
+        assert_eq!(locate(&below(FOLDERS_ASKED)), None);
+    }
+
+    /// Either file can be anybody's, and as large as anybody likes. By
+    /// a name and when they are handed over open, each is read up to
+    /// its bound and no further.
+    #[test]
+    fn the_two_files_are_read_up_to_a_bound_by_a_name_and_when_they_are_handed_over_open() {
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let signature = dir.path().join(SIGNATURE_FILE);
+        let block_map = dir.path().join(BLOCK_MAP_FILE);
+        let of_size = |path: &Path, bytes: u64| {
+            File::create(path)
+                .expect("file")
+                .set_len(bytes)
+                .expect("a file of that size");
+        };
+        let both_ways = || {
+            [
+                PackageFiles::read(dir.path()),
+                PackageFiles::read_open(
+                    File::open(&signature).expect("file"),
+                    File::open(&block_map).expect("file"),
+                ),
+            ]
+        };
+        std::fs::write(&block_map, b"<BlockMap/>").expect("file");
+
+        // A signature file of one byte more than is read.
+        of_size(&signature, MAX_SIGNATURE_BYTES + 1);
+        for read in both_ways() {
+            assert!(
+                matches!(
+                    read,
+                    Err(PackageError::TooLarge {
+                        what: "the package's signature",
+                        limit: MAX_SIGNATURE_BYTES
+                    })
+                ),
+                "{read:?}"
+            );
+        }
+        // Of exactly as many as are read: it is read, and is found to
+        // be no signature.
+        of_size(&signature, MAX_SIGNATURE_BYTES);
+        for read in both_ways() {
+            assert!(matches!(read, Err(PackageError::Signature(_))), "{read:?}");
+        }
+
+        // A block map of one byte more than is read, beside a signature
+        // file that is built as one.
+        std::fs::write(
+            &signature,
+            unsigned_signature_file(&digest_list(&[(b"AXBM", [7; 32])])),
+        )
+        .expect("file");
+        of_size(&block_map, MAX_BLOCK_MAP_BYTES + 1);
+        for read in both_ways() {
+            assert!(
+                matches!(
+                    read,
+                    Err(PackageError::TooLarge {
+                        what: "the package's block map",
+                        limit: MAX_BLOCK_MAP_BYTES
+                    })
+                ),
+                "{read:?}"
+            );
+        }
     }
 
     #[test]

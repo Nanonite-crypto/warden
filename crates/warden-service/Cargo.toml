@@ -21,6 +21,11 @@ warden-engine.workspace = true
 warden-path.workspace = true
 warden-ipc.workspace = true
 warden-layers = { workspace = true, features = ["clap"] }
+# What the check of who signed a file asks for when it goes by no name:
+# the way to a file's package by where the open file is. The service
+# answers it, since it is the service that can ask the system where an
+# open file is. Part of the build already, through `warden-layers`.
+warden-trust.workspace = true
 
 anyhow.workspace = true
 clap = { workspace = true, features = ["env"] }
@@ -44,8 +49,10 @@ time.workspace = true
 # below the usual one ("Wdk"). The same layer opens a folder of the list
 # from the folder above it, one name at a time, which the usual layer
 # cannot do: it takes a whole path, and goes through a link in the
-# middle of one. Microsoft's own bindings, and already part of the
-# build.
+# middle of one. And the clock that the schedules go by: the time in
+# UTC ("SystemInformation") and what the zone that Windows is set to
+# makes of it ("Time"). Microsoft's own bindings, and already part of
+# the build.
 # The numbers of two options for opening a file, which the standard
 # library takes and does not name: not through a link, and without
 # reading. No function of it is called. Already part of the build.
@@ -66,7 +73,9 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_System_Ioctl",
     "Win32_System_Pipes",
     "Win32_System_Services",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_System_Time",
     "Win32_UI_Shell",
 ] }
 
@@ -80,12 +89,6 @@ tempfile.workspace = true
 # The tests of the one setting write an archive for a scan to unpack or
 # to leave closed. The engine has the crate already.
 zip.workspace = true
-# One test on Windows scans as the service does with the real check of
-# who signed a file, and a detector of its own. The scanner that the
-# programs put together comes with its detectors, so the test puts its
-# own together. Part of the build already, through `warden-layers`.
-warden-trust.workspace = true
-
 # Two tests need a second user of the computer: they make one, log it on,
 # let it call the service, start a program as that user, and remove it
 # again. That takes Windows' own functions, as does a random password for

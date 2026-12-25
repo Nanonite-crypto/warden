@@ -270,18 +270,33 @@ fn as_the_manager_runs_it(running: &control::Running) -> Result<(), u32> {
     }
 
     let layers = own_layers(&layout, &say)?;
-    let scanner = warden_layers::scanner(&layers, 0, Vec::new()).map_err(|error| {
-        say(&format!("cannot start: {error}"));
-        exit::SCANNER
-    })?;
+    // A scan on a schedule reads with the service's own rights and
+    // goes by no name, so the check of who signed a file is given the
+    // way to a file's package that goes by where the open file is: see
+    // `packages`. No scan of a caller asks it. What it writes names
+    // places, and goes to the service's log, which is closed to the
+    // users of the computer.
+    let way = Arc::new(
+        crate::packages::ByWhereItIs::new(crate::places::of_this_computer())
+            .telling(Arc::new(say.clone())),
+    );
+    let scanner =
+        warden_layers::scanner_with_packages_by_place(&layers, 0, Vec::new(), way.clone())
+            .map_err(|error| {
+                say(&format!("cannot start: {error}"));
+                exit::SCANNER
+            })?;
 
     let endpoint = Endpoint::installed();
     // What the service keeps is in the folder that was looked at above:
     // nobody but the system and the administrators can write there, so
-    // what is read from it is what one of them put there.
+    // what is read from it is what one of them put there. The service
+    // keeps the look at a file: its notes on its schedules are read
+    // again while it runs, if they could not be read now.
     let server = Arc::new(
         Server::new(scanner, Config::installed(), Box::new(say.clone()))
-            .keeping_closed_state_in(&layout.state, &closed),
+            .counting_on(way)
+            .keeping_closed_state_in(&layout.state, Arc::new(closed)),
     );
     let listener = Listener::bind_for(&endpoint, Callers::Users).map_err(|error| {
         say(&format!("cannot listen at {endpoint}: {error}"));
@@ -309,6 +324,8 @@ fn as_the_manager_runs_it(running: &control::Running) -> Result<(), u32> {
     // callers are taken: a disk that is slow to answer about a folder
     // of the list must not make a service that does not start.
     server.look_at_the_list_beside_the_callers();
+    // And the looks at the clock that the schedules go by.
+    server.look_at_the_clock_beside_the_callers();
     let served = serve(&server, &listener);
     match served {
         Ok(()) => {

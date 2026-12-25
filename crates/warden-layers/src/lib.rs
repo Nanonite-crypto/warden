@@ -26,6 +26,7 @@ use std::sync::Arc;
 use warden_engine::{ArchiveOptions, HashDetector, ScanOptions, Scanner};
 use warden_pe::PeDetector;
 use warden_sigdb::{SigDb, SigDbError};
+use warden_trust::package::ByPlace;
 use warden_trust::{ListError, TrustList, Verifier};
 use warden_yara::{BundleError, RuleBundle, YaraDetector};
 
@@ -99,6 +100,37 @@ pub enum Error {
 /// If a file that `layers` names cannot be read or is not what it should
 /// be.
 pub fn scanner(layers: &Layers, threads: usize, exclude: Vec<PathBuf>) -> Result<Scanner, Error> {
+    build(layers, threads, exclude, None)
+}
+
+/// [`scanner`], whose check of who signed a file has a second way to a
+/// file's package: `way`, which goes by where the open file is. A scan
+/// that goes by no name, as one that a service runs with rights of its
+/// own does, finds a file's package by it. Every other scan looks for
+/// a package by the names above the file, as before, and does not ask
+/// `way`.
+///
+/// Where `layers` has no check of who signed a file, nothing asks
+/// `way`.
+///
+/// # Errors
+///
+/// As [`scanner`].
+pub fn scanner_with_packages_by_place(
+    layers: &Layers,
+    threads: usize,
+    exclude: Vec<PathBuf>,
+    way: Arc<dyn ByPlace>,
+) -> Result<Scanner, Error> {
+    build(layers, threads, exclude, Some(way))
+}
+
+fn build(
+    layers: &Layers,
+    threads: usize,
+    exclude: Vec<PathBuf>,
+    way: Option<Arc<dyn ByPlace>>,
+) -> Result<Scanner, Error> {
     let hash = match &layers.sigdb {
         Some(path) => HashDetector::with_database(Arc::new(SigDb::open(path)?)),
         None => HashDetector::new(),
@@ -128,7 +160,11 @@ pub fn scanner(layers: &Layers, threads: usize, exclude: Vec<PathBuf>) -> Result
         let options = warden_trust::Options {
             network: layers.network,
         };
-        builder = builder.trust(Verifier::new(list, options));
+        let verifier = Verifier::new(list, options);
+        builder = builder.trust(match way {
+            Some(way) => verifier.with_packages_by_place(way),
+            None => verifier,
+        });
     }
     Ok(builder.build())
 }

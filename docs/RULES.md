@@ -582,7 +582,9 @@ and the rest are counted.
   the reason `timeout`.
 - **Size.** Files larger than the content limit (128 MiB by default) are
   checked by hash only and listed as partially scanned, with the reason
-  `too_large`.
+  `too_large`. Files of more than 4 GiB are not read at all, so no rule
+  and no hash is held against them: they are listed as skipped, with the
+  reason `too_large_to_read`, and the scan goes on.
 - **Modules.** The build includes the YARA modules `pe`, `dotnet`, `elf`,
   `macho`, `lnk`, `hash`, `math`, `string`, `time` and `console`. Rules
   that need another module (`magic`, `cuckoo` and a few more) are left out

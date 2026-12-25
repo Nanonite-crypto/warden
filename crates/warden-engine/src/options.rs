@@ -18,6 +18,31 @@ pub struct ScanOptions {
     /// how many files had their content scan skipped for this reason.
     pub max_content_bytes: u64,
 
+    /// Largest file, in bytes, that is read at all.
+    ///
+    /// A file is hostile input like an archive is: one of terabytes can
+    /// be made in a second and hold nothing, and one can grow as fast
+    /// as it is read. Without a bound, either keeps a scan at one file
+    /// for as long as whoever made it likes, and a scan of the whole
+    /// computer that somebody counts on never comes to its end.
+    ///
+    /// So a file that is larger is not read: it is reported as skipped,
+    /// with the reason
+    /// [`TooLargeToRead`](crate::SkipReason::TooLargeToRead), and the
+    /// scan goes on. That is asked of the open file before a byte
+    /// is read, and held to while it is read: a file from which more
+    /// bytes come than this is left at that point, whatever its size
+    /// was said to be.
+    ///
+    /// No detector that reads content loses a file by it for as long
+    /// as this is larger than
+    /// [`max_content_bytes`](Self::max_content_bytes): a file between
+    /// the two is checked by its hash alone. What a file over the bound
+    /// loses is that check. A list of hashes does not say how large
+    /// the files are that it names, so whether one of them is a file
+    /// of gigabytes is not known here.
+    pub max_file_bytes: u64,
+
     /// Paths to leave out. A directory excludes everything below it.
     pub exclude: Vec<PathBuf>,
 
@@ -89,6 +114,7 @@ impl Default for ScanOptions {
         Self {
             threads: 0,
             max_content_bytes: 128 * 1024 * 1024,
+            max_file_bytes: 4 * 1024 * 1024 * 1024,
             exclude: Vec::new(),
             max_recorded_skips: 10_000,
             archives: ArchiveOptions::default(),

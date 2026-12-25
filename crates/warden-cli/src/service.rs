@@ -34,6 +34,12 @@
 //! rights, and to a terminal with those rights everybody's. Which of the
 //! two an answer is, the service says with it.
 //!
+//! `warden service schedules` shows the scans that are set for a time
+//! of day, to every user: when each runs and how much it scans. Which
+//! folders one names is told to whoever may set one, and `add` and
+//! `remove` are for those callers too. All of that is the service's to
+//! decide and to refuse.
+//!
 //! The program at the other end is taken for a stranger, as the service
 //! takes its callers. What it sends is printed only after it was made
 //! safe to print. The installed service is the one exception to "a
@@ -52,8 +58,9 @@ use clap::{Args, Subcommand};
 use warden_engine::{Progress, REPORT_SCHEMA, ScanObserver, ScanReport};
 use warden_ipc::transport::nobody_listens;
 use warden_ipc::{
-    Asked, By, Client, ClientError, Ending, Endpoint, ErrorCode, Exclusion, PastScan, ScanEvent,
-    Setting, Settings, Stands, Stream,
+    Asked, By, Client, ClientError, Days, Ending, Endpoint, ErrorCode, Exclusion, PassedOver,
+    PastScan, RunEnd, Runs, ScanEvent, Scheduled, Setting, Settings, Stands, Stream, TimeOfDay,
+    ToScan,
 };
 
 use crate::render::{self, ProgressLine, shown};
@@ -116,6 +123,19 @@ pub enum ServiceCommand {
     /// of it take an administrator's rights. `warden service status`
     /// tells every user how many folders there are.
     Exclusions(ExclusionsArgs),
+
+    /// Show the scans that are set for a time of day, set one (`add`),
+    /// or take one back (`remove`)
+    ///
+    /// A schedule is a time of day by the clock of the computer that
+    /// the service runs on, every day or on one day of the week, and
+    /// what to scan: everything, or up to 16 folders. Every user is
+    /// shown when each schedule runs and how much it scans. Which
+    /// folders it names is shown to whoever may set one. At a service
+    /// that is installed for all users of a computer, setting one and
+    /// taking one back take an administrator's rights. A schedule is
+    /// not changed: take it back, and set another.
+    Schedules(SchedulesArgs),
 
     /// Install the service for all users of this computer (Windows,
     /// with an administrator's rights)
@@ -329,6 +349,58 @@ enum ExclusionsChange {
     },
 }
 
+#[derive(Debug, Args)]
+#[command(args_conflicts_with_subcommands = true)]
+pub struct SchedulesArgs {
+    #[command(subcommand)]
+    change: Option<SchedulesChange>,
+
+    #[command(flatten)]
+    to: ToTheList,
+}
+
+#[derive(Debug, Subcommand)]
+enum SchedulesChange {
+    /// Set a scan for a time of day: `warden service schedules add
+    /// sunday 03:00 D:\Games`, or `... add daily 03:00 --everything`
+    ///
+    /// The time is by the clock of the computer that the service runs
+    /// on. A folder has to be there. The schedule keeps where the
+    /// folder really is, and a scan at its time reads what is at that
+    /// place then: if the folder is given another name, nothing is at
+    /// its place, and the schedule says so.
+    Add {
+        /// `daily`, or a day of the week: `sunday`
+        #[arg(value_name = "DAYS")]
+        days: Days,
+
+        /// The time of day, with two digits each: `03:00`
+        #[arg(value_name = "TIME")]
+        at: TimeOfDay,
+
+        /// The folders to scan, 16 at the most
+        #[arg(value_name = "FOLDER", conflicts_with = "everything")]
+        folders: Vec<PathBuf>,
+
+        /// Scan every drive that is built into the computer
+        #[arg(long)]
+        everything: bool,
+
+        #[command(flatten)]
+        to: ToTheList,
+    },
+
+    /// Take a schedule back, by its number
+    Remove {
+        /// The number that the schedule has
+        #[arg(value_name = "NUMBER")]
+        number: u64,
+
+        #[command(flatten)]
+        to: ToTheList,
+    },
+}
+
 pub fn run(command: &ServiceCommand) -> anyhow::Result<ExitCode> {
     match command {
         ServiceCommand::Scan(args) => scan(args),
@@ -338,6 +410,7 @@ pub fn run(command: &ServiceCommand) -> anyhow::Result<ExitCode> {
         ServiceCommand::Changes(args) => changes(args),
         ServiceCommand::History(args) => history(args),
         ServiceCommand::Exclusions(args) => exclusions(args),
+        ServiceCommand::Schedules(args) => schedules(args),
         ServiceCommand::Install(args) => install(args),
         ServiceCommand::Uninstall(args) => uninstall(args),
     }
@@ -752,8 +825,111 @@ fn status(args: &StatusArgs) -> anyhow::Result<ExitCode> {
             )
         )?;
     }
+    // And a service older than this nothing about schedules.
+    if let Some(set) = status.schedules {
+        outln!("Scheduled       {}", scheduled_line(set))?;
+        // How the scans of each have gone, which is every caller's to
+        // know: a scan that passed a place over has not come to the end
+        // that anybody counts on.
+        for schedule in &status.scheduled {
+            outln!(
+                "                Number {}: {}",
+                schedule.id,
+                runs_in_words(&schedule.runs).join(" ")
+            )?;
+        }
+    }
     notes(&status.notes)?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// What the status says about the scans that are set for a time of
+/// day: how many there are, which every caller is told.
+fn scheduled_line(set: u64) -> String {
+    match set {
+        0 => "nothing: no scan is set for a time of day".to_owned(),
+        1 => "1 scan is set for a time of day. `warden service schedules` shows it.".to_owned(),
+        more => format!(
+            "{} scans are set for a time of day. `warden service schedules` shows them.",
+            render::group_digits(more)
+        ),
+    }
+}
+
+/// How the scans of a schedule have gone, a sentence for each thing:
+/// what every caller is told. That a scan did not scan all that its
+/// schedule names is said in words of its own, and with it when a scan
+/// last scanned all of it.
+///
+/// Every word of it is the service's and is made safe to print.
+fn runs_in_words(runs: &Runs) -> Vec<String> {
+    let Some(last) = &runs.last else {
+        return vec!["No scan of it has run yet.".to_owned()];
+    };
+    let started = shown(&last.started);
+    let mut said = vec![match (&last.ended, runs.running) {
+        (None, true) => format!("A scan of it has been running since {started}."),
+        (None, false) => format!(
+            "Its last scan started {started} and has no end: the service ended while it ran."
+        ),
+        (Some(ended), _) => {
+            let ended = shown(ended);
+            match last.how {
+                Some(RunEnd::Finished) => {
+                    format!("Its last scan started {started} and ran to its end, {ended}.")
+                }
+                Some(RunEnd::Failed) => {
+                    format!("Its last scan started {started} and failed, {ended}.")
+                }
+                Some(RunEnd::Stopped) => format!(
+                    "Its last scan started {started} and was stopped by an administrator, \
+                     {ended}."
+                ),
+                Some(RunEnd::GivenUp) => format!(
+                    "Its last scan started {started} and was given up as a scan that did not \
+                     move, {ended}."
+                ),
+                Some(RunEnd::WithTheService) => format!(
+                    "Its last scan started {started} and was stopped with the service, {ended}."
+                ),
+                Some(RunEnd::Other) | None => format!(
+                    "Its last scan started {started} and ended {ended}, in a way that this \
+                     program does not know."
+                ),
+            }
+        }
+    }];
+    // A schedule that rests gets no scan, whatever its time says: that
+    // is said before anything else about the scan that was.
+    if let Some(until) = &runs.rests_until {
+        said.push(format!(
+            "The schedule rests until {}: the service ended under two of its scans in a row. \
+             It has one scan after that.",
+            shown(until)
+        ));
+    }
+    if last.nothing_scanned {
+        said.push("That scan scanned nothing.".to_owned());
+    }
+    if last.not_scanned > 0 {
+        said.push(format!(
+            "That scan did not scan {} that the schedule names.",
+            counted(last.not_scanned, "place", "places")
+        ));
+    }
+    // A night that went well says by itself when all was scanned.
+    let all_of_it =
+        last.how == Some(RunEnd::Finished) && last.not_scanned == 0 && !last.nothing_scanned;
+    if !all_of_it {
+        said.push(match &runs.all_scanned {
+            Some(when) => format!(
+                "A scan last scanned all that the schedule names {}.",
+                shown(when)
+            ),
+            None => "No scan has scanned all that the schedule names yet.".to_owned(),
+        });
+    }
+    said
 }
 
 /// What the status says about the list of folders that scans leave
@@ -1123,6 +1299,163 @@ fn exclusions(args: &ExclusionsArgs) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// When a schedule runs and how much it scans, in one line: "sunday at
+/// 03:00: 2 folders".
+fn when_and_how_much(schedule: &Scheduled) -> String {
+    format!(
+        "{} at {}: {}",
+        schedule.days,
+        schedule.at,
+        if schedule.everything {
+            "everything".to_owned()
+        } else {
+            counted(schedule.folders, "folder", "folders")
+        }
+    )
+}
+
+/// One schedule as lines of text. Every word of it is the service's
+/// and is made safe to print.
+fn schedule_lines(schedule: &Scheduled) -> Vec<String> {
+    let mut lines = vec![format!(
+        "{:>3}  {}",
+        schedule.id,
+        when_and_how_much(schedule)
+    )];
+    // Where a folder really is, if that is not what was written: as
+    // for a folder of the list of what scans leave out.
+    let same = |one: &str, other: &str| {
+        let bare = |text: &str| {
+            text.trim_end_matches(std::path::is_separator)
+                .trim_start_matches(r"\\?\")
+                .to_owned()
+        };
+        bare(one) == bare(other)
+    };
+    for folder in schedule.named.iter().flatten() {
+        lines.push(format!("       {}", shown(&folder.written)));
+        if !same(&folder.written, &folder.place) {
+            lines.push(format!("         really at {}", shown(&folder.place)));
+        }
+    }
+    if let (Some(set), Some(by)) = (&schedule.set, &schedule.by) {
+        lines.push(format!("     set {} by {}", shown(set), shown(by)));
+    }
+    // How its scans have gone. A service that runs none says nothing
+    // of it.
+    for sentence in schedule.runs.iter().flat_map(runs_in_words) {
+        lines.push(format!("     {sentence}"));
+    }
+    lines
+}
+
+fn schedules(args: &SchedulesArgs) -> anyhow::Result<ExitCode> {
+    let to = match &args.change {
+        Some(SchedulesChange::Add { to, .. } | SchedulesChange::Remove { to, .. }) => to,
+        None => &args.to,
+    };
+    // Said here, and before anybody is called: what the argument
+    // parser says of a schedule that names nothing does not mention
+    // that there is another way.
+    if let Some(SchedulesChange::Add {
+        folders,
+        everything: false,
+        ..
+    }) = &args.change
+        && folders.is_empty()
+    {
+        bail!(
+            "a schedule scans the folders that are named after its time, or everything: name \
+             at least one folder, or say --everything"
+        );
+    }
+    let reached = to.reach.reached()?;
+    let mut client = call(&reached)?;
+    let refused = |doing: &str, error: ClientError| {
+        if error.code() == Some(ErrorCode::NeedsAdministrator) {
+            needs_an_administrator(&reached, doing, &error)
+        } else {
+            from_service(&error)
+        }
+    };
+    let told = match &args.change {
+        None => client.schedules().map_err(|error| from_service(&error))?,
+        Some(SchedulesChange::Add {
+            days,
+            at,
+            folders,
+            everything,
+            ..
+        }) => {
+            let what = if *everything {
+                ToScan::Everything
+            } else {
+                ToScan::Folders(
+                    folders
+                        .iter()
+                        .map(|folder| for_the_service(folder))
+                        .collect::<anyhow::Result<_>>()?,
+                )
+            };
+            client
+                .schedule(*days, *at, what)
+                .map_err(|error| refused("setting a scan for a time of day", error))?
+        }
+        Some(SchedulesChange::Remove { number, .. }) => client
+            .unschedule(*number)
+            .map_err(|error| refused("taking back a scan that is set for a time of day", error))?,
+    };
+    if to.json {
+        outln!("{}", serde_json::to_string_pretty(&told)?)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let Some(number) = told.added {
+        outln!("Set, as number {number}.")?;
+        outln!()?;
+    }
+    if let Some(removed) = &told.removed {
+        outln!(
+            "Taken back: number {}, {}.",
+            removed.id,
+            when_and_how_much(removed)
+        )?;
+        outln!()?;
+    }
+    if told.schedules.is_empty() {
+        outln!("No scan is set for a time of day.")?;
+    } else {
+        outln!(
+            "{} set for a time of day, by the clock of the computer that the service runs on:",
+            if told.schedules.len() == 1 {
+                "This scan is".to_owned()
+            } else {
+                format!("These {} scans are", told.schedules.len())
+            }
+        )?;
+        for schedule in &told.schedules {
+            outln!()?;
+            for line in schedule_lines(schedule) {
+                outln!("{line}")?;
+            }
+        }
+        // A schedule that names folders, shown without them: the
+        // service tells them to whoever may set one.
+        if told
+            .schedules
+            .iter()
+            .any(|schedule| !schedule.everything && schedule.named.is_none())
+        {
+            outln!()?;
+            outln!("Which folders a schedule names is shown to whoever may set one.")?;
+        }
+    }
+    if !told.notes.is_empty() {
+        outln!()?;
+    }
+    notes(&told.notes)?;
+    Ok(ExitCode::SUCCESS)
+}
+
 fn history(args: &HistoryArgs) -> anyhow::Result<ExitCode> {
     let reached = args.reach.reached()?;
     let mut client = call(&reached)?;
@@ -1231,6 +1564,13 @@ fn scan_lines(scan: &PastScan, of_everybody: bool) -> Vec<String> {
                 if !left_out.is_empty() {
                     first.push_str(&format!(", {} left out", left_out.join(" and ")));
                 }
+                // What it passed over of what its schedule names.
+                if end.places_not_scanned > 0 {
+                    first.push_str(&format!(
+                        ", {} of its schedule not scanned",
+                        counted(end.places_not_scanned, "place", "places")
+                    ));
+                }
                 // A scan that read nothing because of that did not find
                 // "nothing".
                 if end.nothing_was_scanned() {
@@ -1248,10 +1588,23 @@ fn scan_lines(scan: &PastScan, of_everybody: bool) -> Vec<String> {
     }
     let mut lines = vec![first];
     if of_everybody {
-        let mut by = format!("    by {}", shown(&scan.who));
-        if scan.administrator {
-            by.push_str(", with administrator rights");
-        }
+        // A scan on a schedule is nobody's: its schedule started it,
+        // and it read with the service's own rights, which is why it
+        // went by no name.
+        let schedule = scan.start.as_ref().and_then(|start| start.schedule);
+        let mut by = match (schedule, scan.who.is_empty()) {
+            (Some(schedule), _) => {
+                format!("    by schedule {schedule}, with the service's own rights and by no name")
+            }
+            (None, true) => "    by the service itself".to_owned(),
+            (None, false) => {
+                let mut by = format!("    by {}", shown(&scan.who));
+                if scan.administrator {
+                    by.push_str(", with administrator rights");
+                }
+                by
+            }
+        };
         if !scan.scan.is_empty() {
             by.push_str(&format!("; scan {}", shown(&scan.scan)));
         }
@@ -1295,8 +1648,82 @@ fn scan_lines(scan: &PastScan, of_everybody: bool) -> Vec<String> {
                 counted(end.found_more, "more file", "more files")
             ));
         }
+        // What it did not look at, as loudly as what it found: the
+        // places of its schedule that it did not scan, each with why,
+        // and what it passed over inside the others.
+        for passed in &end.not_scanned {
+            lines.push(format!(
+                "    not scanned  {}: {}",
+                shown(&passed.place),
+                shown(&passed.why)
+            ));
+        }
+        let unnamed = end
+            .places_not_scanned
+            .saturating_sub(end.not_scanned.len() as u64);
+        if unnamed > 0 && !end.not_scanned.is_empty() {
+            lines.push(format!(
+                "    and {} that the history does not name",
+                counted(unnamed, "more place", "more places")
+            ));
+        }
+        for kind in &end.passed_over {
+            lines.push(format!("    passed over  {}", passed_over_line(kind)));
+        }
+        if end.list_taken_out > 0 {
+            lines.push(format!(
+                "    the service took {} out of the list of what scans leave out: {} gone, \
+                 or was not the folder that was named",
+                counted(end.list_taken_out, "folder", "folders"),
+                if end.list_taken_out == 1 {
+                    "it was"
+                } else {
+                    "each was"
+                }
+            ));
+        }
     }
     lines
+}
+
+/// One kind of thing that a scan on a schedule passed over inside the
+/// places that it scanned: how many, what, and the first of them.
+fn passed_over_line(kind: &PassedOver) -> String {
+    let one = kind.count == 1;
+    let what = match (kind.why.as_str(), kind.folders) {
+        ("too_deep", _) if one => "folder that lay too deep".to_owned(),
+        ("too_deep", _) => "folders that lay too deep".to_owned(),
+        ("held_back", _) if one => "file that another program held back".to_owned(),
+        ("held_back", _) => "files that another program held back".to_owned(),
+        ("in_use", true) if one => "folder that another program held".to_owned(),
+        ("in_use", true) => "folders that another program held".to_owned(),
+        ("in_use", false) if one => "file that is in use".to_owned(),
+        ("in_use", false) => "files that are in use".to_owned(),
+        ("cloud_placeholder", true) if one => "folder that is not on this disk".to_owned(),
+        ("cloud_placeholder", true) => "folders that are not on this disk".to_owned(),
+        ("too_large_to_read", false) if one => "file that is larger than a scan reads".to_owned(),
+        ("too_large_to_read", false) => "files that are larger than a scan reads".to_owned(),
+        // A kind of a later version: its own word for it.
+        (other, true) => format!(
+            "{} ({})",
+            if one { "folder" } else { "folders" },
+            shown(other)
+        ),
+        (other, false) => format!("{} ({})", if one { "file" } else { "files" }, shown(other)),
+    };
+    let mut line = format!("{} {what}", render::group_digits(kind.count));
+    if !kind.paths.is_empty() {
+        line.push_str(&format!(
+            "{}: {}",
+            if one { "" } else { ", the first" },
+            kind.paths
+                .iter()
+                .map(|path| shown(path))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    line
 }
 
 /// What is not on Windows: a service manager to install into.
@@ -1488,6 +1915,230 @@ mod tests {
                  folder that was named is gone, or something else is at its place. Name the \
                  folder again if it is to be left out. {POINTER}"
             )
+        );
+    }
+
+    /// How the scans of a schedule have gone, in the words of each
+    /// case. A night that went well is one sentence; whatever else
+    /// happened is said, and with it when a scan last scanned all that
+    /// the schedule names.
+    #[test]
+    fn how_the_scans_of_a_schedule_have_gone_is_said_case_by_case() {
+        use warden_ipc::LastRun;
+
+        let runs = |last: Option<LastRun>, running: bool, all: Option<&str>| Runs {
+            served: "2026-12-24 03:00".to_owned(),
+            running,
+            last,
+            all_scanned: all.map(str::to_owned),
+            rests_until: None,
+        };
+        let ended = |how: Option<RunEnd>, not_scanned: u64, nothing_scanned: bool| LastRun {
+            started: "T1".to_owned(),
+            ended: Some("T2".to_owned()),
+            how,
+            not_scanned,
+            nothing_scanned,
+        };
+        assert_eq!(
+            runs_in_words(&runs(None, false, None)),
+            ["No scan of it has run yet."]
+        );
+        // It went well: when all was scanned is what the sentence says.
+        assert_eq!(
+            runs_in_words(&runs(
+                Some(ended(Some(RunEnd::Finished), 0, false)),
+                false,
+                Some("T2")
+            )),
+            ["Its last scan started T1 and ran to its end, T2."]
+        );
+        // Every other end, each with when all was last scanned.
+        for (how, said) in [
+            (RunEnd::Failed, "Its last scan started T1 and failed, T2."),
+            (
+                RunEnd::Stopped,
+                "Its last scan started T1 and was stopped by an administrator, T2.",
+            ),
+            (
+                RunEnd::GivenUp,
+                "Its last scan started T1 and was given up as a scan that did not move, T2.",
+            ),
+            (
+                RunEnd::WithTheService,
+                "Its last scan started T1 and was stopped with the service, T2.",
+            ),
+            (
+                RunEnd::Other,
+                "Its last scan started T1 and ended T2, in a way that this program does not \
+                 know.",
+            ),
+        ] {
+            assert_eq!(
+                runs_in_words(&runs(Some(ended(Some(how), 0, false)), false, Some("T0"))),
+                [said, "A scan last scanned all that the schedule names T0."],
+                "{how:?}"
+            );
+        }
+        // It ran to its end and did not scan all.
+        assert_eq!(
+            runs_in_words(&runs(
+                Some(ended(Some(RunEnd::Finished), 1, false)),
+                false,
+                None
+            )),
+            [
+                "Its last scan started T1 and ran to its end, T2.",
+                "That scan did not scan 1 place that the schedule names.",
+                "No scan has scanned all that the schedule names yet.",
+            ]
+        );
+        assert_eq!(
+            runs_in_words(&runs(
+                Some(ended(Some(RunEnd::Finished), 3, true)),
+                false,
+                Some("T0")
+            )),
+            [
+                "Its last scan started T1 and ran to its end, T2.",
+                "That scan scanned nothing.",
+                "That scan did not scan 3 places that the schedule names.",
+                "A scan last scanned all that the schedule names T0.",
+            ]
+        );
+        // One that runs, and one under which the service ended.
+        let no_end = LastRun {
+            ended: None,
+            ..ended(None, 0, false)
+        };
+        assert_eq!(
+            runs_in_words(&runs(Some(no_end.clone()), true, Some("T0"))),
+            [
+                "A scan of it has been running since T1.",
+                "A scan last scanned all that the schedule names T0.",
+            ]
+        );
+        assert_eq!(
+            runs_in_words(&runs(Some(no_end.clone()), false, None)),
+            [
+                "Its last scan started T1 and has no end: the service ended while it ran.",
+                "No scan has scanned all that the schedule names yet.",
+            ]
+        );
+        // A schedule that rests says so, and until when, in the
+        // service's own words made safe to print.
+        let rests = Runs {
+            rests_until: Some("T9\u{1b}[2J".to_owned()),
+            ..runs(Some(no_end), false, Some("T0"))
+        };
+        let said = runs_in_words(&rests);
+        assert_eq!(said.len(), 3, "{said:?}");
+        assert_eq!(
+            said[0],
+            "Its last scan started T1 and has no end: the service ended while it ran."
+        );
+        assert!(
+            said[1].starts_with("The schedule rests until T9")
+                && said[1].ends_with(
+                    ": the service ended under two of its scans in a row. It has one scan \
+                     after that."
+                )
+                && !said[1].contains('\u{1b}'),
+            "{said:?}"
+        );
+        assert_eq!(
+            said[2],
+            "A scan last scanned all that the schedule names T0."
+        );
+    }
+
+    #[test]
+    fn what_a_scan_passed_over_is_a_line_for_each_kind() {
+        let kind = |why: &str, folders: bool, count: u64, paths: &[&str]| PassedOver {
+            why: why.to_owned(),
+            folders,
+            count,
+            paths: paths.iter().map(|&path| path.to_owned()).collect(),
+        };
+        for (kind, said) in [
+            (
+                kind("too_deep", true, 1, &["D:\\a"]),
+                "1 folder that lay too deep: D:\\a",
+            ),
+            (
+                kind("too_deep", true, 2, &["D:\\a", "D:\\b"]),
+                "2 folders that lay too deep, the first: D:\\a, D:\\b",
+            ),
+            (
+                kind("held_back", false, 1, &[]),
+                "1 file that another program held back",
+            ),
+            (
+                kind("held_back", false, 1_234, &["D:\\a"]),
+                "1,234 files that another program held back, the first: D:\\a",
+            ),
+            (
+                kind("in_use", true, 1, &[]),
+                "1 folder that another program held",
+            ),
+            (
+                kind("in_use", true, 2, &[]),
+                "2 folders that another program held",
+            ),
+            (kind("in_use", false, 1, &[]), "1 file that is in use"),
+            (kind("in_use", false, 2, &[]), "2 files that are in use"),
+            (
+                kind("cloud_placeholder", true, 1, &[]),
+                "1 folder that is not on this disk",
+            ),
+            (
+                kind("cloud_placeholder", true, 2, &[]),
+                "2 folders that are not on this disk",
+            ),
+            (
+                kind("too_large_to_read", false, 1, &["D:\\image.vhdx"]),
+                "1 file that is larger than a scan reads: D:\\image.vhdx",
+            ),
+            (
+                kind("too_large_to_read", false, 2, &[]),
+                "2 files that are larger than a scan reads",
+            ),
+            // A kind that this program does not know keeps its word.
+            (
+                kind("of_a_later_kind", true, 1, &[]),
+                "1 folder (of_a_later_kind)",
+            ),
+            (
+                kind("of_a_later_kind", false, 2, &[]),
+                "2 files (of_a_later_kind)",
+            ),
+        ] {
+            assert_eq!(passed_over_line(&kind), said);
+        }
+    }
+
+    /// A scan that has no user and whose start line is not there is
+    /// shown as the service's own, and not as a scan of a user without
+    /// a name.
+    #[test]
+    fn a_scan_that_nobody_asked_for_is_shown_as_the_services_own() {
+        let scan = PastScan {
+            scan: "run-3".to_owned(),
+            started: String::new(),
+            ended: "2026-12-24".to_owned(),
+            who: String::new(),
+            administrator: true,
+            ending: Ending::Finished,
+            start: None,
+            end: None,
+        };
+        let lines = scan_lines(&scan, true);
+        assert_eq!(lines[1], "    by the service itself; scan run-3");
+        // To a caller who is shown its own scans, nobody is named.
+        assert!(
+            !scan_lines(&scan, false)
+                .iter()
+                .any(|line| line.contains("by "))
         );
     }
 

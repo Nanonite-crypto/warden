@@ -130,6 +130,48 @@ impl Session for FindsNothing {
     }
 }
 
+/// A detector that finds nothing and has something done before every
+/// file that it is shown, with the path that the file is shown under:
+/// where a test lets a scan go on file by file.
+pub struct BeforeEveryFile {
+    does: Box<dyn Fn(&Path) + Send + Sync>,
+}
+
+impl Detector for BeforeEveryFile {
+    fn id(&self) -> &'static str {
+        "before-every-file"
+    }
+
+    fn session(&self) -> Box<dyn Session + '_> {
+        Box::new(self)
+    }
+}
+
+impl Session for &BeforeEveryFile {
+    fn inspect(&mut self, file: &FileView<'_>) -> Result<Vec<Finding>, DetectorError> {
+        (self.does)(file.path());
+        Ok(Vec::new())
+    }
+}
+
+/// A scanner that knows the threats, with one reader, and with `does`
+/// done before every file that the reader checks, with the path that
+/// the file is shown under.
+pub fn scanner_that_steps_in_before_every_file(
+    does: impl Fn(&Path) + Send + Sync + 'static,
+) -> Scanner {
+    Scanner::builder()
+        .detector(hash_detector())
+        .detector(BeforeEveryFile {
+            does: Box::new(does),
+        })
+        .options(ScanOptions {
+            threads: 1,
+            ..ScanOptions::default()
+        })
+        .build()
+}
+
 /// A scanner that knows the threats, with one reader, and with `does`
 /// done before that reader takes its first file.
 pub fn scanner_that_steps_in_before_its_first_file(
@@ -292,7 +334,7 @@ pub fn server_keeping_closed(
     scanner: Scanner,
     config: Config,
     folder: &Path,
-    vet: &warden_service::state::Vetting<'_>,
+    vet: &warden_service::state::KeptVetting,
 ) -> (Arc<Server>, Arc<std::sync::Mutex<Vec<String>>>) {
     let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
     let sink = Arc::clone(&lines);
@@ -302,7 +344,7 @@ pub fn server_keeping_closed(
             config,
             Box::new(move |line| sink.lock().unwrap().push(line.to_owned())),
         )
-        .keeping_closed_state_in(folder, vet),
+        .keeping_closed_state_in(folder, Arc::clone(vet)),
     );
     (server, lines)
 }
@@ -898,7 +940,49 @@ pub struct Asked {
     /// What a test does whenever the service asks for a start, with
     /// how many it has asked for by then.
     at_a_start: std::sync::Mutex<Option<AtAStart>>,
+    /// What a test has done before the service is answered: before it
+    /// is told which drives there are, under the name "drives", and
+    /// before a folder is opened to be listed, under that folder's
+    /// name.
+    before: std::sync::Mutex<Vec<(String, Waits)>>,
+    /// Whether this system has drives that "everything" could mean.
+    drives: std::sync::atomic::AtomicBool,
+    /// Names of folders that are not opened to be listed at their
+    /// place.
+    not_to_be_listed: std::sync::Mutex<Vec<String>>,
+    /// Names of folders at whose place another folder is found when
+    /// the place is opened to be listed: the folder at this path.
+    listed_elsewhere: std::sync::Mutex<Vec<(String, PathBuf)>>,
+    /// Files, by their names, of which the system says that they are
+    /// at another place than the one that they are at.
+    said_to_be_at: std::sync::Mutex<Vec<(String, Place)>>,
+    /// Names that are not opened as a file from an open folder: for
+    /// each, whether another program holds it, and otherwise the
+    /// system refuses.
+    not_opened_as_files: std::sync::Mutex<Vec<(String, bool)>>,
+    /// What the system says when it refuses one of them, if a test
+    /// has words for it.
+    refusal: std::sync::Mutex<Option<String>>,
+    /// Every name that was asked for as a file in an open folder, with
+    /// the name of that folder: kept once a test asks for it.
+    asked_for: std::sync::Mutex<Option<Vec<(String, String)>>>,
+    /// Names of files and folders whose content is said to be kept
+    /// elsewhere than on this disk, and of those of which the system
+    /// does not say.
+    kept_elsewhere: std::sync::Mutex<Vec<(String, bool)>>,
+    /// Folders, by their names, that another program holds when they
+    /// are opened to be listed at their place: for so many more tries.
+    held_to_be_listed: std::sync::Mutex<Vec<(String, u32)>>,
+    /// When each folder was opened to be listed at its place, or tried
+    /// to be, by its name.
+    listed_at: std::sync::Mutex<Vec<(String, std::time::Instant)>>,
+    /// The drives that "everything" means, if a test has said which.
+    the_drives: std::sync::Mutex<Option<Vec<Place>>>,
 }
+
+/// What a test has done before an answer: see
+/// [`Asked::waits_before_it_names_the_drives`].
+type Waits = Arc<dyn Fn() + Send + Sync>;
 
 /// What a test does at a start: see [`Asked::at_each_start`].
 type AtAStart = Box<dyn Fn(usize) + Send + Sync>;
@@ -932,7 +1016,196 @@ impl Asked {
             starts: std::sync::Mutex::new(Vec::new()),
             held_starts: std::sync::Mutex::new(Vec::new()),
             at_a_start: std::sync::Mutex::new(None),
+            before: std::sync::Mutex::new(Vec::new()),
+            drives: std::sync::atomic::AtomicBool::new(false),
+            not_to_be_listed: std::sync::Mutex::new(Vec::new()),
+            listed_elsewhere: std::sync::Mutex::new(Vec::new()),
+            said_to_be_at: std::sync::Mutex::new(Vec::new()),
+            not_opened_as_files: std::sync::Mutex::new(Vec::new()),
+            refusal: std::sync::Mutex::new(None),
+            asked_for: std::sync::Mutex::new(None),
+            kept_elsewhere: std::sync::Mutex::new(Vec::new()),
+            held_to_be_listed: std::sync::Mutex::new(Vec::new()),
+            listed_at: std::sync::Mutex::new(Vec::new()),
+            the_drives: std::sync::Mutex::new(None),
         })
+    }
+
+    /// Says that another program holds the folder called `name` when
+    /// it is opened to be listed at its place, for the next `tries`
+    /// tries: what a scan on a schedule meets at a place that somebody
+    /// holds.
+    pub fn is_held_to_be_listed_for(&self, name: &str, tries: u32) {
+        self.held_to_be_listed
+            .lock()
+            .unwrap()
+            .push((name.to_owned(), tries));
+    }
+
+    /// When the folder called `name` was opened to be listed at its
+    /// place, or tried to be: every try.
+    pub fn tried_to_list(&self, name: &str) -> Vec<std::time::Instant> {
+        self.listed_at
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(listed, _)| listed == name)
+            .map(|(_, when)| *when)
+            .collect()
+    }
+
+    /// Says which drives "everything" means from now on: the tops of
+    /// these places, which a test makes out of folders.
+    pub fn has_the_drives(&self, drives: Vec<Place>) {
+        self.drives.store(true, std::sync::atomic::Ordering::SeqCst);
+        *self.the_drives.lock().unwrap() = Some(drives);
+    }
+
+    /// Says that the content of what is called `name`, a file or a
+    /// folder, is kept elsewhere than on this disk.
+    pub fn is_kept_elsewhere(&self, name: &str) {
+        self.kept_elsewhere
+            .lock()
+            .unwrap()
+            .push((name.to_owned(), true));
+    }
+
+    /// Says that the system does not tell whether the content of what
+    /// is called `name` is on this disk.
+    pub fn does_not_say_where_its_content_is(&self, name: &str) {
+        self.kept_elsewhere
+            .lock()
+            .unwrap()
+            .push((name.to_owned(), false));
+    }
+
+    /// Says that a file called `name` is at `place`, whatever place it
+    /// is at: what the system says of a file whose folder was moved
+    /// since, or what a system would say that is wrong.
+    pub fn says_that_it_is_at(&self, name: &str, place: Place) {
+        self.said_to_be_at
+            .lock()
+            .unwrap()
+            .push((name.to_owned(), place));
+    }
+
+    /// Says that the system refuses to open what is called `name` as a
+    /// file from an open folder.
+    pub fn is_refused_as_a_file(&self, name: &str) {
+        self.not_opened_as_files
+            .lock()
+            .unwrap()
+            .push((name.to_owned(), false));
+    }
+
+    /// Says that the system refuses to open what is called `name` as a
+    /// file from an open folder, and says `words` when it does: what a
+    /// system says is not the program's to choose.
+    pub fn is_refused_as_a_file_with(&self, name: &str, words: &str) {
+        self.is_refused_as_a_file(name);
+        *self.refusal.lock().unwrap() = Some(words.to_owned());
+    }
+
+    /// Says that what is called `name` is opened as a file from an open
+    /// folder again, whatever was said of it before.
+    pub fn is_opened_as_a_file_again(&self, name: &str) {
+        self.not_opened_as_files
+            .lock()
+            .unwrap()
+            .retain(|(shut, _)| shut != name);
+    }
+
+    /// Says that another program holds what is called `name` back when
+    /// it is opened as a file from an open folder.
+    pub fn is_held_as_a_file(&self, name: &str) {
+        self.not_opened_as_files
+            .lock()
+            .unwrap()
+            .push((name.to_owned(), true));
+    }
+
+    /// Every name that was asked for as a file in an open folder since
+    /// the call before this one, with the name of the folder that it
+    /// was asked for in, in the order of the asking. The first call
+    /// begins the keeping and returns nothing.
+    pub fn asked_for_as_files(&self) -> Vec<(String, String)> {
+        self.asked_for
+            .lock()
+            .unwrap()
+            .replace(Vec::new())
+            .unwrap_or_default()
+    }
+
+    /// Says that whoever opens the place of a folder called `name` to
+    /// list it finds the folder at `path` there: what a folder is that
+    /// was swapped for another after its place was told.
+    pub fn is_another_folder_when_it_is_listed(&self, name: &str, path: &Path) {
+        self.listed_elsewhere
+            .lock()
+            .unwrap()
+            .push((name.to_owned(), path.to_path_buf()));
+    }
+
+    /// Says that this system has drives that the service can find by
+    /// itself, as Windows has.
+    pub fn has_drives_from_now_on(&self) {
+        self.drives.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Says that a folder called `name` is not opened to be listed at
+    /// its place: what a scan of the service would start at.
+    pub fn is_not_opened_to_be_listed(&self, name: &str) {
+        self.not_to_be_listed.lock().unwrap().push(name.to_owned());
+    }
+
+    /// Has `does` done before the service is told which drives this
+    /// computer has: a question that waits, for as long as `does`
+    /// does.
+    pub fn waits_before_it_names_the_drives(&self, does: impl Fn() + Send + Sync + 'static) {
+        self.before
+            .lock()
+            .unwrap()
+            .push(("drives".to_owned(), Arc::new(does)));
+    }
+
+    /// Has `does` done before a folder called `name` is opened to be
+    /// listed at its place: an opening that waits, for as long as
+    /// `does` does.
+    pub fn waits_where_it_is_opened_to_be_listed(
+        &self,
+        name: &str,
+        does: impl Fn() + Send + Sync + 'static,
+    ) {
+        self.before
+            .lock()
+            .unwrap()
+            .push((name.to_owned(), Arc::new(does)));
+    }
+
+    /// Has `does` done before a folder called `name` is opened at its
+    /// place, as a look at the list of folders to leave out opens one:
+    /// an opening that waits, for as long as `does` does.
+    pub fn waits_where_it_is_opened(&self, name: &str, does: impl Fn() + Send + Sync + 'static) {
+        self.before
+            .lock()
+            .unwrap()
+            .push((format!("opened: {name}"), Arc::new(does)));
+    }
+
+    /// What a test has done before the answer to `what`, done now.
+    /// Nothing of the stand-in is held while it is.
+    fn does_before(&self, what: &str) {
+        let does: Vec<Waits> = self
+            .before
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(before, _)| before == what)
+            .map(|(_, does)| Arc::clone(does))
+            .collect();
+        for does in does {
+            does();
+        }
     }
 
     /// Has `does` done whenever the service asks for a start, before
@@ -1207,6 +1480,13 @@ impl Places for Asked {
         if place.names.last().is_some_and(|name| hidden.contains(name)) {
             return Err(io::Error::other("the stand-in does not say"));
         }
+        let elsewhere = self.said_to_be_at.lock().unwrap();
+        if let Some((_, said)) = elsewhere
+            .iter()
+            .find(|(name, _)| place.names.last() == Some(name))
+        {
+            return Ok(said.clone());
+        }
         Ok(place)
     }
 
@@ -1225,6 +1505,28 @@ impl Tree for Asked {
     }
 
     fn file(&self, folder: &fs::File, name: &std::ffi::OsStr) -> Result<fs::File, Unopened> {
+        let written = name.to_string_lossy().into_owned();
+        if let Some(asked_for) = &mut *self.asked_for.lock().unwrap() {
+            let in_the_folder = self
+                .real
+                .place_of(folder)
+                .ok()
+                .and_then(|place| place.names.last().cloned())
+                .unwrap_or_default();
+            asked_for.push((in_the_folder, written.clone()));
+        }
+        let not_opened = self.not_opened_as_files.lock().unwrap();
+        match not_opened.iter().find(|(shut, _)| *shut == written) {
+            Some((_, true)) => return Err(Unopened::Held),
+            Some((_, false)) => {
+                let words = self.refusal.lock().unwrap().clone();
+                return Err(Unopened::Failed(io::Error::other(
+                    words.unwrap_or_else(|| "the stand-in does not open it".to_owned()),
+                )));
+            }
+            None => {}
+        }
+        drop(not_opened);
         self.real.file(folder, name)
     }
 }
@@ -1235,6 +1537,7 @@ impl System for Asked {
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let place = &self.on_the_disk(place);
         let name = place.names.last().cloned().unwrap_or_default();
+        self.does_before(&format!("opened: {name}"));
         if self.volumes_gone.lock().unwrap().contains(&name) {
             return Err(NotOpened::NoVolume);
         }
@@ -1263,7 +1566,67 @@ impl System for Asked {
     }
 
     fn open_to_list(&self, place: &Place) -> Result<fs::File, NotOpened> {
-        self.real.open_to_list(&self.on_the_disk(place))
+        let place = &self.on_the_disk(place);
+        let name = place.names.last().cloned().unwrap_or_default();
+        self.listed_at
+            .lock()
+            .unwrap()
+            .push((name.clone(), std::time::Instant::now()));
+        self.does_before(&name);
+        {
+            let mut held = self.held_to_be_listed.lock().unwrap();
+            if let Some(at) = held.iter().position(|(folder, _)| *folder == name) {
+                held[at].1 -= 1;
+                if held[at].1 == 0 {
+                    held.remove(at);
+                }
+                return Err(warden_service::places::held());
+            }
+        }
+        if self.not_to_be_listed.lock().unwrap().contains(&name) {
+            return Err(NotOpened::Failed(io::Error::other(
+                "the stand-in does not open it to be listed",
+            )));
+        }
+        let elsewhere = self.listed_elsewhere.lock().unwrap();
+        if let Some((_, path)) = elsewhere.iter().find(|(folder, _)| *folder == name) {
+            return self.real.open_to_list(&self.place_at(path));
+        }
+        self.real.open_to_list(place)
+    }
+
+    fn open_the_way(&self, place: &Place) -> Result<Vec<fs::File>, NotOpened> {
+        self.real.open_the_way(place)
+    }
+
+    fn content_is_elsewhere(&self, open: &fs::File) -> io::Result<bool> {
+        let name = self
+            .real
+            .place_of(open)
+            .ok()
+            .and_then(|place| place.names.last().cloned())
+            .unwrap_or_default();
+        let said = self.kept_elsewhere.lock().unwrap();
+        match said.iter().find(|(kept, _)| *kept == name) {
+            Some((_, true)) => Ok(true),
+            Some((_, false)) => Err(io::Error::other("the stand-in does not say")),
+            None => self.real.content_is_elsewhere(open),
+        }
+    }
+
+    fn has_drives(&self) -> bool {
+        self.drives.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn drives(&self) -> io::Result<Vec<Place>> {
+        self.does_before("drives");
+        match &*self.the_drives.lock().unwrap() {
+            Some(drives) => Ok(drives.clone()),
+            None if self.has_drives() => Err(io::Error::other(
+                "the stand-in does not say which drives there are",
+            )),
+            None => self.real.drives(),
+        }
     }
 
     fn start(&self, path: &Path) -> Result<Started, NotStarted> {
@@ -1405,6 +1768,169 @@ pub fn server_asking(
     system: Arc<dyn System>,
 ) -> (Arc<Server>, Arc<std::sync::Mutex<Vec<String>>>) {
     let (server, lines) = server_that_has_not_looked(scanner, config, folder, system);
+    server.look_at_the_list();
+    (server, lines)
+}
+
+/// A clock that a test turns: it shows what the test said last, for as
+/// long as the test says nothing else.
+pub struct Turned {
+    shows: std::sync::Mutex<Option<warden_service::clock::Reading>>,
+    /// The count of time that no setting of the clock moves, and what
+    /// the clock showed last in UTC.
+    steady: std::sync::Mutex<(Duration, Option<time::OffsetDateTime>)>,
+    /// Why the clock's local time is the time in UTC, if a test said
+    /// that it is: it stays so however the clock is turned.
+    not_local: std::sync::Mutex<Option<warden_service::clock::NotLocal>>,
+}
+
+/// The date and the time of day of `local`, as a point in time on a
+/// computer whose zone is UTC.
+fn in_utc(local: warden_service::schedules::Moment) -> time::OffsetDateTime {
+    time::PrimitiveDateTime::new(
+        local.date(),
+        time::Time::from_hms(local.at().hour(), local.at().minute(), 0).unwrap(),
+    )
+    .assume_utc()
+}
+
+impl Turned {
+    /// A clock that shows `local`, written as a moment is:
+    /// "2026-12-24 02:59".
+    pub fn at(local: &str) -> Arc<Self> {
+        let clock = Arc::new(Self {
+            shows: std::sync::Mutex::new(None),
+            steady: std::sync::Mutex::new((Duration::ZERO, None)),
+            not_local: std::sync::Mutex::new(None),
+        });
+        clock.turn_to(local);
+        clock
+    }
+
+    /// Time passes until the clock shows `local`. The time in UTC is
+    /// the same date and time of day, as on a computer whose zone is
+    /// UTC, and the count of time that no setting of a clock moves has
+    /// gone on by as much. If `local` is earlier than what the clock
+    /// showed, no time has passed, and somebody has set the clock
+    /// back.
+    pub fn turn_to(&self, local: &str) {
+        let local: warden_service::schedules::Moment = local.parse().unwrap();
+        let utc = in_utc(local);
+        let steady = {
+            let mut steady = self.steady.lock().unwrap();
+            if let Some(before) = steady.1 {
+                let passed = (utc - before).whole_seconds();
+                steady.0 += Duration::from_secs(u64::try_from(passed).unwrap_or(0));
+            }
+            steady.1 = Some(utc);
+            steady.0
+        };
+        *self.shows.lock().unwrap() = Some(warden_service::clock::Reading {
+            local,
+            utc,
+            steady,
+            not_local: *self.not_local.lock().unwrap(),
+        });
+    }
+
+    /// Somebody sets the clock to `local`, and no time passes: the
+    /// count of time that no setting of a clock moves stays where it
+    /// is.
+    pub fn is_set_to(&self, local: &str) {
+        let local: warden_service::schedules::Moment = local.parse().unwrap();
+        let utc = in_utc(local);
+        let steady = {
+            let mut steady = self.steady.lock().unwrap();
+            steady.1 = Some(utc);
+            steady.0
+        };
+        *self.shows.lock().unwrap() = Some(warden_service::clock::Reading {
+            local,
+            utc,
+            steady,
+            not_local: *self.not_local.lock().unwrap(),
+        });
+    }
+
+    /// What the clock shows at this moment, as a moment is written.
+    pub fn shown(&self) -> String {
+        self.shows
+            .lock()
+            .unwrap()
+            .map(|reading| reading.local.to_string())
+            .unwrap_or_default()
+    }
+
+    /// Has the clock say from now on why its local time is the time in
+    /// UTC, or that it is the computer's own again.
+    pub fn says_of_its_local_time(&self, not_local: Option<warden_service::clock::NotLocal>) {
+        *self.not_local.lock().unwrap() = not_local;
+        if let Some(reading) = &mut *self.shows.lock().unwrap() {
+            reading.not_local = not_local;
+        }
+    }
+
+    /// Has the clock show no time that a schedule could go by.
+    pub fn shows_nothing(&self) {
+        *self.shows.lock().unwrap() = None;
+    }
+}
+
+impl warden_service::clock::Clock for Turned {
+    fn look(&self) -> Option<warden_service::clock::Reading> {
+        *self.shows.lock().unwrap()
+    }
+}
+
+/// [`server_asking`] that goes by `clock` in place of the computer's
+/// own.
+pub fn server_by_the_clock(
+    scanner: Scanner,
+    config: Config,
+    folder: &Path,
+    system: Arc<dyn System>,
+    clock: Arc<dyn warden_service::clock::Clock>,
+) -> (Arc<Server>, Arc<std::sync::Mutex<Vec<String>>>) {
+    let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = Arc::clone(&lines);
+    let server = Arc::new(
+        Server::new(
+            scanner,
+            config,
+            Box::new(move |line| sink.lock().unwrap().push(line.to_owned())),
+        )
+        .asking(system)
+        .by_the_clock(clock)
+        .keeping_state_in(folder),
+    );
+    server.look_at_the_list();
+    (server, lines)
+}
+
+/// [`server_by_the_clock`] for a service that keeps its state as one
+/// does that runs with more rights than its callers: every file of the
+/// state is shown to `vet` before it is used, and the service keeps
+/// the look for the part that it reads again while it runs.
+pub fn server_by_the_clock_keeping_closed(
+    scanner: Scanner,
+    config: Config,
+    folder: &Path,
+    system: Arc<dyn System>,
+    clock: Arc<dyn warden_service::clock::Clock>,
+    vet: &warden_service::state::KeptVetting,
+) -> (Arc<Server>, Arc<std::sync::Mutex<Vec<String>>>) {
+    let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = Arc::clone(&lines);
+    let server = Arc::new(
+        Server::new(
+            scanner,
+            config,
+            Box::new(move |line| sink.lock().unwrap().push(line.to_owned())),
+        )
+        .asking(system)
+        .by_the_clock(clock)
+        .keeping_closed_state_in(folder, Arc::clone(vet)),
+    );
     server.look_at_the_list();
     (server, lines)
 }

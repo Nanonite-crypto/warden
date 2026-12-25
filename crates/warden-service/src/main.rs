@@ -25,7 +25,8 @@ use anyhow::{Context, bail};
 use clap::{Args, Parser, Subcommand};
 use warden_ipc::Endpoint;
 use warden_layers::{LayerArgs, Layers};
-use warden_service::{Config, Listener, Server, Stopper, serve};
+use warden_service::packages::ByWhereItIs;
+use warden_service::{Config, Listener, Server, Stopper, places, serve};
 
 /// Exit code for errors.
 const EXIT_ERROR: u8 = 2;
@@ -159,16 +160,22 @@ fn run(args: &RunArgs) -> anyhow::Result<()> {
         Some(name) => Endpoint::new(name)?,
         None => Endpoint::console()?,
     };
-    let scanner = warden_layers::scanner(
+    // A scan on a schedule reads with the service's own rights and
+    // goes by no name, so its check of who signed a file is given the
+    // way to a file's package that goes by where the open file is. No
+    // other scan asks it.
+    let way = Arc::new(ByWhereItIs::new(places::of_this_computer()).telling(Arc::new(say)));
+    let scanner = warden_layers::scanner_with_packages_by_place(
         &Layers::from(&args.layers),
         args.threads.unwrap_or(0),
         Vec::new(),
+        way.clone(),
     )?;
     let config = Config {
         max_scans: args.max_scans,
         ..Config::default()
     };
-    let server = Server::new(scanner, config, Box::new(say));
+    let server = Server::new(scanner, config, Box::new(say)).counting_on(way);
     let server = Arc::new(match &args.state {
         Some(folder) => {
             folder_for_state(folder)?;
@@ -205,9 +212,20 @@ fn run(args: &RunArgs) -> anyhow::Result<()> {
     say(
         "Warden's service runs in this terminal, with the rights of the user who started it. Ctrl-C stops it.",
     );
+    if args.state.is_some() {
+        // A scan on a schedule is nobody's, so it is among the scans of
+        // the administrators in the history, also at this service:
+        // whoever runs it without an administrator's rights reads such
+        // a scan here.
+        say(
+            "Scans that it runs on a schedule are written here, and to the history among the scans of the administrators.",
+        );
+    }
 
-    // Beside the callers, and not before them.
+    // Beside the callers, and not before them: the look at the list,
+    // and the looks at the clock that the schedules go by.
     server.look_at_the_list_beside_the_callers();
+    server.look_at_the_clock_beside_the_callers();
     serve(&server, &listener).context("the service stopped taking callers")?;
     say("Stopped.");
     Ok(())

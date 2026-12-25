@@ -18,8 +18,9 @@ use serde_json::Value;
 use crate::connection::{Connection, Error};
 use crate::message::{
     ClientMessage, ErrorCode, Exclusions, History, PROTOCOL, Progress, Record, ReportList,
-    ServerMessage, Setting, Settings, Status,
+    Schedules, ServerMessage, Setting, Settings, Status, ToScan,
 };
+use crate::schedule::{Days, TimeOfDay};
 
 /// Why a request did not get its answer.
 #[derive(Debug, thiserror::Error)]
@@ -400,6 +401,64 @@ impl<S: Read + Write> Client<S> {
         }
     }
 
+    /// The scans that are set for a time of day. Every caller is told
+    /// when each runs and how much it scans, and a caller that may set
+    /// one is told which folders they name.
+    ///
+    /// # Errors
+    ///
+    /// If the connection fails, or the service refuses.
+    pub fn schedules(&mut self) -> Result<Schedules, ClientError> {
+        let id = self.next_id();
+        self.connection.send(&ClientMessage::Schedules { id })?;
+        self.schedules_answer(id)
+    }
+
+    /// Sets a scan of `what` for the time of day `at`, on `days`, by
+    /// the clock of the computer that the service runs on. The answer
+    /// is the schedules as they are after that, and names the number
+    /// that this one got.
+    ///
+    /// # Errors
+    ///
+    /// If the connection fails, or the service refuses: for a caller
+    /// that may not, a path that is no folder or that the service
+    /// could not scan, or when there are as many schedules as there
+    /// can be.
+    pub fn schedule(
+        &mut self,
+        days: Days,
+        at: TimeOfDay,
+        what: ToScan,
+    ) -> Result<Schedules, ClientError> {
+        let id = self.next_id();
+        self.connection
+            .send(&ClientMessage::Schedule { id, days, at, what })?;
+        self.schedules_answer(id)
+    }
+
+    /// Takes back the schedule that has the number `schedule`. The
+    /// answer is the schedules as they are after that, and names what
+    /// was taken back.
+    ///
+    /// # Errors
+    ///
+    /// If the connection fails, or the service refuses: for a caller
+    /// that may not, or a number that no schedule has.
+    pub fn unschedule(&mut self, schedule: u64) -> Result<Schedules, ClientError> {
+        let id = self.next_id();
+        self.connection
+            .send(&ClientMessage::Unschedule { id, schedule })?;
+        self.schedules_answer(id)
+    }
+
+    fn schedules_answer(&mut self, id: u64) -> Result<Schedules, ClientError> {
+        match self.answer(id)? {
+            ServerMessage::Schedules { schedules, .. } => Ok(schedules),
+            other => Err(unexpected(&other)),
+        }
+    }
+
     /// The one answer to a request that has one. An `error` becomes an
     /// error, and an answer to another request too.
     fn answer(&mut self, id: u64) -> Result<ServerMessage, ClientError> {
@@ -419,6 +478,7 @@ impl<S: Read + Write> Client<S> {
             | ServerMessage::Changes { id: about, .. }
             | ServerMessage::History { id: about, .. }
             | ServerMessage::Exclusions { id: about, .. }
+            | ServerMessage::Schedules { id: about, .. }
                 if *about == id =>
             {
                 Ok(message)
@@ -479,6 +539,7 @@ fn unexpected(message: &ServerMessage) -> ClientError {
         ServerMessage::Changes { .. } => "changes",
         ServerMessage::History { .. } => "history",
         ServerMessage::Exclusions { .. } => "exclusions",
+        ServerMessage::Schedules { .. } => "schedules",
         ServerMessage::Error { .. } => "error",
     };
     ClientError::Unexpected(format!("a message of the kind {kind:?}"))
@@ -812,6 +873,8 @@ mod tests {
                         exclusions: None,
                         exclusions_resting: None,
                         exclusions_open: None,
+                        schedules: None,
+                        scheduled: Vec::new(),
                         notes: Vec::new(),
                         caller: None,
                     },
@@ -911,6 +974,132 @@ mod tests {
         assert_eq!(refused.code(), Some(ErrorCode::NeedsAdministrator));
         assert!(matches!(
             client.exclusions(),
+            Err(ClientError::Unexpected(_))
+        ));
+        service.join().unwrap();
+    }
+
+    #[test]
+    fn the_requests_about_schedules_get_their_answers() {
+        use crate::message::Scheduled;
+
+        let schedule = |id: u64| Scheduled {
+            id,
+            days: Days::Daily,
+            at: TimeOfDay::new(3, 0).unwrap(),
+            everything: true,
+            folders: 0,
+            named: None,
+            set: None,
+            by: None,
+            runs: None,
+        };
+        let (mut client, service) = against(move |mut connection| {
+            let answer = |id, schedules| ServerMessage::Schedules { id, schedules };
+            // What is asked, in the order in which the test asks it,
+            // each answered with what says which request it answers.
+            let ClientMessage::Schedules { id } = connection.receive().unwrap() else {
+                panic!("not the schedules");
+            };
+            connection
+                .send(&answer(
+                    id,
+                    Schedules {
+                        schedules: vec![schedule(1)],
+                        ..Schedules::default()
+                    },
+                ))
+                .unwrap();
+            let ClientMessage::Schedule { id, days, at, what } = connection.receive().unwrap()
+            else {
+                panic!("not a schedule to set");
+            };
+            assert_eq!(days, Days::Sunday);
+            assert_eq!(at, TimeOfDay::new(4, 30).unwrap());
+            assert_eq!(what, ToScan::Folders(vec!["/games".to_owned()]));
+            connection
+                .send(&answer(
+                    id,
+                    Schedules {
+                        schedules: vec![schedule(1), schedule(2)],
+                        added: Some(2),
+                        ..Schedules::default()
+                    },
+                ))
+                .unwrap();
+            let ClientMessage::Unschedule {
+                id,
+                schedule: number,
+            } = connection.receive().unwrap()
+            else {
+                panic!("not a schedule to take back");
+            };
+            assert_eq!(number, 1);
+            connection
+                .send(&answer(
+                    id,
+                    Schedules {
+                        schedules: vec![schedule(2)],
+                        removed: Some(schedule(1)),
+                        ..Schedules::default()
+                    },
+                ))
+                .unwrap();
+            // A refusal, an answer to another request, and an answer of
+            // another kind.
+            let ClientMessage::Schedule { id, .. } = connection.receive().unwrap() else {
+                panic!("not a schedule to set");
+            };
+            connection
+                .send(&ServerMessage::Error {
+                    id,
+                    code: ErrorCode::NeedsAdministrator,
+                    message: "not for this caller".to_owned(),
+                })
+                .unwrap();
+            let ClientMessage::Schedules { id } = connection.receive().unwrap() else {
+                panic!("not the schedules");
+            };
+            connection
+                .send(&answer(id + 1, Schedules::default()))
+                .unwrap();
+            let ClientMessage::Unschedule { id, .. } = connection.receive().unwrap() else {
+                panic!("not a schedule to take back");
+            };
+            connection
+                .send(&ServerMessage::Exclusions {
+                    id,
+                    exclusions: Exclusions::default(),
+                })
+                .unwrap();
+        });
+        assert_eq!(client.schedules().unwrap().schedules, [schedule(1)]);
+        let set = client
+            .schedule(
+                Days::Sunday,
+                TimeOfDay::new(4, 30).unwrap(),
+                ToScan::Folders(vec!["/games".to_owned()]),
+            )
+            .unwrap();
+        assert_eq!(set.added, Some(2));
+        assert_eq!(set.schedules.len(), 2);
+        let taken_back = client.unschedule(1).unwrap();
+        assert_eq!(taken_back.removed, Some(schedule(1)));
+        assert_eq!(taken_back.schedules, [schedule(2)]);
+        let refused = client
+            .schedule(
+                Days::Daily,
+                TimeOfDay::new(3, 0).unwrap(),
+                ToScan::Everything,
+            )
+            .unwrap_err();
+        assert_eq!(refused.code(), Some(ErrorCode::NeedsAdministrator));
+        assert!(matches!(
+            client.schedules(),
+            Err(ClientError::Unexpected(_))
+        ));
+        assert!(matches!(
+            client.unschedule(7),
             Err(ClientError::Unexpected(_))
         ));
         service.join().unwrap();

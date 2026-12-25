@@ -1012,7 +1012,7 @@ fn the_report_serialises_to_the_documented_json_shape() {
     let report = scan(&scanner, dir.path());
     let json = serde_json::to_value(&report).unwrap();
 
-    assert_eq!(json["schema"], 8);
+    assert_eq!(json["schema"], 9);
     assert_eq!(json["archives"], true);
     assert_eq!(json["engine_version"], env!("CARGO_PKG_VERSION"));
     assert!(json["started_at"].as_str().unwrap().contains('T'));
@@ -1295,21 +1295,413 @@ impl ScanObserver for CancelAtFirstProgress<'_> {
 /// without writing to it reads as zeros, and takes seconds to hash. A
 /// tenth of a second in, a scan is in the middle of it.
 fn a_gigabyte_that_was_never_written(dir: &Path) {
-    let path = dir.join("large.bin");
-    let large = fs::File::create(&path).unwrap();
-    // On Windows a file that is made longer has its room set aside unless
-    // it is marked as sparse first. If that does not work the file takes
-    // a gigabyte for the moment of the test, and is no less a test.
+    a_file_that_was_never_written(&dir.join("large.bin"), 1 << 30).unwrap();
+}
+
+/// A file of `len` bytes at `path` that was never written.
+///
+/// # Errors
+///
+/// If the system does not make the file that long: on Windows a file
+/// that is made longer has its room set aside unless it is marked as
+/// sparse first, and where that mark cannot be set, the disk has to
+/// have the room.
+fn a_file_that_was_never_written(path: &Path, len: u64) -> std::io::Result<()> {
+    let file = fs::File::create(path)?;
     #[cfg(windows)]
     {
         let _ = std::process::Command::new("fsutil")
             .args(["sparse", "setflag"])
-            .arg(&path)
+            .arg(path)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status();
     }
-    large.set_len(1 << 30).unwrap();
+    file.set_len(len)
+}
+
+/// Whether a report names `name` as a file that is larger than a scan
+/// reads, and what it says of it.
+fn too_large<'a>(report: &'a ScanReport, name: &str) -> Option<&'a str> {
+    report
+        .skipped
+        .iter()
+        .find(|skipped| {
+            skipped.path.ends_with(name) && skipped.reason == SkipReason::TooLargeToRead
+        })
+        .map(|skipped| skipped.detail.as_str())
+}
+
+/// A file that is larger than a scan reads is passed over, the report
+/// names it, and the scan goes on: a file is hostile input like an
+/// archive is, and a scan does not stay at one for as long as whoever
+/// made it likes. A file of exactly as many bytes is read. So it is by
+/// each of the two ways to walk, with a detector that reads content and
+/// without one, and whether the bound lies above the limit for content
+/// or below it.
+#[test]
+fn a_file_that_is_larger_than_a_scan_reads_is_passed_over_and_the_scan_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let small = fixture(31, 300);
+    let exact = fixture(32, 4096);
+    let large = fixture(33, 4097);
+    write(&dir.path().join("a small.bin"), &small);
+    write(&dir.path().join("exact.bin"), &exact);
+    write(&dir.path().join("large.bin"), &large);
+    write(&dir.path().join("z last.bin"), &fixture(34, 10));
+    // Both would be reported if they were read.
+    let threats: [(&[u8], &str, Category); 2] = [
+        (&exact, "Test.Exact", Category::Malware),
+        (&large, "Test.Large", Category::Malware),
+    ];
+
+    for (reads_content, max_content_bytes) in [(false, 1 << 20), (true, 1 << 20), (true, 1024)] {
+        // The unpacking of archives reads content like a detector
+        // that does: without either, a file is only hashed.
+        let options = ScanOptions {
+            max_content_bytes,
+            max_file_bytes: 4096,
+            archives: warden_engine::ArchiveOptions {
+                enabled: reads_content,
+                ..warden_engine::ArchiveOptions::default()
+            },
+            ..ScanOptions::default()
+        };
+        let mut builder =
+            Scanner::builder().detector(HashDetector::with_database(database(&threats)));
+        if reads_content {
+            builder = builder.detector(MarkerDetector);
+        }
+        let scanner = builder.options(options).build();
+        let tree = ByNames::new();
+        let by_paths = scan(&scanner, dir.path());
+        let on_what_is_open = scanner
+            .scan_open_folders(
+                vec![tree.start(dir.path())],
+                &tree,
+                &mut NoObserver,
+                &CancelToken::new(),
+                None,
+                DEEP_ENOUGH,
+            )
+            .unwrap();
+        for report in [&by_paths, &on_what_is_open] {
+            let which = format!("content {reads_content}, limit {max_content_bytes}: {report:#?}");
+            // The three others were read, the one after it among them.
+            assert_eq!(report.stats.files_scanned, 3, "{which}");
+            assert_eq!(report.stats.bytes_scanned, 300 + 4096 + 10, "{which}");
+            assert_eq!(report.stats.files_skipped, 1, "{which}");
+            assert_eq!(
+                report.stats.skipped_by_reason[&SkipReason::TooLargeToRead],
+                1,
+                "{which}"
+            );
+            assert_eq!(
+                too_large(report, "large.bin"),
+                Some("it has 4097 bytes, and a scan reads no file of more than 4096"),
+                "{which}"
+            );
+            // The file at the bound was read to its end: its hash is
+            // what found it. The one over it was not, so nothing did.
+            assert_eq!(report.detections.len(), 1, "{which}");
+            assert!(report.detections[0].path.ends_with("exact.bin"), "{which}");
+            assert_eq!(report.detections[0].size, 4096, "{which}");
+            // Below the bound and over the limit for content, a file
+            // is still checked by its hash, and says so.
+            assert_eq!(
+                report.stats.files_partially_scanned,
+                u64::from(reads_content && max_content_bytes == 1024),
+                "{which}"
+            );
+        }
+    }
+}
+
+/// A file of a terabyte that holds nothing takes a second to make, and
+/// would take a scan hours to read. It is left before its first byte:
+/// the system says how large the open file is.
+#[test]
+fn a_terabyte_that_was_never_written_is_left_before_its_first_byte() {
+    let dir = tempfile::tempdir().unwrap();
+    write(&dir.path().join("a small.bin"), &fixture(35, 300));
+    let path = dir.path().join("huge.bin");
+    // Where the file cannot be marked as one that takes no room, it is
+    // as large as the disk has room for, if that is more than a scan
+    // reads.
+    let Some(len) = [1u64 << 40, 5 << 30]
+        .into_iter()
+        .find(|len| a_file_that_was_never_written(&path, *len).is_ok())
+    else {
+        println!("not run: this disk does not take a file of more than a scan reads");
+        return;
+    };
+    println!("a file of {len} bytes that was never written");
+    let scanner = hash_scanner(&[], ScanOptions::default());
+    let started = std::time::Instant::now();
+    let report = scan(&scanner, dir.path());
+    let took = started.elapsed();
+    assert_eq!(report.stats.files_scanned, 1, "{report:#?}");
+    assert_eq!(report.stats.bytes_scanned, 300);
+    assert_eq!(
+        too_large(&report, "huge.bin").map(str::to_owned),
+        Some(format!(
+            "it has {len} bytes, and a scan reads no file of more than 4294967296"
+        ))
+    );
+    // Not read: a terabyte takes longer than this on any disk.
+    assert!(took < Duration::from_secs(60), "{took:?}");
+    println!("passed over in {took:?}");
+}
+
+/// What the system says of a file's size is not all that there is: a
+/// file can grow while it is read, and some say nothing true of
+/// themselves. A file from which more comes than a scan reads is left
+/// where that shows. Linux has files that say they are empty and are
+/// not.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_from_which_more_comes_than_the_system_says_is_left_where_that_shows() {
+    let says_nothing = Path::new("/proc/self/status");
+    assert_eq!(fs::metadata(says_nothing).unwrap().len(), 0);
+    let there = fs::read(says_nothing).unwrap().len();
+    assert!(there > 64, "{there}");
+    let why = "more than 64 bytes came from it, which is as many as a scan reads of one file: \
+               it grew while it was read, or its size is not what the system says";
+    // Three ways through the reading, and the bound holds on each: a
+    // file that is only hashed; one whose content is kept and that
+    // goes over the bound within what is kept; and one that goes over
+    // it in the rest, which is hashed after what is kept.
+    for (reads_content, max_content_bytes) in [(false, 1 << 20), (true, 1 << 20), (true, 16)] {
+        let options = |max_file_bytes| ScanOptions {
+            max_content_bytes,
+            max_file_bytes,
+            archives: warden_engine::ArchiveOptions {
+                enabled: reads_content,
+                ..warden_engine::ArchiveOptions::default()
+            },
+            ..ScanOptions::default()
+        };
+        let scanner = |max_file_bytes| {
+            let mut builder =
+                Scanner::builder().detector(HashDetector::with_database(database(&[])));
+            if reads_content {
+                builder = builder.detector(CountingDetector);
+            }
+            builder.options(options(max_file_bytes)).build()
+        };
+        let which = format!("content {reads_content}, limit {max_content_bytes}");
+        let bounded = scanner(64);
+        assert_eq!(
+            bounded.session().scan_file(says_nothing).unwrap_err(),
+            (SkipReason::TooLargeToRead, why.to_owned()),
+            "{which}"
+        );
+        // With room for it, it is read.
+        let roomy = scanner(1 << 20);
+        let read = roomy.session().scan_file(says_nothing).unwrap();
+        assert!(read.size > 64, "{which}: {read:?}");
+    }
+}
+
+/// A detector that reads content and says nothing.
+#[cfg(target_os = "linux")]
+struct CountingDetector;
+
+#[cfg(target_os = "linux")]
+impl Detector for CountingDetector {
+    fn id(&self) -> &'static str {
+        "counting"
+    }
+
+    fn needs_content(&self) -> bool {
+        true
+    }
+
+    fn session(&self) -> Box<dyn Session + '_> {
+        Box::new(self)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Session for &CountingDetector {
+    fn inspect(&mut self, _file: &FileView<'_>) -> Result<Vec<Finding>, DetectorError> {
+        Ok(Vec::new())
+    }
+}
+
+/// What a scan's token showed each time the scan said how it is going.
+struct Watching<'a> {
+    token: &'a CancelToken,
+    steps: Vec<u64>,
+    at_work: Vec<Vec<PathBuf>>,
+    /// At which reading the scan is told to stop.
+    stop_at: usize,
+}
+
+impl ScanObserver for Watching<'_> {
+    fn on_progress(&mut self, _progress: &Progress) {
+        self.steps.push(self.token.steps());
+        self.at_work.push(self.token.at_work());
+        if self.steps.len() == self.stop_at {
+            self.token.cancel();
+        }
+    }
+}
+
+/// Whoever watches over a scan from another thread sees that it moves
+/// by the steps that its token counts, also while one large file is
+/// being read; and from a token that was made for that, which file the
+/// scan is at. So it is by each of the two ways to walk.
+#[test]
+fn a_scan_counts_its_steps_and_a_watched_token_knows_which_file_it_is_at() {
+    let dir = tempfile::tempdir().unwrap();
+    a_gigabyte_that_was_never_written(dir.path());
+    // Without the unpacking of archives nothing reads content, so the
+    // file is read in the small pieces of its hashing from its first
+    // byte. With it, the part of a file that is kept for the detectors
+    // comes first, in larger pieces, which another test counts.
+    let scanner = hash_scanner(
+        &[],
+        ScanOptions {
+            threads: 1,
+            archives: warden_engine::ArchiveOptions {
+                enabled: false,
+                ..warden_engine::ArchiveOptions::default()
+            },
+            ..ScanOptions::default()
+        },
+    );
+    for on_what_is_open in [false, true] {
+        let token = CancelToken::watched();
+        let mut watching = Watching {
+            token: &token,
+            steps: Vec::new(),
+            at_work: Vec::new(),
+            stop_at: 3,
+        };
+        let report = if on_what_is_open {
+            let tree = ByNames::new();
+            scanner
+                .scan_open_folders(
+                    vec![tree.start(dir.path())],
+                    &tree,
+                    &mut watching,
+                    &token,
+                    None,
+                    DEEP_ENOUGH,
+                )
+                .unwrap()
+        } else {
+            scanner
+                .scan(&[dir.path().to_path_buf()], &mut watching, &token)
+                .unwrap()
+        };
+        assert!(report.cancelled, "{on_what_is_open}");
+        let Watching { steps, at_work, .. } = watching;
+        // While the one file was read, every reading was more than the
+        // one before it: a piece read is a step.
+        assert!(steps.len() >= 3, "{steps:?}");
+        assert!(
+            steps[..3].windows(2).all(|pair| pair[0] < pair[1]),
+            "{on_what_is_open}: {steps:?}"
+        );
+        // And the scan was at that file, and at nothing else.
+        for at in &at_work[..3] {
+            assert_eq!(at.len(), 1, "{on_what_is_open}: {at_work:?}");
+            assert!(at[0].ends_with("large.bin"), "{on_what_is_open}: {at:?}");
+        }
+        // When it has ended, it is at nothing.
+        assert!(token.at_work().is_empty());
+    }
+
+    // A plain token counts the steps of its scan and keeps no list.
+    let plain = CancelToken::new();
+    let mut watching = Watching {
+        token: &plain,
+        steps: Vec::new(),
+        at_work: Vec::new(),
+        stop_at: 2,
+    };
+    scanner
+        .scan(&[dir.path().to_path_buf()], &mut watching, &plain)
+        .unwrap();
+    assert!(watching.steps[0] > 0 && watching.steps[0] < watching.steps[1]);
+    assert!(watching.at_work.iter().all(Vec::is_empty));
+}
+
+/// The part of a file that is kept for the detectors is read a piece
+/// of four megabytes at a time, and each piece is a step of the scan:
+/// a file that is slow to come is seen to move, where its content used
+/// to be one step however long it took.
+#[test]
+fn the_content_of_a_file_is_read_in_pieces_and_each_is_a_step() {
+    // The size of a piece, which is the engine's own to say.
+    const PIECE: u64 = 4 * 1024 * 1024;
+    // Archives are unpacked, so the content of every file is kept.
+    let scanner = hash_scanner(
+        &[],
+        ScanOptions {
+            threads: 1,
+            ..ScanOptions::default()
+        },
+    );
+    let steps_of_a_scan_of = |bytes: u64| {
+        let dir = tempfile::tempdir().unwrap();
+        a_file_that_was_never_written(&dir.path().join("content.bin"), bytes).unwrap();
+        let token = CancelToken::new();
+        let report = scanner
+            .scan(&[dir.path().to_path_buf()], &mut NoObserver, &token)
+            .unwrap();
+        assert_eq!(report.stats.files_scanned, 1, "{bytes}");
+        assert!(report.skipped.is_empty(), "{bytes}: {:?}", report.skipped);
+        token.steps()
+    };
+    // Up to a piece, the content is one step, as it is for a file that
+    // holds nothing.
+    let of_one_piece = steps_of_a_scan_of(1);
+    assert_eq!(steps_of_a_scan_of(0), of_one_piece);
+    assert_eq!(steps_of_a_scan_of(PIECE - 1), of_one_piece);
+    // A whole piece has one more after it, which is empty and says
+    // that the first was the last. And two pieces and a byte are three.
+    assert_eq!(steps_of_a_scan_of(PIECE), of_one_piece + 1);
+    assert_eq!(steps_of_a_scan_of(2 * PIECE + 1), of_one_piece + 2);
+}
+
+/// A scan of small files takes a step for every name that it lists and
+/// for every result that it counts, so a tree of many files that hold
+/// nothing is a scan that moves.
+#[test]
+fn a_scan_of_files_that_hold_nothing_takes_steps() {
+    let dir = tempfile::tempdir().unwrap();
+    for number in 0..20 {
+        write(&dir.path().join(format!("empty {number}")), b"");
+    }
+    fs::create_dir(dir.path().join("a folder with nothing in it")).unwrap();
+    let scanner = hash_scanner(&[], ScanOptions::default());
+    let token = CancelToken::new();
+    scanner
+        .scan(&[dir.path().to_path_buf()], &mut NoObserver, &token)
+        .unwrap();
+    // A name listed, a file begun, its content read and a result
+    // counted, for each of the twenty: four steps a file, and a few
+    // for the folders. Fewer than eighty would be a kind of step that
+    // is not counted.
+    let by_paths = token.steps();
+    assert!((80..100).contains(&by_paths), "{by_paths}");
+    let tree = ByNames::new();
+    let token = CancelToken::new();
+    scanner
+        .scan_open_folders(
+            vec![tree.start(dir.path())],
+            &tree,
+            &mut NoObserver,
+            &token,
+            None,
+            DEEP_ENOUGH,
+        )
+        .unwrap();
+    let on_what_is_open = token.steps();
+    assert!((80..100).contains(&on_what_is_open), "{on_what_is_open}");
 }
 
 #[test]

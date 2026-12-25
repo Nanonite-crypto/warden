@@ -289,7 +289,7 @@ struct Unchecked {
 }
 
 /// Whether `name` can be one name on the way to a folder.
-fn is_a_name(name: &str) -> bool {
+pub(crate) fn is_a_name(name: &str) -> bool {
     !name.is_empty()
         && name != "."
         && name != ".."
@@ -304,6 +304,15 @@ impl TryFrom<Unchecked> for List {
     /// written. What is wrong makes the file unusable, and then no
     /// folder is left out.
     fn try_from(read: Unchecked) -> Result<Self, String> {
+        // The service comes to that number after more folders than
+        // anybody names, so a file that has it was written by hand. The
+        // number after it does not exist, and the next folder would
+        // need it.
+        if read.next == u64::MAX {
+            return Err(
+                "the next number that it would give out is the last that there is".to_owned(),
+            );
+        }
         if read.folders.len() > MAX_FOLDERS {
             return Err(format!(
                 "it has {} folders, and the list takes {MAX_FOLDERS}",
@@ -1442,6 +1451,15 @@ mod tests {
             let error = list(json!([wrong]), 2).unwrap_err().to_string();
             assert!(error.contains(why), "{error}");
         }
+        // The last number that there is has none after it for the
+        // next folder. The one before it is a number like any other,
+        // and the folder that is named then gets it.
+        let error = list(json!([good]), u64::MAX).unwrap_err().to_string();
+        assert!(error.contains("the last that there is"), "{error}");
+        assert_eq!(
+            list(json!([good]), u64::MAX - 1).unwrap().folders().len(),
+            1
+        );
         // The same folder twice, by its number in the list or by its
         // own.
         let second = with("id", json!(2));
@@ -1527,6 +1545,14 @@ mod tests {
         }
 
         fn open_to_list(&self, _place: &Place) -> Result<File, NotOpened> {
+            unreachable!("not asked here")
+        }
+
+        fn open_the_way(&self, _place: &Place) -> Result<Vec<File>, NotOpened> {
+            unreachable!("not asked here")
+        }
+
+        fn content_is_elsewhere(&self, _open: &File) -> std::io::Result<bool> {
             unreachable!("not asked here")
         }
 

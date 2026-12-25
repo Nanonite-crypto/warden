@@ -1198,6 +1198,7 @@ Warden's service was stopped and is not installed any more.
 |---|---|
 | Every system | The log: a line has its time and stays one line, whatever line breaks and control characters are in the text; the file and the one put aside never pass the limit, over two hundred lines into a file that has room for ten; a log that was full is put aside by the next run; a line that is too long is cut between two characters. The limits of the installed service, and what they do in a conversation: a user is turned away at the ninth connection while another is taken, and a caller that lends no rights gets no scan. `warden-service service` started by hand says that only Windows' service manager starts it so, and ends |
 | Every system, behind a real endpoint | A service that was told to stop before it waited for its first caller stops. Sixty callers that come and go without a word, more than the failures in a row that the service takes, do it no harm. With the variable `WARDEN_ENDPOINT` set and no service installed, the command line goes where the variable says |
+| Every system, reading only | [The second kit's script](#the-second-kit-for-the-virtual-machine-rehearsed), `tests/schedule_kit.rs`: the same for it, and besides the words of the service's log that it looks for and the fields of the service's answers that it reads |
 | Every system, reading only | The kit's script for the virtual machine names what the installer makes by the installer's own names, and is plain ASCII with Windows' line endings. No command line that it hands to `cmd.exe` has a parenthesis that `cmd.exe` would take for its own: the fault that stopped [the kit's first rehearsal](#the-kit-for-the-virtual-machine-rehearsed), and which shows only on Windows and only when the line runs |
 | Every system | A caller that the connection says runs below the level of an ordinary program is refused before it is heard and has no place. Two hundred and fifty of them leave three lines in the log, for the first, the tenth and the hundredth, and the service's two places are still there for others afterwards |
 | Windows, on every machine | A program at the low level cannot open a pipe of either kind, for the users or for the owner alone, the way a caller does that wants something: Windows says "Access is denied". The caller is the test itself, on a thread that takes on a copy of its own identity at that level, which changes nothing on the machine. A copy at the test's own level gets in, so the level is the only difference. Opened only to read, Windows lets the program at the low level in, and then the service lets it go: [see below](#a-caller-from-the-low-level-that-only-reads) |
@@ -3709,6 +3710,12 @@ lists a folder that changes.
 
 ### The way to a file's package, tried
 
+*The way is built since: [the section after this one](#the-way-to-a-files-package)
+has its tests. What follows is the trial that went before it, as it
+was. Its first half is gone with the copy of the way that it carried,
+and the way itself is run in its place. Its second half, with the
+installed service, stands as it is described here.*
+
 A trial, and no test of anything that is built. The layout of the
 scheduled scans has a way for a scan that goes by no name to a file's
 package all the same
@@ -3792,6 +3799,823 @@ for either, and the review of the layout tried both on a Windows 11.
 And an app of the kind that a person installs: the three packages that
 were tried in the folder of the Store's apps are libraries that apps
 share.
+
+### The way to a file's package
+
+A scan that the service makes with its own rights goes by no name, so
+the check of who signed a file cannot find a file's package by the
+folders above the file's path. The service has another way to one,
+by where the open file is
+([TRUST.md](TRUST.md#package), and
+[ROADMAP.md](ROADMAP.md#the-third-part-of-it-so-far) for how it was
+built). A scan on a schedule goes this way since
+[the scheduler's first cut](#the-schedulers-first-cut), with which the
+service's programs hand the way to their check. These are the tests of
+the way by itself, and of the check with it.
+
+| Where | What is tested |
+|---|---|
+| The check's crate: 3 unit tests of the check, 2 of the package's files | With a way that says what the test tells it to. A check that goes by no name asks the way, about the file as the scan handed it over, reads what it is handed, and says where the package is as the way says it; a check that may go by a name does not ask it. What the way comes to is held against the bytes: a name that the block map does not have, other bytes, a signature that Windows does not accept and one of somebody else, the files that describe a package, the two files the wrong way round, and another file in the place of the block map. "No package" and a search that ended are two answers, each with its words, and a file that another route vouches for is not asked about. The two files are read up to their bounds and no further, by a name and when they are handed over open; and the search by names asks 32 folders and not a 33rd |
+| The way, with the computer's own answers and a stand-in where the computer cannot be made to give one: `tests/packages.rs`, 10 tests on every system | Every folder on the way to a place, by where each says that it is. The nearest folder with both files, from the folder itself and from two below; one of the two files, whichever; a folder that is only called as a package's is; and which names were asked for, in which folders, one by one. A folder under either name. A name that is refused, and one that is held. A file that the system does not place, or places where nothing is, where a file is, where a link is, behind a link, on a volume that is not there, at the top of a volume. The 32nd folder and the 33rd. A file with two names, one of them outside the package. A folder whose content is kept elsewhere: the file's own, one above, the package's own, each asked before a name is asked for in it and then not asked for one; a folder that does not say; and a file of the two that is kept elsewhere, or does not say. What a log is told: why and then where, for a search that ended and for no other, the first eight and then a count, which begins anew when it is taken. And one scan with the program's own rights, on what is open, in which every file has a finding that gives way: the file of a signed package is cleared, a file with the same bytes outside it and a file that was added to its folder are reported, and without the way nothing is cleared |
+| The same file, 3 tests on systems other than Windows | A link under either name ends the search, to a file, to a folder and to nothing, in the file's own folder and one and two above. A folder on the way that may be passed through and not listed is passed: by a user who is not the system's administrator, since that one may list it anyway, and the test says so where it was not run. And a line of the log is fit to print: a folder whose name turns the direction of text or breaks the line, a path that is longer than a line shows of one, and words of the system's that are not fit either |
+| The same file, 6 tests on Windows | A junction and a symbolic link for a folder under one of the two names, to a folder, to a file and to nothing, after which the search goes on; a symbolic link for a file, after which it ends. A file of the two that the test marks as not on this disk, and a folder that it marks so. The test says so if Windows does not let a program mark a folder; on CI's Windows it did. The two files under their names in other letters. A folder above the file and the package's own folder, each held by a program that shares it with nobody: neither can be opened to be listed, and the way passes both. The whole check with Windows itself and no stand-in, on the signed package that CI makes for the tests of the check: the same signer as by names, the place written from where the package really is, a changed file and an added one refused. And, on a machine for tests, the way on the packages of the Store that Windows names there |
+
+The last of them is what the first half of [the trial](#the-way-to-a-files-package-tried)
+was, with the way itself. For at most three packages in the folder of
+the Store's apps and one elsewhere, a file beside the two files and one
+below them is opened by its path. The way is asked for its package,
+what it says is held against what the path says, and the whole check is
+asked by no name. It prints every answer, in lines that begin with
+`WAY`. It asserts two things and no more, since what a Windows has installed
+is not this project's to say: that the way came to the package that the
+path says for at least one file, if any could be opened; and that
+wherever it came to the package that the path says, the check says of
+the file what the search by names says of it.
+
+**What CI's Windows said**, in the run of `8cfb463`: the first run of
+these tests on a Windows, and of the way on one. All 14 tests of the
+file passed, the five for Windows among them, and the rows about a
+symbolic link were run: the test could make one there.
+
+- *With Windows itself, on the package that CI makes* and signs with a
+  publisher of its own. For a text file, for a program that is not
+  signed itself and for the block map, the package route found a
+  signature that holds, of that publisher, with its certificate looked
+  up, and wrote the package's place from where the folder really is.
+  None of the three is trusted: that publisher is on no list. The
+  signature file is vouched for by nothing, a file that was changed
+  after the signing "is not the one that the block map of its package
+  describes", and of one that was added "the block map of the file's
+  package does not list the file".
+- *On the packages of the Store.* Windows named 50 folders, each with
+  both files, 13 of them in the folder of the Store's apps. Of 8 files
+  in 4 packages, 3 of them in that folder, the way came to a package
+  for all 8, and for all 8 to the one that the path says: the count
+  that the trial had with its copy of the way. The three packages in
+  the folder of the Store's apps are libraries that apps share. Of the
+  two files that were tried in each, the block map and the catalogue of
+  the package's programs, the check said by no name: trusted, signed
+  for Microsoft Corporation, found in the signature of the file's
+  package, by a chain that ends in a root certificate of Microsoft's
+  and whose certificates were looked up. The fourth package is an app
+  of Windows itself, in Windows' own folder. Its block map is trusted
+  as Microsoft Windows. A picture in a folder of it is not: that
+  package's block map does not list the file. The way came to the
+  package for it as for the others, and it is the package that does
+  not vouch for it.
+- *What the search by names says of those eight files* was not asked
+  in that run. The test asks it since, and in the run of `ed7e228` the
+  package route found the same by both ways for all 8: for the seven,
+  the same signer, and for the picture, that the block map does not
+  list it. In that run the comparison was only printed. A review
+  pointed out that a difference would then pass unseen, so it is
+  asserted now, for every file for which the way comes to the package
+  that the path says.
+- *In the run of `ebd6f2d`*, the first with what the review of the
+  step asked for: all 16 tests of the file passed on Windows. The
+  assertion held for the same 8 files. The package with its two names
+  in other letters was found. And Windows did let the test mark a
+  folder as one whose content is not on this disk: the search ended at
+  that folder, with its sentence, where a moment before it had come to
+  the package above it. That is a folder with the mark and nothing
+  else of a folder that a cloud service fills in.
+
+**Changes to the code.** 71 were made on Linux. 51 were to the way, to
+the check's side of it and to the reading of the two files, and 20
+more to what the review of the step asked for, the question to a
+folder and the log's bound: each of the 20 makes a test fail. Of the
+51, 48 made a test fail when the list was first run. Of the other
+three:
+
+- *The search by names asked one folder fewer.* Nothing failed: its
+  bound never had a test. It has one now, in the check's crate.
+- *The folder at the end of the way was opened to be listed.* Nothing
+  fails for the user that the list is run as, who may list every
+  folder. The test of a folder that may be passed through closes the
+  file's own folder as well since then, and run by a user who is not
+  the administrator, as CI's Linux runs the tests, it fails with that
+  change.
+- *The top of everything was opened to be listed where it was only
+  held.* Nothing fails, and nothing can where everybody may list that
+  folder. Left as it is.
+
+**Not shown.** The way with the rights of the installed service: no
+scan has them yet, and whoever runs the tests, an administrator of
+CI's runner, went it. So the two files of a package have not been
+opened as the service, which is what the trial left open too. A
+package of the kind that a person installs: CI's three in the folder
+of the Store's apps are libraries. A package whose folder is a link,
+which the review of the layout met on a Windows 11. A file or a
+folder whose content really is kept elsewhere: the test marks one so,
+or a stand-in says so, and nothing that a cloud service keeps was at
+hand. What it costs that a package is read anew for every file: not
+measured. And Windows' side of the changes to the code: those are run
+on Linux.
+
+### Scans that are set for a time of day
+
+What is built of the scans on a schedule is what an administrator sets
+and what the service keeps of it
+([ROADMAP.md](ROADMAP.md#the-third-part-of-it-so-far)). These are the
+tests of the two files, of the rule's one question of a clock, and of
+the three requests. Those of a scan that starts at its time are
+[below](#the-schedulers-first-cut).
+
+| Where | What is tested |
+|---|---|
+| The protocol's crate: 4 unit tests in `schedule.rs`, 1 each in `message.rs` and `client.rs` | A time of day is `03:00` and nothing else: no `3:00`, no `24:00`, no digits of another script, no five bytes that are not five characters. The days are words, in lower case in a message and in any case from a person. The three requests and their answer under the names that the documents give, what is no request, and that what a caller may not know is not sent as an empty field but not at all |
+| The service, 20 unit tests in `schedules.rs` | The two files as JSON, written out in the test. Every way in which a file is not what the service could have written, each as one change of a file that is taken, and the bounds from both sides: 16 schedules, 16 folders, a place and a path of 2,000 bytes. A moment as text, and what is none. The last moment that a schedule has reached: before, at and after its time, for every day of the week, over the first of a month and of a year and over a 29th of February, where the calendar ends, and for every minute of nine days against what the rule says in words. What is remembered about a number that no schedule has, and what a new schedule under an old number finds |
+| The service, 5 unit tests in `clock.rs` | A local time that the system told is gone by; one that is 14 hours ahead of UTC or 12 behind is believed, and a minute beyond either is not; so are 40 hours and 30 days. Where no local time is told, or one that the calendar does not have, UTC is gone by and the reading says so. A clock in a year that no moment names gives no reading. And the computer's own clock is read once |
+| The real service with callers that the test names, a stand-in for the system's answers about folders and a clock that the test turns: 18 tests in `tests/schedules.rs`, 17 of them on Windows | Who may: a user is refused both changes, and at a service that is its user's own that user sets one. Who is told what: the answer to a user, field for field. What a schedule keeps: the place of a folder that was named through a link, one folder for two paths to it, and the record's lines with each folder's own place. What is refused, each with its reason, and that nothing was written. The 17th schedule, refused before anything is opened. The moment up to which a schedule that is set counts as served, by the clock. The two writes, with a folder in the way of each file in turn. Both files damaged, a file of a newer layout, and notes about numbers that no schedule has. A service that keeps nothing. And with whose rights a folder is opened |
+| The command line against a service in the test: 2 tests in its `tests/service.rs` | `warden service schedules`, `add` and `remove`, what each prints, the status line, what the command refuses by itself and what the service refuses; and that a schedule which a stranger at the other end sends cannot rewrite the terminal |
+
+The place of exactly 2,000 bytes and the one of 2,001 are folders that
+the test makes, nine names of 200 bytes deep. That takes a path which
+Windows does not take from a program as it is, so that one test is for
+other systems.
+
+**A folder on a stick.** [The test of a stick and a
+disc](#where-a-scan-through-the-service-starts) has Windows make a
+disk with FAT32 and one with exFAT. On this branch it also sets a
+schedule for a folder on each, with the real answers of Windows about
+the folder and a clock that the test turns. When a schedule is set,
+the folder that the caller's path led to and the folder at its place
+are compared by their numbers, so that a folder which was put there
+between the two openings is seen. Neither file system gives a folder
+such a number, so there is nothing to compare, and the schedule is
+taken all the same: a schedule keeps no number, and means whatever is
+at its place when its time comes. The test holds the service to that,
+and to three things more: the scan at three reads the folder, 34
+files with the 4 that the signatures name and no place passed over;
+the disk is then taken away, with the schedule still set, as a stick
+is pulled out; and the scan of the next night reads nothing, counts
+one place that was not scanned, and has one line in the log for it,
+which ends with "the drive that it is on is not there". The review of
+the mend for such disks had read that in the code and asked for it
+with the real thing. The trial on the branch of the phase's fourth
+piece asked first, with a smaller folder, and printed in its run of
+`62096e1`, where the three numbers of a scan are its files, its
+findings and the places that it did not scan:
+
+```text
+TRIAL [administrator, fat32] a schedule for a folder on the disk: taken
+TRIAL [administrator, fat32] its scan that night: Finished; ended in time: true; Some((7, 2, 0))
+TRIAL [administrator, fat32] its scan the night after the disk was taken away: Finished; ended in time: true; Some((0, 0, 1))
+TRIAL [administrator, fat32] what the log says of it: ["scan 2: a place of schedule 1 was not scanned: \\\\?\\Volume{5bc3e332-0000-0000-0000-010000000000}\\scanned: the drive that it is on is not there", "scan 2: nothing was scanned; 1 of the 1 place of schedule 1 was not scanned"]
+TRIAL [administrator, exfat] a schedule for a folder on the disk: taken
+TRIAL [administrator, exfat] its scan that night: Finished; ended in time: true; Some((7, 2, 0))
+TRIAL [administrator, exfat] its scan the night after the disk was taken away: Finished; ended in time: true; Some((0, 0, 1))
+TRIAL [administrator, exfat] what the log says of it: ["scan 2: a place of schedule 1 was not scanned: \\\\?\\Volume{5bc3e30a-0000-0000-0000-010000000000}\\scanned: the drive that it is on is not there", "scan 2: nothing was scanned; 1 of the 1 place of schedule 1 was not scanned"]
+```
+
+**Changes to the code.** 138 were made on Linux to see whether a test
+fails: 74 to the code of the first step, which is the two files and
+the rule's question, and 64 to that of the second. Each makes a test
+fail. Of the 64, one did not when the list was first run: that a place
+of exactly as many bytes as a schedule keeps is refused. It has a test
+since, and the five changes to that function were run again.
+
+Two things were taken out of the code because no change to them could
+make anything fail: a second look at whether the schedules can be
+changed, after a first one that settles it for as long as the service
+runs, and a check that the notes can be written where there was
+nothing of theirs to write.
+
+**Not shown**, by these tests. A schedule that runs: see
+[below](#the-schedulers-first-cut). A zone that is set while the
+service runs: the computer's own clock is read by one test, in the one
+zone of the machine that runs it. The installed service and two real
+users of a Windows: the requests were tried with callers that the test
+names. And Windows' side of the changes to the code: those are run on
+Linux.
+
+### The scheduler's first cut
+
+A schedule runs when its time comes
+([ROADMAP.md](ROADMAP.md#the-schedulers-first-cut-as-built)). What is
+built with it is the rule by which a schedule is due and a scan that
+goes well, and these are its tests. What becomes of a scan that does
+not end is [the second cut](#the-schedulers-second-cut), so nothing
+here is about one.
+
+| Where | What is tested |
+|---|---|
+| The rule: 5 unit tests in `schedules.rs` | Whether a schedule is due, as a function of the schedule, of the moment that it remembers as served and of what a clock shows, with every reading written by the test. The layout's table row by row: a moment that came, one that has not, several that passed, an hour that comes twice and one that does not come, a clock set forward and one set back. A served moment that lies exactly one turn and 26 hours ahead is left, and one a minute further is a wrong clock's, for a daily schedule and for a weekly one. A clock of the test's own over a month, whose zone moves at random, 40 times over; the zone moved every second day, every day and every third; and a zone that moves at every look for an hour, under which a scan that is due still starts |
+| The wait: 5 unit tests in `clock.rs` | Three minutes after the first look, to the second. A look that comes late and a clock whose time in UTC moved by other than the time that passed each begin one, a change of zone does not, and a wait that runs is not begun again. Whether the wait runs can be asked between two looks, which begins nothing |
+| What is remembered: 2 unit tests in `schedules.rs` | A scan is counted among those without an end before it starts. Its end is written to that scan and to no other: not to one that started at another time, not over an end, not where no scan is remembered. A scan that ran to its end sets the count back, any other end takes that one scan out of it, and only a scan that ran to its end and scanned every place moves the date of when all were scanned. The rests of notes are lifted, and nothing else in them is changed |
+| The registry of scans, a folder that is held, the history's lines, the scheduler's own small functions: 9 unit tests in `jobs.rs`, `places/mod.rs`, `history.rs` and `server/scheduled.rs` | A scheduled scan has a place of its own, takes no caller's place and counts in nobody's share, there is one at a time, and only a caller with an administrator's rights sees and stops it. That a folder is held is told apart from every other failure. The two lines of a scheduled scan in the history, and that the end line fits its bound whatever the places and the paths are: paths of what was passed over go first, then a place and a file in turn. A place that lies in another. Each kind of thing that a scan passed over, counted from a report that the test fills. And a fault in the scheduler's thread, which does not leave the service as one in which a scan runs for ever |
+| The protocol's crate: 2 unit tests in `message.rs` | The start and the end of a scheduled scan, and how the scans of a schedule have gone, each under the names that travel, with what is empty not sent and a word of a later version read as "other". A scan that passed all its places over and read nothing is no clean result, and one that passed something over does not read as one that found nothing |
+| The engine's second try: 1 test in `tests/walks.rs` | A scanner that is given another time than the engine's half second tries a file and a folder again no sooner than that, and keeps the time when it is given other options |
+| The real service in memory, with a stand-in for the system's answers about folders and a clock that the test turns: `tests/scheduled.rs`, 27 tests on every system and 1 more on Windows | The look at the clock is a call, which every one of these makes. A schedule runs at its time, not a minute before it and once, and again a day later; what the history, the log, the notes on the disk, a user and an administrator each have of it. A moment that passed while the computer was off, and one that passed before the service started: one scan, after the wait. Two schedules at one moment, in turn. A moment that comes while its own scan runs. Each place by itself: one that is gone, one that is a file, one that is a link, one that a stand-in holds at both tries and one that it lets go of; when each was tried; and what the history, the log and a user's `status` say of them. None of the places. A place that is held every second night, and the date of the last night in which all were scanned. A place inside another. Who may stop the scan. A schedule that is taken back while its scan runs. A start that cannot be written. "Everything", with the stand-in's drives. A service that is stopped under a scan. What a scan passed over inside a place. Notes that are lost; a clock that is set forward by a year and back; a clock that shows nothing; a clock whose local time is not gone by. The hourly look at the list, and the look at it when a scan has ended. A rest that another version left. The settings and the list of the moment. A wait that begins while a scan runs. A scan under which the service ended. A service that is put together as the programs put theirs together, in which a scheduled scan clears a file of a signed package by where it is. And on Windows a place that a program really holds without sharing it, which is tried twice and named |
+| The service's program with the computer's own clock: 1 test in `tests/console.rs`, where the environment switches it on | The program is started, a schedule is set for the minute after next, and the scan comes when the three minutes are over for which a service that has just started does nothing about a schedule: not before, once, and with what it read and found in the log of the terminal. The test finds out which minute the service's clock shows from the service's own answers, so it needs no local time of its own |
+| The command line: 3 unit tests in its `service.rs`, and three tests in its `tests/service.rs` that have more to print | How the scans of a schedule have gone, case by case, as sentences. A line for each kind of thing that a scan passed over. A scan that nobody asked for. And all of it from a service that sends text which would rewrite a terminal, texts without an end and counts as large as a count gets: nothing of that reaches the terminal as it came |
+
+A test of `tests/scheduled.rs` turns its clock a minute at a time and
+makes the call that a program makes once a minute, so a night of the
+test's clock is 1,440 looks and takes a moment. The clock's count of
+time that no setting moves goes on with it, which is what the wait is
+measured by.
+
+The places of a schedule that a test takes away are real: a folder
+that is removed, a file under its name, and a link to a folder, which
+is a symbolic link on Linux and a junction on Windows. That a program
+holds a place is a stand-in's to say.
+
+**The program by the real clock**, on Linux, on the machine that these
+documents were written on: the service's clock showed minute 909 of
+the day, the schedule was set for 15:11, and its scan started 185
+seconds after the service had been started, which is the first look
+after the wait.
+
+**On CI**, in the run of `b993110`, the first with any of this: 1,105
+tests on Linux and 1,191 on Windows, none failed. Those are the 1,050
+and 1,135 of the run before, the 55 of the table above, and on Windows
+the one more.
+
+- The program by the real clock ran on both, since CI's test jobs
+  switch it on. On Linux the scan started 185 seconds after the
+  service had been started, on Windows 181 seconds after, and each
+  time the schedule's minute had come while the service still did
+  nothing about a schedule: the scan was the first look after the
+  wait.
+- On Windows the folder that a program really holds without sharing it
+  was tried twice, 700.4 ms apart where the test's service is given
+  700 ms, was not scanned and was named. That test was written from
+  Linux and passed the first time it ran.
+- Every other test of the table ran on a Windows for the first time
+  and passed as it was written, the junction for a place of a schedule
+  among them.
+
+**Changes to the code.** 125 were made on Linux to see whether a test
+fails: to the look at the clock, to what is due, to the start and the
+end of a scan, to the places, to what is written and what is told, to
+the registry, the wait, the history's lines, the protocol, the
+engine's second try and the command line. 124 make a test fail, and
+one cannot.
+
+116 did when the list was first run. Four did not, and each showed a
+test that was wanting:
+
+- That the clock's local time is not gone by was said with every
+  look, and no test noticed. The clock of the tests forgot what it had
+  been told about its local time whenever it was turned, so no test
+  had two looks at such a clock. It keeps it now.
+- Nothing tested that the folders of the list are looked at again when
+  a scheduled scan has ended. A test replaces such a folder while the
+  scan runs.
+- A scan that ran to its end and scanned nothing, with no place passed
+  over, moved the date of when all places were last scanned: all of it
+  can be left out by the list. The test of what is remembered has the
+  case.
+- That a line of the history names the first eight places and no more
+  was shown only with places so long that fewer fit anyway. It is
+  shown with sixteen short ones.
+
+Three were no changes as they were written, since the program did not
+build with them, and were written again. Two were added after the
+run. One showed that nothing tested whether a service which is
+stopping still looks at its clock, and a test does now. The other is
+the one that cannot fail: a look does not count a moment as served by
+a scan whose end is in the notes already. That is for the moment
+between the end of a scan and the next thing that its thread does,
+which no test can open, and the line stays.
+
+With these, 334 changes were made to the code of the scans on a
+schedule.
+
+**Not shown.** The question which drives "everything" means: its
+code for Windows had been built there and no test called it, with a
+real drive or without. The tests of "everything" run on Windows too,
+and ask a stand-in. [The second cut](#the-schedulers-second-cut) has a
+test that asks a real Windows, as an administrator; the installed
+service has still to ask it, in the fifth step. The
+installed service running a schedule, which is that step. A
+second user of a computer: who is told what was tried with callers
+that the test names. A real package of the Store under a scheduled
+scan. A computer that sleeps: what a look sees after it was tried with
+a clock that the test turns.
+
+### The scheduler's second cut
+
+What becomes of a scan on a schedule that does not come to its end
+([ROADMAP.md](ROADMAP.md#the-schedulers-second-cut-as-built)): one
+that the service was stopped under, one under which the service ended,
+one whose end could not be written, and one that does not move. And
+the bound on one file that came with the last.
+
+| Where | What is tested |
+|---|---|
+| The rule: 4 unit tests in `schedules.rs` | What a look does about a schedule, as a function of the schedule, its notes and what a clock shows, row by row: nothing, a scan, a scan once more after one that was stopped with the service and after one that was cut off, no third scan in either order, a rest that holds, a rest that is over, a rest and a served moment that a wrong clock left. A scan without an end is found once, the first in a row begins no rest and the second one of a week from when it was found. A rest holds until its time to the second, and never for longer than a week and a day from any look. Two scans without an end within a day hold the scans back for a day from the second, two that are further apart do not, and times that lie far ahead do not |
+| The notes: 3 unit tests in `schedules.rs` | A file of an earlier build, without the mark of a scan that was cut off, goes the way of a file that cannot be used: put aside, and every schedule counts as served. Notes that could not be read say that they are read again, and are: once they can be read they are what they say. Notes that are as they should be are not read again, whether their file is gone by then or cannot be looked at. Notes that are in the way are tried to be put aside again |
+| The registry and the scheduler's own functions: 2 unit tests in `jobs.rs` and `server/scheduled.rs`, and one that has more to count | A scan that is given up leaves its place before its threads come back, is told to stop, and is not counted a second time when they do; a caller's scan cannot be given up. The scheduler does not write to notes that are in the way. A file that is larger than a scan reads is one kind of what a scan passed over |
+| The engine's token: 2 unit tests in `cancel.rs` | Every copy of a token counts the same steps. A token that was made to be watched says which files its scan is at, oldest first, and no longer once a file is done; a plain one keeps no list |
+| The engine's reading: 3 unit tests in `session.rs` | The part of a file that is kept for the detectors is read a piece at a time: a step for every piece, the empty one included that follows a whole one; told to stop, it is left after the piece at hand and no later, and nobody is asked after the last piece. A file whose content is being read when its scan is told to stop is left, and not checked by the piece that was read. Hashing stops where more comes than was to be read: at one byte more and not at the bound itself, with the piece that goes over, and with a step for every piece before it |
+| The engine's scans: 6 tests in `tests/scan.rs` and 1 in `tests/archives.rs` | A file that is larger than a scan reads is passed over with its reason and the scan goes on, in both walks, where a file is only hashed and where its content is kept, and with the bound above and below the limit for content; a file of exactly as many bytes is read. A file of a terabyte that was never written is left before its first byte. A file from which more comes than the system says, on Linux, is left where that shows, on each of the three ways through the reading: only hashed, within what is kept, and in the rest that is hashed after it. A scan counts its steps, a watched token says which file the scan is at, and a file of a gigabyte is many steps. The content of a file is read in pieces: up to four megabytes are one step, a whole piece has an empty one after it, and two pieces and a byte are three. Twenty files that hold nothing are between 80 and 100 steps in both walks. And 50 members of an archive are 50 steps more |
+| The real service in memory, with the stand-in for the system and the clock that the test turns: 23 more tests in `tests/scheduled.rs` on every system, and 1 more on Windows | The tests of the first cut, and: a scan that was stopped with the service, run once more and not twice. A scan under which the service ended: found once, run once more, the rest of a week after the second, the looks of that week, the one scan after it, the second rest, and the scan that sets the count back. A scan without an end while the notes cannot be written: not said and not run once more, and found by the first look that can write. No third scan for a moment, in both orders of the two ends. A rest that a wrong clock left. Two scans without an end within a day, of two schedules. An end that cannot be written: kept, told, written at a later look, written before the schedule's next scan starts, lost with the service, and dropped with its schedule. Notes that could not be read, notes that are in the way, and notes of a newer Warden. A scan that gets no place because the service is on its way out. A scan that does not move: given up after thirty looks, and what the history, the notes, the log, a user and an administrator have of it; the next schedule's scan, which runs while the thread of the first is still where it was; and the thread, which comes back and writes nothing. A clock that is set eight hours on under a scan that waits. A scan that waits where the service asks for the drives and where it opens a place, with a second place that is gone, of which its thread says nothing when it comes back. A scan that has read its files and waits where the list is looked at after it: given up, and what its thread was told about the list is not used. A scan that left nothing of the list out, which does not ask about the list after it. What a scan that is given up had read and found, and the place that it had not scanned. Two scans left behind, after which none starts, until one comes back. A file that is larger than a scan reads, in the history of a scheduled scan. And on Windows, Windows itself is asked which drives "everything" means |
+| The service's program, ended from outside twice: 1 more test in `tests/console.rs`, where the environment switches it on | The program is started three times over one folder of state, with a schedule for the minute after next and a file that a scan reads for longer than the test waits. The first is ended in the middle of the scan that it started. The second finds the scan, says so, runs it once more, and is ended in the middle of that. The third finds that one, starts no scan, and says until when the schedule rests and until when no scheduled scan starts |
+| The protocol's crate and the command line: tests that were there, with more in them | Until when a schedule rests, under the name that travels and not sent where there is no rest. The command line's sentence for a schedule that rests, its words for a file that is larger than a scan reads, the line that a report has for such files next to its result, and that "No threats found." does not stand alone over one |
+
+How a test holds a scan: a detector of the test's own that waits at
+every file until the test lets it go on, and the stand-in for the
+system, which waits where it is asked for the drives or where it is
+asked to open a place. So a scan that "waits in a call" waits in the
+test's code, at the places where a real one would wait in the
+system's. A look of the test's clock comes as fast as the test makes
+it, so before a test counts looks it waits until the scan's count of
+steps has stood still, and it allows a scan to be given up one or two
+looks later than the first look at which it can be. Where nothing of
+the scan moves but the one thread that waits, the count is exact: not
+at the thirtieth look after its start, and at the thirty-first.
+
+How the service ends under a scan: the test copies what is in the
+folder of the state while the scan is held, stops the service, lets
+the scan go, and writes the copy back before it starts a new service
+over the folder. The new service finds what a service finds whose
+program was ended at that moment. The program's own test, above, ends
+a real program.
+
+A file that is larger than a scan reads is a file that was never
+written: it is given its length and no byte, which takes no room on
+the disk on either system. On Windows the test marks the file as one
+of that kind first, and says that it did not run if that is refused.
+
+**The program, ended twice**, on Linux, on the machine that these
+documents were written on: the first program started its scan 180
+seconds after it was started, the second found that scan and started
+it once more 360 seconds after the first had been started, and the
+third said 541 seconds after that the schedule rests for a week and
+that no scan on a schedule starts for a day. The test took 541
+seconds.
+
+**On CI.** The first run with this cut, of `0dcbfaa`, was the first on
+any Windows. All 1,150 tests passed on Linux. On Windows 1,234 of
+1,235 did, and one did not: the test that compares the line about a
+scan that was given up word for word. The line said that the scan was
+at `\\?\C:\...`, where every other line and the history say `C:\...`.
+A scan keeps its paths in the form that Windows opens exactly and
+writes them in the form for people where it reports them, and the list
+of the files that a scan's threads are at, which this cut added,
+handed them out as they are kept. On Linux the two forms are the same,
+so nothing could show it there. It is mended in the engine
+(`9a0404d`), and the token's unit test has the case for Windows.
+
+The run of `9a0404d`: 1,150 tests on Linux and 1,236 on Windows, none
+failed. Those are the 1,105 and 1,191 of the first cut's run and the
+45 of this cut that each system has.
+
+- The program that is ended twice ran on both: its first scan started
+  180 seconds after the first program had been started, the second
+  program found that scan and ran it once more at 360 seconds on Linux
+  and 361 on Windows, and the third said at 540 and 541 that the
+  schedule rests and that no scan on a schedule starts for a day.
+- Windows itself was asked which drives "everything" means: two on
+  CI's runner, `C:\` and `D:\`. Each is the top of a volume, each was
+  opened to be listed, and the drive of the test's own folder is one
+  of them. That is the code which the first cut built and no test had
+  called. It ran as the test, an administrator of the runner, and not
+  as the installed service.
+- The file of a terabyte that was never written was passed over in
+  0.5 and 1.7 thousandths of a second on Linux, in the two runs, and
+  in 1.4 and 1.6 on Windows, where the test could mark it as a file
+  that takes no room.
+- The folder that a program really holds was tried twice, 700.5 ms
+  apart.
+- Every other test of the cut passed on a Windows the first time that
+  it ran there.
+
+**Changes to the code.** 134 were made on Linux to see whether a test
+fails: to the rule, to what is found and counted, to the rests and the
+day without scans, to the ends that are kept, to the notes that are
+read again, to the watch and to giving a scan up, to the thread that
+comes back, to the registry, to the engine's bound, steps and reading,
+and to the command line. 127 make a test fail.
+
+119 did when the lists were first run. Eight did not, and each showed
+a test that was wanting:
+
+- A part of the state that is as it should be was read again, and no
+  test noticed: the test took the file away, and a part without a file
+  stands as it did. It holds the file against a look that fails now.
+- A scan without an end was said to be found though that could not be
+  written down. A test has the notes blocked when the service starts
+  after such a scan.
+- A thread that came back from where a place is opened said what
+  became of its places. The scan of that test has a second place now,
+  which is gone.
+- The places that a scan had not scanned when it was given up were not
+  counted with its end. The test of what such a scan had found has a
+  place that is gone.
+- The bound on one file did not hold for the rest of a file that is
+  hashed after what is kept, nor for a file that is only hashed. The
+  two tests that were to show a file that is only hashed did not have
+  one: the unpacking of archives keeps content like a detector does,
+  and it was on. It is off there now, and the file that says nothing
+  true of its size goes each of the three ways through the reading.
+- A scan that was told to stop while it read what it keeps of a file
+  checked the piece that it had read as if it were the file. That was
+  in the code for less than an hour, and a test has it.
+- The list was looked at after a scan that had left nothing out. A
+  test counts the questions.
+
+One was to a line that did nothing, which is gone with two more like
+it: the watch's count was set back where a scan starts, where one is
+given up and where a look could not take one, and it begins anew at
+the first look at a scan whatever stood there.
+
+Six cannot fail:
+
+- *Notes of a newer Warden count as notes that can be used*, and
+  *notes that still cannot be read count as notes that can be used*.
+  The scheduler's question whether its notes can be used is a second
+  lock. Behind it nothing is remembered about any schedule, so none is
+  due, and the function that writes the notes refuses notes that are
+  not as they should be, which has a test of its own.
+- *A scan whose end is kept is looked for among the scans without an
+  end by what the file says.* The end that is kept is written first at
+  the same look, to the same file. For the two to differ, a writing
+  would have to fail and the next one succeed within one look.
+- *The scheduler's thread does not settle the notes before its next
+  scan.* What that adds to what the look did before the thread began
+  is the same writing, of an end that is kept for the scan which has
+  just ended, in the moment before the next start goes to the same
+  file.
+- *The number of the schedule whose scan runs is left standing when a
+  scan is given up.* Everything that reads the number also asks
+  whether a scan is in the registry or whether the last scan has no
+  end, and a scan that was given up is neither.
+- *A look that could not take a scan from its thread begins the
+  watch's count anew.* The thread holds a scan for the moment in which
+  it writes its start or its end, and no test can make the thirtieth
+  look fall into that moment.
+
+With these, 468 changes were made to the code of the scans on a
+schedule.
+
+**After the review** of the cut
+([what it found](ROADMAP.md#the-schedulers-second-cut-as-built)), six
+tests more on every system:
+
+| Where | What is tested |
+|---|---|
+| The notes: the unit test of the day without scans in `schedules.rs`, with more in it | One time far ahead and then two real ones an hour apart hold the scans back for a day. A time a day after the one that is written is kept, one a second later is forgotten, and the far time is forgotten whichever of the two it is |
+| The scheduler's own functions: the unit test of a fault in `server/scheduled.rs`, with more in it, and 1 more | A thread that a fault ends leaves the scheduler free if its scan was its own, at each of the four points at which it can be, and leaves a scan that was given up as it is but for the count of the threads that are left behind. The line of the log about what the check of who signed a file said: none for a scan that asked about no file, the reason of the most files first and two of as many by their words, the first file of each, and a name that somebody else wrote cut and made printable |
+| The engine's report: 1 unit test in `report.rs` | The word of every reason why a file was skipped or scanned in part is the one that a report has the reason under, and a file that was not read and one that was only hashed have two words |
+| The real service in memory: 4 more tests in `tests/scheduled.rs`, and one with more in it | A fault that ends the thread of a scan which was given up, while the next schedule's scan runs: nothing of the second scan, the history or the notes changes. A fault that ends the thread of a scan which is its own: the scan has an end in the history that says so, its place is free, and the next look finds it without an end in the notes and runs it once more. A scan whose schedule was taken back, which is watched and given up. A service that has stopped looking at its clock, as every caller is told it, with how to tell that from a computer that has just woken. And in the test of a package that a scan on a schedule comes to: the line about the check after each of the three scans |
+
+27 changes to that code were made on Linux: 17 to the mends, and 10 to
+the line about the check. 25 made a test fail when they were first
+run. Two did not: nothing tried a fault in the thread of a scan that
+is the thread's own, which the first cut built, and nothing held the
+word of a reason to what a report says. Each has its test now, in the
+table above, and all 27 make one fail. That is 495 changes to the code
+of the scans on a schedule.
+
+**Not shown.** A scan that waits in a real call of a real system: a
+detector and a stand-in of the test's own wait in its place. A thread
+that is left behind for good, and what a service does that has two of
+them for a week. A look at the clock that really waits: the test of
+the note about it turns the clock and makes no look, which is all that
+the note knows of. A computer that really sleeps, and what that note
+says in the minute after it has woken. A file that grows
+while it is read, on Windows: the file that says nothing true of its
+size is one of Linux. And a scan that does not end, with the installed
+service: the next part ran schedules that went well.
+
+### Scans on a schedule, with the installed service
+
+The last step of the scans on a schedule
+([ROADMAP.md](ROADMAP.md#the-fifth-step-as-built)): one test,
+`tests/installed_schedules.rs`, in which nothing stands in for
+anything. It installs the service as `tests/installed.rs` does, with a
+database of signatures and a rule bundle of its own, makes the second
+user, waits for the computer's clock, and takes all of it off again.
+So it runs only where two switches of the environment are set, which
+the test job of CI sets and nothing else does:
+`WARDEN_SERVICE_INSTALL_TESTS`, which says that the machine may be
+changed, and `WARDEN_SCHEDULE_TESTS`. Anywhere else it says that it
+did not run. The kit for the virtual machine does not carry it.
+
+Nothing in it is malware. The "threat" is a few harmless bytes whose
+hash a throwaway database names, and the bundle's one rule matches
+every file there is: it stands in for a published rule that is wrong
+about clean files, which is the kind of finding that gives way to a
+signature.
+
+| What the test does | What it asserts |
+|---|---|
+| Sets three schedules for the minute after next, by the service's own clock. It finds that minute through the service's answers: a schedule that is set counts as served up to the last moment that the clock has reached, so the date that the answer gives says on which side of a time of day the clock is, and a dozen schedules that are set and taken back find the minute | The first scan ends within the seven minutes that the test waits for it, ran to its end, and is in the history as started by a schedule and read as the service |
+| Has the second user ask for a schedule and for taking one back, ask what the schedules are, and start `warden service schedules` | Both are refused for want of an administrator's rights, and nothing was changed. The user is told the three schedules with their times and how much each scans, and for none which folders, who set it or when. When the scans have run: how each ended and how many places it did not scan; no scan of a schedule is in the history that this user is told; and the command line names none of the folders |
+| Has the second user take away one of the two folders of the first schedule and put a junction in its place, to a folder with a threat in it | One place was not scanned, it is named with "there is a link at its place, and no folder", the files that were read and reported are those of the other folder, and nothing that was found lies behind the link |
+| Has a package of the Store scanned that Windows itself names: the largest in the folder of the Store's apps that has the two files of a package and a manifest, and at most 200 files | From the line that the service's log has about the check of who signed a file: the check was asked; the files that it vouched for and those with a reason that the test knows add up to the files that it was asked about; no file was passed by for another reason than that the revocation of a certificate is not known or that the signature does not cover the file; and a signature was found to hold for more files than the package has files that begin as a program begins. Where files were cleared and the history names every file that is reported, the manifest is not among them and the signature file is |
+| Sets a schedule for everything, and stops its scan once it runs | Windows named at least one drive, the drive that Windows is on is among them, and the scan is in the history and in what a caller is told as stopped |
+
+What is not known before a run is collected and said at the end, all
+of it together, so that one run tells as much as it can. And the same
+package is then asked about by the test's own process, without the
+network and with it. That is another account than the service's, so it
+is printed to be read beside what the service said, and asserts
+nothing.
+
+**On CI.** Its first two runs are told here. The two after them, of
+`0aba374` and `1cafa3e`, said the same as the second but for the
+times: the first scan had ended after 182 and 181 seconds, the scan of
+the package took 1.55 and 2.49 seconds, and the scan of everything had
+read 32 and 33 files when it was stopped. The last of them also held
+that the files which the check vouched for and those with a reason add
+up to the files that it was asked about, 0 and 170 of 170.
+
+The first run, of `dc3bff4`: 1,150 tests on Linux, none failed. On
+Windows 1,235 passed and this one failed, in the row of the package
+and in nothing else. The scan had read 170 files in 2,467 ms and
+reported all 170, the manifest among them, and the test said "no file
+of the package was vouched for". Why not, nothing said: the test
+printed the lines of the log that have "schedule" in them, and the
+line about the end of that scan has not.
+
+The second run, of `8b6e8e2`, with the line about the check in the
+log, the test going by it, and the mends after the review: 1,156 tests
+on Linux and 1,243 on Windows, none failed. What the test printed:
+
+- The installed service runs as LocalSystem and keeps
+  `SeChangeNotifyPrivilege` and `SeImpersonatePrivilege`. It scans
+  with the hash layer, the rule bundle, the heuristics and the check
+  of who signed a file, whose list has two publishers.
+- "a schedule for the minute after next: its scan had ended 182 s
+  after the service was installed and started". In the first run it
+  was 181.
+- The second user "puts a link where the folder was (exit code 0)",
+  and the log has "scan 1: a place of schedule 12 was not scanned:
+  ...\swapped: there is a link at its place, and no folder" and "scan
+  1: finished, 2 files, 2 detected, 0.01 s; 1 of the 2 places of
+  schedule 12 was not scanned".
+- Windows names 50 folders of packages, 13 of them in the folder of
+  the Store's apps with the two files and a manifest. The one that was
+  scanned is `Microsoft.SecHealthUI_1000.29700.1004.0_x64__8wekyb3d8bbwe`,
+  with 170 files, 4 of which begin as a program begins. Its two files
+  have 57,960 and 12,274 bytes.
+- "scan 2: finished, 170 files, 170 detected, 2.17 s", and the line
+  that the test goes by: "scan 2: the check of who signed a file was
+  asked about 170 files and vouched for 0. Why not, for those that are
+  reported: 169 revocation_unknown (the first: signed for Microsoft
+  Corporation, which is on the trust list, but it could not be found
+  out whether a certificate of the chain was revoked); 1 invalid (the
+  first: this is the signature file of a package, and a signature does
+  not cover itself)".
+- "a file that its package clears: NOT SHOWN. The signature was found
+  to hold for 169 files, and for none of them Windows knew whether a
+  certificate was revoked: the installed service asks nothing of the
+  network, and Windows had nothing stored about these certificates for
+  the account that the service runs as. Every such file is reported".
+- As the test's own process, about the block map, the manifest and
+  `AppxMetadata\CodeIntegrity.cat` of that package. Without the
+  network: the way comes to the package, the package route finds a
+  signature that holds, of Microsoft Corporation, under Microsoft
+  Marketplace CA G 028, Microsoft MarketPlace PCA 2011 and Microsoft
+  Root Certificate Authority 2011, with the revocation not known, and
+  the check says the same `revocation_unknown` as the service. With
+  the network: the same signature, revocation checked, and "trusted,
+  Microsoft Corporation, by the package" for all three.
+- Everything, as the installed service: Windows named the drives, the
+  scan started at `C:\` and `D:\`, and it had read 36 files when the
+  test stopped it. In the first run it had read 8.
+
+So the way to a file's package was gone with the rights of the
+installed service, on a package of Windows' own, for every file of
+it: 165 files that are no program had a signature found to hold, and
+only the package's does that for them. And no file was cleared by it,
+on a computer where Windows had nothing stored about the
+certificates: [what is done about that](ROADMAP.md#open-decisions) is
+being worked out.
+
+**Not shown** by this test. A file that its package clears, with the
+installed service. The installed service stopped under a scan on a
+schedule by Windows' own service manager: the test stops it when
+nothing runs, and
+[the rehearsal of the second kit](#the-second-kit-for-the-virtual-machine-rehearsed)
+has shown it since. A shutdown of the computer, and a schedule that
+comes due while it is off: those are for the virtual machine.
+
+### The second kit for the virtual machine, rehearsed
+
+What a hosted runner cannot show of the scans on a schedule is a
+shutdown: Windows telling the service that the computer shuts down,
+under a scan; a schedule whose minute passes while the computer is
+off; Windows starting the service by itself; a sleep. That is for the
+virtual machine, and `scripts\win\schedule-kit.cmd` is the kit for it,
+the second after [the kit of the installed service](#the-kit-for-the-virtual-machine-rehearsed),
+which it leaves as it is.
+[The roadmap](ROADMAP.md#the-second-script-as-written) has what its
+script does, step by step, and what a review of its layout asked for.
+
+**A check has one of three outcomes.** It held, it did not hold, or it
+was not shown: the run did not come to a state in which the check says
+anything. Where Windows has started twice between the script's two
+runs, for one, nothing is known from that run about what the service
+does after one shutdown, and the nine checks about it say so. A check
+that was not shown is never counted as passed. The script's last line
+counts all three, and it ends with 0 only if every check held.
+
+**On every system**, `tests/schedule_kit.rs` reads the script, 7 tests:
+the names that the installer gives things, as the first kit's test
+holds them; the words of the service's log that the script looks for,
+which the test finds in the service's own source, so that a line which
+is worded anew there is missed here and not in a virtual machine; the
+fields of the service's answers about schedules and about its history
+that the script takes apart, held against those answers as the
+protocol writes them; that no command line which it hands to `cmd.exe`
+has a parenthesis; that a run which fails keeps what the service wrote
+down before it sends its results, and the end of a session by the same
+function; that the files of the service's state which it copies then
+are called what the service calls them; and that the script is plain
+ASCII with Windows' line endings. On Windows an eighth holds the name
+of the test's account.
+
+**On CI's Windows**, a workflow of its own runs the script with
+`-Rehearsal`: where it would shut Windows down, it stops the service
+through the service manager under the scan, waits until the minute of
+its second schedule has passed, and starts the service. It runs three
+times beside each other, and all three went as they should the first
+time that the script ran anywhere, in the run of `7b7f013`
+(51783103888) on 2026-12-25. The first schedule is for `System32`
+there.
+
+*Whole*, with the automated test of the scans on a schedule in the
+kit as a program: 25 checks, of which 22 held and 3 did not, and those
+are the three that are marked "after the shutdown", as it has to be
+without one. The automated test took 185 s and passed; it found the
+two programs in the kit's folder, where `WARDEN_KIT_PROGRAMS` said.
+The service's log of that run:
+
+```text
+2026-12-25T12:37:00Z scan 1: started by schedule 1 for 2026-12-25 12:37, 1 place, with the service's own rights
+2026-12-25T12:37:04Z Windows asks the service to stop: scans that run are told to end
+2026-12-25T12:37:04Z scan 1: stopped, 3613 files, 0 detected, 3.67 s
+2026-12-25T12:37:04Z stopped
+2026-12-25T12:41:20Z Warden's service 0.1.0 starts as S-1-5-18, with the privileges SeChangeNotifyPrivilege, SeImpersonatePrivilege
+2026-12-25T12:41:20Z signatures from C:\Program Files\Warden\signatures.wdb
+2026-12-25T12:41:20Z schedules: 2 scans are set
+2026-12-25T12:41:20Z listening at \\.\pipe\ProtectedPrefix\Administrators\Warden\service
+2026-12-25T12:41:20Z schedules: the service has just looked at its clock for the first time, and does nothing about a schedule for 3 minutes
+2026-12-25T12:44:20Z scan 1: started by schedule 1 for 2026-12-25 12:37 once more (the scan before it was stopped with the service), 1 place, with the service's own rights
+2026-12-25T12:44:49Z scan 1: finished, 21572 files, 0 detected, 28.48 s, passed over: 32 files that are in use
+2026-12-25T12:44:49Z scan 2: started by schedule 2 for 2026-12-25 12:41, 1 place, with the service's own rights
+2026-12-25T12:44:49Z scan 2: finished, 2 files, 1 detected, 0.00 s
+```
+
+That is the installed service, stopped by Windows' service manager
+under a scan on a schedule, running that scan once more three minutes
+after its next start and to its end, and then the one scan of a
+schedule whose minute had passed while the service was stopped. The
+[test of the installed service](#scans-on-a-schedule-with-the-installed-service)
+stops the service when nothing runs, so this had not been seen on any
+Windows before.
+
+*A made-up second start*: the script is told that Windows has started
+twice since its first run. 20 checks, of which 11 held, none failed,
+and 9 were not shown, each with why:
+
+```text
+  NOT SHOWN  the scan of the first schedule is run once more for its minute, and the log says why
+             Windows has started 2 times since the first run, where these checks need one start: in a start before the last, the service may have run and used up the one scan more. Windows wrote down 0 starts [], 0 shutdowns [], and of the kinds of start []
+The runs are done: 20 checks, of which 11 held, 0 did not hold, and 9 were not shown.
+A check that was not shown is neither passed nor failed: the run did not come to where it says anything.
+```
+
+and the script ended with 3, which is its word for that.
+
+*A limit that is over*: the scan once more is given one second. 21
+checks, of which 17 held, the three marked ones did not, and one was
+not shown, the end of that scan:
+
+```text
+The scan has run for longer than 1 s: the script stops the service and starts it again
+  noted      the scan once more: stopped by this script when 1 s were over, with 4124 files read
+  NOT SHOWN  that scan ran to its end, over more than 1,000 files
+             it had not ended 1 s after its start, and this script stopped it with the service, with 4124 files read
+  ok         the second schedule has one scan for its minute, after the other had ended: 2 files, 1 detected
+  ok         two minutes later the first schedule has had two scans for its minute and no third, and the second schedule one
+```
+
+So a scan that was stopped with the service a second time was not run
+a third time for its minute, and the schedule behind it had its scan
+three minutes after the start.
+
+**A second run of the three**, of `ed538d8` (51787687492), came out
+with the same counts: 25 checks with 22 held and the 3 marked ones not,
+the automated test in 184.95 s; 20 with 11 held and 9 not shown; 21
+with 17 held, the 3 marked ones not and 1 not shown, the scan once more
+stopped with 3,401 files read.
+
+**Windows' own log, read.** The second run of the script goes by what
+Windows wrote down about its starts, and a runner's log has nothing
+since the script began. So since `ed538d8` the first run writes down
+what that log has of the thirty days before it, for nothing but to see
+that the script can read it. Each of the three runners had it, and the
+one of the whole run said:
+
+```text
+  noted      what Windows wrote down in the thirty days before this run: Windows wrote down 3 starts [2026-12-14T02:26:51Z, 2026-12-14T02:58:06Z, 2026-12-25T12:45:59Z], 3 shutdowns [2026-12-14T02:03:25Z, 2026-12-14T02:58:02Z, 2026-12-14T02:58:41Z], and of the kinds of start [0x0 at 2026-12-14T02:26:51Z, 0x0 at 2026-12-14T02:58:06Z, 0x0 at 2026-12-25T12:45:59Z]
+```
+
+The other two said the same of the fourteenth, and 12:47:31 for the
+start of their day. So the three kinds of entry that the second run
+goes by are found and taken apart on a real Windows: a start, a
+shutdown before it, and for each start that Windows calls it one in
+full. What the script makes of them between its two runs, the count
+of starts since the shutdown was asked for, is still tried only with a
+made-up number.
+
+**A rehearsal starts at any hour.** The first run does not start
+between 23:00 and 00:15 beside a machine, where somebody reads the
+times and starts the machine again. As first written it refused a
+rehearsal at that hour too, which would have failed a run of the
+workflow for the time of day and nothing else. It does not any more;
+no rehearsal has run across midnight yet.
+
+**After the review of the script** the workflow has five runs. The
+review read the script at `4d44838` and ran its reasoning through
+twelve cases, with stand-ins in the place of Windows and the service:
+[the roadmap](ROADMAP.md#the-review-of-the-script-as-written) has the
+cases and what it found. The commit that did what it asked for,
+`22247f1` (51798891715), was the first run of the two new rehearsals,
+and both went as they should; the three others came out as before,
+25 checks with 22 held, 20 with 11 held and 9 not shown, 21 with 17
+held and 1 not shown.
+
+*A day that is over*: the scan once more is given 25 hours as its
+limit, so the second run could reach the minute at which the first
+schedule, which is daily, comes round again. 20 checks, of which 11
+held, none failed and 9 were not shown, each with:
+
+```text
+the first schedule is daily and was set for 2026-12-25 14:35, and it is 2026-12-25T14:39:22Z now: within 91800 s, which is the limit for the scan once more and half an hour, its minute comes round again or has done so, and the service scans for the new minute. These checks say nothing then
+```
+
+and the script ended with 3.
+
+*A run that fails*: the service is left stopped where the rehearsal
+would start it again, so the second run finds none.
+
+```text
+Rehearsal: the service is left stopped, as if it had not come back
+  WRONG      the service runs when the script comes back
+FAILED: the service does not run, and nothing of the rest can be shown.
+The results are in C:\warden-out, with the service's log as it is now. Keep them first.
+Then, to remove what this script has made, run it with -Reset.
+```
+
+The script ended with 2, which is its word for a run that failed, and
+the folder of results had what such a run is read by: the service's
+log, up to
+
+```text
+2026-12-25T14:34:39Z scan 1: started by schedule 1 for 2026-12-25 14:34, 1 place, with the service's own rights
+2026-12-25T14:34:42Z Windows asks the service to stop: scans that run are told to end
+2026-12-25T14:34:42Z scan 1: stopped, 1737 files, 0 detected, 3.00 s
+2026-12-25T14:34:42Z stopped
+```
+
+Windows' events, and, since the service did not answer when it was
+asked for its history, the files of its state as they lay:
+`schedules.json`, `served.json`, `scans-administrators.jsonl` and
+`changes.jsonl`. The history's own file has what the command line
+said:
+
+```text
+error: Warden's service is installed on this computer and does not answer: it is stopped (if it was just uninstalled, Windows forgets it once every program has let go of it). An administrator starts it with: sc start WardenService
+```
+
+Then the workflow ran the script with `-Reset`, which had run
+nowhere. It ended with 0, the service, its two folders and the
+script's own were gone, and the results were where they had been. And
+it started a new session in that folder, which stopped before it made
+anything:
+
+```text
+FAILED: C:\warden-out has results of an earlier session, schedule-kit-history.txt for one, and this session would mix with them. Move them away, or give this session a folder of its own with -OutDir. If that session left something on the machine, -Reset removes it; the results stay.
+```
+
+**The clock, written down.** Every check goes by the machine's clock,
+so each run writes down the changes of it that Windows notes, and
+judges none. On the runner of the whole run:
+
+```text
+  noted      the changes of its clock that Windows wrote down in those thirty days: Windows wrote down 6 changes of its clock; the largest by 1.0 s, at 2026-12-25T14:19:31Z
+  noted      the changes of its clock that Windows wrote down since the first run: Windows wrote down 0 changes of its clock
+```
+
+So that entry of Windows' log is found and its two times are read on
+a real Windows too. And `-Sleep suspend`, given to the rehearsal with
+a made-up second start: the first run said that it does not keep it,
+and no sleep was tried.
+
+**Not rehearsed, and run against no Windows.** The shutdown and the
+start; what the script makes of Windows' own log between its two
+runs; the sleep; the fast start, and the third run of the script that
+follows it. The script was written without a PowerShell at hand. Of
+these parts the review has run the reasoning, with stand-ins for
+every tool; against a Windows and the service they will run for the
+first time in the session.
 
 ### What of the service is not tested
 
@@ -4132,7 +4956,9 @@ has to put the first on record and report the rest, each with its reason.
 These tests print a note and pass where their files are missing.
 `WARDEN_SIGNED_FIXTURES` names the folder of the test files, and
 `WARDEN_REQUIRE_SIGNED_FIXTURES=1` turns the notes into failures, as CI
-does. On a developer's Windows machine, `cargo test` runs the ones that
+does. One test of the service uses the signed package among them as
+well, and goes by the same two variables:
+[the way to a file's package](#the-way-to-a-files-package). On a developer's Windows machine, `cargo test` runs the ones that
 need only Windows; they use the network, because Windows asks over it
 whether a certificate was revoked.
 

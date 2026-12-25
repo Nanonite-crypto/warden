@@ -533,6 +533,19 @@ pub fn report_text(report: &ScanReport, show_skipped: bool) -> String {
             plural(held_back, "was", "were"),
         );
     }
+    // And whoever can make a file can make one that is larger than a
+    // scan reads: a scan does not stay at one file for as long as
+    // whoever made it likes.
+    let too_large = skipped_for(report, SkipReason::TooLargeToRead);
+    if too_large > 0 {
+        let _ = writeln!(
+            out,
+            "{} {} larger than this scan reads, and {} not scanned.",
+            group_digits(too_large),
+            plural(too_large, "file is", "files are"),
+            plural(too_large, "was", "were"),
+        );
+    }
     // A folder apart from the files: one of them can hide any number.
     if stats.folders_held > 0 {
         let _ = writeln!(
@@ -550,6 +563,7 @@ pub fn report_text(report: &ScanReport, show_skipped: bool) -> String {
     // and of a size that nobody knows.
     let all_was_looked_at = stats.folders_skipped == 0
         && held_back == 0
+        && too_large == 0
         && skipped_for(report, SkipReason::InternalError) == 0;
     if report.nothing_was_scanned() {
         // Not "no threats found": nobody looked.
@@ -826,7 +840,7 @@ mod tests {
             })
             .collect();
         serde_json::from_value(serde_json::json!({
-            "schema": 8, "engine_version": "0.1.0",
+            "schema": 9, "engine_version": "0.1.0",
             "started_at": "2026-12-23T10:00:00Z", "finished_at": "2026-12-23T10:00:01Z",
             "duration_ms": 1000, "cancelled": false, "roots": ["/tree"], "threads": 1,
             "detectors": [],
@@ -961,6 +975,44 @@ mod tests {
                 "\n\n1 folder lies deeper than this scan goes, and what is in it was not \
                  scanned.\n1 file was held back by another program, and was not scanned.\nNo \
                  threats found in what was scanned.\n"
+            ),
+            "{text}"
+        );
+
+        // And for a file that is larger than a scan reads.
+        let mut large: ScanReport = a_report(&[], &serde_json::json!({"too_large_to_read": 1}), 0);
+        large.stats.files_skipped = 1;
+        let text = report_text(&large, false);
+        assert!(
+            text.contains(
+                "
+
+1 file is larger than this scan reads, and was not scanned.
+No threats \
+                 found in what was scanned.
+"
+            ),
+            "{text}"
+        );
+        large
+            .stats
+            .skipped_by_reason
+            .insert(SkipReason::TooLargeToRead, 3);
+        large
+            .stats
+            .skipped_by_reason
+            .insert(SkipReason::HeldBack, 1);
+        let text = report_text(&large, false);
+        assert!(
+            text.contains(
+                "
+
+1 file was held back by another program, and was not scanned.
+3 files \
+                 are larger than this scan reads, and were not scanned.
+No threats found in \
+                 what was scanned.
+"
             ),
             "{text}"
         );

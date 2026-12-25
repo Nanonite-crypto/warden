@@ -39,6 +39,13 @@ pub enum SkipReason {
     /// holder's to decide. Only a scan that walks on what is open says
     /// so; a scan by paths waits for such a file where it opens it.
     HeldBack,
+    /// Larger than a scan reads: more bytes than the scan's bound for
+    /// one file, by what the system says of it or by what came from it.
+    /// Nothing of it was checked. This is another word than the one
+    /// for a file that was scanned in part because it is larger than
+    /// the limit for content ([`PartialReason::TooLarge`]): of that
+    /// one the hash was checked, of this one nothing.
+    TooLargeToRead,
     /// Not about the file: a bug in Warden, where a detector panicked
     /// on it, or rights that the scan was to open it with and could not
     /// take on.
@@ -59,6 +66,7 @@ impl SkipReason {
             Self::WalkError => "walk_error",
             Self::TooDeep => "too_deep",
             Self::HeldBack => "held_back",
+            Self::TooLargeToRead => "too_large_to_read",
             Self::InternalError => "internal_error",
         }
     }
@@ -442,4 +450,54 @@ fn duration_as_millis<S: Serializer>(
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     serializer.serialize_u64(u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The word that a report has a reason under.
+    fn in_a_report<T: Serialize>(reason: &T) -> String {
+        match serde_json::to_value(reason) {
+            Ok(serde_json::Value::String(word)) => word,
+            other => panic!("a reason is no word in a report: {other:?}"),
+        }
+    }
+
+    /// A reason has one word, and it is the word that a report has the
+    /// reason under: what a program reads out of a report and what the
+    /// engine says of a reason in words are the same.
+    #[test]
+    fn the_word_of_every_reason_is_the_one_that_a_report_has_it_under() {
+        for reason in [
+            SkipReason::AccessDenied,
+            SkipReason::InUse,
+            SkipReason::NotFound,
+            SkipReason::SpecialFile,
+            SkipReason::CloudPlaceholder,
+            SkipReason::ReadError,
+            SkipReason::WalkError,
+            SkipReason::TooDeep,
+            SkipReason::HeldBack,
+            SkipReason::TooLargeToRead,
+            SkipReason::InternalError,
+        ] {
+            assert_eq!(in_a_report(&reason), reason.as_str(), "{reason:?}");
+        }
+        for reason in [
+            PartialReason::TooLarge,
+            PartialReason::DetectorError,
+            PartialReason::Timeout,
+            PartialReason::EncryptedArchive,
+            PartialReason::ArchiveLimit,
+            PartialReason::DamagedArchive,
+            PartialReason::UnsupportedCompression,
+        ] {
+            assert_eq!(in_a_report(&reason), reason.as_str(), "{reason:?}");
+        }
+        // A file that was not read and a file that was only hashed are
+        // told apart by their words, whichever list a program reads.
+        assert_eq!(SkipReason::TooLargeToRead.as_str(), "too_large_to_read");
+        assert_eq!(PartialReason::TooLarge.as_str(), "too_large");
+    }
 }

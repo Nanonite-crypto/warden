@@ -26,6 +26,13 @@
 //! - [`history`] is the scans that it ran, as it keeps them.
 //! - [`exclusions`] is the folders that its scans leave out, and
 //!   [`places`] is what the system is asked about a folder for that.
+//! - [`schedules`] is the scans that an administrator set for a time
+//!   of day, as they are kept, and what the service remembers about
+//!   each, and [`clock`] is the clock that they go by. Nothing runs
+//!   them yet.
+//! - [`packages`] is the way to a file's package for a scan that the
+//!   service makes with its own rights, which goes by no name. No such
+//!   scan is made yet, so nothing but the tests goes that way.
 //!
 //! # What there is so far
 //!
@@ -74,13 +81,16 @@
 //! - a service that has more rights than a caller reads with the
 //!   caller's, or not at all.
 
+pub mod clock;
 pub mod exclusions;
 pub mod history;
 pub mod installed;
 pub mod jobs;
 pub mod log;
+pub mod packages;
 pub mod places;
 pub mod request;
+pub mod schedules;
 pub mod state;
 
 mod listen;
@@ -92,6 +102,7 @@ mod win;
 pub use jobs::{Job, Jobs, Refusal};
 pub use listen::{Caller, Callers, Listener, Stopper, serve};
 pub use server::{
-    Config, Log, Patience, RECORD_FILE, SERVICE_VERSION, ScansAs, Server, kept_files,
+    Config, LEFT_BEHIND_AT_MOST, LIST_EVERY, LOOK_EVERY, Log, NO_LOOK_SAID_AFTER, Patience,
+    RECORD_FILE, SECOND_TRY, SERVICE_VERSION, ScansAs, Server, WATCH_LOOKS, kept_files,
 };
 pub use who::{BelowOrdinary, Identity, Known, Own, Withheld, this_process};

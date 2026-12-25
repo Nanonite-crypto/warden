@@ -1,13 +1,14 @@
-//! A trial for the layout of the scheduled scans, and no test of
-//! anything that is built: whether the installed service, with the
-//! rights that it keeps, comes to the folders of the packages of the
-//! Store one name at a time.
+//! A trial for the layout of the scheduled scans: whether the installed
+//! service, with the rights that it keeps, comes to the folders of the
+//! packages of the Store one name at a time. It was written before the
+//! way to a package was, and it does not go that way: no scan of the
+//! installed service does yet.
 //!
-//! A scheduled scan is to find a file's package by where the open file
-//! is: the folders above the file are opened from the top of the volume,
-//! each by its name from the one before it. The layout says what is not
-//! known about that, and one of those things is whether the installed
-//! service may open those folders at all. It runs as the system and
+//! A scheduled scan finds a file's package by where the open file is:
+//! the folders above the file are opened from the top of the volume,
+//! each by its name from the one before it. The layout said what was
+//! not known about that, and one of those things is whether the
+//! installed service may open those folders at all. It runs as the system and
 //! keeps two of the system's privileges, so an administrator who tries
 //! the way in a terminal has not tried it for the service.
 //!
@@ -30,10 +31,11 @@
 //! it: on a machine that says that it may be changed, which is CI's
 //! runner. The kit for the virtual machine does not carry this file.
 //!
-//! The other half of the trial, every opening of the way with the right
-//! that was asked for and what Windows said, is in the service's own
-//! code for places, run as whoever runs the tests:
-//! `a_trial_of_the_way_to_a_files_package_by_where_the_open_file_is`.
+//! The other half, as whoever runs the tests, was a trial too, with a
+//! copy of the way of its own. Since the way is built, it is the way
+//! itself that is run on the packages of this Windows:
+//! `the_way_on_the_packages_of_the_store_that_this_windows_has`, in
+//! `tests/packages.rs`.
 //!
 //! It asserts what it needs to stand on: that the service is installed
 //! and runs, and that it says of a folder of the test's own that it is

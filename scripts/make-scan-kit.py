@@ -47,6 +47,15 @@ test puts a `warden-service.exe` of its own in the same place.
         --service-tests target/debug/deps/installed-<what cargo printed>.exe \\
         --out rules/vendor/warden-kit.iso
 
+With `--service` comes the second script for the installed service too,
+`schedule-kit`, which needs the same two programs: it shuts the machine
+down under a scan on a schedule and looks at what the service made of
+that after the next start. `--schedule-tests` adds the automated test of
+the scans on a schedule as a program, for `schedule-kit` to run first:
+
+    cargo test -p warden-service --test installed_schedules --no-run
+    ... --schedule-tests target/debug/deps/installed_schedules-<what cargo printed>.exe
+
 Keep the image where the bundle is. It holds the bundle, and an antivirus
 that takes a bundle for malware may take the image for it too: see
 docs/RULES.md, "Rule files and your antivirus".
@@ -107,12 +116,17 @@ def main() -> None:
     parser.add_argument(
         "--service",
         type=Path,
-        help="warden-service.exe, built for Windows: adds it and the service-kit script",
+        help="warden-service.exe, built for Windows: adds it, the service-kit script and the schedule-kit script",
     )
     parser.add_argument(
         "--service-tests",
         type=Path,
         help="the test of the installed service built as a program, for service-kit to run",
+    )
+    parser.add_argument(
+        "--schedule-tests",
+        type=Path,
+        help="the test of the scans on a schedule built as a program, for schedule-kit to run",
     )
     parser.add_argument("--out", required=True, type=Path, help="the CD image to write")
     args = parser.parse_args()
@@ -120,6 +134,8 @@ def main() -> None:
         sys.exit("--tests: only the autostart-remedy script runs them, and --dummy adds that")
     if args.service_tests is not None and args.service is None:
         sys.exit("--service-tests: only the service-kit script runs them, and --service adds that")
+    if args.schedule_tests is not None and args.service is None:
+        sys.exit("--schedule-tests: only the schedule-kit script runs them, and --service adds that")
 
     files = {
         "warden.exe": args.warden,
@@ -143,10 +159,17 @@ def main() -> None:
         files["autostart-tests.exe"] = args.tests
     if args.service is not None:
         files["warden-service.exe"] = args.service
-        for script in ("service-kit.cmd", "service-kit.ps1"):
+        for script in (
+            "service-kit.cmd",
+            "service-kit.ps1",
+            "schedule-kit.cmd",
+            "schedule-kit.ps1",
+        ):
             files[script] = SCRIPTS / script
     if args.service_tests is not None:
         files["service-tests.exe"] = args.service_tests
+    if args.schedule_tests is not None:
+        files["schedule-tests.exe"] = args.schedule_tests
     for name, path in files.items():
         if not path.is_file():
             sys.exit(f"{name}: {path} is not a file")

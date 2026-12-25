@@ -47,9 +47,9 @@
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -63,19 +63,29 @@ use warden_engine::{
     Recorded, Rights, ScanError, ScanObserver, ScanReport, Scanner, Skipped, Start, Whose,
 };
 use warden_ipc::{
-    Asked, By, Change, ClientMessage, Connection, Error, ErrorCode, Exclusions, Found, MAX_ENTRY,
-    PART_BYTES, PROTOCOL, ReadAs, Record, ReportList, ScanEnd, ScanStart, ServerMessage, Setting,
-    Settings, Status, Timeouts,
+    Asked, By, Change, ClientMessage, Connection, Days, Error, ErrorCode, Exclusions, Found,
+    MAX_ENTRY, PART_BYTES, PROTOCOL, ReadAs, Record, ReportList, ScanEnd, ScanStart, Scheduled,
+    ScheduledFolder, Schedules, ServerMessage, Setting, Settings, Status, TimeOfDay, Timeouts,
+    ToScan,
 };
 
+use crate::clock::{self, Clock};
 use crate::exclusions::{self, NotAdded};
 use crate::history::{self, History, How};
 use crate::jobs::{Jobs, Refusal};
 use crate::log::{CUT, Entered, FileLog, MAX_DATA_LINE, MAX_LINE};
+use crate::packages;
 use crate::places::{self, DEEPEST, Place, Places, Started, System, Tree};
 use crate::request;
+use crate::schedules::{self, Moment, NotSet};
 use crate::state::{self, Cleared, Done, NotChanged, Part, Standing, Stored, Vetting};
 use crate::who::{BelowOrdinary, Identity, Known, Withheld};
+
+mod scheduled;
+
+pub use scheduled::{
+    LEFT_BEHIND_AT_MOST, LIST_EVERY, LOOK_EVERY, NO_LOOK_SAID_AFTER, SECOND_TRY, WATCH_LOOKS,
+};
 
 /// The service's version, as it names it in `hello` and `status`.
 pub const SERVICE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -190,6 +200,11 @@ pub struct Config {
     /// as one that scans leave out, for one that somebody other than an
     /// administrator can write into.
     pub look_below: u64,
+    /// How long after its first try a scan on a schedule tries what
+    /// another program holds once more: a place of its schedule, and a
+    /// folder or a file in one. [`SECOND_TRY`] unless a test says
+    /// otherwise.
+    pub scheduled_second_try: Duration,
 }
 
 impl Default for Config {
@@ -205,6 +220,7 @@ impl Default for Config {
             patience: Patience::default(),
             history_bytes: history::HISTORY_BYTES,
             look_below: exclusions::LOOK_BELOW,
+            scheduled_second_try: SECOND_TRY,
         }
     }
 }
@@ -234,6 +250,7 @@ impl Config {
             patience: Patience::default(),
             history_bytes: history::HISTORY_BYTES,
             look_below: exclusions::LOOK_BELOW,
+            scheduled_second_try: SECOND_TRY,
         }
     }
 }
@@ -345,8 +362,56 @@ pub struct Server {
     /// What is asked where a file really is, and about the folders
     /// that scans leave out.
     system: Arc<dyn System>,
+    /// The clock that the schedules go by.
+    clock: Arc<dyn Clock>,
+    /// What the looks at the clock keep between them, and whether a
+    /// scan on a schedule is on its way. Taken before the lock on the
+    /// state where both are, and never while that one is held.
+    scheduler: Mutex<scheduled::Scheduler>,
+    /// Told when no scan on a schedule runs and none is being started.
+    scheduler_idle: Condvar,
+    /// The number of the schedule whose scan runs. Nought for none.
+    running_schedule: AtomicU64,
+    /// How many scans that were due on a schedule did not start since
+    /// the service started, because their start could not be written
+    /// down.
+    not_started: AtomicU64,
+    /// How often the service's notes on its schedules could not be
+    /// written since the service started.
+    notes_not_written: AtomicU64,
+    /// How many scans on a schedule were given up as scans that did
+    /// not move and have not come back: each is a thread that waits
+    /// somewhere.
+    left_behind: AtomicU32,
+    /// When the service last looked at its clock, by the clock's count
+    /// of time that no setting moves. None before the first look.
+    last_look: Mutex<Option<Duration>>,
+    /// The way by which a scan with the service's own rights comes to
+    /// a file's package, if the program that runs the service handed
+    /// one to its scanner: see [`packages`]. The service takes its
+    /// count when a scan on a schedule has ended.
+    way: Option<Arc<packages::ByWhereItIs>>,
+    /// The look at a file of the state, where the state is kept in a
+    /// folder that the users of the computer are kept out of: for the
+    /// part that the service reads again while it runs.
+    vet: Option<state::KeptVetting>,
     started: Instant,
     log: Box<Log>,
+}
+
+/// The end of a scan on a schedule that could not be written to the
+/// service's notes when the scan ended. It is written at a later look
+/// at the clock, if the notes still are about that scan.
+#[derive(Debug, Clone)]
+struct KeptEnd {
+    /// The schedule's number.
+    id: u64,
+    /// The scan's number, for the log.
+    scan: u64,
+    /// When the scan started, as the notes have it.
+    started: OffsetDateTime,
+    /// How it ended.
+    end: schedules::End,
 }
 
 /// What the service keeps from one run to the next: see
@@ -355,6 +420,10 @@ struct Kept {
     settings: Part<Settings>,
     /// The folders that scans leave out.
     exclusions: Part<exclusions::List>,
+    /// The scans that are set for a time of day.
+    schedules: Part<schedules::Schedules>,
+    /// What the service remembers about each of them.
+    served: Part<schedules::Served>,
     /// Who changed what. None at a service that keeps nothing, and if
     /// the file could not be opened.
     record: Option<FileLog>,
@@ -369,9 +438,49 @@ struct Kept {
     /// yet: the next line that can be written is preceded by one that
     /// says so, because this count is gone with the next start.
     unmarked: u64,
+    /// The ends of scans on a schedule that are not in the service's
+    /// notes yet: at most one for a schedule. This is not kept from
+    /// one run to the next. If the service ends before such an end is
+    /// written, the scan reads as one without an end, and is treated
+    /// as one.
+    ends_kept: Vec<KeptEnd>,
 }
 
 impl Kept {
+    /// What the service remembers about the schedule with the number
+    /// `id`, as it is at this moment: what the notes say, with the end
+    /// of its last scan if that end is not in the notes yet.
+    /// Everything that is decided about a schedule is decided from
+    /// this, and whatever is written about it next is written from
+    /// this, so that such an end gets into the notes with the next
+    /// thing that does.
+    fn remembered(&self, id: u64) -> Option<schedules::Remembered> {
+        let noted = self.served.get().of(id)?;
+        let with_its_end = self
+            .ends_kept
+            .iter()
+            .find(|kept| kept.id == id)
+            .and_then(|kept| noted.with_its_end(kept.started, kept.end.clone()));
+        Some(with_its_end.unwrap_or_else(|| noted.clone()))
+    }
+
+    /// The service's notes as they are at this moment: as
+    /// [`remembered`](Self::remembered) for every schedule. What a
+    /// caller is told is told from this.
+    fn served_now(&self) -> schedules::Served {
+        let mut now = self.served.get().clone();
+        let by = now.written_by().to_owned();
+        for kept in &self.ends_kept {
+            if let Some(with_its_end) = now
+                .of(kept.id)
+                .and_then(|noted| noted.with_its_end(kept.started, kept.end.clone()))
+            {
+                now = now.with(with_its_end, &by);
+            }
+        }
+        now
+    }
+
     /// What a caller who may read the record of changes is told about
     /// the record itself.
     fn record_notes(&self) -> Vec<String> {
@@ -565,13 +674,15 @@ fn by_the_service(what: &str, to: Value, reason: String) -> Change {
 pub const RECORD_FILE: &str = "changes.jsonl";
 
 /// Every file that a service which keeps its state in `folder` may
-/// have left there, for whoever removes it: the settings and the
-/// exclusions, what was put aside of them, the record of changes and
-/// the history of scans.
+/// have left there, for whoever removes it: the settings, the
+/// exclusions, the schedules and the service's notes on them, what was
+/// put aside of each, the record of changes and the history of scans.
 #[must_use]
 pub fn kept_files(folder: &Path) -> Vec<std::path::PathBuf> {
     let mut files = state::files_of::<Settings>(folder);
     files.extend(state::files_of::<exclusions::List>(folder));
+    files.extend(state::files_of::<schedules::Schedules>(folder));
+    files.extend(state::files_of::<schedules::Served>(folder));
     files.extend(state::with_those_put_aside(folder, RECORD_FILE));
     files.extend(state::with_those_put_aside(
         folder,
@@ -628,6 +739,31 @@ const EXCLUSIONS: Called = Called {
     called: "the exclusions",
     done: "changed",
     held: "no folder was left out",
+};
+
+/// Why a schedule was not set, once the request itself was in order.
+enum NotScheduled {
+    /// The schedules do not take it.
+    NotSet(NotSet),
+    /// One of the two files could not be written, with what the
+    /// refusal says beyond why.
+    NotChanged(NotChanged, &'static str),
+}
+
+const SCHEDULES: Called = Called {
+    part: "schedules",
+    called: "the schedules",
+    done: "changed",
+    held: "no scan ran on a schedule",
+};
+
+/// The service's own notes on its schedules: a change of the schedules
+/// writes them anew.
+const SERVED: Called = Called {
+    part: "served",
+    called: "the service's notes on its schedules",
+    done: "written anew",
+    held: "every schedule counted as served up to now",
 };
 
 impl std::fmt::Debug for Server {
@@ -702,17 +838,53 @@ impl Server {
             kept: Mutex::new(Kept {
                 settings: Part::not_kept(),
                 exclusions: Part::not_kept(),
+                schedules: Part::not_kept(),
+                served: Part::not_kept(),
                 record: None,
                 record_closed: None,
                 unrecorded: 0,
                 unmarked: 0,
+                ends_kept: Vec::new(),
             }),
             history: History::not_kept(),
             reading_history: Mutex::new(Vec::new()),
             system: places::of_this_computer(),
+            clock: clock::of_this_computer(),
+            scheduler: Mutex::default(),
+            scheduler_idle: Condvar::new(),
+            running_schedule: AtomicU64::new(0),
+            not_started: AtomicU64::new(0),
+            notes_not_written: AtomicU64::new(0),
+            left_behind: AtomicU32::new(0),
+            last_look: Mutex::new(None),
+            way: None,
+            vet: None,
             started: Instant::now(),
             log,
         }
+    }
+
+    /// The same service, which takes the count of `way` when a scan on
+    /// a schedule has ended: how many searches for a file's package
+    /// ended before they came to one. It is the way that the scanner
+    /// of this service was built with, by whoever runs the service.
+    ///
+    /// The count is the way's and not a scan's. It is one scan's all
+    /// the same: only a scan with the service's own rights goes this
+    /// way, scans on a schedule are the only such scans, and the
+    /// service runs one of them at a time.
+    #[must_use]
+    pub fn counting_on(mut self, way: Arc<packages::ByWhereItIs>) -> Self {
+        self.way = Some(way);
+        self
+    }
+
+    /// The same service, going by `clock` in place of the computer's
+    /// own: for a test that turns one.
+    #[must_use]
+    pub fn by_the_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// The same service, asking `system` where files are and about the
@@ -740,11 +912,18 @@ impl Server {
     /// is not there yet takes nothing out, and its entries rest until
     /// it is.
     pub fn look_at_the_list(&self) {
+        self.look_at_the_list_when("the service started");
+    }
+
+    /// The same look at another time than a start: `when` says when,
+    /// as the words after "when" in what the record and the log say of
+    /// an entry that was taken out.
+    pub(crate) fn look_at_the_list_when(&self, when: &str) {
         if self.kept().exclusions.get().folders().is_empty() {
             return;
         }
         let (list, held) = self.left_out_now();
-        self.take_out(&list, &held.over, "the service started");
+        self.take_out(&list, &held.over, when);
     }
 
     /// [`look_at_the_list`](Self::look_at_the_list) on a thread of its
@@ -786,14 +965,21 @@ impl Server {
     /// before it is read or added to, and one that a caller could have
     /// changed is put aside and not used: see
     /// [`Vetting`](crate::state::Vetting).
+    ///
+    /// The service keeps the look: its notes on its schedules are read
+    /// again while it runs, if they could not be read when it started,
+    /// and are shown to the same look then.
     #[must_use]
-    pub fn keeping_closed_state_in(self, folder: &Path, vet: &Vetting<'_>) -> Self {
-        self.keeping(folder, Some(vet))
+    pub fn keeping_closed_state_in(mut self, folder: &Path, vet: state::KeptVetting) -> Self {
+        self.vet = Some(Arc::clone(&vet));
+        self.keeping(folder, Some(&*vet))
     }
 
     fn keeping(mut self, folder: &Path, vet: Option<&Vetting<'_>>) -> Self {
         let settings = Part::<Settings>::load_with(folder, state::PAUSE, vet);
         let exclusions = Part::<exclusions::List>::load_with(folder, state::PAUSE, vet);
+        let schedules = Part::<schedules::Schedules>::load_with(folder, state::PAUSE, vet);
+        let served = Part::<schedules::Served>::load_with(folder, state::PAUSE, vet);
 
         // The record of changes, and the one before it. Neither is
         // added to or read back if a caller could have written it: it
@@ -820,15 +1006,20 @@ impl Server {
         let mut kept = Kept {
             settings,
             exclusions,
+            schedules,
+            served,
             record,
             record_closed,
             unrecorded: 0,
             unmarked: 0,
+            ends_kept: Vec::new(),
         };
         for note in self
             .notes_for_all(&kept)
             .into_iter()
             .chain(kept.exclusions.notes())
+            .chain(kept.schedules.notes())
+            .chain(kept.served.notes())
             .chain(kept.record_notes())
         {
             (self.log)(&printable(&note, SAID_CHARS));
@@ -908,6 +1099,30 @@ impl Server {
             kept.write(&line, &self.log);
         }
 
+        // The same for a file of the schedules that could not be used:
+        // from here on no scan runs on a schedule, and the record says
+        // since when.
+        let lost = kept
+            .schedules
+            .just_put_aside()
+            .map(|(name, what)| (name.to_owned(), what.to_owned()));
+        if let Some((name, what)) = lost {
+            (self.log)(&printable(
+                &format!("the schedules that were found could not be used: {what}"),
+                SAID_CHARS,
+            ));
+            let line = by_the_service(
+                SCHEDULES.part,
+                json!(0),
+                format!("the file could not be used ({what}); it was put aside as {name}"),
+            );
+            kept.write(&line, &self.log);
+        }
+        // What the service remembered about them is nobody's setting,
+        // so that it could not be used is for the log and not for the
+        // record.
+        self.settle_the_notes(&mut kept);
+
         // What is not the default is said at the start: whoever reads
         // the log of a service that found nothing in an archive sees
         // why.
@@ -921,6 +1136,14 @@ impl Server {
             (self.log)(&format!(
                 "exclusions: the list has {left_out} {}",
                 if left_out == 1 { "folder" } else { "folders" }
+            ));
+        }
+        // And how many scans are set for a time of day.
+        let set = kept.schedules.get().schedules().len();
+        if set > 0 {
+            (self.log)(&format!(
+                "schedules: {set} {} set",
+                if set == 1 { "scan is" } else { "scans are" }
             ));
         }
         self.kept = Mutex::new(kept);
@@ -1307,15 +1530,25 @@ impl Server {
                 self.include(caller, id, exclusion, who)
             }
             Ok(ClientMessage::Exclusions { id }) => self.exclusions(caller, id, who),
+            Ok(ClientMessage::Schedule { id, days, at, what }) => {
+                self.schedule(caller, id, (days, at), &what, who, reading)
+            }
+            Ok(ClientMessage::Unschedule { id, schedule }) => {
+                self.unschedule(caller, id, schedule, who)
+            }
+            Ok(ClientMessage::Schedules { id }) => self.schedules(caller, id, who),
             Ok(ClientMessage::Status { id }) => {
                 let reads_the_list = self.may_read_exclusions(who);
-                let (settings, in_the_list, folders, mut notes) = {
+                let (settings, in_the_list, folders, set, scheduled, mut notes) = {
                     let kept = self.kept();
                     let mut notes = self.notes_for_all(&kept);
                     // How the list of exclusions is kept is everybody's
                     // to know, as how many folders it has is: it says
                     // whether a scan leaves anything out.
                     notes.extend(kept.exclusions.notes());
+                    // And so is how the schedules are kept: no schedule
+                    // is no scan in the night.
+                    notes.extend(self.schedule_notes(&kept, who));
                     if self.may_change(who) {
                         notes.extend(kept.record_notes());
                     }
@@ -1324,6 +1557,8 @@ impl Server {
                         *kept.settings.get(),
                         folders.len() as u64,
                         reads_the_list.then(|| folders.to_vec()),
+                        kept.schedules.get().schedules().len() as u64,
+                        self.runs_of_all(&kept),
                         notes,
                     )
                 };
@@ -1351,6 +1586,8 @@ impl Server {
                         exclusions: Some(in_the_list),
                         exclusions_resting: stands.as_ref().map(|held| held.resting as u64),
                         exclusions_open: stands.as_ref().map(|held| held.open as u64),
+                        schedules: Some(set),
+                        scheduled,
                         notes,
                         caller: Some(who.clone()),
                     },
@@ -2055,6 +2292,764 @@ impl Server {
         }
     }
 
+    /// Whether `who` is told which folders a schedule names, and who
+    /// set it and when.
+    ///
+    /// Every caller is told when each schedule runs and how much it
+    /// scans, and only a caller who may set one is told which folders:
+    /// a path that an administrator wrote can name a folder that a
+    /// user may not see, and a scan of one folder every night says
+    /// where somebody expects something. It is this one function, and
+    /// the table of who may ask for what, in the roadmap, says the
+    /// same.
+    fn may_read_what_schedules_name(&self, who: &Identity) -> bool {
+        self.may_change(who)
+    }
+
+    /// What `who` is told about how the schedules are kept. That their
+    /// file could not be used is everybody's to know: no schedule is
+    /// no scan in the night. So is that nothing runs them yet, for as
+    /// long as that is so. What became of the service's own notes on
+    /// them is for whoever looks after the computer.
+    fn schedule_notes(&self, kept: &Kept, who: &Identity) -> Vec<String> {
+        let mut notes = kept.schedules.notes();
+        // A scan that was due and did not start is no scan in the
+        // night, which is everybody's to know. So is that none starts.
+        notes.extend(self.not_started_note());
+        notes.extend(self.none_starts_note(kept));
+        if self.may_change(who) {
+            notes.extend(kept.served.notes());
+            notes.extend(Self::ends_kept_note(kept));
+        }
+        notes
+    }
+
+    /// One schedule as a caller is told of it: `with_names` for a
+    /// caller that may know which folders it names. How a place is
+    /// written is asked of the system here: never while the lock on the
+    /// state is held.
+    fn told(
+        &self,
+        schedule: &schedules::Schedule,
+        served: &schedules::Served,
+        with_names: bool,
+    ) -> Scheduled {
+        let (everything, folders, named) = match &schedule.what {
+            schedules::What::Everything => (true, 0, None),
+            schedules::What::Folders(folders) => (
+                false,
+                folders.len() as u64,
+                with_names.then(|| {
+                    folders
+                        .iter()
+                        .map(|folder| ScheduledFolder {
+                            written: exclusions::shown(&folder.written),
+                            place: exclusions::shown(&self.system.written(&folder.place())),
+                        })
+                        .collect()
+                }),
+            ),
+        };
+        Scheduled {
+            id: schedule.id,
+            days: schedule.days,
+            at: schedule.at,
+            everything,
+            folders,
+            named,
+            set: with_names.then(|| printable(&schedule.set, 64)),
+            by: with_names.then(|| printable(&schedule.by, 512)),
+            // How its scans have gone is every caller's to know.
+            runs: served
+                .of(schedule.id)
+                .map(|remembered| self.runs(remembered)),
+        }
+    }
+
+    /// The schedules as an answer for `who`: `set` with what the
+    /// service remembers about each, which is `served`.
+    #[allow(clippy::too_many_arguments)]
+    fn schedules_answer(
+        &self,
+        id: u64,
+        set: &[schedules::Schedule],
+        served: &schedules::Served,
+        added: Option<u64>,
+        removed: Option<&schedules::Schedule>,
+        notes: Vec<String>,
+        who: &Identity,
+    ) -> ServerMessage {
+        let with_names = self.may_read_what_schedules_name(who);
+        ServerMessage::Schedules {
+            id,
+            schedules: Schedules {
+                schedules: set
+                    .iter()
+                    .map(|schedule| self.told(schedule, served, with_names))
+                    .collect(),
+                added,
+                removed: removed.map(|schedule| self.told(schedule, served, with_names)),
+                notes,
+            },
+        }
+    }
+
+    /// Says which scans are set for a time of day, to any caller, and
+    /// to each as much as is that caller's to know.
+    fn schedules<S: Read + Write + Timeouts>(
+        &self,
+        caller: &mut Line<S>,
+        id: u64,
+        who: &Identity,
+    ) -> Result<(), Gone> {
+        let (set, served, notes) = {
+            let kept = self.kept();
+            (
+                kept.schedules.get().schedules().to_vec(),
+                kept.served_now(),
+                self.schedule_notes(&kept, who),
+            )
+        };
+        let answer = self.schedules_answer(id, &set, &served, None, None, notes, who);
+        caller.say(&answer)
+    }
+
+    /// Refuses a change of the schedules that could not be written, as
+    /// a change of the settings is refused. `more` is what the refusal
+    /// says beyond why.
+    fn schedules_not_changed<S: Read + Write + Timeouts>(
+        &self,
+        caller: &mut Line<S>,
+        id: u64,
+        error: &NotChanged,
+        more: &str,
+    ) -> Result<(), Gone> {
+        let said = printable(&format!("{error}{more}"), SAID_CHARS);
+        match error {
+            NotChanged::Write { .. } => {
+                (self.log)(&printable(&said, LOGGED_CHARS));
+                caller.refuse(id, ErrorCode::Internal, &said)
+            }
+            NotChanged::InTheWay { .. } => {
+                (self.log)(&said);
+                caller.refuse(id, ErrorCode::Unavailable, &said)
+            }
+            _ => caller.refuse(id, ErrorCode::Unavailable, &said),
+        }
+    }
+
+    /// Writes the service's notes anew for an administrator who took a
+    /// schedule back: without what was remembered about it, and so
+    /// that files of the notes which were put aside are seen to by
+    /// this change, as they are when a schedule is set. If the notes
+    /// cannot be written, the log says so: what they hold about a
+    /// number that no schedule has is not used, and is dropped when
+    /// they next are written.
+    fn write_the_notes_anew(&self, kept: &mut Kept, who: &Identity) {
+        let (agreeing, dropped) = kept.served.get().agreeing_with(kept.schedules.get());
+        match kept.served.set(agreeing) {
+            Ok(noted) => {
+                self.before_the_change(kept, &noted, who, &SERVED, Value::Null);
+                self.after_the_change(kept, &noted, who, &SERVED);
+            }
+            Err(error) if !dropped.is_empty() => (self.log)(&printable(
+                &format!(
+                    "schedules: what the service remembers under {} is about no schedule, \
+                     and could not be dropped ({error}). It is not used, and it is dropped \
+                     when the notes are next written",
+                    exclusions::numbered(&dropped)
+                ),
+                SAID_CHARS,
+            )),
+            Err(_) => {}
+        }
+    }
+
+    /// What is done about the service's notes on its schedules when
+    /// they have been read: when the service starts, and when a later
+    /// look at the clock could read notes that could not be read
+    /// before ([`Part::read_again`]).
+    ///
+    /// The log says if a file of them was put aside just now. What
+    /// they remember about a number that no schedule has is dropped.
+    /// And the rests that another version of the program left in them
+    /// are lifted.
+    fn settle_the_notes(&self, kept: &mut Kept) {
+        let lost = kept
+            .served
+            .just_put_aside()
+            .map(|(name, what)| (name.to_owned(), what.to_owned()));
+        if let Some((name, what)) = lost {
+            (self.log)(&printable(
+                &format!(
+                    "the service's notes on its schedules could not be used ({what}) and were \
+                     put aside as {name}: every schedule counts as served up to now"
+                ),
+                SAID_CHARS,
+            ));
+        }
+        // The two files are written one after the other, and either
+        // can be lost by itself. What is remembered about a number that
+        // no schedule has is dropped: of a schedule that was taken
+        // back, or of one whose setting was never written. Not where
+        // the schedules themselves could not be read: a file of them
+        // that was merely held by another program, or that a newer
+        // program wrote, says nothing about which numbers there are.
+        self.drop_what_no_schedule_has(kept);
+        // A rest is for the program that ran into it. Notes that
+        // another version wrote are written anew with no schedule
+        // resting, now: before a caller sets a schedule, which would
+        // write the whole file as this version's, the old rests with
+        // it.
+        // Not where the schedules themselves could not be read: then
+        // this program runs none of them, and the notes on them are
+        // left as they are, for the program that can.
+        let by = kept.served.get().written_by().to_owned();
+        if by != SERVICE_VERSION
+            && matches!(
+                kept.schedules.standing(),
+                Standing::Sound | Standing::InTheWay(_)
+            )
+            && let Some(lifted) = kept.served.get().without_rests(SERVICE_VERSION)
+        {
+            let by = if by.is_empty() {
+                "no version that they name".to_owned()
+            } else {
+                format!("version {}", printable(&by, 64))
+            };
+            match kept.served.set_by_the_service(lifted) {
+                Ok(_) => (self.log)(&format!(
+                    "schedules: the service's notes on its schedules were written by {by}, \
+                     and this is version {SERVICE_VERSION}: a schedule that rested under the \
+                     other one does not rest any more"
+                )),
+                Err(error) => (self.log)(&printable(
+                    &format!(
+                        "schedules: the service's notes on its schedules were written by \
+                         {by}, and the rests in them could not be lifted ({error})"
+                    ),
+                    SAID_CHARS,
+                )),
+            }
+        }
+    }
+
+    /// Drops what the service remembers about numbers that no schedule
+    /// has: of a schedule that was taken back, or of one whose setting
+    /// was not written after what is remembered about it was. Notes
+    /// that could not be read are left as they are.
+    fn drop_what_no_schedule_has(&self, kept: &mut Kept) {
+        // Which numbers there are is known only where the schedules are
+        // what their file says, or where that file is not used at all.
+        if !matches!(
+            kept.schedules.standing(),
+            Standing::Sound | Standing::InTheWay(_)
+        ) {
+            return;
+        }
+        // Notes that could not be read remember nothing here, so there
+        // is nothing of theirs to drop, and they are not written over.
+        let (agreeing, dropped) = kept.served.get().agreeing_with(kept.schedules.get());
+        if dropped.is_empty() {
+            return;
+        }
+        let which = exclusions::numbered(&dropped);
+        match kept.served.set_by_the_service(agreeing) {
+            Ok(done) => {
+                (self.log)(&format!(
+                    "schedules: what the service remembered under {which} was dropped: no \
+                     schedule has {}",
+                    if dropped.len() == 1 {
+                        "that number"
+                    } else {
+                        "those numbers"
+                    }
+                ));
+                if let Some(why) = &done.not_through {
+                    (self.log)(&printable(
+                        &format!(
+                            "the service's notes on its schedules were written, and the \
+                             folder could not be written through to the disk ({why})"
+                        ),
+                        SAID_CHARS,
+                    ));
+                }
+            }
+            Err(error) => (self.log)(&printable(
+                &format!(
+                    "schedules: what the service remembers under {which} is about no \
+                     schedule, and could not be dropped ({error}). It is not used, and it is \
+                     dropped when the notes are next written"
+                ),
+                SAID_CHARS,
+            )),
+        }
+    }
+
+    /// Opens one folder that a schedule is to name, by the path that
+    /// the caller wrote and with the caller's rights, and has the
+    /// system say where it really is: that place is what the schedule
+    /// keeps.
+    fn folder_of_a_schedule(
+        &self,
+        path: &str,
+        rights: Option<&dyn Rights>,
+    ) -> Result<schedules::Folder, (ErrorCode, String)> {
+        let cannot = |why: &str| {
+            format!(
+                "\"{}\" cannot be scanned on a schedule: {why}; nothing was set",
+                printable(path, LOGGED_CHARS)
+            )
+        };
+        let folder = request::folder(path).map_err(|why| (ErrorCode::BadRequest, why))?;
+        // In the form in which every name is taken as it is written, as
+        // a scan opens what it is given.
+        let exact = warden_path::exact(&folder)
+            .map_err(|error| (ErrorCode::BadRequest, cannot(&error.to_string())))?;
+        let asked = match warden_engine::rights::with(rights, || places::open_to_ask(&exact)) {
+            Ok(Ok(asked)) => asked,
+            Ok(Err(error)) => {
+                // As for a path to scan: one that is not there, or that
+                // the caller may not open, is "not found".
+                let code = match error.kind() {
+                    io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied => {
+                        ErrorCode::NotFound
+                    }
+                    _ => ErrorCode::BadRequest,
+                };
+                return Err((
+                    code,
+                    cannot(&format!("it could not be opened as this caller: {error}")),
+                ));
+            }
+            Err(error) => {
+                return Err((
+                    ErrorCode::Internal,
+                    cannot(&format!(
+                        "the caller's rights could not be taken on ({error}), and nothing is \
+                         opened with the service's own instead"
+                    )),
+                ));
+            }
+        };
+        let place = schedules::place_of(&*self.system, &asked)
+            .map_err(|why| (ErrorCode::BadRequest, cannot(&why)))?;
+        Ok(schedules::Folder {
+            volume: place.volume,
+            names: place.names,
+            written: path.to_owned(),
+        })
+    }
+
+    /// How much a schedule scans, in the few words of a line of the
+    /// log.
+    fn how_much(what: &schedules::What) -> String {
+        match what {
+            schedules::What::Everything => "everything".to_owned(),
+            schedules::What::Folders(folders) if folders.len() == 1 => "1 folder".to_owned(),
+            schedules::What::Folders(folders) => format!("{} folders", folders.len()),
+        }
+    }
+
+    /// A schedule as a line of the record has it: its number, when it
+    /// runs, and either that it scans everything or how many folders it
+    /// names. The folders have a line each.
+    fn schedule_in_the_record(schedule: &schedules::Schedule) -> Value {
+        let mut line = json!({
+            "id": schedule.id,
+            "days": schedule.days.word(),
+            "at": schedule.at.to_string(),
+        });
+        match &schedule.what {
+            schedules::What::Everything => line["everything"] = json!(true),
+            schedules::What::Folders(folders) => line["folders"] = json!(folders.len()),
+        }
+        line
+    }
+
+    /// Writes down that `schedule` was set or taken back: a line for
+    /// the schedule and one for each folder that it names, of which
+    /// `places` has how each is written, in their order. `added` says
+    /// which of the two it was.
+    fn record_a_schedule(
+        &self,
+        kept: &mut Kept,
+        schedule: &schedules::Schedule,
+        places: &[String],
+        who: &Identity,
+        added: bool,
+    ) {
+        let what = if added {
+            "schedules.added"
+        } else {
+            "schedules.removed"
+        };
+        let value = Self::schedule_in_the_record(schedule);
+        let (from, to) = if added {
+            (Value::Null, value)
+        } else {
+            (value, Value::Null)
+        };
+        let change = Change {
+            at: now(),
+            by: By::User,
+            who: who.user.clone(),
+            what: what.to_owned(),
+            from,
+            to,
+            reason: None,
+        };
+        (self.log)(&printable(
+            &format!(
+                "schedules: number {} {} by {}: {} at {}, {}",
+                schedule.id,
+                if added { "set" } else { "taken back" },
+                change.who,
+                schedule.days,
+                schedule.at,
+                Self::how_much(&schedule.what)
+            ),
+            SAID_CHARS,
+        ));
+        kept.write(&change, &self.log);
+        let schedules::What::Folders(folders) = &schedule.what else {
+            return;
+        };
+        for (folder, place) in folders.iter().zip(places) {
+            let value = json!({
+                "id": schedule.id,
+                "as": exclusions::in_the_record(&folder.written),
+                "place": place,
+            });
+            let (from, to) = if added {
+                (Value::Null, value)
+            } else {
+                (value, Value::Null)
+            };
+            let line = Change {
+                at: now(),
+                by: By::User,
+                who: who.user.clone(),
+                what: format!("{what}.folder"),
+                from,
+                to,
+                reason: None,
+            };
+            (self.log)(&printable(
+                &format!("schedules: number {} names {place}", schedule.id),
+                SAID_CHARS,
+            ));
+            kept.write(&line, &self.log);
+        }
+    }
+
+    /// How each folder that `schedule` names is written for a person,
+    /// as a line of the record has it, in their order. Asked of the
+    /// system: never while the lock on the state is held.
+    fn places_in_the_record(&self, what: &schedules::What) -> Vec<String> {
+        match what {
+            schedules::What::Everything => Vec::new(),
+            schedules::What::Folders(folders) => folders
+                .iter()
+                .map(|folder| exclusions::in_the_record(&self.system.written(&folder.place())))
+                .collect(),
+        }
+    }
+
+    /// Sets a scan for a time of day, for a caller that may.
+    fn schedule<S: Read + Write + Timeouts>(
+        &self,
+        caller: &mut Line<S>,
+        id: u64,
+        (days, at): (Days, TimeOfDay),
+        what: &ToScan,
+        who: &Identity,
+        reading: &Reading,
+    ) -> Result<(), Gone> {
+        if !self.may_change(who) {
+            return caller.refuse(
+                id,
+                ErrorCode::NeedsAdministrator,
+                "setting a scan for a time of day takes an administrator's rights, and this \
+                 caller has none; nothing was changed",
+            );
+        }
+        // A service whose schedules cannot be changed as they stand
+        // says so before it opens anything: one that keeps nothing, or
+        // whose file of them could not be read. And so does one that
+        // has as many schedules as there can be.
+        {
+            let kept = self.kept();
+            let standing = kept.schedules.can_be_set();
+            let full = kept.schedules.get().schedules().len() >= schedules::MAX_SCHEDULES;
+            drop(kept);
+            if let Err(error) = standing {
+                return self.schedules_not_changed(caller, id, &error, "");
+            }
+            if full {
+                return caller.refuse(id, ErrorCode::BadRequest, &NotSet::Full.to_string());
+            }
+        }
+        let what = match what {
+            ToScan::Everything => {
+                if !self.system.has_drives() {
+                    return caller.refuse(
+                        id,
+                        ErrorCode::BadRequest,
+                        "on this system a schedule names the folders that it scans: the \
+                         service knows of no drives here that \"everything\" could mean; \
+                         nothing was set",
+                    );
+                }
+                schedules::What::Everything
+            }
+            ToScan::Folders(paths) => {
+                // More paths than a schedule has folders are not
+                // opened to see whether some of them are one place.
+                if paths.len() > schedules::MAX_FOLDERS {
+                    return caller.refuse(
+                        id,
+                        ErrorCode::BadRequest,
+                        &NotSet::TooManyFolders.to_string(),
+                    );
+                }
+                // The paths are the caller's, and each is opened as the
+                // caller: a drive letter means what it means to that
+                // user, and nothing is opened that the caller could not
+                // open.
+                let rights: Option<&dyn Rights> = match reading {
+                    Reading::AsItself => None,
+                    Reading::As(rights) => Some(&**rights),
+                    Reading::Refused(code, _) => {
+                        return caller.refuse(
+                            id,
+                            *code,
+                            "the service opens a folder that a schedule is to name with the \
+                             caller's own rights, and this caller's are not to be had; \
+                             nothing was opened with the service's rights instead",
+                        );
+                    }
+                };
+                let mut folders = Vec::with_capacity(paths.len());
+                for path in paths {
+                    match self.folder_of_a_schedule(path, rights) {
+                        Ok(folder) => folders.push(folder),
+                        Err((code, why)) => return caller.refuse(id, code, &why),
+                    }
+                }
+                schedules::What::Folders(schedules::each_once(folders))
+            }
+        };
+        // The schedule counts as served up to this moment: the last one
+        // that it names and that the clock has reached. Its first scan
+        // is at its next time, and one that is set a moment before its
+        // time runs at that time.
+        let read = self.clock.look();
+        let not_local = read.and_then(|read| read.not_local);
+        let Some(served_up_to) =
+            read.and_then(|read| schedules::last_reached(days, at, read.local))
+        else {
+            return caller.refuse(
+                id,
+                ErrorCode::Unavailable,
+                "the clock of this computer shows no time that a schedule could go by; \
+                 nothing was set",
+            );
+        };
+        // How each folder is written, before the lock: that is asked of
+        // the system.
+        let places = self.places_in_the_record(&what);
+        let outcome = {
+            let mut kept = self.kept();
+            self.set_a_schedule(&mut kept, (days, at), what, served_up_to, &places, who)
+                .map(|number| {
+                    (
+                        number,
+                        kept.schedules.get().schedules().to_vec(),
+                        kept.served_now(),
+                        self.schedule_notes(&kept, who),
+                    )
+                })
+        };
+        match outcome {
+            Ok((number, set, served, mut notes)) => {
+                // A schedule goes by the clock of this computer, and
+                // whoever sets one is told when that clock's local time
+                // is not what the schedules go by.
+                if let Some(why) = not_local {
+                    let said = scheduled::not_local_in_words(why);
+                    (self.log)(&format!("schedules: {said}"));
+                    notes.push(format!("{}{}", said[..1].to_uppercase(), &said[1..]));
+                }
+                let answer =
+                    self.schedules_answer(id, &set, &served, Some(number), None, notes, who);
+                caller.say(&answer)
+            }
+            Err(NotScheduled::NotSet(why)) => {
+                caller.refuse(id, ErrorCode::BadRequest, &why.to_string())
+            }
+            Err(NotScheduled::NotChanged(error, more)) => {
+                self.schedules_not_changed(caller, id, &error, more)
+            }
+        }
+    }
+
+    /// The part of setting a schedule that is done while the lock on
+    /// the state is held: the two files are written, the notes first,
+    /// and the record of changes has what was done. Returns the number
+    /// that the schedule got.
+    fn set_a_schedule(
+        &self,
+        kept: &mut Kept,
+        (days, at): (Days, TimeOfDay),
+        what: schedules::What,
+        served_up_to: Moment,
+        places: &[String],
+        who: &Identity,
+    ) -> Result<u64, NotScheduled> {
+        // Looked at again now that nobody else can change them: whether
+        // there is room. That the schedules can be written at all was
+        // looked at before anything was opened, and schedules that can
+        // be changed do not become ones that cannot while the service
+        // runs: so nothing is written about a schedule here that could
+        // not be written itself for how its file stands.
+        let (after, number) = kept
+            .schedules
+            .get()
+            .with(days, at, what, &now(), &who.user)
+            .map_err(NotScheduled::NotSet)?;
+        // What is remembered about the number, first and anew: see
+        // `Served::anew`. A scan on a schedule starts only once its
+        // start is written to these notes, so a schedule is not set
+        // where they cannot be written.
+        let remembered = kept
+            .served
+            .get()
+            .agreeing_with(kept.schedules.get())
+            .0
+            .anew(number, served_up_to, SERVICE_VERSION);
+        let noted = kept.served.set(remembered).map_err(|error| {
+            NotScheduled::NotChanged(
+                error,
+                ". A scan on a schedule starts only once its start is written there, so no \
+                 schedule was set",
+            )
+        })?;
+        // What became of files of the notes by this is written down
+        // now, whatever becomes of the schedule.
+        self.before_the_change(kept, &noted, who, &SERVED, Value::Null);
+        self.after_the_change(kept, &noted, who, &SERVED);
+        let done = match kept.schedules.set(after) {
+            Ok(done) => done,
+            Err(error) => {
+                // What was written about the number is about no
+                // schedule now.
+                self.drop_what_no_schedule_has(kept);
+                return Err(NotScheduled::NotChanged(error, ""));
+            }
+        };
+        let count = kept.schedules.get().schedules().len();
+        self.before_the_change(kept, &done, who, &SCHEDULES, json!(count));
+        if let Some(set) = kept.schedules.get().get(number).cloned() {
+            self.record_a_schedule(kept, &set, places, who, true);
+        }
+        self.after_the_change(kept, &done, who, &SCHEDULES);
+        Ok(number)
+    }
+
+    /// Takes a schedule back, for a caller that may.
+    fn unschedule<S: Read + Write + Timeouts>(
+        &self,
+        caller: &mut Line<S>,
+        id: u64,
+        number: u64,
+        who: &Identity,
+    ) -> Result<(), Gone> {
+        if !self.may_change(who) {
+            return caller.refuse(
+                id,
+                ErrorCode::NeedsAdministrator,
+                "taking back a scan that is set for a time of day takes an administrator's \
+                 rights, and this caller has none; nothing was changed",
+            );
+        }
+        // Schedules that could not be read are not said to lack a
+        // number: what is said is why nothing can be changed.
+        let standing = self.kept().schedules.can_be_set();
+        if let Err(error) = standing {
+            return self.schedules_not_changed(caller, id, &error, "");
+        }
+        let outcome = loop {
+            // The schedule that has the number now, and the lock let
+            // go: how its places are written is asked of the system,
+            // which is not done while everybody else waits for the
+            // state.
+            let looked_up = self.kept().schedules.get().get(number).cloned();
+            let Some(looked_up) = looked_up else {
+                break Err(None);
+            };
+            let places = self.places_in_the_record(&looked_up.what);
+            let mut kept = self.kept();
+            break match kept.schedules.get().without(number) {
+                None => Err(None),
+                // As for a folder of the list: a number is given out
+                // once, so nothing brings this about as the service is
+                // written, and no test comes here.
+                Some((_, schedule)) if schedule != looked_up => continue,
+                Some((after, schedule)) => match kept.schedules.set(after) {
+                    Ok(done) => {
+                        let count = kept.schedules.get().schedules().len();
+                        self.before_the_change(&mut kept, &done, who, &SCHEDULES, json!(count));
+                        self.record_a_schedule(&mut kept, &schedule, &places, who, false);
+                        self.after_the_change(&mut kept, &done, who, &SCHEDULES);
+                        // What the service remembered about it goes
+                        // with it: now if the notes can be written, and
+                        // when they next are otherwise.
+                        self.write_the_notes_anew(&mut kept, who);
+                        Ok((
+                            schedule,
+                            kept.schedules.get().schedules().to_vec(),
+                            kept.served_now(),
+                            self.schedule_notes(&kept, who),
+                        ))
+                    }
+                    Err(error) => Err(Some(error)),
+                },
+            };
+        };
+        match outcome {
+            Ok((schedule, set, served, mut notes)) => {
+                // A scan of it that runs is not stopped by this: it
+                // runs on to its end, which is in the history, and
+                // whoever took the schedule back is told so.
+                if self.running_schedule.load(Ordering::SeqCst) == schedule.id
+                    && let Some(scan) = self.jobs.scheduled()
+                {
+                    (self.log)(&format!(
+                        "schedules: number {} was taken back while its scan runs, as scan \
+                         {scan}; that scan runs on to its end",
+                        schedule.id
+                    ));
+                    notes.push(format!(
+                        "A scan of this schedule runs at this moment, as scan {scan}. Taking \
+                         the schedule back does not stop it: it runs on to its end, which the \
+                         history has. A caller with administrator rights stops it by its \
+                         number"
+                    ));
+                }
+                let answer =
+                    self.schedules_answer(id, &set, &served, None, Some(&schedule), notes, who);
+                caller.say(&answer)
+            }
+            Err(None) => caller.refuse(
+                id,
+                ErrorCode::NotFound,
+                &format!("no schedule has the number {number}; nothing was changed"),
+            ),
+            Err(Some(error)) => self.schedules_not_changed(caller, id, &error, ""),
+        }
+    }
+
     /// The list as it is now, and how its folders stand at this
     /// moment: what a scan that starts now leaves out.
     fn left_out_now(&self) -> (Vec<exclusions::Folder>, exclusions::Held) {
@@ -2184,6 +3179,104 @@ impl Server {
         ended.len() as u64
     }
 
+    /// Looks at the folders of the list once more when the scan with
+    /// the number `number` has ended: `list` and `held` are what the
+    /// scan left out, as it was settled when the scan started. What is
+    /// over by now leaves the list at once, and not only when the next
+    /// scan starts; `taken_out` counts those. Returns the entries, by
+    /// their numbers, that were left out and are no longer the folder
+    /// that was named, at the place where it was: what stood at such a
+    /// place while the scan ran was left out with it.
+    fn look_at_the_list_after(
+        &self,
+        number: u64,
+        list: &[exclusions::Folder],
+        held: &exclusions::Held,
+        taken_out: &mut u64,
+    ) -> Vec<u64> {
+        let at_the_end = self.list_at_the_end(list, held);
+        self.settle_the_list_after(number, list, held, at_the_end, taken_out)
+    }
+
+    /// The first half of
+    /// [`look_at_the_list_after`](Self::look_at_the_list_after): what
+    /// the system says of the folders of the list when a scan has
+    /// ended, if the scan left any out. Nothing is changed by this. It
+    /// asks the system about folders, as a scan does, so it can wait
+    /// as long as a scan can.
+    fn list_at_the_end(
+        &self,
+        list: &[exclusions::Folder],
+        held: &exclusions::Held,
+    ) -> Option<exclusions::Held> {
+        (!held.folders.is_empty()).then(|| exclusions::held(&*self.system, list))
+    }
+
+    /// The second half: what is over leaves the list, and what moved
+    /// is returned.
+    fn settle_the_list_after(
+        &self,
+        number: u64,
+        list: &[exclusions::Folder],
+        held: &exclusions::Held,
+        at_the_end: Option<exclusions::Held>,
+        taken_out: &mut u64,
+    ) -> Vec<u64> {
+        let Some(at_the_end) = at_the_end else {
+            return Vec::new();
+        };
+        *taken_out += self.take_out(list, &at_the_end.over, &format!("scan {number} ended"));
+        held.not_as_in(&at_the_end)
+    }
+
+    /// Says in the log which entries of the list
+    /// [`look_at_the_list_after`](Self::look_at_the_list_after) found
+    /// moved: whoever set the list finds out here.
+    fn say_what_moved(&self, number: u64, moved: &[u64]) {
+        if moved.is_empty() {
+            return;
+        }
+        (self.log)(&format!(
+            "scan {number}: {} of the list {} left out when the scan started, and when it \
+             ended {} no longer the folder that was named, at the place where it was: what \
+             stood at that place in between was not scanned",
+            exclusions::numbered(moved),
+            if moved.len() == 1 { "was" } else { "were" },
+            if moved.len() == 1 {
+                "it was"
+            } else {
+                "they were"
+            }
+        ));
+    }
+
+    /// Says in the log, once for a scan and however many files it was,
+    /// that the system did not say where files are: folders that were
+    /// to be left out were scanned then, and whoever set them finds out
+    /// here.
+    fn say_what_was_not_told(&self, number: u64, report: &ScanReport) {
+        if report.stats.places_not_told == 0 {
+            return;
+        }
+        (self.log)(&printable(
+            &format!(
+                "scan {number}: the system did not say where {} {}, and nothing of that was \
+                 left out; the first time: {}",
+                report.stats.places_not_told,
+                if report.stats.places_not_told == 1 {
+                    "file or folder is"
+                } else {
+                    "files or folders are"
+                },
+                report
+                    .place_not_told_because
+                    .as_deref()
+                    .unwrap_or("no reason was given")
+            ),
+            SAID_CHARS,
+        ));
+    }
+
     /// Runs one scan for a caller: the request is checked, the scan gets
     /// its number, runs, and its report goes back in parts.
     fn scan<S: Read + Write + Send + Timeouts>(
@@ -2261,6 +3354,7 @@ impl Server {
             archives: scanner.options().archives.unpacks(),
             roots: asked.to_vec(),
             roots_more: 0,
+            schedule: None,
         };
         match self.history.started(number, &now(), who, &asked_for) {
             Ok(None) => {}
@@ -2324,7 +3418,7 @@ impl Server {
         let (events, queue) = mpsc::sync_channel::<(ServerMessage, usize)>(EVENT_QUEUE);
         let queued = AtomicUsize::new(0);
         let cancel = job.cancel_token().clone();
-        let (outcome, caller_is_there) = thread::scope(|scope| {
+        let (outcome, caller_is_there, moved) = thread::scope(|scope| {
             // Writes what the scan says while it runs.
             let writer = scope.spawn(|| {
                 for (message, size) in queue {
@@ -2352,6 +3446,15 @@ impl Server {
                 whose,
                 &leave_out,
             );
+            // What the scan left out was settled when it started. The
+            // folders are looked at once more now that it has ended,
+            // before the line about its end is written: that line says
+            // how many entries the service took out of the list for
+            // this scan.
+            let moved = match &outcome {
+                Ok(_) => self.look_at_the_list_after(number, &list, &held, &mut taken_out),
+                Err(_) => Vec::new(),
+            };
             // The line about its end, while the scan still has its
             // place. A scan that the status counts as ended is then in
             // the history as ended, a caller that has its report and
@@ -2369,7 +3472,13 @@ impl Server {
                 ),
                 Err(error) => (How::Failed, nothing_ran(&chain(error))),
             };
-            in_history.end(how, &ended);
+            in_history.end(
+                how,
+                &ScanEnd {
+                    list_taken_out: taken_out,
+                    ..ended
+                },
+            );
             // The scan has ended, whatever becomes of its report: its
             // place is free for the next one.
             drop(job);
@@ -2377,7 +3486,7 @@ impl Server {
             drop(events);
             // A writer that panicked has not delivered.
             let caller_is_there = writer.join().unwrap_or(false);
-            (outcome, caller_is_there)
+            (outcome, caller_is_there, moved)
         });
 
         match outcome {
@@ -2400,58 +3509,8 @@ impl Server {
                         ", and its caller is gone"
                     }
                 ));
-                // What the scan left out was settled when it started.
-                // The folders are looked at once more now that it has
-                // ended: if one of them is no longer the folder that
-                // was named, at the place where it was, then what stood
-                // at that place while the scan ran was left out with
-                // it, and whoever set the list finds out here.
-                if !held.folders.is_empty() {
-                    let at_the_end = exclusions::held(&*self.system, &list);
-                    let moved = held.not_as_in(&at_the_end);
-                    // What is over by now leaves the list at once, and
-                    // not only when the next scan starts.
-                    taken_out +=
-                        self.take_out(&list, &at_the_end.over, &format!("scan {number} ended"));
-                    if !moved.is_empty() {
-                        (self.log)(&format!(
-                            "scan {number}: {} of the list {} left out when the scan started, \
-                             and when it ended {} no longer the folder that was named, at the \
-                             place where it was: what stood at that place in between was not \
-                             scanned",
-                            exclusions::numbered(&moved),
-                            if moved.len() == 1 { "was" } else { "were" },
-                            if moved.len() == 1 {
-                                "it was"
-                            } else {
-                                "they were"
-                            }
-                        ));
-                    }
-                }
-                // If the system did not say where files are, folders
-                // that were to be left out were scanned, and whoever
-                // set them finds out here: once for a scan, however
-                // many files it was.
-                if report.stats.places_not_told > 0 {
-                    (self.log)(&printable(
-                        &format!(
-                            "scan {number}: the system did not say where {} {}, and nothing \
-                             of that was left out; the first time: {}",
-                            report.stats.places_not_told,
-                            if report.stats.places_not_told == 1 {
-                                "file or folder is"
-                            } else {
-                                "files or folders are"
-                            },
-                            report
-                                .place_not_told_because
-                                .as_deref()
-                                .unwrap_or("no reason was given")
-                        ),
-                        SAID_CHARS,
-                    ));
-                }
+                self.say_what_moved(number, &moved);
+                self.say_what_was_not_told(number, &report);
                 if !caller_is_there {
                     return Err(Gone);
                 }
@@ -2666,6 +3725,10 @@ fn as_an_end(report: &ScanReport, list_resting: u64) -> ScanEnd {
         files_left_out: report.stats.files_left_out,
         list_resting,
         why: None,
+        places_not_scanned: 0,
+        not_scanned: Vec::new(),
+        passed_over: Vec::new(),
+        list_taken_out: 0,
     }
 }
 
@@ -2712,6 +3775,10 @@ fn nothing_ran(why: &str) -> ScanEnd {
         files_left_out: 0,
         list_resting: 0,
         why: Some(why.to_owned()),
+        places_not_scanned: 0,
+        not_scanned: Vec::new(),
+        passed_over: Vec::new(),
+        list_taken_out: 0,
     }
 }
 
@@ -3430,6 +4497,7 @@ mod tests {
             archives: true,
             roots: vec!["/somewhere".to_owned()],
             roots_more: 0,
+            schedule: None,
         };
 
         // A scan whose thread a fault takes down: nobody writes its

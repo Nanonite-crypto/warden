@@ -526,3 +526,322 @@ fn ctrl_c_stops_the_program_in_good_order() {
     // It took its socket along.
     assert!(!service.at.endpoint.socket().exists());
 }
+
+/// What switches on the tests that wait for the real clock, and the
+/// words that say so.
+const WAITS_FOR_THE_CLOCK: (&str, &str) = ("WARDEN_SCHEDULE_TESTS", "wait-for-the-clock");
+
+/// The minute of the day that the clock of the service's computer
+/// shows at this moment, as the service itself reads that clock: found
+/// through the service's own answers, so that the test needs no local
+/// time of its own.
+///
+/// A schedule that is set counts as served up to the last moment that
+/// the clock has reached: today's, if its time of day has come, and
+/// yesterday's if it has not. Midnight has always come, so a schedule
+/// for midnight tells today's date, and one schedule after the other
+/// tells on which side of its time the clock is.
+fn the_minute_by_the_services_clock(caller: &mut Client<Stream>, folder: &str) -> u32 {
+    use warden_ipc::{Days, TimeOfDay, ToScan};
+    let mut date_served = |minute: u32| {
+        let at = TimeOfDay::new(
+            u8::try_from(minute / 60).unwrap(),
+            u8::try_from(minute % 60).unwrap(),
+        )
+        .unwrap();
+        let set = caller
+            .schedule(Days::Daily, at, ToScan::Folders(vec![folder.to_owned()]))
+            .unwrap();
+        let number = set.added.unwrap();
+        let served = set
+            .schedules
+            .iter()
+            .find(|schedule| schedule.id == number)
+            .and_then(|schedule| schedule.runs.clone())
+            .unwrap()
+            .served;
+        caller.unschedule(number).unwrap();
+        served.split(' ').next().unwrap().to_owned()
+    };
+    let today = date_served(0);
+    // The last minute that has come: between midnight and the end of
+    // the day.
+    let (mut reached, mut not_reached) = (0, 24 * 60);
+    while not_reached - reached > 1 {
+        let middle = (reached + not_reached) / 2;
+        if date_served(middle) == today {
+            reached = middle;
+        } else {
+            not_reached = middle;
+        }
+    }
+    reached
+}
+
+/// The program looks at the computer's own clock once a minute, and a
+/// schedule whose time has come gets its scan: after the three minutes
+/// for which a service that has just started does nothing about a
+/// schedule. The scan is the service's own, and every caller is told
+/// that it ran and how it ended.
+///
+/// The test waits for the real clock for those three minutes, so it
+/// runs where the environment says so, and says that it was not run
+/// everywhere else.
+#[test]
+fn the_program_runs_a_schedule_by_the_computers_own_clock() {
+    use warden_ipc::{Days, RunEnd, TimeOfDay, ToScan};
+
+    let (switch, on) = WAITS_FOR_THE_CLOCK;
+    if std::env::var(switch).as_deref() != Ok(on) {
+        println!(
+            "not run: this test waits for the computer's clock for more than three minutes. \
+             {switch}={on} runs it"
+        );
+        return;
+    }
+    let (_keep, dir) = folder();
+    let games = dir.join("games");
+    tree(&games, 3, 1);
+    let database = database_file(&dir);
+    let state_text = text(&dir.join("state"));
+    let started = Instant::now();
+    let service = start(&["--state", &state_text], Some(&database));
+    let mut caller = service.caller();
+
+    // A schedule for the minute after next, by the service's own clock,
+    // every day. It has not come today, so it counts as served up to
+    // yesterday.
+    let now = the_minute_by_the_services_clock(&mut caller, &text(&games));
+    let then = (now + 2) % (24 * 60);
+    let at = TimeOfDay::new(
+        u8::try_from(then / 60).unwrap(),
+        u8::try_from(then % 60).unwrap(),
+    )
+    .unwrap();
+    let set = caller
+        .schedule(Days::Daily, at, ToScan::Folders(vec![text(&games)]))
+        .unwrap();
+    let number = set.added.unwrap();
+    println!(
+        "the service's clock shows minute {now} of the day; schedule {number} is set for {at}"
+    );
+
+    // Its time comes within two minutes, while the service still does
+    // nothing about a schedule. The scan is made up at the first look
+    // after the wait.
+    let ran = loop {
+        assert!(
+            started.elapsed() < Duration::from_secs(8 * 60),
+            "no scan on the schedule after eight minutes; the service said: {:#?}",
+            service.said_so_far()
+        );
+        thread::sleep(Duration::from_secs(5));
+        let told = caller.schedules().unwrap();
+        let runs = told
+            .schedules
+            .iter()
+            .find(|schedule| schedule.id == number)
+            .and_then(|schedule| schedule.runs.clone())
+            .unwrap();
+        if let Some(last) = runs.last.clone().filter(|last| last.ended.is_some()) {
+            break (runs, last);
+        }
+    };
+    let (runs, last) = ran;
+    println!(
+        "the scan started {} and ended {}, {:.0} s after the service was started",
+        last.started,
+        last.ended.clone().unwrap(),
+        started.elapsed().as_secs_f64()
+    );
+    // Not before the wait was over.
+    assert!(
+        started.elapsed() >= Duration::from_secs(3 * 60),
+        "the scan ran {:?} after the service was started",
+        started.elapsed()
+    );
+    assert_eq!(last.how, Some(RunEnd::Finished));
+    assert_eq!((last.not_scanned, last.nothing_scanned), (0, false));
+    assert_eq!(runs.all_scanned, last.ended);
+    assert!(!runs.running);
+    // What it read and found is in the service's log, which the
+    // terminal of whoever runs the service shows.
+    let said = service.said_so_far();
+    assert!(
+        said.iter().any(|line| line
+            .contains(&format!("scan 1: started by schedule {number} for "))
+            && line.ends_with(", 1 place, with the service's own rights")),
+        "{said:#?}"
+    );
+    assert!(
+        said.iter()
+            .any(|line| line.contains("scan 1: finished, 4 files, 1 detected, ")),
+        "{said:#?}"
+    );
+    // Once: the next looks start nothing for the same moment.
+    thread::sleep(Duration::from_secs(70));
+    let again = caller.schedules().unwrap();
+    let after = again
+        .schedules
+        .iter()
+        .find(|schedule| schedule.id == number)
+        .and_then(|schedule| schedule.runs.clone())
+        .unwrap();
+    assert_eq!(after.last, Some(last));
+    assert!(
+        !service
+            .said_so_far()
+            .iter()
+            .any(|line| line.contains("scan 2")),
+        "a second scan was started"
+    );
+}
+
+/// Waits until the program has written a line to its error stream that
+/// `is` the one, for no longer than `within`, and returns it.
+fn says_at_last(service: &Service, within: Duration, is: impl Fn(&str) -> bool) -> String {
+    let until = Instant::now() + within;
+    let mut before = Vec::new();
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        match service.said.recv_timeout(left) {
+            Ok(line) if is(&line) => return line,
+            Ok(line) => before.push(line),
+            Err(_) => panic!("the program did not say it within {within:?}; it said: {before:#?}"),
+        }
+    }
+}
+
+/// The service's program is ended from outside in the middle of a scan
+/// on a schedule, twice, as a failure or a power cut ends it. Each time
+/// the program that is started next finds the scan as one without an
+/// end, at its first look after the three minutes for which it does
+/// nothing about a schedule. The first time the scan is run once more.
+/// The second time the schedule rests for a week, no scan on a
+/// schedule starts for a day, and every caller is told both.
+///
+/// Like the test above, this one waits for the real clock: three times
+/// three minutes.
+#[test]
+fn the_program_runs_a_scan_once_more_that_it_was_ended_under_and_then_rests_its_schedule() {
+    use warden_ipc::{Days, TimeOfDay, ToScan};
+
+    let (switch, on) = WAITS_FOR_THE_CLOCK;
+    if std::env::var(switch).as_deref() != Ok(on) {
+        println!(
+            "not run: this test waits for the computer's clock for more than nine minutes. \
+             {switch}={on} runs it"
+        );
+        return;
+    }
+    // A file that takes the program minutes to read, so that its scan
+    // runs when the program is ended.
+    let (_keep, dir) = quiet_folder();
+    large_empty_file(&dir.join("large.bin"), 4 << 30);
+    let (_keep_state, kept) = folder();
+    let state = text(&kept.join("state"));
+    let arguments = [
+        "--no-yara",
+        "--no-heuristics",
+        "--no-archives",
+        "--state",
+        &state,
+    ];
+    let a_wait_and_a_look = Duration::from_secs(6 * 60);
+    let started_by_a_schedule = |line: &str| line.starts_with("scan 1: started by schedule ");
+    let without_an_end = |line: &str| line.contains(" has no end: the service ended under it. ");
+    let tested = Instant::now();
+
+    // The first program: a schedule for the minute after next, and the
+    // scan that it starts when the wait is over.
+    let number = {
+        let service = start(&arguments, None);
+        let mut caller = service.caller();
+        let now = the_minute_by_the_services_clock(&mut caller, &text(&dir));
+        let then = (now + 2) % (24 * 60);
+        let at = TimeOfDay::new(
+            u8::try_from(then / 60).unwrap(),
+            u8::try_from(then % 60).unwrap(),
+        )
+        .unwrap();
+        let number = caller
+            .schedule(Days::Daily, at, ToScan::Folders(vec![text(&dir)]))
+            .unwrap()
+            .added
+            .unwrap();
+        let first = says_at_last(&service, a_wait_and_a_look, started_by_a_schedule);
+        assert!(!first.contains("once more"), "{first}");
+        println!("{:>4.0} s: {first}", tested.elapsed().as_secs_f64());
+        // Ended here without a word, in the middle of the scan.
+        drop(caller);
+        drop(service);
+        number
+    };
+
+    // The second program finds the scan, and runs it once more for the
+    // same moment.
+    {
+        let service = start(&arguments, None);
+        let found = says_at_last(&service, a_wait_and_a_look, without_an_end);
+        println!("{:>4.0} s: {found}", tested.elapsed().as_secs_f64());
+        assert!(
+            found.starts_with(&format!(
+                "schedules: the scan of number {number} that started "
+            )) && found.contains(". It is run once more for "),
+            "{found}"
+        );
+        let again = says_at_last(&service, Duration::from_secs(60), started_by_a_schedule);
+        println!("{:>4.0} s: {again}", tested.elapsed().as_secs_f64());
+        assert!(
+            again.contains(" once more (the scan before it has no end), 1 place, "),
+            "{again}"
+        );
+        let mut caller = service.caller();
+        let told = caller.schedules().unwrap();
+        let runs = told.schedules[0].runs.clone().unwrap();
+        assert!(runs.running, "{runs:?}");
+        assert_eq!(runs.rests_until, None);
+        drop(caller);
+        drop(service);
+    }
+
+    // The third finds that one too: the second in a row. The schedule
+    // rests, and since the two were found within a day, no scan on a
+    // schedule starts for a day.
+    let service = start(&arguments, None);
+    let found = says_at_last(&service, a_wait_and_a_look, without_an_end);
+    println!("{:>4.0} s: {found}", tested.elapsed().as_secs_f64());
+    assert!(
+        found.contains(
+            ". It is the second scan of that schedule in a row without an end: the schedule \
+             rests until "
+        ),
+        "{found}"
+    );
+    let none = says_at_last(&service, Duration::from_secs(60), |line| {
+        line.starts_with("schedules: two scans on a schedule had no end within a day")
+    });
+    println!("{:>4.0} s: {none}", tested.elapsed().as_secs_f64());
+    let mut caller = service.caller();
+    let told = caller.schedules().unwrap();
+    let runs = told.schedules[0].runs.clone().unwrap();
+    assert!(!runs.running, "{runs:?}");
+    assert!(runs.rests_until.is_some(), "{runs:?}");
+    let last = runs.last.unwrap();
+    assert_eq!((last.ended, last.how), (None, None));
+    assert!(
+        told.notes.iter().any(
+            |note| note.starts_with("no scan on a schedule starts until ")
+                && note.ends_with(": the service ended under two such scans within a day")
+        ),
+        "{:?}",
+        told.notes
+    );
+    assert_eq!(caller.status().unwrap().jobs, [0u64; 0]);
+    // No scan was started by this program.
+    let said = service.said_so_far();
+    assert!(
+        !said.iter().any(|line| line.starts_with("scan ")),
+        "{said:#?}"
+    );
+}

@@ -99,6 +99,7 @@
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
@@ -142,6 +143,11 @@ const SEEN: &str = ".seen";
 /// for a file that could not be opened or asked.
 pub type Vetting<'a> = dyn Fn(&Path) -> io::Result<Result<(), String>> + Sync + 'a;
 
+/// The same look, as a service keeps it: the state is read when the
+/// service starts, and a part of it that could not be read then is
+/// read again later ([`Part::read_again`]), with the same look.
+pub type KeptVetting = Arc<dyn Fn(&Path) -> io::Result<Result<(), String>> + Send + Sync>;
+
 /// One part of the state, as it is laid out in its file.
 pub trait Stored: Serialize + DeserializeOwned + Default + Clone {
     /// The file's name in the folder of the state.
@@ -156,6 +162,24 @@ pub trait Stored: Serialize + DeserializeOwned + Default + Clone {
     /// parts that is "the defaults"; a part whose empty state has a
     /// plainer name says that.
     const DEFAULTS: &'static str = "the defaults are in use";
+    /// What ends the saying about a file of this part that was put
+    /// aside, as the words after "this is said until". `None` for a
+    /// part that an administrator sets as itself: then it is "an
+    /// administrator has set" the part "again".
+    const SAID_UNTIL: Option<&'static str> = None;
+    /// What tries to put a new file in the place of one that is in the
+    /// way, as the beginning of a sentence. `None` for a part that an
+    /// administrator sets as itself: then it is "The next change that
+    /// an administrator makes to" the part.
+    const REPLACED_BY: Option<&'static str> = None;
+    /// What is said of the part while its file could not be read, as
+    /// the words after the reason and a colon, for a part that the
+    /// service reads again by itself ([`Part::read_again`]). `None` for
+    /// a part that is read when the service starts and at no other
+    /// time: of such a one it is said that what holds without its file
+    /// holds, and that nothing can be changed until a start of the
+    /// service has read it.
+    const WHILE_UNREAD: Option<&'static str> = None;
 
     /// Brings the fields of a file of the older layout `layout` to the
     /// current one, and says whether it could. What an older program
@@ -404,6 +428,39 @@ impl<T: Stored> Part<T> {
         }
     }
 
+    /// Reads the part again, if its file could not be read when it was
+    /// last read ([`Standing::Unreadable`]) or could be neither used
+    /// nor put aside ([`Standing::InTheWay`]): what
+    /// [`load_with`](Self::load_with) does, once more, with the look
+    /// that the service keeps for its state, and without a wait
+    /// between the tries. A file that is in the way is tried to be put
+    /// aside again by this. Returns whether the part stands otherwise
+    /// than it did.
+    ///
+    /// This is for a part that the service itself goes by all the time
+    /// and that nobody sets as themselves: for the others, what could
+    /// not be read holds as unread until the service starts again, and
+    /// what is said of them says so.
+    pub fn read_again(&mut self, vet: Option<&Vetting<'_>>) -> bool {
+        if !matches!(
+            self.standing,
+            Standing::Unreadable(_) | Standing::InTheWay(_)
+        ) {
+            return false;
+        }
+        let Some(folder) = self.folder.clone() else {
+            return false;
+        };
+        let again = Self::load_with(&folder, Duration::ZERO, vet);
+        if again.standing == self.standing {
+            return false;
+        }
+        let pause = self.pause;
+        *self = again;
+        self.pause = pause;
+        true
+    }
+
     /// What the part is now.
     #[must_use]
     pub fn get(&self) -> &T {
@@ -436,14 +493,22 @@ impl<T: Stored> Part<T> {
         let mut notes = Vec::new();
         match &self.standing {
             Standing::Sound | Standing::NotKept => {}
-            Standing::Unreadable(reason) => notes.push(format!(
-                "{} could not be read ({reason}): {}, the file {} is left \
-                 as it is, and nothing can be changed here until a start of the service has \
-                 read it",
-                T::CALLED,
-                T::DEFAULTS,
-                T::FILE
-            )),
+            Standing::Unreadable(reason) => notes.push(match T::WHILE_UNREAD {
+                None => format!(
+                    "{} could not be read ({reason}): {}, the file {} is left \
+                     as it is, and nothing can be changed here until a start of the service \
+                     has read it",
+                    T::CALLED,
+                    T::DEFAULTS,
+                    T::FILE
+                ),
+                Some(meanwhile) => format!(
+                    "{} could not be read ({reason}): {meanwhile}, and the file {} is left \
+                     as it is",
+                    T::CALLED,
+                    T::FILE
+                ),
+            }),
             Standing::Newer(layout) => notes.push(format!(
                 "{} were written by a newer Warden (layout {layout}, and this one reads {}): \
                  {}, and the file {} is left as it is",
@@ -453,12 +518,18 @@ impl<T: Stored> Part<T> {
                 T::FILE
             )),
             Standing::InTheWay(reason) => notes.push(format!(
-                "the file of {} could not be used ({reason}): {}. The \
-                 next change that an administrator makes to {} tries to put a new file in \
+                "the file of {} could not be used ({reason}): {}. {} \
+                 tries to put a new file in \
                  the place of {}, and what that file holds is then gone",
                 T::CALLED,
                 T::DEFAULTS,
-                T::CALLED,
+                T::REPLACED_BY.map_or_else(
+                    || format!(
+                        "The next change that an administrator makes to {}",
+                        T::CALLED
+                    ),
+                    str::to_owned
+                ),
                 T::FILE
             )),
         }
@@ -466,7 +537,7 @@ impl<T: Stored> Part<T> {
             let (named, older) = newest(&self.put_aside);
             notes.push(format!(
                 "a file of {} that could not be used was put aside as {}{}: what it held is \
-                 not in use, and this is said until an administrator has set {} again",
+                 not in use, and this is said until {}",
                 T::CALLED,
                 named.join(", "),
                 match older {
@@ -474,7 +545,10 @@ impl<T: Stored> Part<T> {
                     1 => " and 1 older one".to_owned(),
                     more => format!(" and {more} older ones"),
                 },
-                T::CALLED
+                T::SAID_UNTIL.map_or_else(
+                    || format!("an administrator has set {} again", T::CALLED),
+                    str::to_owned
+                )
             ));
         }
         notes
@@ -506,24 +580,39 @@ impl<T: Stored> Part<T> {
         self.replace(value, false)
     }
 
+    /// Whether the part can be changed as it stands: what
+    /// [`set`](Self::set) refuses before it writes anything, without
+    /// writing anything. For a change that writes two parts and must
+    /// not write the first if the second is not to be had.
+    ///
+    /// # Errors
+    ///
+    /// If the service keeps no state, or the part's file could not be
+    /// read or was written by a newer program.
+    pub fn can_be_set(&self) -> Result<(), NotChanged> {
+        self.where_it_is_written().map(|_| ())
+    }
+
+    /// The folder that a change of the part is written to, if the part
+    /// can be changed as it stands.
+    fn where_it_is_written(&self) -> Result<PathBuf, NotChanged> {
+        match (&self.folder, &self.standing) {
+            (None, _) | (_, Standing::NotKept) => Err(NotChanged::NotKept(T::CALLED)),
+            (_, Standing::Unreadable(reason)) => Err(NotChanged::Unreadable {
+                called: T::CALLED,
+                reason: reason.clone(),
+            }),
+            (_, Standing::Newer(found)) => Err(NotChanged::Newer {
+                called: T::CALLED,
+                found: *found,
+                known: T::LAYOUT,
+            }),
+            (Some(folder), Standing::Sound | Standing::InTheWay(_)) => Ok(folder.clone()),
+        }
+    }
+
     fn replace(&mut self, value: T, by_somebody_who_may: bool) -> Result<Done, NotChanged> {
-        let folder = match (&self.folder, &self.standing) {
-            (None, _) | (_, Standing::NotKept) => return Err(NotChanged::NotKept(T::CALLED)),
-            (_, Standing::Unreadable(reason)) => {
-                return Err(NotChanged::Unreadable {
-                    called: T::CALLED,
-                    reason: reason.clone(),
-                });
-            }
-            (_, Standing::Newer(found)) => {
-                return Err(NotChanged::Newer {
-                    called: T::CALLED,
-                    found: *found,
-                    known: T::LAYOUT,
-                });
-            }
-            (Some(folder), Standing::Sound | Standing::InTheWay(_)) => folder.clone(),
-        };
+        let folder = self.where_it_is_written()?;
         // The file that is in the way, if it still is: somebody may
         // have removed it since the service started, and then nothing
         // is replaced by this.

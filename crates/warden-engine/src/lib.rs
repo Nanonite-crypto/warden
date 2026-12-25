@@ -99,7 +99,7 @@ pub use report::{
     SkipReason, Skipped,
 };
 pub use rights::{Rights, Whose};
-pub use scanner::{Scanner, ScannerBuilder, Start};
+pub use scanner::{SECOND_TRY_AFTER, Scanner, ScannerBuilder, Start};
 pub use session::{FileResult, ScanSession};
 pub use tree::{Entry, Kind, Listing, Tree, Unopened};
 pub use trust::{ByName, TrustAnswer, TrustCheck, TrustCheckInfo};
@@ -157,7 +157,13 @@ pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// scan that walks on what is open. `too_deep` is a folder that lies
 /// deeper below where the scan started than such a scan goes.
 /// `held_back` is a file that another program held back at two tries.
-pub const REPORT_SCHEMA: u32 = 8;
+///
+/// Version 9 has one more: `too_large_to_read` is a file of more bytes
+/// than a scan reads of one file, of which nothing was checked. Until
+/// then a scan read every file to its end, whatever its size. The
+/// word is not `too_large`, which a file that was scanned in part has
+/// had since the first layout: of that one the hash was checked.
+pub const REPORT_SCHEMA: u32 = 9;
 
 /// Computes the SHA-256 of a byte slice.
 #[must_use]
@@ -178,7 +184,7 @@ pub fn sha256_reader(reader: &mut impl std::io::Read) -> std::io::Result<Sha256>
     use sha2::Digest;
     let mut hasher = sha2::Sha256::new();
     let mut chunk = vec![0u8; session::STREAM_CHUNK_BYTES];
-    // Nothing stops it, so it gets to the end.
-    session::hash_stream(reader, &mut hasher, &mut chunk, &|| false)?;
+    // Nothing stops it and nothing bounds it, so it gets to the end.
+    session::hash_stream(reader, &mut hasher, &mut chunk, u64::MAX, &|| false, &|| {})?;
     Ok(hasher.finalize().into())
 }
