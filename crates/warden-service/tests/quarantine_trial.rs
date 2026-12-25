@@ -1583,12 +1583,24 @@ fn the_file_system(top: &Path) -> String {
         .position(|&unit| unit == 0)
         .unwrap_or(name.len());
     let yes_or_no = |bit: u32| if flags & bit != 0 { "yes" } else { "no" };
+    // The bits as Windows' own list of them has them: reparse points,
+    // open by file id, object ids, a second name for a file, streams
+    // beside a file's content, the newer way to remove and rename,
+    // and a volume that is only read. An
+    // earlier round of the trial printed another bit under the words
+    // for the second, the one for a journal of changes, and said "no"
+    // of the two file systems of a disc, which say "yes".
     format!(
-        "{}; things that stand for another place: {}; a lasting number for each file: {}; \
-         only to be read: {}",
+        "{}; things that stand for another place: {}; files found by a number: {}; a mark \
+         kept for a folder: {}; second names: {}; streams beside the content: {}; the newer \
+         way to remove and rename: {}; only to be read: {}",
         String::from_utf16_lossy(&name[..length]),
         yes_or_no(0x0000_0080),
-        yes_or_no(0x0200_0000),
+        yes_or_no(0x0100_0000),
+        yes_or_no(0x0001_0000),
+        yes_or_no(0x0040_0000),
+        yes_or_no(0x0004_0000),
+        yes_or_no(0x0000_0400),
         yes_or_no(0x0008_0000)
     )
 }
@@ -1620,6 +1632,43 @@ fn the_first_question(opened: io::Result<OwnedHandle>) -> String {
             about.FileAttributes, about.ReparseTag
         )
     }
+}
+
+/// What the list of folders that scans leave out says of a folder on
+/// this medium, asked by an administrator of a service that keeps its
+/// state. A folder that is taken is taken back.
+fn the_list_of_what_scans_leave_out(who: &str, folder: &Path) {
+    let state = tempfile::tempdir().unwrap();
+    let (server, _log) = common::server_keeping(
+        common::scanner(),
+        warden_service::Config::installed(),
+        state.path(),
+    );
+    let (mut admin, service) =
+        common::caller_from(&server, common::administrator("S-1-5-21-7-7-7-500"));
+    match admin.exclude(common::text(folder)) {
+        Ok(answer) => {
+            let taken = answer.folders.first();
+            say(
+                who,
+                "a folder named to the list of what scans leave out",
+                &format!(
+                    "taken; what the service says of it: {:?}",
+                    taken.map(|entry| &entry.notes)
+                ),
+            );
+            if let Some(entry) = taken {
+                let _ = admin.include(entry.id);
+            }
+        }
+        Err(error) => say(
+            who,
+            "a folder named to the list of what scans leave out",
+            &format!("refused: {error}"),
+        ),
+    }
+    drop(admin);
+    let _ = service.join();
 }
 
 /// The scans of a tree that is there, with 5 clean files and 2 that
@@ -1688,6 +1737,7 @@ fn the_scans(who: &str, root: &Path) {
         },
         Err(error) => say(who, what, &format!("refused: {error}")),
     }
+    the_list_of_what_scans_leave_out(who, &root.join("found"));
     // One file as the start, and no folder.
     let one = root.join("found").join("00000.bin");
     say(
