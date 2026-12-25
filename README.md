@@ -14,8 +14,7 @@ hardware and reviews it before the next one starts:
 > **Status: phases 1 to 5 of 11 are done. Phase 6, a service and scans
 > that run on a schedule, has begun: the first of its four pieces is
 > built, the second but for its run in a virtual machine, and of the
-> third the first three of five steps, the third of them but for one
-> decision that is the author's.** The scan
+> third the first three of five steps.** The scan
 > engine has three detection layers: hash matching, YARA rules, and
 > heuristics that judge a Windows executable by its structure. It looks
 > inside zip archives, and it reads a path as it is written, so a file
@@ -653,8 +652,7 @@ made: its kit is written and has been rehearsed on CI.
 planned in five steps, and the first three are built:
 [the settings](docs/ROADMAP.md#the-third-pieces-first-step-as-built),
 [the history of scans](docs/ROADMAP.md#the-third-pieces-second-step-as-built)
-and [the folders that scans leave out](docs/ROADMAP.md#the-third-pieces-third-step-as-built),
-the last of them but for the author's word on who may read that list.
+and [the folders that scans leave out](docs/ROADMAP.md#the-third-pieces-third-step-as-built).
 The service keeps its settings in a small file that is replaced as a
 whole, and the first setting is whether scans look inside archives. An
 administrator changes it, a user reads it and is refused the change,

@@ -369,7 +369,9 @@ follows is about that.
   |---|---|---|
   | Scan | Files that the user may read: the service opens them as the user | With the service's own rights |
   | History | The user's own scans | Everybody's, and the scheduled ones |
-  | Settings, exclusions, schedules | Read | Change |
+  | Settings | Read | Change |
+  | The folders that scans leave out | How many there are, and what the user's own scan left out | Read the list, and change it |
+  | Schedules | When each runs, how much it scans and how it went | Which folders each names, and set one or take one back |
   | Quarantine a file | A file that the user could delete | Any file that the guards let go |
   | Restore or delete from the quarantine | No | Yes |
   | Stop a program for the quarantine | A program of the user's own | Any that the guards let go |
@@ -378,6 +380,15 @@ follows is about that.
   protection needs administrator rights, and the service never does for a
   user what the user could not have done. A scan that read files as the
   system would tell a user about files that are closed to that user.
+
+  The folders that scans leave out and the schedules had one row with
+  the settings until 2026-12-25, and it gave all three to every user
+  to read. A list of what is not scanned is a map for whatever wants
+  to hide, and a path that an administrator wrote for a schedule can
+  name a folder that a user may not see. Both were laid out with the
+  narrower reading, and what is built of them was built so, in one
+  function each, while the author was asked; on 2026-12-25 he left the
+  choice to the agent, and the table has had it so since.
 
   One more rule was added while the second piece was built, on
   2026-12-22: what was done with an administrator's rights, a scan, its
@@ -1007,7 +1018,7 @@ It is built in five steps, and each ends with something that runs.
 |---|---|---|
 | 1. State on disk, and the first setting | The service keeps a file of settings in its folder, replaced as a whole or not at all. An administrator changes a setting, a user reads it and is refused the change, and it is still there when the service was stopped and started. Who changed what, and when, is written down for administrators to read. `status` says which rules and signatures the service runs with | Every system, with the service in a terminal and a folder that it is given. CI's Windows with the installed service and the second user |
 | 2. The history | Every scan leaves a line when it starts and one when it ends, with who asked, with which rights, for what, and what was found. `warden service history` shows a user that user's own scans and an administrator everybody's. A scan that was cut off by the end of the service is there as one that did not finish | The same |
-| 3. Exclusions, by where a file really is. **Needs the author's word first**, because it changes the phase's table | An administrator names folders that scans through the service leave out. A file is left out if the place where it really is, asked of the open file, lies in one of them, whatever path it was reached by. The report says what was left out, and a scan of which everything was left out does not end like a clean one. A user is refused the change and is not shown the list | The same, and on Windows with a link that a user puts where an excluded folder was |
+| 3. Exclusions, by where a file really is. **Needs the author's word first**, because it changes the phase's table. It came on 2026-12-25 | An administrator names folders that scans through the service leave out. A file is left out if the place where it really is, asked of the open file, lies in one of them, whatever path it was reached by. The report says what was left out, and a scan of which everything was left out does not end like a clean one. A user is refused the change and is not shown the list | The same, and on Windows with a link that a user puts where an excluded folder was |
 | 4. Scans on a schedule. **After the second piece's run in the virtual machine**, because this step changes how the service is registered | An administrator sets a scan for a time of day, daily or weekly, for named folders or for everything. It runs at its time with the service's own rights and nobody logged on, and one whose time passed while the computer was off runs once after the start. Windows starts the service again if it fails, and a scheduled scan that was cut off is tried once more and no more | Every system with a clock that the test turns. CI's Windows with a schedule a minute ahead |
 | 5. The criterion, whole | The third criterion from a kit in the virtual machine, through a restart: settings, exclusions, a schedule and the history as they were, and the scheduled scan in the history with nobody having asked for it. The result is in the repository | The virtual machine, tried with one processor first |
 
@@ -1548,17 +1559,19 @@ Built on 2026-12-22 and 23, after a review had read the layout: the
 engine's rules, and what the service keeps and says, before any of it
 was code.
 
-**It was built before the author's word that the plan asks for.**
-[The plan](#the-third-piece-as-planned) puts that word first because
-the step takes the list out of what a user may read, against the
-phase's table. The author was asked on 2026-12-22 and has not
-answered yet. He was told that the work would go on meanwhile with
-what does not depend on his answer. That turned out to be everything
-but one function: who is shown the list is decided in one place, the
-phase's table is as it was, and the documents say on which side the
-code stands until he has spoken. If he says that every user may read
-the list, that function and a few sentences change. Until he has
-answered, the step is not counted as done.
+**It was built before the author's word that the plan asks for, and
+has it now.** [The plan](#the-third-piece-as-planned) puts that word
+first because the step takes the list out of what a user may read,
+against the phase's table as it was. The author was asked on
+2026-12-22 and was told that the work would go on meanwhile with what
+does not depend on his answer. That turned out to be everything but
+one function: who is shown the list is decided in one place. On
+2026-12-25 he left the choice to the agent. The agent's choice is what
+the plan had argued for and what was built: the list is for
+administrators to read, and
+[the phase's table](#phase-6-a-service-and-scans-on-a-schedule) says
+so since that day. If the author takes it back, that function and a
+few sentences change.
 
 [ARCHITECTURE.md](ARCHITECTURE.md#the-folders-that-scans-leave-out)
 describes what there is, and
@@ -2379,17 +2392,18 @@ found is in the administrators' history, and `status` gives a caller
 with an administrator's rights its counts. Nobody is told unasked: the
 app of phase 7 is where a finding of the night reaches somebody.
 
-**Who may read the schedules: less than the phase's table gives.**
-The table gives the schedules to every user to read. As laid out,
+**Who may read the schedules: less than the phase's table gave.**
+The table gave the schedules to every user to read. As laid out,
 every caller is told when each schedule runs, whether it scans
 everything or named folders and how many, when it last ran, whether
 that came to its end, and whether it rests. Which folders is told to a
 caller who may set one. A path that an administrator wrote can name a
 folder that a user may not see, and a scan of one folder every night
 says where somebody expects something. The review agrees. It is one
-function, as with the list, the table is not changed by this, and it
-is the author's to say, with [the question about the
-list](#open-decisions).
+function, as with the list. It was the author's to say, with the
+question about the list: on 2026-12-25 he left both to the agent, and
+[the table](#phase-6-a-service-and-scans-on-a-schedule) has had it as
+laid out here since.
 
 **A scan that was cut off, and a scan that ends the service.** The
 service writes to `served.json`, through to the disk, before a
@@ -2557,8 +2571,8 @@ it, not built, and open to the author's word:
 6. A folder that a schedule names is scanned at the place where it was
    when it was named, and nowhere else.
 7. A user is told when the schedules run and how they stand, and not
-   which folders they name. Less than the phase's table gives; the
-   author's to say.
+   which folders they name. Less than the phase's table gave when
+   this was written; it has had it so since 2026-12-25.
 8. No scan waits for a file that another program holds back, and a
    scheduled scan that does not move for 30 minutes is given up.
 9. The folders of the list are looked at once an hour without a scan.
@@ -3933,36 +3947,10 @@ control as built and not the first version.
 | 2026-12-23 | Windows is told one name of the check's own beside the open file, `checked.exe`, and no path of the file. The ending of a name picks Windows' reader of signatures for kinds of files that it tells by their ending, so a name that a caller wrote would pick it. Asked for by the review, which had tried it; CI's Windows showed the same. |
 | 2026-12-23 | A scan on what is open is told whose it is: handed somebody's rights, the program's own where those are the rights of whoever asked, or the program's own with nobody to say that. Only the last goes by no name: it looks for no file's package, and the reason that is reported with a finding says so. Laid out as one rule without the second kind, at the price that the service in a terminal looks for no package; built with it, and the review of what was built agreed. The service says whose a caller's scan is in one place, by how it reads for that caller, and the installed service never says the second. |
 | 2026-12-23 | The engine has one scan by paths, with the rights of the program and with no folder left out by where it is: the scan of a program that its user runs. Rights that a scan is handed and folders to leave out are taken by the walk on what is open and by nothing else. A scan by paths reads what a path leads to at the moment of each opening and waits where a program holds a file, and whoever can write where it goes decides both: it is no scan for somebody else's rights, and none to leave anything out for everybody. The review had said to keep the walk by paths that takes rights through the fourth step, as a control, and to take it out then. |
+| 2026-12-25 | The list of folders that scans leave out, and the folders that a schedule names, are for administrators to read, and the phase's table says so: the one row that gave the settings, the exclusions and the schedules to every user to read is three rows now. Every user is still told how many folders are left out, what the user's own scan left out, when each schedule runs, how much it scans and how it went. The author was asked on 2026-12-22, and on 2026-12-25 left the choice to the agent: "Whatever sounds better, go for it". The agent chose what both layouts had argued for, and what is built of them was built so meanwhile, in one function each: a list of what is not scanned is a map for whatever wants to hide, and a path that an administrator wrote can name a folder that a user may not see. The author's to take back. |
 
 ## Open decisions
 
-- **Who may read the list of folders that scans leave out.** Asked on
-  2026-12-22. [The phase's table](#phase-6-a-service-and-scans-on-a-schedule)
-  gives the settings, the exclusions and the schedules to every user
-  to read. [The plan for the third piece](#the-third-piece-as-planned)
-  takes the exclusions out of that: a list of what is not scanned is a
-  map for whatever wants to hide. The price is that a user is told
-  how many folders there are and that a scan left one out, and cannot
-  look up which they are. [As built](#the-third-pieces-third-step-as-built),
-  the list is shown to administrators only, in one function, and the
-  table is unchanged. [The review of the step](#the-review-of-the-step-as-it-was-built)
-  pointed out what that does not keep from a user: a scan of a whole
-  drive names the folders of the list that it comes to, up to the
-  bound of what a report names, because a report says what it passed
-  over. What only the list tells is who named a folder and when, what
-  the service sees of it, how it stands, and the folders that the
-  user's scan does not come to. So most of the map is to be had by
-  asking for a scan, and the question is a smaller one than when it
-  was asked. The author's to say.
-- **Who may read which folders a schedule names.** The same table
-  gives the schedules to every user to read.
-  [The layout of the fourth step](#the-third-pieces-fourth-step-as-laid-out)
-  tells every caller when the schedules run, how much each scans and
-  how it stands, and tells only a caller who may set one which
-  folders: a path that an administrator wrote can name a folder that a
-  user may not see. The review of the layout agrees. Not built yet,
-  one function when it is, and the table is unchanged. The author's to
-  say, with the question above.
 - **Real samples, scanned and never run.** Asked on 2026-11-25: whether
   Warden's detection can be measured on real malware, scanned inside the
   offline virtual machine and never executed. The evaluation says it can,
