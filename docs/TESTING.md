@@ -3040,6 +3040,7 @@ once.
 | 1 more in `tests/walks.rs` | A check of who signed a file that notes what it is handed, and a detector that fails at one file | Below |
 | Linux: 3 unit tests in `src/places/unix.rs` | Real files, links, a pipe, a socket, a device, and a lease | Below |
 | Windows: 4 unit tests in `src/places/windows.rs` | Real files and folders, a junction, programs that hold a file and a folder, as threads of the test, and a link that leads to a whole volume | Below |
+| Windows: 1 in `tests/other_file_systems.rs`, on CI | Two disks in files, one with FAT32 and one with exFAT, and two images of a disc, one with UDF and one with the file system of a CD, all four made by tools of Windows; the service in memory | Below |
 | 2 unit tests in `src/server.rs` | Errors that the test makes, and a scan that is told to stop before it begins | Which code the error of a start has: `not_found` when nothing is there, when what is there is closed, held, in use or neither a folder nor a file, and when the system calls a question wrong that was asked of what is there; `bad_request` for a path that is written wrongly. And a scan that was told to stop before it began opens its first start and no other, reads nothing, and is a scan that was cut short |
 
 **The rights reach the check of who signed a file.** That check opens
@@ -3150,6 +3151,132 @@ which question failed, and the caller is told `not_found`, the code of
 a path that cannot be scanned. Nothing is read through such an
 opening.
 
+**A stick and a disc.** The question that asks what was opened is the
+one that also says whether it stands for another place. The file
+system of a Windows disk answers it. Four others say that it is put
+wrongly, in the words that a whole volume has for it: FAT32 and exFAT,
+which sticks and cards have, and UDF and the file system of a CD,
+which a disc has and the image of one that somebody opens with a
+double click. So the service refused every scan on such a medium, at
+its start, while `warden scan`, which goes by paths, read the same
+files. No test had such a medium, and no review had tried one. A trial
+for the phase's fourth piece, on that piece's branch, made a disk with
+each of the first two for another question and asked for a scan on the
+way. From its run of `4261aaa`:
+
+```text
+TRIAL [administrator, fat32] a scan through the service of a folder with 5 clean files and 2 that the signatures name: refused: cannot scan Z:\trial\scanned: what was opened does not say whether it is a folder or a file: The parameter is incorrect. (os error 87)
+TRIAL [administrator, exfat] a scan through the service of a folder with 5 clean files and 2 that the signatures name: refused: cannot scan Z:\trial\scanned: what was opened does not say whether it is a folder or a file: The parameter is incorrect. (os error 87)
+```
+
+It then asked the question itself, of an open file and an open folder
+on six kinds of medium that it had Windows make on CI's runner. From
+its run of `ff243b5`:
+
+```text
+TRIAL [administrator, the disk of Windows] the service's first question, what it is, asked of an open file: answered: attributes 0x20, mark 0x0
+TRIAL [administrator, the disk of Windows] the service's first question, what it is, asked of an open folder: answered: attributes 0x10, mark 0x0
+TRIAL [administrator, fat32] the service's first question, what it is, asked of an open file: not answered, error 87
+TRIAL [administrator, fat32] the service's first question, what it is, asked of an open folder: not answered, error 87
+TRIAL [administrator, exfat] the service's first question, what it is, asked of an open file: not answered, error 87
+TRIAL [administrator, exfat] the service's first question, what it is, asked of an open folder: not answered, error 87
+TRIAL [administrator, refs] the service's first question, what it is, asked of an open file: answered: attributes 0x20, mark 0x0
+TRIAL [administrator, refs] the service's first question, what it is, asked of an open folder: answered: attributes 0x10, mark 0x0
+TRIAL [administrator, a disc with udf] the service's first question, what it is, asked of an open file: not answered, error 87
+TRIAL [administrator, a disc with udf] the service's first question, what it is, asked of an open folder: not answered, error 87
+TRIAL [administrator, a disc with iso9660-and-joliet] the service's first question, what it is, asked of an open file: not answered, error 87
+TRIAL [administrator, a disc with iso9660-and-joliet] the service's first question, what it is, asked of an open folder: not answered, error 87
+```
+
+The service now asks a second question where the first has no answer:
+whether the file system of that volume has anything at all that stands
+for another place, which Windows says of every volume. Where it has
+not, what was opened is asked for its attributes the plain way, and is
+a folder or a file by them. Where it has, nothing changed: what does
+not answer there is no start. And a plain answer which says that the
+thing does stand for another place, on a file system that has just
+said it has no such things, is no answer either: the review asked for
+that, for file systems of other makers, and a unit test holds it with
+answers of its own, since no file system of Windows gives one.
+
+The test has Windows make the four media. The disks are files of 300
+megabytes that `diskpart` attaches and formats. The images are laid
+out from a folder by the part of Windows that writes discs, and shown
+in a drive by `Mount-DiskImage`; the test holds Windows to calling
+their file systems `UDF` and `CDFS`, so that it is two readers of
+Windows that are tried and not one. On each medium there is a folder
+with 30 harmless files and 4 that the signature database of the tests
+names, and the service in memory is asked for four scans: of that
+folder, from the top of the medium, of one file, and by a link that
+leads to the medium as a whole. Then a service with a folder for its
+state is asked, by an administrator, to leave the folder with the four
+out of its scans. From the run of `0f0e3c6`:
+
+```text
+on a disk with fat32, a folder as the start: 34 files scanned, 4 detected, 0 files and 0 folders skipped
+on a disk with fat32, the top as the start: 35 files scanned, 4 detected, 0 files and 0 folders skipped
+on a disk with fat32, one file as the start: 1 scanned, 1 detected
+on a disk with fat32, a link that leads to it as a whole, as the start: refused: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\.tmpUmgz2N\to-the-whole-of-a-disk-with-fat32: what was opened does not say whether it is a folder or a file: The parameter is incorrect. (os error 87)
+on a disk with fat32, a folder named to the list of what scans leave out: refused: "Z:\scanned\found" cannot be left out: its file system (FAT32) gives a folder no number that stays with it, so another folder that is put in its place could not be told from it
+on a disk with exfat, a folder as the start: 34 files scanned, 4 detected, 0 files and 0 folders skipped
+on a disk with exfat, the top as the start: 35 files scanned, 4 detected, 0 files and 0 folders skipped
+on a disk with exfat, one file as the start: 1 scanned, 1 detected
+on a disk with exfat, a link that leads to it as a whole, as the start: refused: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\.tmpUmgz2N\to-the-whole-of-a-disk-with-exfat: what was opened does not say whether it is a folder or a file: The parameter is incorrect. (os error 87)
+on a disk with exfat, a folder named to the list of what scans leave out: refused: "Y:\scanned\found" cannot be left out: its file system (exFAT) gives a folder no number that stays with it, so another folder that is put in its place could not be told from it
+the image of a disc, laid out as udf: Windows shows it as E:\ and calls its file system UDF
+on a disc with UDF, a folder as the start: 34 files scanned, 4 detected, 0 files and 0 folders skipped
+on a disc with UDF, the top as the start: 34 files scanned, 4 detected, 0 files and 0 folders skipped
+on a disc with UDF, one file as the start: 1 scanned, 1 detected
+on a disc with UDF, a link that leads to it as a whole, as the start: refused: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\.tmpUmgz2N\to-the-whole-of-a-disc-with-UDF: what was opened does not say whether it is a folder or a file: The parameter is incorrect. (os error 87)
+on a disc with UDF, a folder named to the list of what scans leave out: refused: "E:\scanned\found" cannot be left out: its file system (UDF) does not say which number a folder has, so another folder that is put in its place could not be told from it
+the image of a disc, laid out as cdfs: Windows shows it as E:\ and calls its file system CDFS
+on a disc with CDFS, a folder as the start: 34 files scanned, 4 detected, 0 files and 0 folders skipped
+on a disc with CDFS, the top as the start: 34 files scanned, 4 detected, 0 files and 0 folders skipped
+on a disc with CDFS, one file as the start: 1 scanned, 1 detected
+on a disc with CDFS, a link that leads to it as a whole, as the start: refused: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\.tmpUmgz2N\to-the-whole-of-a-disc-with-CDFS: what was opened does not say whether it is a folder or a file: The parameter is incorrect. (os error 87)
+on a disc with CDFS, a folder named to the list of what scans leave out: refused: "E:\scanned\found" cannot be left out: its file system (CDFS) does not say which number a folder has, so another folder that is put in its place could not be told from it
+```
+
+A disk has one file more than the test put there, in the folder that
+Windows keeps at the top of a disk, and a disc has what was put on it.
+The link is refused on all four in the words that it has on the disk
+of Windows: the second question is not answered for a whole volume
+either, so nothing is read through that opening. And on each medium
+the walk by paths found the same 34 files and the same 4.
+
+The list of what scans leave out takes none of the four folders: an
+entry means one folder, by a number that stays with it. The two file
+systems of a disk say of themselves that they have no such number.
+The two of a disc say that their files are found by a number, and
+then call the question for a folder's number put wrongly. Until now
+the refusal was tried with a stand-in that says so. The test holds
+the service to a sentence for each of the two cases, with the file
+system's name as Windows has it, and after the refusal to an empty
+list and a scan that reads the folder as before. The review asked for
+this on a real disk: before the mend the service refused such a
+folder too, but for not being able to open it, so the sentence that
+is meant for it had been reached on no real disk. And the first run
+on the discs, of `4b20d78`, showed why the real thing is worth
+asking: the refusal read "cannot be left out: The parameter is
+incorrect. (os error 87), so another folder that is put in its place
+could not be told from it". That was right as a refusal and read
+like a fault, and it has its own words since.
+
+A disk that appears under a letter of its own changes the machine for
+as long as the test runs, and making one takes an administrator. So
+the test runs only where the environment says so:
+
+```
+WARDEN_DISK_TESTS=this-machine-may-be-changed
+```
+
+CI sets that on its Windows runner. `scripts\win\check.cmd` takes the
+variable away before it runs the tests, like the three others of its
+kind, and a test holds it to that now: `tests/switches.rs` reads the
+workflows for every variable that is given those words, and fails if
+the script does not take one of them away. It runs on every system,
+since it only reads the two.
+
 **The second user's own drive letter.** In the test of the installed
 service the second user gives a folder a drive letter in a session of
 its own and asks for a scan of that letter. With the new opening, from
@@ -3228,6 +3355,20 @@ computer that has one: on CI no file was found held, and the test of a
 start on Windows asks again for a while if a new file is. And nothing
 of Windows' side is among the changes to the code, which are run on
 Linux.
+
+Of the stick and the disc: a stick, a card or a disc itself. The disks
+of the test are files that Windows attaches, and its discs are images.
+Such a medium on a Windows 11: CI's Windows is a Server. A scan there
+with a second user's rights taken on, and one by the installed
+service: the service of the test is in memory and scans as the test,
+which is an administrator. And ReFS, the file system that Windows 11
+has for a developer's drive: the trial made a disk with it on CI's
+runner, it answered the first question as the disk of Windows does,
+and a scan went through from a folder, from one file and from the top
+of the disk, where the folder that Windows keeps for itself was closed
+to it; but no test of this branch has such a disk. A share of a disk
+with one of the four file systems, and a file system of another
+maker's that contradicts itself: nobody had either.
 
 ### Who signed a file, in a scan on what is open
 
@@ -4587,11 +4728,19 @@ first time in the session.
   files.
 - **A file system that gives its folders no lasting number, or keeps
   no mark for them, on a real Windows.** That a folder on one is
-  refused is tried with a stand-in that says so. No volume with FAT,
-  exFAT or ReFS was attached to a machine of the tests. The same goes
-  for a drive that can be taken out: the sentence about one is tried
-  with a stand-in, and CI's Windows said of its own disk how it is
-  connected.
+  refused is tried with a stand-in that says so, and for the number
+  with the real thing since [the test of a stick and a
+  disc](#where-a-scan-through-the-service-starts): a folder on a disk
+  with FAT32, on one with exFAT and on two images of a disc. A file
+  system that gives the number and keeps no mark was attached to no
+  machine of this branch's tests. ReFS is one: the trial on the
+  branch of the fourth piece made a disk with it on CI's runner, and
+  in its run of `62096e1` the service refused a folder there with "its
+  file system (ReFS) keeps no mark for a folder". That is the file
+  system of a developer's drive on Windows 11, so as the list stands,
+  nothing on such a drive can be left out. A drive that can be taken
+  out: the sentence about one is tried with a stand-in, and CI's
+  Windows said of its own disk how it is connected.
 - **A drive that is away, on a real system.** That its entry rests and
   stays is tried with the stand-in, and on CI's Windows with a volume
   that Windows has no name for. No drive was taken out of a machine of

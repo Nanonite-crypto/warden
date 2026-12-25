@@ -3776,6 +3776,92 @@ share, as a user who is no administrator, or on a Windows Server: no
 test here asserts it, and CI's Windows, which is a Server, ran the
 control as built and not the first version.
 
+###### After that: a stick and a disc
+
+On 2026-12-25 a trial for the phase's fourth piece made two small
+disks with the file systems of a stick, to see what Windows lets a
+quarantine do there, and asked the service for a scan on each on the
+way. Both scans were refused: "what was opened does not say whether it
+is a folder or a file".
+
+**What was wrong.** Since [the second half of the third
+step](#the-second-half-of-the-third-step-as-built) every scan through
+the service opens its start once and asks what was opened before
+anything is read through it, and the walk asks the same of every
+folder and every file that it opens by a name. It asked with the one
+question that also says whether something stands for another place.
+NTFS answers it, and so does ReFS. FAT32, exFAT, UDF and the file
+system of a CD say that the question is put wrongly, which is what a
+whole volume says as well, and a whole volume is what the question is
+there to keep out. So a scan through the service of anything on a
+stick, a card, a disc or the image of a disc was refused at its start,
+on every commit since that step, while `warden scan` read the same
+files. Every test had run on NTFS.
+[TESTING.md](TESTING.md#what-of-the-service-is-not-tested) said that
+no other file system had been attached to a machine of the tests, of
+the list of what scans leave out, and nobody had drawn the conclusion
+for the scan itself.
+
+**The mend.** Where the first question has no answer, the service asks
+whether the file system of that volume has anything that stands for
+another place, which Windows says of every volume. Where it has not,
+what is open is asked for its attributes the plain way. Where it has,
+nothing changed. A whole volume answers neither question on any of the
+four, so a link that leads to one is no start, as before.
+
+**What shows it.** A test on CI's Windows has Windows make a disk with
+FAT32, a disk with exFAT and two images of a disc, one read as UDF and
+one as the file system of a CD, and asks the service for four scans on
+each: of a folder, from the top of the medium, of one file, and by a
+link to the medium as a whole, which stays refused.
+[TESTING.md](TESTING.md#where-a-scan-through-the-service-starts) has
+what it printed. It ran in the run of `0f0e3c6`, with 982 tests on
+Linux and 1068 on Windows. The test changes the machine while it
+runs, so it has a switch of its own that only CI sets, and a test now
+holds the check for the author's computer to taking every switch of
+that kind away.
+
+**The review of the mend.** The reviewer read the first commit of it
+and tried the condition on a real Windows, on what was there to open:
+the top of a volume with FAT32 answered as the disk of the test does,
+and a volume with FAT32 as a whole, a volume with NTFS as a whole and
+a disk as a whole were each refused. For a whole volume with FAT one
+thing alone refuses it, that the plain question has no answer there
+either, and the test holds that for all four file systems. He asked
+for one line more, which is in: a plain answer that calls the thing
+something that stands for another place is taken for no answer. The
+file systems of Windows do not contradict themselves like that; one of
+another maker's could, and its folder would then be walked as a real
+one. He read that and did not meet such a file system. He agreed that
+the mend is not widened to other errors: a disk as a whole says
+another error to the first question, and with that error let in, only
+the plain question would be left to refuse it. A share of the same
+computer answered the first question as a disk does. And he asked for
+what the list of folders that scans leave out says of a folder on such
+a disk, with the real thing: before the mend the service refused one
+because it could not open it, so the sentence that is meant for it had
+been reached on no real disk. The test asks now, on all four media,
+and its first run changed the words of the refusal on a disc, which
+were Windows' own for a wrong question.
+
+**Beside it: a developer's drive.** The trial also made a disk with
+ReFS, the file system that Windows 11 has for a developer's drive. It
+answers the first question, and scans went through on it. But it
+keeps no mark for a folder, and since [the review of that
+step](#the-review-of-the-step-as-it-was-built) an entry of the list
+of folders that scans leave out is known by its folder's number, its
+owner and its mark. So the service refused a folder on that disk, in
+the sentence that it has for a file system without marks, and as the
+list stands nothing on such a drive can be left out. That is the list
+doing what was laid out, and a limit that nobody had written down. It
+is among the [open decisions](#open-decisions).
+
+**Not shown.** A stick, a card or a disc itself, and any of it on a
+Windows 11 by a test. A scan there with a second user's rights, and
+one by the installed service. A share of a disk with one of the four
+file systems. And a file system of another maker's, which the one line
+is for.
+
 ##### The third part of it, so far
 
 Begun on 2026-12-24, on the branch `phase-6-schedules`, in the order
@@ -5004,6 +5090,7 @@ something was made is remembered now, and not read from that file.
 | 2026-12-25 | A scan reads no file of more than 4 GiB, and no option sets that: as it was built on 2026-12-24. The author was told what it means, that every scan passes over such a file where it was checked by its hash before, the image of a disk or the archive of a game, and that it says so. He left the choice to the agent with the others of that day. It stays the agent's number, and his to change. |
 | 2026-12-25 | A scan on a schedule has no longest time as a whole. The bound of 4 GiB is for one file, and the watch gives up a scan that does not move; a scan that moves all the time through terabytes is neither, and runs for as long as it takes. The review advised none for now, since the history says how long each scan ran and a real night can be looked at first. The author left the choice to the agent, who goes by that advice. |
 | 2026-12-25 | What a signature is worth to the installed service is to be worked out as the review proposed, on a branch of its own that is not merged without the author's word: the service asks without the network first, and asks the network only about a signature that holds and whose signer is on the trust list. The author was put the four ways on 2026-12-24 with the agent's and the review's advice, and left the choice to the agent. What has to be looked at before it is built is with the open decisions, and if that speaks against it, the service stays as it is. |
+| 2026-12-25 | What a scan through the service has opened is asked what it is the plain way, where the first question has no answer and the volume's file system says of itself that nothing on it stands for another place. FAT32, exFAT, UDF and the file system of a CD do not answer the first question, so the service had refused every scan on a stick, a card, a disc and the image of a disc since scans walk on what is open. Found by a trial for the fourth piece, which had made such a disk for another question. A whole volume answers neither question and is no start, as before. |
 
 ## Open decisions
 
@@ -5078,3 +5165,11 @@ something was made is remembered now, and not read from that file.
 - **Windows endpoint security platform.** Microsoft announced general
   availability in November 2026. Whether a non-partner can use it is not
   documented publicly yet; to be checked before phase 13.
+- **Folders on a developer's drive, in the list of what scans leave
+  out.** A volume with ReFS keeps no mark for a folder, and an entry of
+  the list is known by its folder's number, its owner and its mark. So
+  every folder on such a volume is refused, which a trial on CI's
+  Windows showed on 2026-12-25. ReFS gives a folder a longer number
+  than NTFS does. Whether that number and the owner are enough there
+  without a mark would have to be reviewed as the mark was, before
+  anything is built. Nothing is promised.
