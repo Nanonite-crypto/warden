@@ -2216,12 +2216,15 @@ says what is timed):
 | `6f33ee1` | 10 | went over, three times of three | 38.3 | 6.6 |
 | `463f5f7` | 17 | stayed, three times of three | 17.1 | 3.3 |
 | `d5c13fb` | 10 | went over, three times of three | 36.0 | 5.5 |
+| `d4be23b` | 10 | went over, three times of three | 36.5 | 5.7 |
+| `ad1a4df` | 10 | went over, three times of three | 38.8 | 5.9 |
+| `83cf9b7` | 10 | went over, three times of three | 26.4 | 5.7 |
 
-Within a volume the mark went over in every one of the forty-five runs,
-three times of three: a hundred and thirty-five of a hundred and
-thirty-five. Between two volumes it went over on each of the
-twenty-four machines whose disk says 10, and on none of the twenty-one
-whose disk says 17. What one of those printed, in the fourth run:
+Within a volume the mark went over in every one of the forty-eight
+runs, three times of three: a hundred and forty-four of a hundred and
+forty-four. Between two volumes it went over on each of the
+twenty-seven machines whose disk says 10, and on none of the
+twenty-one whose disk says 17. What one of those printed, in the fourth run:
 
 ```text
 between two volumes: from \\?\Volume{607550d6-f801-4d96-a16f-d6775f0213da}\ to \\?\Volume{6dac14b4-03cf-40bc-a178-4e89b2c5c4a0}\
@@ -2246,7 +2249,7 @@ the machine of the sixth run, which carried the mark between its two
 volumes, both said NTFS with the same flags as well, and both disks
 the way numbered 10, which is what the first disk of the three
 machines before had said. So the way the disks are connected and the
-kind of name of the second volume go together in all forty-five runs: these
+kind of name of the second volume go together in all forty-eight runs: these
 runs cannot tell which of the two matters, or whether something else
 does that was not printed. One machine with the two mixed would. An entry of the list and a folder that is made to fit it are on
 one volume, so the answer within a volume is the one that matters

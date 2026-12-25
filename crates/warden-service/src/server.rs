@@ -1925,11 +1925,10 @@ impl Server {
 
     /// Whether `who` is told which folders scans leave out.
     ///
-    /// The one place that decides it. As built, whoever may change the
-    /// list may read it, and nobody else: a list of what is not scanned
-    /// is where a program goes that does not want to be found. The
-    /// phase's table gives the list to every user, and which of the two
-    /// it is to be is the author's to say.
+    /// The one place that decides it. Whoever may change the list may
+    /// read it, and nobody else: a list of what is not scanned is where
+    /// a program goes that does not want to be found. The table of who
+    /// may ask for what, in the roadmap, says the same.
     ///
     /// This keeps less back than it looks. A scan's report names every
     /// folder that the scan passed over, because a report that did not

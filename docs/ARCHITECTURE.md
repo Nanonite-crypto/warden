@@ -1058,15 +1058,16 @@ given, and nothing is ever left out in silence.
 **Who may ask for what.** Naming a folder and taking one back take an
 administrator's rights at the installed service, like changing a
 setting, and at a service in a terminal whoever may call it may do
-both. **Who may read the list is not decided.** [The phase's
-table](ROADMAP.md#phase-6-a-service-and-scans-on-a-schedule) gives the
-list to every user,
-like the settings. [The plan for this piece](ROADMAP.md#the-third-piece-as-planned)
-argues against that: a list of what is not scanned is a map for
+both. **The list is for administrators to read.** [The phase's
+table](ROADMAP.md#phase-6-a-service-and-scans-on-a-schedule) gave it
+to every user at first, like the settings.
+[The plan for this piece](ROADMAP.md#the-third-piece-as-planned)
+argued against that: a list of what is not scanned is a map for
 whatever wants to hide, and Microsoft took the same list out of the
-sight of users without administrator rights. Which of the two it is to
-be is the author's to say, and he has not said yet. As built, only a
-caller who may change the list is shown it, and it is one function.
+sight of users without administrator rights. The author left the
+choice to the agent on 2026-12-25, and the table has had it so since.
+Only a caller who may change the list is shown it, and that is one
+function.
 
 That keeps less back than it looks, and the first write-up of it said
 more than is so. Either way:
@@ -1778,9 +1779,6 @@ no settings and no record on its own, and says what it found.
   reading who changed it, naming a folder that scans leave out and
   setting a scan for a time of day are there. To restore from the
   quarantine comes with the piece that brings it.
-- **The author's word on who may read the list of folders that scans
-  leave out.** [As built](#the-folders-that-scans-leave-out), an
-  administrator.
 - **Starting again after a failure.** If the service stops with one of
   its numbers, or its program ends, it stays down until the computer
   starts again or an administrator starts it. Windows can be told to
