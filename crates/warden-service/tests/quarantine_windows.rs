@@ -715,6 +715,39 @@ fn a_program_that_is_asked_before_the_file_goes_does_not_hold_up_the_service() {
     assert!(!polite.exists());
     assert!(took < PATIENCE_WITH_A_HOLDER, "{took:?}");
     scene.the_store_holds_nothing_but(2);
+
+    // And the other kind of hold, the whole file, which Windows gives
+    // to a program that has the file to itself and asks about before
+    // anybody else opens it. That is ended by an opening, and the
+    // service's opening is told not to wait: answered at once.
+    let content = fixture(5, 3_000);
+    let whole = scene.file("whole.bin", &content);
+    settled(&whole);
+    let hold = Holder::of(&whole, GENERIC_READ, Hold::Whole).unwrap();
+    let asked_at = Instant::now();
+    let answer = alice.quarantine_add(text(&whole), Past::default(), None);
+    let took = asked_at.elapsed();
+    let told = hold.let_go();
+    say(&format!(
+        "a file that a program holds whole and does not let go of: answered after {} ms: {}; \
+         Windows {} the holder",
+        took.as_millis(),
+        match &answer {
+            Ok(_) => "taken".to_owned(),
+            Err(ClientError::Service { code, message }) =>
+                format!("{code:?}: {}", message.replace(&text(&whole), "<the file>")),
+            Err(other) => format!("{other:?}"),
+        },
+        if told { "told" } else { "did not tell" }
+    ));
+    let (code, why) = refused(answer);
+    assert_eq!(code, ErrorCode::InUse, "{why}");
+    assert!(
+        took < Duration::from_secs(3),
+        "the service waited {took:?} for whoever holds the file"
+    );
+    assert_eq!(fs::read(&whole).unwrap(), content);
+    scene.the_store_holds_nothing_but(2);
 }
 
 #[test]

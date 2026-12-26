@@ -783,6 +783,50 @@ fn a_program_that_holds_what_was_written_does_not_hold_up_its_naming_or_its_remo
         }
     }
     assert_eq!(names_in(&folder), Vec::<String>::new());
+
+    // The same held whole, as a program holds a file that it has to
+    // itself: Windows asks such a holder before anybody else opens the
+    // file. The opening for the removal is told not to wait, like
+    // every opening of the service's.
+    fs::write(&left, b"left behind").unwrap();
+    settled(&left);
+    let hold = Holder::of(&left, GENERIC_READ, Hold::Whole).unwrap();
+    let at = Instant::now();
+    let removed = held.remove_file(name);
+    let took = at.elapsed();
+    say(&format!(
+        "the same, held whole by a program that does not answer: removing it, after {} ms: {}; \
+         Windows {} the holder",
+        took.as_millis(),
+        match &removed {
+            Ok(true) => "removed".to_owned(),
+            Ok(false) => "nothing there".to_owned(),
+            Err(error) => format!("not removed: {error}"),
+        },
+        if hold.was_told() {
+            "told"
+        } else {
+            "did not tell"
+        }
+    ));
+    assert!(
+        took < Duration::from_secs(3),
+        "the removal waited {took:?} for whoever holds the file"
+    );
+    match removed {
+        // Looked at when the holder has let go: an opening by the
+        // test's own hand would wait for it.
+        Err(_) => {
+            hold.let_go();
+            assert_eq!(fs::read(&left).unwrap(), b"left behind");
+            assert!(held.remove_file(name).unwrap());
+        }
+        Ok(removed) => {
+            assert!(removed);
+            drop(hold);
+        }
+    }
+    assert_eq!(names_in(&folder), Vec::<String>::new());
 }
 
 #[test]
