@@ -609,32 +609,48 @@ impl Handle for OnHandle<'_> {
     }
 
     fn programs_that_have_it(&self) -> io::Result<Vec<u32>> {
-        // A number of how many, and then so many numbers, each a word.
-        let mut room = vec![0_usize; 512];
-        let mut how_it_went = IO_STATUS_BLOCK::default();
-        // SAFETY: the handle is open for as long as the held file
-        // lives. `room` is writable for the length that is given, and
-        // `how_it_went` is a place for what the function writes.
-        let status = unsafe {
-            NtQueryInformationFile(
-                self.0.file.as_raw_handle(),
-                &raw mut how_it_went,
-                room.as_mut_ptr().cast::<c_void>(),
-                (room.len() * size_of::<usize>()) as u32,
-                FileProcessIdsUsingFileInformation,
-            )
-        };
-        if status < 0 {
-            return Err(in_words(status));
-        }
-        // The count is the first four bytes, and the list begins at
-        // the next word.
-        let count = (room[0] & 0xffff_ffff).min(room.len() - 1);
-        Ok(room[1..=count]
-            .iter()
-            .map(|&program| u32::try_from(program).unwrap_or(u32::MAX))
-            .collect())
+        programs_that_have(&self.0.file)
     }
+}
+
+/// The programs that Windows names as having `file`, by the numbers
+/// that it gives them. The opening through which it is asked does not
+/// count: a program that has the file open in that one way is not
+/// among them, and one that has it open a second time is. Nothing is
+/// changed by the question, and nobody is kept from the file by it.
+///
+/// Microsoft does not write this question down. What it answered was
+/// asked of Windows by the trial, on four file systems.
+///
+/// # Errors
+///
+/// If Windows does not answer. That is no answer, and never "nobody".
+pub(super) fn programs_that_have(file: &File) -> io::Result<Vec<u32>> {
+    // A number of how many, and then so many numbers, each a word.
+    let mut room = vec![0_usize; 512];
+    let mut how_it_went = IO_STATUS_BLOCK::default();
+    // SAFETY: the handle is open for as long as `file` is borrowed.
+    // `room` is writable for the length that is given, and
+    // `how_it_went` is a place for what the function writes.
+    let status = unsafe {
+        NtQueryInformationFile(
+            file.as_raw_handle(),
+            &raw mut how_it_went,
+            room.as_mut_ptr().cast::<c_void>(),
+            (room.len() * size_of::<usize>()) as u32,
+            FileProcessIdsUsingFileInformation,
+        )
+    };
+    if status < 0 {
+        return Err(in_words(status));
+    }
+    // The count is the first four bytes, and the list begins at the
+    // next word.
+    let count = (room[0] & 0xffff_ffff).min(room.len() - 1);
+    Ok(room[1..=count]
+        .iter()
+        .map(|&program| u32::try_from(program).unwrap_or(u32::MAX))
+        .collect())
 }
 
 /// How much room the disk of `folder` has.

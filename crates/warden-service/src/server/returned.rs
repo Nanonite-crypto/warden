@@ -27,7 +27,9 @@
 //!    too, and its mark is as good as any. The mark goes with the
 //!    entry. So one that cannot be read is said in a note at that
 //!    moment: what a cut left has its content, and nobody would be
-//!    told of it again.
+//!    told of it again. And whenever a mark goes while something may
+//!    still lie where it said, not looked for or not removed, the
+//!    service's log keeps what the answer said.
 //! 4. The folder is opened from the top of its volume down, each
 //!    folder from the one above, no link gone through, every opening
 //!    with the caller's rights on. A link where a folder should be is
@@ -326,12 +328,22 @@ impl Server {
         //    read by itself: it goes with the entry when the file is
         //    back, and one that cannot be read is said then.
         let mut notes = Vec::new();
+        // What is said of a file that may still lie there afterwards:
+        // for the log, if the mark goes.
+        let mut may_still_lie = Vec::new();
         match store.back_mark(&entry) {
             BackMark::None => {}
             BackMark::Says(mark) => {
-                notes.extend(self.clear_what_was_left(&mark, rights.clone()));
+                let (said, still) = self.clear_what_was_left(&mark, rights.clone());
+                if still {
+                    may_still_lie.clone_from(&said);
+                }
+                notes.extend(said);
             }
-            BackMark::Unreadable(why) => notes.push(mark_not_read(&why)),
+            BackMark::Unreadable(why) => {
+                may_still_lie.push(mark_not_read(&why));
+                notes.push(mark_not_read(&why));
+            }
         }
 
         // 4. The way to the folder, as the caller.
@@ -546,6 +558,12 @@ impl Server {
             ),
             SAID_CHARS,
         ));
+        // The mark went with the entry. Where the entry could not be
+        // removed, which a note says then, the mark is still there and
+        // says what it said.
+        if matches!(store.back_mark(&entry), BackMark::None) {
+            self.log_what_the_mark_knew(&entry, &may_still_lie);
+        }
         self.record_in_the_quarantine(
             &Change {
                 at: now(),
@@ -611,24 +629,24 @@ impl Server {
         // used is removed here too, and its mark is as good as any.
         // And the mark goes with the entry, so one that cannot be read
         // is said now or never: what a cut left has its content.
-        let mut notes = Vec::new();
-        match store.back_mark(&entry) {
-            BackMark::None => {}
+        let (notes, may_still_lie) = match store.back_mark(&entry) {
+            BackMark::None => (Vec::new(), false),
             BackMark::Says(mark) => match reading {
-                Reading::AsItself => notes.extend(self.clear_what_was_left(&mark, None)),
-                Reading::As(rights) => {
-                    notes.extend(self.clear_what_was_left(&mark, Some(Arc::clone(rights))));
-                }
-                Reading::Refused(..) => notes.push(format!(
-                    "a putting back to \"{}\" was cut off: what it may have left in that \
-                     folder under the name \"{}\" was not looked for, because the caller's \
-                     rights are not to be had",
-                    printable(&mark.path, LOGGED_CHARS),
-                    printable(&mark.moment, NAME_CHARS)
-                )),
+                Reading::AsItself => self.clear_what_was_left(&mark, None),
+                Reading::As(rights) => self.clear_what_was_left(&mark, Some(Arc::clone(rights))),
+                Reading::Refused(..) => (
+                    vec![format!(
+                        "a putting back to \"{}\" was cut off: what it may have left in that \
+                         folder under the name \"{}\" was not looked for, because the \
+                         caller's rights are not to be had",
+                        printable(&mark.path, LOGGED_CHARS),
+                        printable(&mark.moment, NAME_CHARS)
+                    )],
+                    true,
+                ),
             },
-            BackMark::Unreadable(why) => notes.push(mark_not_read(&why)),
-        }
+            BackMark::Unreadable(why) => (vec![mark_not_read(&why)], true),
+        };
 
         let removed = match store.remove(leaving) {
             Ok(removed) => removed,
@@ -660,6 +678,9 @@ impl Server {
             ),
             SAID_CHARS,
         ));
+        if may_still_lie {
+            self.log_what_the_mark_knew(&entry, &notes);
+        }
         self.record_in_the_quarantine(
             &Change {
                 at: now(),
@@ -692,20 +713,24 @@ impl Server {
     /// name of the quarantine's own making is removed, and nothing is
     /// looked for where the mark only has a path.
     ///
-    /// Returns what there is to say, a sentence each; nothing if
-    /// nothing lay there.
+    /// Returns what there is to say, a sentence each, nothing if
+    /// nothing lay there; and whether something may still lie there
+    /// afterwards, because it was not looked for or did not go.
     fn clear_what_was_left(
         &self,
         mark: &PutBackCutOff,
         rights: Option<Arc<dyn Rights>>,
-    ) -> Vec<String> {
+    ) -> (Vec<String>, bool) {
         let moment = printable(&mark.moment, NAME_CHARS);
         let not_looked = |why: &str| {
-            vec![format!(
-                "a putting back to \"{}\" was cut off: what it may have left in that folder \
-                 under the name \"{moment}\" was not looked for, because {why}",
-                printable(&mark.path, LOGGED_CHARS)
-            )]
+            (
+                vec![format!(
+                    "a putting back to \"{}\" was cut off: what it may have left in that \
+                     folder under the name \"{moment}\" was not looked for, because {why}",
+                    printable(&mark.path, LOGGED_CHARS)
+                )],
+                true,
+            )
         };
         let Some(at) = BackAt::read(&mark.place) else {
             return not_looked(
@@ -724,15 +749,35 @@ impl Server {
             }
         };
         match held.remove_file(&mark.moment) {
-            Ok(true) => vec![format!(
-                "a putting back into \"{folder}\" was cut off: what it had left there under \
-                 the name \"{moment}\" was removed"
-            )],
-            Ok(false) => Vec::new(),
-            Err(error) => vec![format!(
-                "a putting back into \"{folder}\" was cut off: what it left there under the \
-                 name \"{moment}\" could not be removed ({error})"
-            )],
+            Ok(true) => (
+                vec![format!(
+                    "a putting back into \"{folder}\" was cut off: what it had left there \
+                     under the name \"{moment}\" was removed"
+                )],
+                false,
+            ),
+            Ok(false) => (Vec::new(), false),
+            Err(error) => (
+                vec![format!(
+                    "a putting back into \"{folder}\" was cut off: what it left there under \
+                     the name \"{moment}\" could not be removed ({error})"
+                )],
+                true,
+            ),
+        }
+    }
+
+    /// Writes into the log what a putting back that was cut off may
+    /// have left behind, when the entry `entry` is gone and its mark
+    /// with it. From then on nothing in the store says where that
+    /// was, what a cut leaves has its content, and an answer can be
+    /// read by nobody.
+    fn log_what_the_mark_knew(&self, entry: &str, may_still_lie: &[String]) {
+        for said in may_still_lie {
+            (self.log)(&printable(
+                &format!("quarantine: entry {entry} is gone, and its mark with it: {said}"),
+                SAID_CHARS,
+            ));
         }
     }
 

@@ -62,20 +62,30 @@
 //!
 //! # A file that is open at the name
 //!
-//! Windows puts nothing in the place of a file that a program has
-//! open, whatever that program shares, and says so with the word that
-//! it has for missing rights. The two call for different things of
-//! whoever asked, so after such a refusal the file that has the name
-//! is asked: by one opening for deleting that shares the file with
-//! nobody, with the caller's rights on, which is closed again at once
-//! and waits for nobody. Windows refuses that opening with its word
-//! for a file in use if anybody has the file open for its content or
-//! for deleting, and then the naming is refused as a file in use.
+//! The naming that is made here puts nothing in the place of a file
+//! that a program has open, whatever that program shares, and Windows
+//! refuses it with the word that it has for missing rights. The two
+//! call for different things of whoever asked, so after such a
+//! refusal two things are asked about the file that has the name.
 //!
-//! An opening for nothing of the content takes no part in sharing,
-//! so the question does not find one. Whether it finds a program that
-//! runs from the file has not been tried. Where the question finds
-//! nobody, the refusal is passed on as both things that it can mean.
+//! First, who has it: asked of Windows through the opening that looks
+//! at the file as what it is. That changes nothing and keeps nobody
+//! out, and the programs that Windows names are in the answer.
+//! Microsoft does not write this question down; the trial asked it on
+//! four file systems before the taking was built on it.
+//!
+//! Then, if Windows named nobody or did not answer, the file itself:
+//! by one opening for deleting that shares the file with nobody, with
+//! the caller's rights on, which waits for nobody and is closed again
+//! at once. Windows refuses that opening with its word for a file in
+//! use if anybody has the file open for its content or for deleting.
+//! For that moment nobody else can open the file. This question does
+//! not find an opening for nothing of the content, which takes no
+//! part in sharing.
+//!
+//! A program that either finds makes the refusal one of a file in
+//! use. Where neither finds one, the refusal is passed on as both
+//! things that it can mean.
 //!
 //! # Who can read what is being written
 //!
@@ -126,7 +136,9 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
-use super::taking::{FILE_READ_ONLY_VOLUME, attributes_of, held_back, set, set_and_do_not_wait};
+use super::taking::{
+    FILE_READ_ONLY_VOLUME, attributes_of, held_back, programs_that_have, set, set_and_do_not_wait,
+};
 use super::waiting::{GIVEN_UP, not_waiting, was_given_up};
 use super::{
     ON_THE_WAY, Place, as_a_place, for_a_start, for_the_layer_below, in_the_layer_below,
@@ -642,7 +654,8 @@ fn mark_read_only(
 /// the same. Nothing is changed by the question. A "no" is no proof
 /// that nothing uses the file: an opening for nothing of the content
 /// does not stand in the way of this one, and a program that runs
-/// from the file may not.
+/// from the file may not. It is the second question, for where
+/// Windows named nobody as having the file.
 fn is_open_elsewhere(from: HANDLE, name: &[u16], rights: Option<&dyn Rights>) -> bool {
     let opened = rights::with(rights, || {
         in_the_layer_below_sharing(
@@ -898,31 +911,33 @@ impl Made for MadeFile {
             //
             // And Windows has the same word for a file that a program
             // has open, whatever that program shares: the tests have
-            // it. So the file that is there is asked, by an opening
-            // that nobody could share.
-            //
-            // An opening that takes no part in sharing is not found
-            // by that, and a program that runs from the file may not
-            // be: where the question finds nothing, both things are
-            // said.
-            STATUS_ACCESS_DENIED if replace => {
-                // The look is closed again before the question.
-                let there = seen(folder, &wide, rights)
-                    .ok()
-                    .flatten()
-                    .map(|(attributes, mark, _)| (attributes, mark));
-                match there {
-                    Some((attributes, mark))
-                        if is_a_link(attributes, mark)
-                            || attributes & FILE_ATTRIBUTE_DIRECTORY != 0 =>
-                    {
-                        NotMade::Taken
-                    }
-                    Some(_) if is_open_elsewhere(folder, &wide, rights) => NotMade::InUse,
-                    Some(_) => NotMade::NotAllowedOrInUse(in_words(status)),
-                    None => NotMade::NotAllowed(in_words(status)),
+            // it. So Windows is asked who has the file that is there,
+            // and if it names nobody, the file is asked by an opening
+            // that nobody could share. Where neither finds a program,
+            // both things are said.
+            STATUS_ACCESS_DENIED if replace => match seen(folder, &wide, rights) {
+                Ok(Some((attributes, mark, _)))
+                    if is_a_link(attributes, mark)
+                        || attributes & FILE_ATTRIBUTE_DIRECTORY != 0 =>
+                {
+                    NotMade::Taken
                 }
-            }
+                Ok(Some((_, _, there))) => {
+                    // First through the opening of the look, which
+                    // changes nothing and keeps nobody out. No answer
+                    // is not "nobody": then, and where Windows names
+                    // nobody, the second question is asked, with the
+                    // look closed.
+                    let programs = programs_that_have(&there).unwrap_or_default();
+                    drop(there);
+                    if !programs.is_empty() || is_open_elsewhere(folder, &wide, rights) {
+                        NotMade::InUse(programs)
+                    } else {
+                        NotMade::NotAllowedOrInUse(in_words(status))
+                    }
+                }
+                _ => NotMade::NotAllowed(in_words(status)),
+            },
             status => not_made(status),
         })
     }

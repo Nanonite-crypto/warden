@@ -69,8 +69,9 @@ struct Said {
     what_was_written_does_not_go: AtomicBool,
     /// The disk takes none of the content.
     the_content_is_refused: AtomicBool,
-    /// A program has the file open whose place is to be taken.
-    the_file_at_the_place_is_open: AtomicBool,
+    /// Programs have the file open whose place is to be taken: so
+    /// many, by numbers that the stand-in makes up. Nought is none.
+    the_file_at_the_place_is_open_by: AtomicUsize,
     /// The system refuses to put a file in the place of another, with
     /// its one answer for missing rights and for a file in use.
     one_answer_for_two_things: AtomicBool,
@@ -216,13 +217,18 @@ impl Made for WatchedFile {
         if self.watching.a_program_holds_a_file.load(Ordering::SeqCst) {
             return Err(NotMade::Held);
         }
-        if replace
-            && self
-                .watching
-                .the_file_at_the_place_is_open
-                .load(Ordering::SeqCst)
-        {
-            return Err(NotMade::InUse);
+        let has_it_open = self
+            .watching
+            .the_file_at_the_place_is_open_by
+            .load(Ordering::SeqCst);
+        if replace && has_it_open > 0 {
+            // The first is one that the system found and could not
+            // name.
+            return Err(NotMade::InUse(
+                (1..has_it_open)
+                    .map(|program| 4_000 + u32::try_from(program).unwrap())
+                    .collect(),
+            ));
         }
         if replace
             && self
@@ -1177,7 +1183,7 @@ fn removing_an_entry_takes_what_a_cut_putting_back_left_with_it_and_nothing_else
     // Another file in the folder, with a name of another kind.
     fs::write(folder.join("neighbour.bin"), b"stays").unwrap();
 
-    let (server, _log) = service(&scene, config(), |server| server);
+    let (server, log) = service(&scene, config(), |server| server);
     let (removed, notes) = root(&server).quarantine_delete(id.clone()).unwrap();
     assert_eq!(removed, id);
     assert_eq!(
@@ -1187,6 +1193,13 @@ fn removing_an_entry_takes_what_a_cut_putting_back_left_with_it_and_nothing_else
              \"{moment}\" was removed",
             text(&folder)
         )]
+    );
+    // Nothing lies there any more, so the log has nothing to keep of
+    // what the mark knew.
+    let log = log.lock().unwrap().clone();
+    assert!(
+        !log.iter().any(|line| line.contains("its mark with it")),
+        "{log:?}"
     );
     assert_eq!(names_in(&folder), ["neighbour.bin"]);
     assert_eq!(fs::read(folder.join("neighbour.bin")).unwrap(), b"stays");
@@ -1215,7 +1228,7 @@ fn what_a_mark_names_is_removed_only_under_a_name_of_the_quarantines_own_making(
     fs::write(folder.join("precious.bin"), b"not the quarantine's").unwrap();
     fs::write(&mark, as_made.replace(&moment, "precious.bin")).unwrap();
 
-    let (server, _log) = service(&scene, config(), |server| server);
+    let (server, log) = service(&scene, config(), |server| server);
     let (_, notes) = root(&server).quarantine_delete(id.clone()).unwrap();
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert!(
@@ -1224,6 +1237,16 @@ fn what_a_mark_names_is_removed_only_under_a_name_of_the_quarantines_own_making(
              of the quarantine's own making"
         ),
         "{notes:?}"
+    );
+    // The mark is gone with the entry, and something may lie there:
+    // the log keeps what the answer said.
+    let log = log.lock().unwrap().clone();
+    assert!(
+        log.contains(&format!(
+            "quarantine: entry {id} is gone, and its mark with it: {}",
+            notes[0]
+        )),
+        "{log:?}"
     );
     assert_eq!(
         fs::read(folder.join("precious.bin")).unwrap(),
@@ -1363,24 +1386,37 @@ fn a_file_that_is_open_at_the_place_is_a_file_in_use_and_windows_one_answer_says
     let entry = take(&mut alice(&server), &path).entry;
     fs::write(&path, b"another file").unwrap();
 
-    // The system's side found a program that has the file open.
+    // The system's side found a program that has the file open, and
+    // could not name it; then one that it names, and two.
+    for (programs, named) in [
+        (1, ""),
+        (
+            2,
+            "; the program that Windows names as having the file: 4001",
+        ),
+        (
+            3,
+            "; the programs that Windows names as having the file: 4001, 4002",
+        ),
+    ] {
+        watching
+            .the_file_at_the_place_is_open_by
+            .store(programs, Ordering::SeqCst);
+        let (code, why) = refused(root.quarantine_restore(entry.clone(), None, true));
+        assert_eq!(code, ErrorCode::InUse);
+        assert_eq!(
+            why,
+            format!(
+                "the quarantine entry {entry} was not put back: a program has the file open \
+                 that has the name \"x.bin\" in \"{}\", and nothing is put in the place of a \
+                 file that is open{named}",
+                text(&folder)
+            )
+        );
+    }
     watching
-        .the_file_at_the_place_is_open
-        .store(true, Ordering::SeqCst);
-    let (code, why) = refused(root.quarantine_restore(entry.clone(), None, true));
-    assert_eq!(code, ErrorCode::InUse);
-    assert_eq!(
-        why,
-        format!(
-            "the quarantine entry {entry} was not put back: a program has the file open that \
-             has the name \"x.bin\" in \"{}\", and nothing is put in the place of a file that \
-             is open",
-            text(&folder)
-        )
-    );
-    watching
-        .the_file_at_the_place_is_open
-        .store(false, Ordering::SeqCst);
+        .the_file_at_the_place_is_open_by
+        .store(0, Ordering::SeqCst);
 
     // It found none, and Windows' answer is the one that it has for
     // two things: both are said, under the code for what Windows
@@ -1479,7 +1515,7 @@ fn a_mark_of_a_cut_putting_back_that_cannot_be_read_is_said_when_it_goes() {
         assert!(mark.is_file());
         fs::write(&mark, b"{ this is no mark").unwrap();
 
-        let (server, _log) = service(&scene, config(), |server| server);
+        let (server, log) = service(&scene, config(), |server| server);
         let mut root = root(&server);
         // It is a mark still, to the list and to the count.
         let (entries, _) = root.quarantine_list().unwrap();
@@ -1497,6 +1533,16 @@ fn a_mark_of_a_cut_putting_back_that_cannot_be_read_is_said_when_it_goes() {
         assert!(
             notes[0].starts_with(not_read) && notes[0].ends_with(')'),
             "{notes:?}"
+        );
+        // And the log keeps it: the answer is the one time that
+        // anybody is told, and it can be read by nobody.
+        let log = log.lock().unwrap().clone();
+        assert!(
+            log.contains(&format!(
+                "quarantine: entry {id} is gone, and its mark with it: {}",
+                notes[0]
+            )),
+            "{log:?}"
         );
         // What the cut left is where it was, whole: nothing said
         // where to look.

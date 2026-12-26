@@ -177,24 +177,30 @@ impl Left {
     }
 }
 
+/// Who has a file, as far as Windows named anybody: a clause to go
+/// after what is said of the file, and nothing if it named nobody.
+/// The numbers are those that Windows gives its programs.
+#[must_use]
+pub fn named_as_having_it(programs: &[u32]) -> String {
+    if programs.is_empty() {
+        return String::new();
+    }
+    let numbers: Vec<String> = programs.iter().map(u32::to_string).collect();
+    format!(
+        "; the {} that Windows names as having the file: {}",
+        if programs.len() == 1 {
+            "program"
+        } else {
+            "programs"
+        },
+        numbers.join(", ")
+    )
+}
+
 impl fmt::Display for Left {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Who has the file, as far as Windows named anybody.
         let named = |f: &mut fmt::Formatter<'_>, programs: &[u32]| {
-            if programs.is_empty() {
-                return Ok(());
-            }
-            let numbers: Vec<String> = programs.iter().map(u32::to_string).collect();
-            write!(
-                f,
-                "; the {} that Windows names as having the file: {}",
-                if programs.len() == 1 {
-                    "program"
-                } else {
-                    "programs"
-                },
-                numbers.join(", ")
-            )
+            f.write_str(&named_as_having_it(programs))
         };
         match &self.why {
             Why::InUse(programs) => {

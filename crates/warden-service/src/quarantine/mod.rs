@@ -350,8 +350,10 @@ pub enum NotMade {
     /// nothing was changed by it.
     Held,
     /// A program has the file open whose place it was to take, and the
-    /// system puts nothing in the place of a file that is open.
-    InUse,
+    /// system puts nothing in the place of a file that is open. With
+    /// the programs that the system names as having that file, by the
+    /// numbers that it gives them, if it named any.
+    InUse(Vec<u32>),
     /// The system refused to put it in the place of the file that has
     /// the name, with the one answer that it has for a caller whose
     /// rights do not reach that file and for a file that a program
@@ -482,10 +484,10 @@ pub trait Made: Send {
     /// anything but a file. A program that holds either file is not
     /// waited for longer than [`PATIENCE_WITH_A_HOLDER`]. And it
     /// takes the place of no file that a program has open: where the
-    /// system refuses that with its word for missing rights, the file
-    /// is asked, and the answer is [`NotMade::InUse`] if a program
-    /// has it open and [`NotMade::NotAllowedOrInUse`] if nothing
-    /// tells the two apart.
+    /// system refuses that with its word for missing rights, it is
+    /// asked who has the file, and the answer is [`NotMade::InUse`]
+    /// if a program has it open and [`NotMade::NotAllowedOrInUse`] if
+    /// nothing tells the two apart.
     ///
     /// # Errors
     ///

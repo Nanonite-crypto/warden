@@ -37,11 +37,11 @@
 //!    longer: that is a refusal too, of a file in use. And so is a
 //!    file at the name that a program simply has open: Windows puts
 //!    nothing in the place of one, and refuses with the word that it
-//!    has for missing rights. The system's side asks that file
-//!    whether it is open, and where it finds a program it says a file
-//!    in use ([`NotMade::InUse`]); where it finds none, the refusal
-//!    is said as both things that it can mean
-//!    ([`NotMade::NotAllowedOrInUse`]).
+//!    has for missing rights. The system's side asks who has that
+//!    file, and where it finds a program it says a file in use, with
+//!    the programs that the system names ([`NotMade::InUse`]); where
+//!    it finds none, the refusal is said as both things that it can
+//!    mean ([`NotMade::NotAllowedOrInUse`]).
 //! 5. *Sealed*: on Windows the read-only mark, and its access rights
 //!    once more, which is where it is said what of them could not be
 //!    put back; and the file and its name written through to its
@@ -63,6 +63,7 @@ use warden_engine::places::Place;
 use warden_ipc::ErrorCode;
 use warden_quarantine::{EntryInfo, NotFinished, PutsBack};
 
+use super::removal::named_as_having_it;
 use super::{HeldFolder, Made, NotMade, PATIENCE_WITH_A_HOLDER, not_let_go};
 
 /// The layout of [`BackAt`] that this program writes.
@@ -244,7 +245,7 @@ impl PutsBack for IntoTheFolder<'_> {
             // No making waits for a program, or finds one at the name:
             // nothing has the name yet. Said as what it would be all
             // the same.
-            Err(NotMade::Held | NotMade::InUse) => {
+            Err(NotMade::Held | NotMade::InUse(_)) => {
                 self.refusal = Some(ErrorCode::InUse);
                 Err(format!(
                     "a file could not be made in \"{}\": {}",
@@ -317,12 +318,14 @@ impl PutsBack for IntoTheFolder<'_> {
                         self.name, self.shown
                     )
                 }
-                NotMade::InUse => {
+                NotMade::InUse(programs) => {
                     self.refusal = Some(ErrorCode::InUse);
                     format!(
                         "a program has the file open that has the name \"{}\" in \"{}\", and \
-                         nothing is put in the place of a file that is open",
-                        self.name, self.shown
+                         nothing is put in the place of a file that is open{}",
+                        self.name,
+                        self.shown,
+                        named_as_having_it(&programs)
                     )
                 }
                 NotMade::Rights(error) => {
