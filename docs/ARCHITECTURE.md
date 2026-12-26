@@ -2056,15 +2056,20 @@ rights on:
     file: the question that a taking asks when its removal is
     refused. It changes nothing and keeps nobody out, and the
     programs that Windows names are in the answer.
-  - *The file itself*, if Windows named nobody or did not answer: by
-    one opening for deleting that shares the file with nobody, with
-    the caller's rights on. It waits for nobody and is closed again
-    at once; for that moment nobody else can open the file. Windows
+  - *The file itself*: by one opening for deleting that shares the
+    file with nobody, with the caller's rights on. It waits for
+    nobody and is closed again at once; for that moment nobody else
+    can open the file. Windows refuses it for want of rights if the
+    caller may not remove the file, and looks at that first; it
     refuses it as a file in use if anybody has the file open for its
     content or for deleting.
 
-  A program that either finds makes the answer `in_use`. Where
-  neither finds one, nothing told the two apart, and the answer is
+  Both are asked every time. Where the caller may not remove the
+  file, the answer is `not_with_these_rights`, in words that say so,
+  whoever has the file open: ending a program would change nothing,
+  and the words name one that has the file open as well. Otherwise a
+  program that either finds makes the answer `in_use`. Where neither
+  finds anything, nothing told the two apart, and the answer is
   `not_with_these_rights` in words that say both.
   On CI's Windows the first question named a program that had the
   file open for its attributes alone. The second does not find such
@@ -2079,8 +2084,9 @@ rights on:
   is a step that is not built. The refusal belongs to the form of the
   call that the way back uses.
   [A newer form](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information)
-  replaces a file while programs have it open; the way back does not
-  use it, and that has been neither tried nor decided.
+  replaces a file while programs have it open, and they keep what
+  they had open. The way back does not use it:
+  [weighed and turned down](ROADMAP.md#the-mends-of-the-second-step-read-again).
 - No call on the way waits for a program for as long as that program
   likes. The file that is made is shared with nobody, so no program
   reads or writes it while it is written. It can be found in its
@@ -2246,7 +2252,7 @@ each:
 | `a_link_on_the_way` | A link is where a folder of the way should be. The message names it |
 | `something_there` | Something has the file's name at the place. A file is replaced with `--overwrite`, a folder or a link never |
 | `needs_a_place` | Where the file was is not known, or not gone by: the entry has no record of who asked, or the record does not say what the entry itself says. `--to` names a place |
-| `not_with_these_rights` | The caller may not add a file to the folder. Or Windows refused to put the file in the place of another with its one answer for missing rights and for a file that a program uses, and nothing told the two apart: the message says both then |
+| `not_with_these_rights` | The caller may not add a file to the folder, or may not remove the file that is to be replaced. Or Windows refused to put the file in the place of another with its one answer for missing rights and for a file that a program uses, and nothing told the two apart: the message says both then |
 | `in_use` | Another program holds a folder of the way; or has the file open that is to be replaced, with the programs that Windows names; or holds that file, or the one that was written, so that Windows asks it first, and does not let go within three seconds |
 | `read_only_medium`, `on_another_computer` | The folder is on a medium that can only be read, or on another computer |
 | `not_found` | No entry begins so, or a folder of the way is not there, with its name |

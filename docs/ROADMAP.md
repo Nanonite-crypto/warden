@@ -331,7 +331,7 @@ follows is about that.
 | 1. A scan through the pipe | The service runs in a terminal, as whoever started it. `warden service scan <folder>` in a second terminal shows the scan's progress as it happens, and Ctrl+C cancels it in the service. On every system; nothing is installed | [Built](#the-first-piece-as-built) on 2026-12-17 |
 | 2. Installed, for a user without administrator rights | `warden service install` registers it with Windows. It runs as the system, and a terminal without administrator rights drives a scan. That scan sees what its user may see and nothing more | [Planned](#the-second-piece-as-planned) on 2026-12-22, in four steps. The first three are built: the service knows who is calling, it scans with the caller's rights, and `warden service install` has Windows run it as the system. The fourth is the criterion, clause by clause: [shown on CI](#the-fourth-step-so-far) but for one clause that waits for later pieces, and not yet run in the virtual machine |
 | 3. What outlasts a restart | History, settings, exclusions and schedules. A scan runs at its time with nobody logged on, and all of it is still there after a restart | [Planned](#the-third-piece-as-planned) on 2026-12-22, in five steps. [The first is built](#the-third-pieces-first-step-as-built): the service keeps its settings, with a record of who changed them, and the first setting is whether scans look inside archives. So is [the second](#the-third-pieces-second-step-as-built): every scan leaves two lines in a history, of which a user is shown that user's own scans and an administrator everybody's, and a scan that the end of the service cut off is there as one that did not finish. [The third](#the-third-pieces-third-step-as-built) is built but for the author's word on who may read its list: an administrator names folders that scans leave out, each for where it really is and for which folder it is, a scan says what it left out, and an entry ends when its folder is gone or replaced. [A review of it as built](#the-review-of-the-step-as-it-was-built) is worked in. [The fourth](#the-third-pieces-fourth-step-as-laid-out) is laid out, and a review has read it. [The first of its three parts](#the-first-part-of-it-as-built) is built, a mend of how the service opens a folder of the list. [The second](#the-second-part-of-it-as-laid-out), which a scan with the service's own rights needs, is built in its four steps: every scan through the service walks on what is open, and [nothing else in such a scan goes by a path](#the-fourth-step-of-it-as-built). Of the third, the scans on a schedule, [the first two of five steps are built](#the-third-part-of-it-so-far), on a branch of their own: a schedule as the service keeps it, and the requests that set one, take one back and show them. Nothing runs a schedule yet |
-| 4. A quarantine for the machine | The quarantine moves into the service, closed to ordinary users, with what starts a file as in phase 5. The file of a program that runs can be taken, because the service stops the program first | [Laid out](#the-fourth-piece-as-laid-out) on 2026-12-25 and [read by the review](#the-review-of-the-layout), whose points are in. Its first step, a trial of what Windows does, [has run on CI's Windows](#the-trial-as-run), and the layout is set right by it. [Taking a file and the list are built](#the-fourth-pieces-first-step-as-built), on a branch of their own, and run on CI's Windows with the installed service and a second user. [The review read them](#the-review-of-the-first-step) and found two faults, which are mended: the name of a copy was not on its disk before the file went, and one opening could be held up by a program. [Putting a file back and removing an entry are built](#the-fourth-pieces-second-step-as-built) too, for administrators. [The review read them](#the-review-of-the-second-step) and found three things, which are mended: a file that could be left behind without a word, a mark of a cut putting back that could go unread, and a file that a program has open answered as missing rights. What starts a file and stopping a program are not begun |
+| 4. A quarantine for the machine | The quarantine moves into the service, closed to ordinary users, with what starts a file as in phase 5. The file of a program that runs can be taken, because the service stops the program first | [Laid out](#the-fourth-piece-as-laid-out) on 2026-12-25 and [read by the review](#the-review-of-the-layout), whose points are in. Its first step, a trial of what Windows does, [has run on CI's Windows](#the-trial-as-run), and the layout is set right by it. [Taking a file and the list are built](#the-fourth-pieces-first-step-as-built), on a branch of their own, and run on CI's Windows with the installed service and a second user. [The review read them](#the-review-of-the-first-step) and found two faults, which are mended: the name of a copy was not on its disk before the file went, and one opening could be held up by a program. [Putting a file back and removing an entry are built](#the-fourth-pieces-second-step-as-built) too, for administrators. [The review read them](#the-review-of-the-second-step) and found three things, which are mended: a file that could be left behind without a word, a mark of a cut putting back that could go unread, and a file that a program has open answered as missing rights. It read the mends and counts the step as done. What starts a file and stopping a program are not begun |
 
 **What it takes.**
 
@@ -5989,7 +5989,7 @@ what ran where.
 | The folders of the way cannot be taken away meanwhile | Asked of Windows with the service's own calls: while the folder is held for a file, renaming it, removing it and renaming the folder above it |
 | Every opening by a name with the caller's rights on, and laid down after each; the store touched with none on | Rights that count, in the place of a caller's, and a stand-in around the system's side that fails the request if rights are on when the service asks or still on when the system has answered. A caller whose rights are not to be had has nothing put back with the service's |
 | Never in the place of a folder or a link, and of a file only with the word | A file, a folder and a link at the place, with the word and without. Something that takes the name between the look and the naming: the file is removed again. On CI's Windows, asked of Windows below the service's look: a made file given the name of a folder, of a junction and of a read-only file |
-| Nor in the place of a file that a program has open, and that is answered as a file in use | [The review's third finding](#the-review-of-the-second-step). By a stand-in: a file in use where the system's side found a program, with the programs that it names, and both things said where Windows' answer could be either. On CI's Windows through the service, with the test's own program as the one that has the file: a read-only file held so that nobody may remove it, a file open to read and shared for everything, and a file open for its attributes alone. A file in use each time, with that program named, and the file as it was |
+| Nor in the place of a file that a program has open, and that is answered as a file in use | [The review's third finding](#the-review-of-the-second-step). By a stand-in: a file in use where the system's side found a program, with the programs that it names, and both things said where Windows' answer could be either. On CI's Windows through the service, with the test's own program as the one that has the file: a read-only file held so that nobody may remove it, a file open to read and shared for everything, and a file open for its attributes alone. A file in use each time, with that program named, and the file as it was. And a file that nobody may remove, alone and with the test's program reading it: missing rights both times, the second with that program named |
 | What was kept with a file comes back with it | Content, times and permission bits on the other systems. On CI's Windows: the mark of the internet, access rights of the file's own, times of long ago, and the marks for hidden and read-only |
 | A content that is not what was taken is not put back | One byte changed in the entry where it lies: refused, nothing left at the place under any name, and the entry can be removed |
 | A file that was made and does not go is named to whoever asked, whatever the answer is about, and in the log | [The review found the way out on which it was not](#the-review-of-the-second-step). One byte changed in the entry, and a disk that takes none of the content, each with a made file that does not go, by a stand-in: the answer names the file and says that it was emptied, and the log has a line of it. Where the file goes, neither says anything of one |
@@ -6291,24 +6291,26 @@ that answer for a read-only file which a program held open, and the
 test let either code pass.
 
 Mended: after such a refusal two things are asked about the file that
-has the name. First Windows is asked who has it, through the opening
-that looks at the file. That is the question of a taking whose
-removal is refused: it changes nothing and keeps nobody out, and the
-programs that Windows names are in the answer. If Windows names
-nobody or does not answer, the file itself is asked, by one opening
-for deleting that shares the file with nobody, made with the caller's
-rights on, which waits for nobody and is closed again at once. A
-program that either finds makes the answer `in_use`, in words that
-say why nothing is put there. Where neither finds one, nothing told
-the two apart: the answer keeps the code for rights, which is what
-Windows said, and its words say both, as does the command line's
-advice.
+has the name. Windows is asked who has it, through the opening that
+looks at the file. That is the question of a taking whose removal is
+refused: it changes nothing and keeps nobody out, and the programs
+that Windows names are in the answer. And the file itself is asked,
+by one opening for deleting that shares the file with nobody, made
+with the caller's rights on, which waits for nobody and is closed
+again at once. A program that either finds makes the answer `in_use`,
+in words that say why nothing is put there. Where neither finds
+anything, nothing told the two apart: the answer keeps the code for
+rights, which is what Windows said, and its words say both, as does
+the command line's advice. And where the opening says that the caller
+may not remove the file, that is the answer, whoever has the file
+open: [the review's second reading](#the-mends-of-the-second-step-read-again) asked for
+that.
 
 The second question was the review's proposal, and was built first
 and alone. CI's run of `25d5bd7` showed its limit: a program that had
 the file open for its attributes alone was not found, because such an
 opening takes no part in sharing, and the answer said both things.
-So Windows is asked who has the file before it. A test of the Windows
+So Windows is asked who has the file as well. A test of the Windows
 side asks each question by itself, and holds the difference.
 
 On CI's Windows, in the run of `b39f2be`, the test's own program had
@@ -6321,21 +6323,20 @@ use, with the program that Windows named, the third among them.
 has the lines of both runs.
 
 No run of Warden's has put a file back in the place of one that a
-program runs from. That the naming is refused there is the review's
-trial. [The trial of this piece](#the-trial-as-run) asked Windows who
+program runs from. That the naming is refused there, and that Windows
+names the program, is the review's trial, [below](#the-mends-of-the-second-step-read-again).
+[The trial of this piece](#the-trial-as-run) had asked Windows who
 has such a file, for the taking, and Windows named the program that
-runs from it, so the first question is expected to find it. It is the
-subject of the step after the next, and left to it. For the moment of
-the second question nobody else can open the file.
+runs from it. It is the subject of the step after the next, and left
+to it. For the moment of the second question nobody else can open the
+file.
 
 The refusal belongs to the form of the call that the way back uses,
 which every Windows has.
 [A newer form](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information)
 replaces a file while programs have it open, and they keep what they
-had open. The way back does not use it, and the layout did not weigh
-it. What it does under a hold, and whether an administrator who says
-`--overwrite` means a file that is in use as well, has been neither
-tried nor decided here.
+had open. The way back does not use it, and the layout had not
+weighed it. [It is weighed now, and turned down](#the-mends-of-the-second-step-read-again).
 
 **What it said to the choices** that were made while building.
 
@@ -6378,9 +6379,79 @@ and no run of Warden's.
   cut left then: the answer that would have said so was cut off with
   the request.
 
+#### The mends of the second step, read again
+
+The review read the mends at `12569c7`: the code, the tests, this
+document and the comparison of the two quarantines, and not the
+architecture or the testing document. Its word: the step is done, and
+the next may begin. It agreed with what went beyond its findings, the
+log for a mark that goes and Windows asked first, and it had missed
+the emptying when it counted the waits: four is right.
+
+One thing more it found in the third mend, by trying the two
+questions against each other with its script, which opens by paths
+where the service opens from a folder that it holds, on a Windows
+that is not CI's:
+
+| What has the name | Whom Windows names | The opening for deleting that shares nothing | The naming over it |
+|---|---|---|---|
+| A file that nobody has open | Nobody | Is made | Goes |
+| Open to read, shared for everything | The holder | Refused: in use | Refused |
+| Open to read, shared for reading | The holder | Refused: in use | Refused |
+| Open for its attributes alone | The holder | Is made | Refused |
+| Loaded by a program as a library | The holder | Is made | Refused |
+| A program that runs from it | The program | Is made | Refused |
+| Mapped by a program whose handles are closed | The holder | Is made | Goes |
+| A file that nobody may remove | Nobody | Refused: rights | Refused |
+| The same, and a program reads it | The reader | Refused: rights | Refused |
+
+The naming was refused with Windows' word for missing rights each
+time. "Nobody may remove" is a file whose access rights deny deleting
+it to everybody, in a folder that denies deleting what it holds.
+
+The last row was answered wrongly. Windows named the reader, so the
+answer was a file in use, and whoever ended that program and asked
+again was refused all the same. The row above it was answered with
+both things, though the opening had said which of them it was.
+Mended: both questions are asked every time, and the opening's answer
+is taken apart. Windows looks at the rights before it looks at who
+else has the file open. So where the opening is refused for want of
+rights, the answer is one of rights, whoever Windows names, and it
+says so if a program has the file open as well. A file in use is
+answered where a program is found and rights were not what was
+missing. Both things are said only where the opening is made and
+Windows names nobody.
+
+On CI's Windows, in the run of `a49d6ff`, a file that nobody may
+remove was answered as missing rights, and so was the same file with
+the test's program reading it, with that program named as having it
+open as well.
+[TESTING.md](TESTING.md#the-way-back-on-a-windows-with-the-real-calls)
+has the lines, and a test of the Windows side holds the opening's
+three answers apart.
+
+**The newer form of the call, weighed and turned down.** The review
+tried it as well, with the words for replacing, for the way of other
+systems and for passing over a read-only mark.
+
+| What has the name | The newer form |
+|---|---|
+| Open to read or for its attributes alone, by a holder that shares deleting | Goes, and the holder keeps the old file |
+| Open by a holder that shares reading only | Refused: in use |
+| A program that runs from it, or has it loaded as a library | Refused for want of rights, as with the older form |
+
+So it does not help where it would matter most, a program that runs.
+And where it helps, the old content lives on in a program while the
+answer says that the file was replaced. The way back keeps the older
+form and says a file in use, by which program. It is to be looked at
+again only if people meet that answer often because of programs that
+open files for a moment. These are the review's results, by its
+script; no run of Warden's has asked.
+
 **Next.** What starts a file. It begins with
 [the three things that the trial has not asked](#the-trial-as-run),
-before anything is taken away from a real autostart place.
+before anything is taken away from a real autostart place. The
+review reads what they print before the building goes on.
 
 ## Decisions
 
@@ -6616,6 +6687,8 @@ before anything is taken away from a real autostart place.
 | 2026-12-26 | A file that was made for a putting back and does not go when it is thrown away is named in the answer on every way out, the one on which the content was given up among them, and in the service's log. And whenever the mark of a putting back that was cut off goes with its entry while something may still lie where it said, the log keeps what the answer said. What lies there can have content, and nothing in the store names it any more. [The review found](#the-review-of-the-second-step) the way out on which nobody was told; the log for a mark that goes is this program's addition. |
 | 2026-12-26 | The mark of a putting back that was cut off is read by itself, apart from everything else that the store has about an entry, for a removal and for a putting back. An entry file that cannot be used no longer hides it, and a mark that cannot be read is said in a note when it goes with its entry. |
 | 2026-12-26 | Where Windows refuses to put a file in the place of another with its word for missing rights, two things are asked about the file that has the name. First, of Windows, who has it: through the opening that looks at the file, as a taking asks, which changes nothing and keeps nobody out. Then, if Windows names nobody, the file itself: by one opening for deleting that shares nothing, with the caller's rights on, which waits for nobody and is closed at once, and for whose moment nobody else can open that file. A program that either finds makes the answer `in_use`, with the programs that Windows named. Where neither finds one, the answer keeps the code for rights and says both things that the refusal can mean. |
+| 2026-12-26 | Both of those questions are asked every time, and missing rights come first: where the opening for deleting says that the caller may not remove the file, the answer is one of rights, whoever Windows names, with a clause for a program that has the file open as well. A file that nobody may remove and that a program reads had been answered as a file in use, and ending the program would have changed nothing. [The review's second reading](#the-mends-of-the-second-step-read-again). |
+| 2026-12-26 | The way back keeps the older form of the call that names a file. The newer form, which replaces a file while programs have it open, was weighed and turned down: by the review's trial it is refused for a program that runs from the file as the older one is, and where it goes, the old content lives on in whoever had the file open while the answer says "replaced". An answer that says a file in use, and by which program, is better. To be looked at again only if that answer is met often because of programs that open files for a moment. |
 
 ## Open decisions
 
