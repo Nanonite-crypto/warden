@@ -30,20 +30,18 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use serde_json::Value;
 use warden_engine::Rights;
 use warden_ipc::{
-    Client, ClientError, ClientMessage, Connection, ErrorCode, PROTOCOL, Past, Quarantined,
-    ServerMessage, memory,
+    ClientError, ClientMessage, Connection, ErrorCode, PROTOCOL, Past, ServerMessage,
 };
 use warden_quarantine::{Handed, KeptWith, Quarantine, QuarantineError, Reason, Step};
 use warden_service::quarantine::guards::{Guard, Verdict, Which};
 use warden_service::quarantine::{
-    self, ASKED, ASKED_LAYOUT, Asked, Held, Limits, Measures, NotGone, NotHeld, Removed, Room,
-    Takes,
+    self, ASKED, ASKED_LAYOUT, Asked, Held, Limits, Measures, NotGone, NotHeld, Removed, Takes,
 };
-use warden_service::{Config, QUARANTINE_USERS_FILE, RECORD_FILE, Server};
+use warden_service::{Config, QUARANTINE_USERS_FILE, RECORD_FILE};
 
+use common::taking::{Says, Scene, asked, config, hex, ids, refused, service, take};
 use common::{
     Counted, Lends, administrator, caller_from, caller_lending, connection_from, fixture, folder,
     rights_are_on, scanner, text, user,
@@ -51,123 +49,6 @@ use common::{
 
 /// A megabyte, as the limits count.
 const MIB: u64 = 1024 * 1024;
-
-/// A folder for a test: the service's state in it, and files to take.
-struct Scene {
-    _dir: tempfile::TempDir,
-    root: PathBuf,
-}
-
-impl Scene {
-    fn new() -> Self {
-        let (dir, root) = folder();
-        // As the system writes it: a place is compared with it.
-        let root = root.canonicalize().unwrap();
-        #[cfg(windows)]
-        let root = PathBuf::from(
-            root.to_str()
-                .unwrap()
-                .strip_prefix(r"\\?\")
-                .unwrap()
-                .to_owned(),
-        );
-        fs::create_dir(root.join("state")).unwrap();
-        fs::create_dir(root.join("files")).unwrap();
-        Self { _dir: dir, root }
-    }
-
-    fn state(&self) -> PathBuf {
-        self.root.join("state")
-    }
-
-    fn store(&self) -> PathBuf {
-        self.state().join(quarantine::FOLDER)
-    }
-
-    /// Writes a file to take, and returns where it is.
-    fn file(&self, name: &str, content: &[u8]) -> PathBuf {
-        let path = self.root.join("files").join(name);
-        fs::write(&path, content).unwrap();
-        path
-    }
-
-    /// The names in one folder of the store, sorted.
-    fn in_the_store(&self, folder: &str) -> Vec<String> {
-        let mut names: Vec<String> = fs::read_dir(self.store().join(folder))
-            .unwrap()
-            .map(|item| item.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        names.sort();
-        names
-    }
-
-    /// That the store holds nothing at all: no entry, no record, no
-    /// note of something begun and nothing half-written.
-    fn the_store_holds_nothing(&self) {
-        for folder in ["items", "attached", "journal", "tmp"] {
-            assert_eq!(self.in_the_store(folder), Vec::<String>::new(), "{folder}");
-        }
-    }
-
-    /// The lines of a record in the folder of the state, as JSON.
-    fn record(&self, file: &str) -> Vec<Value> {
-        fs::read_to_string(self.state().join(file))
-            .unwrap_or_default()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect()
-    }
-}
-
-/// The limits of a service for all users of a computer, as the tests
-/// have them unless one says otherwise.
-fn config() -> Config {
-    Config::installed()
-}
-
-type Lines = Arc<Mutex<Vec<String>>>;
-
-/// A service for all users of a computer that keeps its state in the
-/// scene, with whatever `more` adds, and what it writes to its log.
-fn service(
-    scene: &Scene,
-    config: Config,
-    more: impl FnOnce(Server) -> Server,
-) -> (Arc<Server>, Lines) {
-    let lines = Lines::default();
-    let sink = Arc::clone(&lines);
-    let server = Server::new(
-        scanner(),
-        config,
-        Box::new(move |line| sink.lock().unwrap().push(line.to_owned())),
-    )
-    .keeping_state_in(&scene.state());
-    (Arc::new(more(server)), lines)
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-/// The code and the words of a refusal.
-fn refused<T: std::fmt::Debug>(answer: Result<T, ClientError>) -> (ErrorCode, String) {
-    match answer {
-        Err(ClientError::Service { code, message }) => (code, message),
-        other => panic!("not refused by the service: {other:?}"),
-    }
-}
-
-fn take(caller: &mut Client<memory::Stream>, path: &Path) -> Quarantined {
-    let taken = caller
-        .quarantine_add(text(path), Past::default(), None)
-        .unwrap();
-    assert!(taken.names.is_empty(), "{:?}", taken.names);
-    taken.entry
-}
-
-fn ids(entries: &[Quarantined]) -> Vec<&str> {
-    entries.iter().map(|entry| entry.entry.as_str()).collect()
-}
 
 /// The system's own side of a taking, watched: no caller's rights are
 /// on when the service asks for anything, and a test can say what
@@ -266,26 +147,6 @@ impl Held for Watched {
     }
 }
 
-/// A disk that has the room that the test says.
-struct Says(Mutex<Room>);
-
-impl Says {
-    fn room(free: u64, total: u64) -> Arc<Self> {
-        Arc::new(Self(Mutex::new(Room { free, total })))
-    }
-
-    fn now_has(&self, free: u64) {
-        self.0.lock().unwrap().free = free;
-    }
-}
-
-impl Measures for Says {
-    fn room_of(&self, _folder: &Path) -> io::Result<Room> {
-        assert!(!rights_are_on(), "the store is asked with no rights on");
-        Ok(*self.0.lock().unwrap())
-    }
-}
-
 /// A guard that leaves every file whose content begins with its mark,
 /// and reads the others to their end.
 #[derive(Debug)]
@@ -347,9 +208,7 @@ fn a_callers_file_goes_into_the_store_and_is_gone_from_its_place() {
 
     let content = fixture(1, 70_000);
     let path = scene.file("a.bin", &content);
-    let taken = alice
-        .quarantine_add(text(&path), Past::default(), Some("a try".to_owned()))
-        .unwrap();
+    let taken = asked(&mut alice, &path, Past::default(), Some("a try".to_owned())).unwrap();
 
     // What the caller is told: the entry, and nothing that is for an
     // administrator.
@@ -626,7 +485,7 @@ fn a_guard_leaves_a_file_where_it_is_unless_the_caller_waves_the_file_past_it() 
     let plain = scene.file("plain.bin", &fixture(5, 5_000));
 
     // Each guard leaves its file, and says which word takes it.
-    let (code, why) = refused(alice.quarantine_add(text(&driver), Past::default(), None));
+    let (code, why) = refused(asked(&mut alice, &driver, Past::default(), None));
     assert_eq!(code, ErrorCode::LeftByAGuard);
     assert_eq!(
         why,
@@ -635,7 +494,7 @@ fn a_guard_leaves_a_file_where_it_is_unless_the_caller_waves_the_file_past_it() 
             text(&driver)
         )
     );
-    let (code, why) = refused(alice.quarantine_add(text(&system), Past::default(), None));
+    let (code, why) = refused(asked(&mut alice, &system, Past::default(), None));
     assert_eq!(code, ErrorCode::LeftByAGuard);
     assert!(
         why.ends_with("(SYSTEM); --even-if-signed-by-windows takes it all the same"),
@@ -647,7 +506,7 @@ fn a_guard_leaves_a_file_where_it_is_unless_the_caller_waves_the_file_past_it() 
         boot_drivers: false,
     };
     assert_eq!(
-        refused(alice.quarantine_add(text(&driver), other, None)).0,
+        refused(asked(&mut alice, &driver, other, None)).0,
         ErrorCode::LeftByAGuard
     );
     assert_eq!(fs::read(&driver).unwrap(), b"DRIVER of a disk");
@@ -663,7 +522,7 @@ fn a_guard_leaves_a_file_where_it_is_unless_the_caller_waves_the_file_past_it() 
         system_files: false,
         boot_drivers: true,
     };
-    let taken = alice.quarantine_add(text(&driver), past, None).unwrap();
+    let taken = asked(&mut alice, &driver, past, None).unwrap();
     assert_eq!(taken.entry.size, 16);
     assert!(!driver.exists());
     assert_eq!(scene.in_the_store("items").len(), 2);
@@ -679,7 +538,7 @@ fn a_file_whose_content_is_not_the_one_that_a_guard_looked_at_is_not_taken() {
     });
     let (mut alice, _a) = caller_from(&server, user("alice"));
     let path = scene.file("other.bin", &fixture(6, 3_000));
-    let (code, why) = refused(alice.quarantine_add(text(&path), Past::default(), None));
+    let (code, why) = refused(asked(&mut alice, &path, Past::default(), None));
     assert_eq!(code, ErrorCode::NotTaken);
     assert_eq!(
         why,
@@ -708,9 +567,7 @@ fn a_file_with_more_names_is_taken_by_the_one_that_was_given_and_the_answer_says
         fs::hard_link(&given, &second).unwrap();
         fs::hard_link(&given, &third).unwrap();
 
-        let taken = caller
-            .quarantine_add(text(&given), Past::default(), None)
-            .unwrap();
+        let taken = asked(caller, &given, Past::default(), None).unwrap();
         // The name that was given is gone, and the content is still on
         // the disk under the others.
         assert!(!given.exists());
@@ -781,7 +638,7 @@ fn the_store_takes_no_more_than_its_limits_leave() {
     // One file is at most so large, for everybody.
     let large = scene.file("large.bin", &megabytes(1, 5));
     for caller in [&mut alice, &mut root] {
-        let (code, why) = refused(caller.quarantine_add(text(&large), Past::default(), None));
+        let (code, why) = refused(asked(caller, &large, Past::default(), None));
         assert_eq!(code, ErrorCode::TooLarge);
         assert_eq!(
             why,
@@ -800,7 +657,7 @@ fn the_store_takes_no_more_than_its_limits_leave() {
     take(&mut alice, &scene.file("a1.bin", &megabytes(2, 3)));
     take(&mut alice, &scene.file("a2.bin", &megabytes(3, 3)));
     let his = scene.file("b1.bin", &megabytes(4, 1));
-    let (code, why) = refused(bob.quarantine_add(text(&his), Past::default(), None));
+    let (code, why) = refused(asked(&mut bob, &his, Past::default(), None));
     assert_eq!(code, ErrorCode::OverALimit);
     assert_eq!(
         why,
@@ -819,7 +676,7 @@ fn the_store_takes_no_more_than_its_limits_leave() {
     // it is, and her fourth is refused whatever its size.
     take(&mut alice, &scene.file("a3.bin", b"small"));
     let fourth = scene.file("a4.bin", b"small too");
-    let (code, why) = refused(alice.quarantine_add(text(&fourth), Past::default(), None));
+    let (code, why) = refused(asked(&mut alice, &fourth, Past::default(), None));
     assert_eq!(code, ErrorCode::OverALimit);
     assert_eq!(
         why,
@@ -836,7 +693,7 @@ fn the_store_takes_no_more_than_its_limits_leave() {
     // 100 KiB more than is kept free, a file of 200 KiB does not go.
     disk.now_has(kept_free + 100 * 1024);
     let tight = scene.file("tight.bin", &fixture(6, 200 * 1024));
-    let (code, why) = refused(root.quarantine_add(text(&tight), Past::default(), None));
+    let (code, why) = refused(asked(&mut root, &tight, Past::default(), None));
     assert_eq!(code, ErrorCode::NoRoom);
     assert_eq!(
         why,
@@ -911,7 +768,7 @@ fn the_limits_hold_when_two_requests_come_at_once_and_one_does_not_hold_up_anoth
     // her one place held, and is refused. The entry that is on its way
     // is in no list yet, hers included: it may still be taken out.
     let (mut alice, _a) = caller_from(&server, user("alice"));
-    let (code, why) = refused(alice.quarantine_add(text(&second), Past::default(), None));
+    let (code, why) = refused(asked(&mut alice, &second, Past::default(), None));
     assert_eq!(code, ErrorCode::OverALimit);
     assert!(why.contains("this user has 1 entries"), "{why}");
     assert!(second.exists());
@@ -938,7 +795,7 @@ fn the_limits_hold_when_two_requests_come_at_once_and_one_does_not_hold_up_anoth
     );
     // Her place is taken now, by the entry.
     assert_eq!(
-        refused(alice.quarantine_add(text(&second), Past::default(), None)).0,
+        refused(asked(&mut alice, &second, Past::default(), None)).0,
         ErrorCode::OverALimit
     );
 }
@@ -984,7 +841,7 @@ fn a_file_that_does_not_go_at_its_removal_leaves_no_entry_and_its_room_is_given_
             })
         }),
     );
-    let (code, why) = refused(alice.quarantine_add(text(&path), Past::default(), None));
+    let (code, why) = refused(asked(&mut alice, &path, Past::default(), None));
     assert_eq!(code, ErrorCode::InUse);
     assert_eq!(
         why,
@@ -1011,7 +868,7 @@ fn a_file_that_does_not_go_at_its_removal_leaves_no_entry_and_its_room_is_given_
             })
         }),
     );
-    let (code, why) = refused(alice.quarantine_add(text(&path), Past::default(), None));
+    let (code, why) = refused(asked(&mut alice, &path, Past::default(), None));
     assert_eq!(code, ErrorCode::NotTaken);
     assert!(
         why.ends_with("the removal failed: the stick was pulled out"),
@@ -1041,14 +898,19 @@ fn what_cannot_be_taken_is_refused_in_words_and_nothing_is_changed() {
     // Nothing there, in a folder that is and in one that is not.
     for path in [files.join("nothing"), files.join("nowhere").join("file")] {
         assert_eq!(
-            refused(alice.quarantine_add(text(&path), Past::default(), None)),
+            refused(asked(&mut alice, &path, Past::default(), None)),
             (ErrorCode::NotFound, not_taken(&path, "nothing is there"))
         );
     }
     // A folder.
     fs::create_dir(files.join("folder")).unwrap();
     assert_eq!(
-        refused(alice.quarantine_add(text(&files.join("folder")), Past::default(), None)),
+        refused(asked(
+            &mut alice,
+            &files.join("folder"),
+            Past::default(),
+            None
+        )),
         (
             ErrorCode::NotFound,
             not_taken(
@@ -1064,7 +926,12 @@ fn what_cannot_be_taken_is_refused_in_words_and_nothing_is_changed() {
         let target = scene.file("target.bin", b"what the link leads to");
         std::os::unix::fs::symlink(&target, files.join("link")).unwrap();
         assert_eq!(
-            refused(alice.quarantine_add(text(&files.join("link")), Past::default(), None)),
+            refused(asked(
+                &mut alice,
+                &files.join("link"),
+                Past::default(),
+                None
+            )),
             (
                 ErrorCode::NotFound,
                 not_taken(
@@ -1079,9 +946,7 @@ fn what_cannot_be_taken_is_refused_in_words_and_nothing_is_changed() {
         std::os::unix::fs::symlink(&files, scene.root.join("way")).unwrap();
         let through = scene.root.join("way").join("target.bin");
         let (mut root, _r) = caller_from(&server, administrator("root"));
-        let taken = root
-            .quarantine_add(text(&through), Past::default(), None)
-            .unwrap();
+        let taken = asked(&mut root, &through, Past::default(), None).unwrap();
         // The entry says what the file was called, and where it really
         // was.
         assert_eq!(taken.entry.path, text(&through));
@@ -1112,7 +977,13 @@ fn what_cannot_be_taken_is_refused_in_words_and_nothing_is_changed() {
     // And so is a reason that is longer than one is kept.
     let path = scene.file("kept.bin", b"content");
     assert_eq!(
-        refused(alice.quarantine_add(text(&path), Past::default(), Some("x".repeat(501)))).0,
+        refused(asked(
+            &mut alice,
+            &path,
+            Past::default(),
+            Some("x".repeat(501))
+        ))
+        .0,
         ErrorCode::BadRequest
     );
     assert_eq!(watching.opened.load(Ordering::SeqCst), opened_so_far);
@@ -1121,16 +992,6 @@ fn what_cannot_be_taken_is_refused_in_words_and_nothing_is_changed() {
     scene.the_store_holds_nothing_but(usize::from(cfg!(unix)));
     assert!(!rights_are_on());
     rights.taken();
-}
-
-impl Scene {
-    /// That the store holds `entries` entries and nothing half-done.
-    fn the_store_holds_nothing_but(&self, entries: usize) {
-        assert_eq!(self.in_the_store("items").len(), entries);
-        assert_eq!(self.in_the_store("attached").len(), entries);
-        assert_eq!(self.in_the_store("journal"), Vec::<String>::new());
-        assert_eq!(self.in_the_store("tmp"), Vec::<String>::new());
-    }
 }
 
 #[test]
@@ -1151,7 +1012,7 @@ fn a_caller_whose_rights_are_not_to_be_had_has_no_file_opened_with_the_services(
         (Lends::Fails, ErrorCode::Internal),
     ] {
         let (mut caller, _c) = caller_lending(&server, user("alice"), lends);
-        let (code, why) = refused(caller.quarantine_add(text(&path), Past::default(), None));
+        let (code, why) = refused(asked(&mut caller, &path, Past::default(), None));
         assert_eq!(code, with);
         assert_eq!(
             why,
@@ -1168,7 +1029,7 @@ fn a_caller_whose_rights_are_not_to_be_had_has_no_file_opened_with_the_services(
     for (times, opened) in [(0, 1), (1, 2)] {
         let rights = Counted::that_last(times);
         let (mut caller, _c) = caller_lending(&server, user("alice"), Lends::These(rights.clone()));
-        let (code, why) = refused(caller.quarantine_add(text(&path), Past::default(), None));
+        let (code, why) = refused(asked(&mut caller, &path, Past::default(), None));
         assert_eq!(code, ErrorCode::NotAllowed, "{times}");
         assert!(
             why.contains("the caller's rights could not be taken on (the stand-in refuses), and nothing is opened with the service's own instead"),
@@ -1213,7 +1074,7 @@ fn the_callers_rights_are_laid_down_when_the_opening_fails_in_the_middle() {
         caller_lending(&server, user("alice"), Lends::These(rights.clone()));
     // The conversation ends with the failure, and the thread that had
     // the rights on has laid them down on its way out.
-    let answer = alice.quarantine_add(text(&path), Past::default(), None);
+    let answer = asked(&mut alice, &path, Past::default(), None);
     assert!(
         matches!(answer, Err(ClientError::Connection(_))),
         "{answer:?}"
@@ -1228,6 +1089,23 @@ fn the_callers_rights_are_laid_down_when_the_opening_fails_in_the_middle() {
 }
 
 #[test]
+fn the_disk_of_the_machine_says_how_much_room_it_has() {
+    // The services of these tests ask a stand-in, so that a machine
+    // with a full disk fails no test that is about something else.
+    // This asks the disk itself, by the means of the system that the
+    // tests run on, as a service does.
+    let scene = Scene::new();
+    let room = quarantine::OfTheDisk.room_of(&scene.state()).unwrap();
+    assert!(room.total > 0, "{room:?}");
+    assert!(room.free <= room.total, "{room:?}");
+    assert!(
+        quarantine::OfTheDisk
+            .room_of(&scene.root.join("nothing"))
+            .is_err()
+    );
+}
+
+#[test]
 fn a_service_that_keeps_nothing_keeps_no_quarantine_and_says_so() {
     let server = common::server(scanner(), config());
     let (dir, root) = folder();
@@ -1236,7 +1114,7 @@ fn a_service_that_keeps_nothing_keeps_no_quarantine_and_says_so() {
     let (mut alice, _a) = caller_from(&server, user("alice"));
     let said = "this service keeps no state, and so no quarantine: it was started without a folder for that";
     assert_eq!(
-        refused(alice.quarantine_add(text(&path), Past::default(), None)),
+        refused(asked(&mut alice, &path, Past::default(), None)),
         (ErrorCode::Unavailable, said.to_owned())
     );
     assert_eq!(
@@ -1267,7 +1145,7 @@ fn a_store_that_another_program_holds_is_not_waited_for_and_the_service_says_wha
     );
     let path = scene.file("kept.bin", b"content");
     let (mut alice, _a) = caller_from(&second, user("alice"));
-    let (code, why) = refused(alice.quarantine_add(text(&path), Past::default(), None));
+    let (code, why) = refused(asked(&mut alice, &path, Past::default(), None));
     assert_eq!(code, ErrorCode::Unavailable);
     assert!(
         why.starts_with("the quarantine could not be opened when the service started: ")
@@ -1455,7 +1333,7 @@ fn the_entries_are_there_after_the_service_was_stopped_and_started_and_count_as_
     assert_eq!(notes, Vec::<String>::new());
     // Her two places are taken, as they were.
     let third = scene.file("3.bin", b"content");
-    let (code, why) = refused(alice.quarantine_add(text(&third), Past::default(), None));
+    let (code, why) = refused(asked(&mut alice, &third, Past::default(), None));
     assert_eq!(code, ErrorCode::OverALimit);
     assert!(why.contains("this user has 2 entries"), "{why}");
     assert!(third.exists());

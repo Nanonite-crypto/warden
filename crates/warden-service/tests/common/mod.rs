@@ -8,7 +8,10 @@
 #![allow(clippy::unwrap_used, dead_code)]
 
 #[cfg(windows)]
+pub mod media;
+#[cfg(windows)]
 pub mod second;
+pub mod taking;
 
 use std::fs;
 use std::io::{self, Read, Seek, Write};
