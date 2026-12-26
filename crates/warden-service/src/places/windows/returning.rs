@@ -81,7 +81,8 @@
 //! use if anybody has the file open for its content or for deleting.
 //! For that moment nobody else can open the file. This question does
 //! not find an opening for nothing of the content, which takes no
-//! part in sharing.
+//! part in sharing; the first names a program that has the file open
+//! so. A test here asks each by itself.
 //!
 //! A program that either finds makes the refusal one of a file in
 //! use. Where neither finds one, the refusal is passed on as both
@@ -978,5 +979,82 @@ impl Made for MadeFile {
             Ok(()) => Ok(()),
             Err(not_removed) => Err(not_discarded(emptied, &not_removed)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::thread;
+    use std::time::Duration;
+
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+
+    use super::*;
+
+    #[test]
+    fn who_has_a_file_finds_a_program_that_the_opening_which_shares_nothing_does_not() {
+        // The two questions that are asked about a file whose place
+        // Windows did not let another file take, each by itself.
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("x.bin");
+        std::fs::write(&path, b"content").unwrap();
+        let folder = File::options()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(scratch.path())
+            .unwrap();
+        let from = folder.as_raw_handle();
+        let name = one("x.bin").unwrap();
+        let this_program = std::process::id();
+        // Who has the file, by Windows, asked as the naming asks it:
+        // through an opening that looks at the file.
+        let named = || {
+            let (_, _, there) = seen(from, &name, None).unwrap().unwrap();
+            programs_that_have(&there).unwrap()
+        };
+        // Whether the opening that shares nothing finds nobody, asked
+        // for a while: a program that looks at new files can have this
+        // one open for a moment.
+        let finds_nobody = || {
+            (0..80).any(|_| {
+                let nobody = !is_open_elsewhere(from, &name, None);
+                if !nobody {
+                    thread::sleep(Duration::from_millis(250));
+                }
+                nobody
+            })
+        };
+
+        // Open to read, and shared with everybody for everything: both
+        // questions find this program.
+        let reads = File::options()
+            .read(true)
+            .share_mode(7)
+            .open(&path)
+            .unwrap();
+        assert!(named().contains(&this_program), "{:?}", named());
+        assert!(is_open_elsewhere(from, &name, None));
+        drop(reads);
+
+        // Open for nothing of its content. Such an opening takes no
+        // part in sharing: Windows names the program all the same, and
+        // the opening that shares nothing is not refused.
+        let looks = File::options()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(7)
+            .open(&path)
+            .unwrap();
+        assert!(named().contains(&this_program), "{:?}", named());
+        assert!(finds_nobody());
+        drop(looks);
+
+        // Let go: this program is not named, and neither question
+        // changed anything.
+        assert!(!named().contains(&this_program), "{:?}", named());
+        assert!(finds_nobody());
+        assert_eq!(std::fs::read(&path).unwrap(), b"content");
     }
 }

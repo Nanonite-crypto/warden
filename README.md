@@ -833,9 +833,17 @@ file is removed or renamed, Windows waits for its answer without a
 limit, and the service waited with it.
 [Each such call is given up after three seconds now](docs/ROADMAP.md#a-removal-and-a-naming-waited-for-a-program),
 and on CI's Windows a test holds files that way and never answers,
-with a plain removal beside the service's to show the wait. What
-starts a file and stopping a program are the steps after this one,
-and neither is begun. The review has not read this step yet.
+with a plain removal beside the service's to show the wait.
+[The review then read the step](docs/ROADMAP.md#the-review-of-the-second-step)
+and found three things, each mended with a test. A file that is made
+for a putting back and cannot be removed again was not named to
+whoever asked on one of the ways out. The note of where a cut putting
+back may have left a file could go with its entry unread. And a file
+at the place that a program simply has open was answered as missing
+rights, because Windows has one answer for both: the service asks
+Windows now who has the file, and answers a file in use, with the
+program named. What starts a file and stopping a program are the
+steps after this one, and neither is begun.
 
 ## How this project is built
 

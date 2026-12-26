@@ -500,6 +500,7 @@ describes it. What is the same and what is not:
 | Where a file goes back to | The path that it had, or the one after `--to` | Where the file really was when it was taken, as the system named the open file then, or the path after `--to` |
 | How the file is put back | Written beside the destination by its path, and renamed | Into a folder that is opened from the top of its volume down, each folder from the one above and through no link, with the caller's rights on: the file is made by one name from the folder that is held, and named within it. A link where a folder was is refused and named |
 | Something at the place | Refused; a file is replaced with `--overwrite`, a folder or a link never | The same |
+| A file at the place that a program has open, with `--overwrite` | As Windows answers the renaming, in Windows' words. No run has asked | Not replaced, and answered as a file in use, with the programs that Windows names as having it. Windows refuses the naming with its word for missing rights, so the service asks who has the file; where nobody is found, the answer says both things that the refusal can mean |
 | A restore that was cut off | Settled by the next command, which looks at the place | Marked by the next start of the service, which looks at nothing outside the store. An administrator who asks for the entry is told what is at the place, and the next `restore` or `delete` takes away what was left there |
 
 The two do not share entries, and nothing moves from one to the other.

@@ -1910,6 +1910,13 @@ for, and the file is taken.
   Microsoft's list it waits only for kinds of hold that nobody else
   can have on a file while the service has it open, and a list that
   was read is not a run.
+- *The waits add up.* A taking makes one such call, and a removal of
+  an entry at most one. A putting back makes up to four, one after
+  the other: the removal of what an earlier one left behind, the
+  naming, and where the file is thrown away after that, its emptying
+  and its removal. So one request can stand for twelve seconds, by
+  the code. What a run showed is each call by itself, at three
+  seconds.
 
 No run had shown the wait. After
 [a review found](ROADMAP.md#the-review-of-the-first-step) that the
@@ -1977,14 +1984,16 @@ in the store. A user cannot get a file back without an administrator.
    far as the caller may give them. Then the
    quarantine's crate writes the content into it and checks it
    against the entry's record on the way: a file whose content is not
-   what was taken is thrown away again and not put back. Then its
-   times, through its handle.
+   what was taken is thrown away again and not put back. So is one
+   that the disk does not take. Then its times, through its handle.
 7. *It is given its name* within the same open folder, through its own
    handle: without the word to replace, only if nothing has the name.
    A naming that is refused, or that waits for
    [a program that holds one of the two files](#a-program-that-is-asked-before-the-file-goes)
    for longer than three seconds, changes nothing: the file is thrown
-   away again and the entry stays. Then, on Windows, the read-only
+   away again and the entry stays. A file at the name that a program
+   has open is not replaced either, and that is said as a file in
+   use: see below. Then, on Windows, the read-only
    mark, and its access rights once more, which is where it is said
    what could not be put back of them. And the file and its name are
    written through to the disk.
@@ -2034,6 +2043,44 @@ rights on:
   the name. A folder there is refused by Windows itself. A link that
   is put there in that moment is replaced as the link, and nothing is
   written through it.
+- A file that a program has open is not replaced. The call that
+  names the file is refused then, however that program shares the
+  file, and Windows refuses with the word that it has for missing
+  rights:
+  [Microsoft's list of the call's answers](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-fscc/1d2673a8-8fb9-4868-920a-775ccaa30cf8)
+  has a target that is open under that answer. The two call for
+  different things of whoever asked: to end a program, or to name
+  another place. So after such a refusal two things are asked about
+  the file that has the name.
+  - *Who has it*, of Windows, through the opening that looks at the
+    file: the question that a taking asks when its removal is
+    refused. It changes nothing and keeps nobody out, and the
+    programs that Windows names are in the answer.
+  - *The file itself*, if Windows named nobody or did not answer: by
+    one opening for deleting that shares the file with nobody, with
+    the caller's rights on. It waits for nobody and is closed again
+    at once; for that moment nobody else can open the file. Windows
+    refuses it as a file in use if anybody has the file open for its
+    content or for deleting.
+
+  A program that either finds makes the answer `in_use`. Where
+  neither finds one, nothing told the two apart, and the answer is
+  `not_with_these_rights` in words that say both.
+  On CI's Windows the first question named a program that had the
+  file open for its attributes alone. The second does not find such
+  a program, since an opening like that takes no part in sharing:
+  [a run that had the second alone](TESTING.md#the-way-back-on-a-windows-with-the-real-calls)
+  said both things for it.
+  The way back has not been run in the place of a file that a
+  program runs from. [The review](ROADMAP.md#the-review-of-the-second-step)
+  that found the wrong answer tried the naming there, and it is
+  refused; [the trial](ROADMAP.md#the-trial-as-run) asked Windows who
+  has such a file, and Windows named the program. Stopping a program
+  is a step that is not built. The refusal belongs to the form of the
+  call that the way back uses.
+  [A newer form](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information)
+  replaces a file while programs have it open; the way back does not
+  use it, and that has been neither tried nor decided.
 - No call on the way waits for a program for as long as that program
   likes. The file that is made is shared with nobody, so no program
   reads or writes it while it is written. It can be found in its
@@ -2050,12 +2097,18 @@ rights on:
   what is held. If it does not go, because a program holds it or for
   another reason, what is left under the name of the moment has none
   of the content, and the answer names it. Nothing in the store
-  remembers such a file: it is empty, and whoever asked was told.
+  remembers such a file. So whoever asked is told of it whatever else
+  the answer is about, a content that was given up among it, and the
+  service's log has a line of it: an answer can be read by nobody,
+  and if the emptying failed too, which the line says then, the file
+  still has content.
 
 **Removing an entry** opens nothing outside the store, so it needs no
 rights of the caller's but to be an administrator. An entry file that
 cannot be used is no entry to anybody; an administrator is told that
-it is there, and removes it by its identifier in full.
+it is there, and removes it by its identifier in full. The one thing
+outside the store that a removal touches is what a putting back that
+was cut off left behind, with the caller's rights: see below.
 
 **What is cut off.** A putting back that the end of the service or of
 the power cuts off leaves the entry whole, and at the place nothing,
@@ -2094,6 +2147,21 @@ can read it, and gets the original's permission bits before its name.
   own making. A mark that only has a path, or names something else,
   has nothing removed for it, and the answer says what may still lie
   where.
+- The mark is read by itself for that, apart from everything else
+  that the store has about the entry: an entry file that cannot be
+  used is removed too, and what a cut left goes with it. A mark that
+  cannot be read says nothing of where. The entry goes all the same,
+  or its file comes back, and a note says that a putting back was cut
+  off and that what it may have left was not looked for.
+- The mark goes with its entry. From then on nothing in the store
+  says where a file may lie, so whenever a mark goes while something
+  may still lie there, not looked for or not removed, the service's
+  log keeps what the answer said.
+- An entry has one mark. If what a first cut left could not be
+  removed, and the next putting back is cut off as well, the second
+  mark takes the place of the first, and nothing names what the first
+  cut left: the answer that would have said so was cut off with the
+  request.
 - A file that had its name already stays where it is. A second
   putting back is then refused, because something is at the place,
   and the administrator removes the entry.
@@ -2178,10 +2246,16 @@ each:
 | `a_link_on_the_way` | A link is where a folder of the way should be. The message names it |
 | `something_there` | Something has the file's name at the place. A file is replaced with `--overwrite`, a folder or a link never |
 | `needs_a_place` | Where the file was is not known, or not gone by: the entry has no record of who asked, or the record does not say what the entry itself says. `--to` names a place |
-| `not_with_these_rights`, `in_use`, `read_only_medium`, `on_another_computer` | The caller may not add a file to the folder; another program holds a folder of the way, or holds the file that is to be replaced or the one that was written and does not let go within three seconds; the folder is on a medium that can only be read, or on another computer |
+| `not_with_these_rights` | The caller may not add a file to the folder. Or Windows refused to put the file in the place of another with its one answer for missing rights and for a file that a program uses, and nothing told the two apart: the message says both then |
+| `in_use` | Another program holds a folder of the way; or has the file open that is to be replaced, with the programs that Windows names; or holds that file, or the one that was written, so that Windows asks it first, and does not let go within three seconds |
+| `read_only_medium`, `on_another_computer` | The folder is on a medium that can only be read, or on another computer |
 | `not_found` | No entry begins so, or a folder of the way is not there, with its name |
 | `busy` | Another request is putting this entry back or removing it |
 | `not_put_back` | Something else that the message says: the content is not what the entry's record says, the record is of a layout that a later Warden wrote, the disk did not take the file, or the file is back and its disk did not take its name, so that the entry was kept |
+
+Whatever the code, a refusal that ends with "a file was left in"
+names a file that was made for the putting back and did not go when
+it was thrown away, and says whether it was emptied.
 
 **What is on the disk.**
 
@@ -3157,3 +3231,4 @@ files instead, is this phase's question.
 - [Microsoft: Scanner file system minifilter sample](https://learn.microsoft.com/en-us/samples/microsoft/windows-driver-samples/scanner-file-system-minifilter-driver)
 - [Microsoft: Breaking oplocks](https://learn.microsoft.com/en-us/windows-hardware/drivers/ifs/breaking-oplocks), with [the calls that ask a holder when something is set on a file](https://learn.microsoft.com/en-us/windows-hardware/drivers/ifs/irp-mj-set-information2) and [when a file is closed](https://learn.microsoft.com/en-us/windows-hardware/drivers/ifs/irp-mj-cleanup2)
 - [Microsoft: CIFS and SMB timeouts in Windows](https://learn.microsoft.com/en-us/archive/blogs/openspecification/cifs-and-smb-timeouts-in-windows)
+- [Microsoft: the answers of the call that gives a file another name](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-fscc/1d2673a8-8fb9-4868-920a-775ccaa30cf8), and [the structure of that call, with its newer form](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information)

@@ -389,20 +389,16 @@ fn a_file_takes_the_place_of_a_file_and_of_nothing_else() {
          and nothing is put in the place of a file that is open",
         text(&folder)
     );
-    // A file in use, said with nobody named or with this program
-    // among those named: Windows is asked who has the file, and that
-    // question is not written down anywhere. Another program can be
-    // named beside this one, if it happens to look at a new file at
-    // that moment.
-    let in_use_by_this_program = |why: &str| match why.split_once(&open_there) {
-        Some((_, "")) => true,
-        Some((_, named)) => {
+    // A file in use, with this program among those that Windows
+    // names as having it. Another program can be named beside this
+    // one, if it happens to look at a new file at that moment.
+    let in_use_by_this_program = |why: &str| {
+        why.split_once(&open_there).is_some_and(|(_, named)| {
             named.starts_with("; the program")
                 && named
                     .split(|letter: char| !letter.is_ascii_digit())
                     .any(|number| number == this_program.to_string())
-        }
-        None => false,
+        })
     };
 
     // A read-only file has the name, and a program holds it open so
@@ -553,55 +549,37 @@ fn a_file_takes_the_place_of_a_file_and_of_nothing_else() {
 
     // And through the service, in the place of a plain file: first
     // with a program that has that file open for nothing of its
-    // content. Such an opening takes no part in sharing, so the
-    // service's second question does not find it; whether Windows
-    // names the program when it is asked who has the file is what
-    // this says. If Windows refuses the naming and names nobody, the
-    // service says both things that the refusal can mean.
+    // content. Windows refuses the naming then too. Such an opening
+    // takes no part in sharing, so the service's second question
+    // would not find it: a run that had that question alone answered
+    // with both things that the refusal can mean. Windows names the
+    // program when it is asked who has the file, which is the first.
     fs::write(&path, b"another file").unwrap();
     let holder = File::options()
         .access_mode(FILE_READ_ATTRIBUTES)
         .share_mode(7)
         .open(&path)
         .unwrap();
-    let with_it_open = root.quarantine_restore(entry.entry.clone(), None, true);
+    let (code, why) = refused(root.quarantine_restore(entry.entry.clone(), None, true));
+    say(&format!(
+        "in the place of a file that the same program has open for its attributes alone: \
+         {code:?}: {}",
+        shown(&why)
+    ));
+    assert_eq!(code, ErrorCode::InUse, "{why}");
+    assert!(in_use_by_this_program(&why), "{why}");
     drop(holder);
-    let back = match with_it_open {
-        Ok(back) => {
-            say(
-                "in the place of a file that the same program has open for its attributes \
-                 alone: it goes",
-            );
-            back
-        }
-        refusal => {
-            let (code, why) = refused(refusal);
-            say(&format!(
-                "in the place of a file that the same program has open for its attributes \
-                 alone: {code:?}: {}",
-                shown(&why)
-            ));
-            match code {
-                ErrorCode::InUse => assert!(in_use_by_this_program(&why), "{why}"),
-                ErrorCode::NotWithTheseRights => assert!(
-                    why.ends_with(
-                        "this caller's rights do not reach that file, or a program uses it, \
-                         and the system has one answer for both"
-                    ),
-                    "{why}"
-                ),
-                other => panic!("{other:?}: {why}"),
-            }
-            assert_eq!(fs::read(&path).unwrap(), b"another file");
-            assert_eq!(
-                names_in(&folder),
-                ["a-folder", "a-junction", "read-only.bin", "x.bin"]
-            );
-            scene.the_store_holds_nothing_but(1);
-            root.quarantine_restore(entry.entry.clone(), None, true)
-                .unwrap()
-        }
-    };
+    assert_eq!(fs::read(&path).unwrap(), b"another file");
+    assert_eq!(
+        names_in(&folder),
+        ["a-folder", "a-junction", "read-only.bin", "x.bin"]
+    );
+    scene.the_store_holds_nothing_but(1);
+
+    // Let go, the file takes the place.
+    let back = root
+        .quarantine_restore(entry.entry.clone(), None, true)
+        .unwrap();
     assert!(back.replaced);
     assert_eq!(fs::read(&path).unwrap(), content);
     scene.the_store_holds_nothing();
