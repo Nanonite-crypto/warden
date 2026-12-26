@@ -695,12 +695,12 @@ fn a_program_that_holds_what_was_written_does_not_hold_up_its_naming_or_its_remo
                     let took = at.elapsed();
                     let left = fs::metadata(&written).map(|about| about.len());
                     say(&format!(
-                        "thrown away under the same hold: {} after {} ms; what is left under \
+                        "thrown away under the same hold, after {} ms: {}; what is left under \
                          its name has {} bytes",
+                        took.as_millis(),
                         thrown
                             .as_ref()
                             .map_or_else(ToString::to_string, |()| "removed".to_owned()),
-                        took.as_millis(),
                         left.as_ref()
                             .map_or_else(|error| format!("({error})"), ToString::to_string)
                     ));
@@ -749,13 +749,13 @@ fn a_program_that_holds_what_was_written_does_not_hold_up_its_naming_or_its_remo
     let took = at.elapsed();
     say(&format!(
         "what a cut putting back left behind, held for reading and for the handle by a program \
-         that does not answer: removing it: {} after {} ms; Windows {} the holder",
+         that does not answer: removing it, after {} ms: {}; Windows {} the holder",
+        took.as_millis(),
         match &removed {
             Ok(true) => "removed".to_owned(),
             Ok(false) => "nothing there".to_owned(),
-            Err(error) => error.to_string(),
+            Err(error) => format!("not removed: {error}"),
         },
-        took.as_millis(),
         if hold.was_told() {
             "told"
         } else {

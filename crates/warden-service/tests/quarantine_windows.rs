@@ -639,7 +639,7 @@ fn a_program_that_is_asked_before_the_file_goes_does_not_hold_up_the_service() {
     let took = asked_at.elapsed();
     say(&format!(
         "the service, asked to take a file that is held so: answered after {} ms: {}; Windows \
-         {} the holder",
+         {} the holder, which is a thread of this test's own program, number {}",
         took.as_millis(),
         match &answer {
             Ok(_) => "taken".to_owned(),
@@ -651,7 +651,8 @@ fn a_program_that_is_asked_before_the_file_goes_does_not_hold_up_the_service() {
             "told"
         } else {
             "did not tell"
-        }
+        },
+        std::process::id()
     ));
     // Whatever Windows does with such a hold, the service does not
     // wait for as long as the holder likes.
@@ -687,6 +688,33 @@ fn a_program_that_is_asked_before_the_file_goes_does_not_hold_up_the_service() {
     asked(&mut alice, &path, Past::default(), None).unwrap();
     assert!(!path.exists());
     scene.the_store_holds_nothing_but(1);
+
+    // And a holder that lets go when Windows tells it, as a program
+    // does that holds files so to be quicker with them: the removal
+    // waits for that moment, nothing is given up, and the file is
+    // taken.
+    let polite = scene.file("polite.bin", &fixture(4, 3_000));
+    settled(&polite);
+    let hold = Holder::letting_go_when_told(&polite, GENERIC_READ, Hold::ForTheHandle).unwrap();
+    let asked_at = Instant::now();
+    let answer = asked(&mut alice, &polite, Past::default(), None);
+    let took = asked_at.elapsed();
+    let told = hold.let_go();
+    say(&format!(
+        "a file that is held so by a program that lets go when Windows tells it: {} after {} \
+         ms; Windows {} the holder",
+        match &answer {
+            Ok(_) => "taken".to_owned(),
+            Err(error) => format!("{error:?}"),
+        },
+        took.as_millis(),
+        if told { "told" } else { "did not tell" }
+    ));
+    answer.unwrap();
+    assert!(told, "Windows asked the holder");
+    assert!(!polite.exists());
+    assert!(took < PATIENCE_WITH_A_HOLDER, "{took:?}");
+    scene.the_store_holds_nothing_but(2);
 }
 
 #[test]

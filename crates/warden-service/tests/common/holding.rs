@@ -12,7 +12,9 @@
 //! Windows waits for the holder's answer and has no limit for it. The
 //! holder here lets go when the test says so, and by itself after a
 //! minute: whatever waits for the file then goes on, so that a test
-//! which went wrong ends instead of waiting for good.
+//! which went wrong ends instead of waiting for good. One kind of
+//! holder lets go as soon as Windows tells it, as a program does that
+//! holds files so to be quicker with them.
 
 #![allow(unsafe_code)]
 
@@ -158,16 +160,32 @@ impl Holder {
     /// What Windows said last, if it gave no hold for as long as one
     /// is tried for.
     pub fn of(path: &Path, access: u32, hold: Hold) -> Result<Self, String> {
-        Self::of_named(&text(path), access, hold, TRIED_FOR)
+        Self::begin(&text(path), access, hold, TRIED_FOR, false)
     }
 
-    /// The same for a name that is no path of a file alone, such as a
-    /// stream of one, and tried for `tried_for`.
+    /// The same, by a holder that lets go as soon as Windows tells it
+    /// that somebody else wants the file.
+    pub fn letting_go_when_told(path: &Path, access: u32, hold: Hold) -> Result<Self, String> {
+        Self::begin(&text(path), access, hold, TRIED_FOR, true)
+    }
+
+    /// The same as [`of`](Self::of) for a name that is no path of a
+    /// file alone, such as a stream of one, and tried for `tried_for`.
     pub fn of_named(
         name: &str,
         access: u32,
         hold: Hold,
         tried_for: Duration,
+    ) -> Result<Self, String> {
+        Self::begin(name, access, hold, tried_for, false)
+    }
+
+    fn begin(
+        name: &str,
+        access: u32,
+        hold: Hold,
+        tried_for: Duration,
+        lets_go_when_told: bool,
     ) -> Result<Self, String> {
         let (ready, is_ready) = mpsc::channel();
         let (done, is_done) = mpsc::channel::<()>();
@@ -206,10 +224,14 @@ impl Holder {
                         is_done.recv_timeout(Duration::from_millis(20)),
                         Err(RecvTimeoutError::Timeout)
                     );
-                    // Told, and no answer is given: the file stays
-                    // held.
+                    // Told. The holder that lets go does so now, by
+                    // closing the file below. The other gives no
+                    // answer, and the file stays held.
                     if is_told() {
                         told.store(true, Ordering::SeqCst);
+                        if lets_go_when_told {
+                            break;
+                        }
                     }
                     if over || Instant::now() > until {
                         break;
