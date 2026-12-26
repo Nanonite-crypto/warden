@@ -857,8 +857,11 @@ fn the_mark_and_the_access_rights_are_on_a_file_before_its_content_is() {
         .open(&place, None)
         .unwrap();
     // The record of a file that has the mark, and access rights of
-    // its own that take nothing from its folder: for administrators
-    // and the system, and nobody else.
+    // its own: an entry for the users of the computer, which a new
+    // file in that folder does not get. (Taking away what the folder
+    // hands down changes nothing on CI's machine, whose folders for
+    // tests hand down entries that are their own: an earlier run of
+    // this test found the two lists the same.)
     let mark = b"[ZoneTransfer]\r\nZoneId=3\r\n";
     let original = scene.root.join("from-the-internet.bin");
     fs::write(&original, b"x").unwrap();
@@ -871,6 +874,8 @@ fn the_mark_and_the_access_rights_are_on_a_file_before_its_content_is() {
             &format!("{ADMINISTRATORS}:F"),
             "/grant",
             &format!("{THE_SYSTEM}:F"),
+            "/grant",
+            &format!("{USERS}:R"),
         ],
     );
     let of_the_original = rights_of(&original);
@@ -881,7 +886,10 @@ fn the_mark_and_the_access_rights_are_on_a_file_before_its_content_is() {
         fs::remove_file(&plain).unwrap();
         rights
     };
-    assert_ne!(of_the_original, of_a_new_file);
+    assert_ne!(
+        of_the_original, of_a_new_file,
+        "the original has to have rights that a new file there has not"
+    );
     let (store, _) = warden_quarantine::Quarantine::open(scene.root.join("q")).unwrap();
     let info = store
         .add(&original, warden_quarantine::Reason::default())
