@@ -401,6 +401,36 @@ pub fn give_back_after_name(file: &File, info: &EntryInfo) -> Vec<String> {
     apply_after_commit(file, info)
 }
 
+/// Gives `file` the access rights and the owner that the entry holds
+/// for its file, through its handle: the part of
+/// [`give_back_after_name`] that whoever holds the file open can also
+/// do first, before any content is written into it. A handle keeps
+/// what it was opened with, whatever the access rights say afterwards,
+/// so what is done through the handle later is not forbidden by them.
+/// A file that is written that way has the rights of the original
+/// from its first byte on, and what a power cut leaves of it has them
+/// too.
+///
+/// Returns a sentence if the entry holds access rights and they could
+/// not be put on in full. Nothing if they are on, if the entry holds
+/// none, and on systems where the permission bits travel with the
+/// file: [`give_back_before_name`] sets those.
+#[must_use]
+pub fn give_back_access_rights(file: &File, info: &EntryInfo) -> Option<String> {
+    #[cfg(windows)]
+    {
+        info.windows
+            .as_ref()
+            .and_then(|windows| windows.security_descriptor.as_ref())
+            .and_then(|descriptor| crate::windows::restore_security_descriptor(file, descriptor))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (file, info);
+        None
+    }
+}
+
 /// The mark that Windows keeps with a file from the internet, as the
 /// bytes of its stream, if the entry holds one.
 ///

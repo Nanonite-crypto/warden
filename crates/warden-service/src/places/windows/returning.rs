@@ -38,9 +38,9 @@
 //! folders of the way, the making of the file, the stream beside its
 //! content, the look at what has a name, and the naming, which is an
 //! opening of the folder by Windows' own hand. So is the putting back
-//! of the access rights, because Windows asks there whether whoever is
-//! on the thread may make somebody the owner: with the service's own
-//! rights on, the answer would be the service's. What is written
+//! of the access rights, both times, because Windows asks there
+//! whether whoever is on the thread may make somebody the owner: with
+//! the service's own rights on, the answer would be the service's. What is written
 //! through a handle, and what a handle is asked, needs no rights and
 //! is done with the service's own.
 //!
@@ -60,10 +60,21 @@
 //! that the service waits: see the module beside this one. Nothing was
 //! done by a call that was given up.
 //!
-//! A file that is thrown away is emptied before it is removed, so that
-//! what is left of one that does not go has none of the content. It
-//! was made with the access rights that its folder hands down, and
-//! those can let more people read it than the original's did.
+//! # Who can read what is being written
+//!
+//! A file is made with the access rights that its folder hands down,
+//! and those can let more people read it than the original's did.
+//! While it is written nobody else can open it for its content. Two
+//! things are for the moments at which the service no longer holds it:
+//!
+//! - It gets the access rights that the entry holds for it right after
+//!   it is made, before any content: what a power cut leaves under the
+//!   name of the moment has the original's rights, as far as the caller
+//!   may give them. Everything after that is done through the one
+//!   handle, which keeps what it was opened with. The mark of the
+//!   internet is made first, because it takes a second opening.
+//! - A file that is thrown away is emptied before it is removed, so
+//!   that what is left of one that does not go has none of the content.
 
 use std::ffi::c_void;
 use std::fs::File;
@@ -466,11 +477,14 @@ impl HeldFolder for Folder {
         }
         let (file, _) = made.map_err(not_made)?;
         let folder = self.folder.try_clone().map_err(NotMade::Failed)?;
-        Ok(Box::new(MadeFile {
+        let mut made = MadeFile {
             folder,
             file: BufWriter::with_capacity(256 * 1024, Content { file, shut: false }),
             rights: self.rights.clone(),
-        }))
+            said: Vec::new(),
+        };
+        made.before_the_content(info);
+        Ok(Box::new(made))
     }
 
     fn remove_file(&self, name: &str) -> io::Result<bool> {
@@ -683,12 +697,51 @@ struct MadeFile {
     folder: File,
     file: BufWriter<Content>,
     rights: Option<Arc<dyn Rights>>,
+    /// What could not be put back when the file was made, a sentence
+    /// each, to be said when the content is there.
+    said: Vec<String>,
 }
 
 impl MadeFile {
     /// The file, open.
     fn open(&self) -> &File {
         &self.file.get_ref().file
+    }
+
+    /// What the file gets before any content is written into it: the
+    /// mark of a file from the internet, and the access rights that
+    /// the entry holds for it.
+    ///
+    /// The file is made with the access rights that its folder hands
+    /// down, and those can let more people read it than the original's
+    /// did. While it is written nobody else can open it for its
+    /// content, but what a power cut leaves of it lies there under
+    /// whatever rights it had at that moment. So it gets the
+    /// original's before its first byte. A handle keeps what it was
+    /// opened with, whatever the rights say afterwards, and everything
+    /// that follows is done through this one: the content, the times,
+    /// the naming, the removal if it comes to that.
+    ///
+    /// The mark first: it is made by a second opening, as the caller,
+    /// and the access rights of the original can forbid that.
+    fn before_the_content(&mut self, info: &EntryInfo) {
+        let marked = warden_quarantine::zone_of(info).and_then(|mark| match mark {
+            Some(mark) => self.mark_from_the_internet(&mark),
+            None => Ok(()),
+        });
+        if let Err(error) = marked {
+            self.said.push(format!(
+                "The mark that the file came from the internet could not be put back: {error}"
+            ));
+        }
+        // As the caller, because of the owner: see the module. What
+        // cannot be put on now is not said now: they are put on once
+        // more when the file is sealed, and what is said then is what
+        // the file has.
+        let file = self.open();
+        let _ = rights::with(self.rights.as_deref(), || {
+            warden_quarantine::give_back_access_rights(file, info)
+        });
     }
 
     /// Writes the mark of a file from the internet into its stream, as
@@ -702,8 +755,10 @@ impl MadeFile {
         // And it does not wait. The file is shared with nobody, but a
         // stream beside its content is another thing to open: a
         // program that finds the file in its folder can make this
-        // stream first and hold it in the way that has Windows ask it
-        // before anybody else gets it.
+        // stream and hold it in the way that has Windows ask it before
+        // anybody else gets it. The stream is made right after the
+        // file, so that program would have to be quick; an opening
+        // that waits for it is not made all the same.
         let opened = rights::with(self.rights.as_deref(), || {
             in_the_layer_below_as(
                 self.open().as_raw_handle(),
@@ -732,20 +787,9 @@ impl Made for MadeFile {
 
     fn dress(&mut self, info: &EntryInfo) -> io::Result<Vec<String>> {
         self.file.flush()?;
-        let mut notes = Vec::new();
-        // The mark of the internet has to be on the file before it has
-        // its name: Windows asks for it when the file is opened.
-        let marked = warden_quarantine::zone_of(info).and_then(|mark| match mark {
-            Some(mark) => self.mark_from_the_internet(&mark),
-            None => Ok(()),
-        });
-        if let Err(error) = marked {
-            notes.push(format!(
-                "The mark that the file came from the internet could not be put back: {error}"
-            ));
-        }
-        // Last, because the stream beside the content touches the
-        // file's times.
+        // What was said when the file was made, and then its times:
+        // last, because writing touches them.
+        let mut notes = std::mem::take(&mut self.said);
         notes.extend(warden_quarantine::give_back_before_name(self.open(), info));
         Ok(notes)
     }

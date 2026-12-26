@@ -96,7 +96,8 @@ pub use format::Problem;
 pub use guard::{AddOptions, Guard, Verdict};
 pub use info::{CIPHER, Cipher, EntryInfo, ExactPath, Reason, Stamp, Times, UnixMeta, WindowsMeta};
 pub use meta::{
-    KeptWith, attributes_to_make_with, give_back_after_name, give_back_before_name, zone_of,
+    KeptWith, attributes_to_make_with, give_back_access_rights, give_back_after_name,
+    give_back_before_name, zone_of,
 };
 pub use store::{
     BackTo, CUT_OFF, CutOff, Damaged, Entry, Handed, Listing, NotFinished, Operation, Outcome,

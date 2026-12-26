@@ -829,84 +829,123 @@ fn a_program_that_holds_what_was_written_does_not_hold_up_its_naming_or_its_remo
     assert_eq!(names_in(&folder), Vec::<String>::new());
 }
 
+/// Who may do what with what is at `path`, as `icacls` prints it,
+/// without the path: a line for each entry of the list.
+fn rights_of(path: &Path) -> Vec<String> {
+    let (read, said) = tool("icacls", &[&text(path)]);
+    assert!(read, "{said}");
+    said.replace(&text(path), "")
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with("Successfully processed"))
+        .map(str::to_owned)
+        .collect()
+}
+
 #[test]
-fn a_program_that_holds_the_stream_of_the_mark_does_not_hold_up_a_putting_back() {
-    // The mark of a file from the internet lies in a stream beside the
-    // content, and it is put back by an opening of that stream from
-    // the file. The file is shared with nobody, but a stream of it is
-    // another thing to open: a program that finds the file in its
-    // folder can make the stream first, and hold it whole.
+fn the_mark_and_the_access_rights_are_on_a_file_before_its_content_is() {
+    // A file is made, for a putting back, with the access rights that
+    // its folder hands down, and what a power cut leaves of it lies
+    // there with whatever it had at that moment. So it gets the access
+    // rights of the original, and the mark of a file from the
+    // internet, right after it is made: asked of Windows itself, below
+    // the service, with nothing written into the file yet.
     let scene = Scene::new();
     let folder = scene.root.join("files");
     let place = place_of(&folder);
     let held = quarantine::returns_of_this_computer()
         .open(&place, None)
         .unwrap();
-    // The record of a file that has the mark.
-    let from_the_internet = scene.root.join("from-the-internet.bin");
-    fs::write(&from_the_internet, b"x").unwrap();
-    fs::write(
-        format!("{}:Zone.Identifier", text(&from_the_internet)),
-        b"[ZoneTransfer]\r\nZoneId=3\r\n",
-    )
-    .unwrap();
+    // The record of a file that has the mark, and access rights of
+    // its own that take nothing from its folder: for administrators
+    // and the system, and nobody else.
+    let mark = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+    let original = scene.root.join("from-the-internet.bin");
+    fs::write(&original, b"x").unwrap();
+    fs::write(format!("{}:Zone.Identifier", text(&original)), mark).unwrap();
+    icacls(
+        &original,
+        &[
+            "/inheritance:r",
+            "/grant",
+            &format!("{ADMINISTRATORS}:F"),
+            "/grant",
+            &format!("{THE_SYSTEM}:F"),
+        ],
+    );
+    let of_the_original = rights_of(&original);
+    let of_a_new_file = {
+        let plain = folder.join("plain.bin");
+        fs::write(&plain, b"x").unwrap();
+        let rights = rights_of(&plain);
+        fs::remove_file(&plain).unwrap();
+        rights
+    };
+    assert_ne!(of_the_original, of_a_new_file);
     let (store, _) = warden_quarantine::Quarantine::open(scene.root.join("q")).unwrap();
     let info = store
-        .add(&from_the_internet, warden_quarantine::Reason::default())
+        .add(&original, warden_quarantine::Reason::default())
         .unwrap()
         .info;
     assert!(warden_quarantine::zone_of(&info).unwrap().is_some());
 
     let name = ".warden-restore-ffeeddccbbaa99887766554433221100";
     let written = folder.join(name);
-    let mut made = held.make(name, &info).unwrap();
-    made.content().write_all(&fixture(7, 9_000)).unwrap();
-
     let stream = format!("{}:Zone.Identifier", text(&written));
-    let other = fs::write(&stream, b"[ZoneTransfer]\r\nZoneId=0\r\n");
+    let mut made = held.make(name, &info).unwrap();
+    let now = rights_of(&written);
+    let mark_now = fs::read(&stream);
     say(&format!(
-        "a file that is being put back: another program making the stream of the mark beside \
-         its content: {}",
-        other.as_ref().map_or_else(
-            |error| format!("refused, {}", number(error)),
-            |()| "goes".to_owned()
+        "a file that was just made for a putting back, with nothing written into it yet: its \
+         access rights are the original's: {}, and those of a new file in that folder: {}; the \
+         mark of the internet: {}",
+        now == of_the_original,
+        now == of_a_new_file,
+        mark_now.as_ref().map_or_else(
+            |error| format!("not there, {}", number(error)),
+            |bytes| format!("{} bytes", bytes.len())
         )
     ));
-    let hold = other.ok().and_then(|()| {
-        match Holder::of_named(&stream, GENERIC_READ, Hold::Whole, Duration::from_secs(10)) {
-            Ok(hold) => Some(hold),
-            Err(why) => {
-                say(&format!("and holding that stream whole: {why}"));
-                None
-            }
+    assert_eq!(now, of_the_original);
+    assert_eq!(mark_now.unwrap(), mark);
+
+    // A program that finds the file in its folder holds that stream
+    // whole from here on, and does not answer. The service has made
+    // the stream already and opens it no more: what Windows does with
+    // the naming of a file whose stream is held so is said, and held
+    // to the time that the service waits.
+    match Holder::of_named(&stream, GENERIC_READ, Hold::Whole, Duration::from_secs(10)) {
+        Err(why) => say(&format!("holding the stream of the mark whole: {why}")),
+        Ok(hold) => {
+            made.content().write_all(&fixture(7, 9_000)).unwrap();
+            let at = Instant::now();
+            let notes = made.dress(&info).unwrap();
+            let named = made.name("named.bin", false);
+            let took = at.elapsed();
+            say(&format!(
+                "with the stream of the mark held whole by a program that does not answer: the \
+                 file given its times and its name: {} after {} ms; notes: {notes:?}; Windows \
+                 {} the holder",
+                match &named {
+                    Ok(()) => "goes".to_owned(),
+                    Err(not_made) => format!("{not_made:?}"),
+                },
+                took.as_millis(),
+                if hold.was_told() {
+                    "told"
+                } else {
+                    "did not tell"
+                }
+            ));
+            assert!(
+                took < PATIENCE_WITH_A_HOLDER + Duration::from_secs(5),
+                "the service waited {took:?} for whoever holds the stream"
+            );
+            assert!(matches!(named, Ok(()) | Err(NotMade::Held)), "{named:?}");
+            assert_eq!(notes, Vec::<String>::new());
+            hold.let_go();
         }
-    });
-    let was_held = hold.is_some();
-    let at = Instant::now();
-    let notes = made.dress(&info).unwrap();
-    let took = at.elapsed();
-    say(&format!(
-        "the file given what was kept with it, {}: after {} ms; notes: {notes:?}",
-        if was_held {
-            "with the stream of the mark held whole by a program that does not answer"
-        } else {
-            "with nothing held"
-        },
-        took.as_millis()
-    ));
-    assert!(
-        took < Duration::from_secs(3),
-        "the service waited {took:?} for whoever holds the stream"
-    );
-    if was_held {
-        assert!(
-            notes.iter().any(|note| note.starts_with(
-                "The mark that the file came from the internet could not be put back:"
-            )),
-            "{notes:?}"
-        );
     }
-    drop(hold);
     made.discard().unwrap();
     drop(made);
     assert_eq!(names_in(&folder), Vec::<String>::new());
