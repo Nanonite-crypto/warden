@@ -113,7 +113,9 @@ pub trait Handle {
 
     /// The programs that have the file, by their numbers, as Windows
     /// names them: those that run from it and those that only read it.
-    /// The program that asks is never among them.
+    /// The opening through which it is asked does not count: a program
+    /// that has the file open in that one way is not among them, and
+    /// one that has it open a second time is.
     ///
     /// # Errors
     ///

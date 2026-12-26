@@ -259,8 +259,12 @@ impl Holder {
     }
 
     /// Whether Windows has told the holder that somebody else wants
-    /// the file.
+    /// the file. The holder looks for that fifty times a second, so a
+    /// "no" is said only after it has had the time to look.
     pub fn was_told(&self) -> bool {
+        if !self.told.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
         self.told.load(Ordering::SeqCst)
     }
 
