@@ -843,7 +843,13 @@ at the place that a program simply has open was answered as missing
 rights, because Windows has one answer for both: the service asks
 Windows now who has the file, and answers a file in use, with the
 program named. What starts a file and stopping a program are the
-steps after this one, and neither is begun.
+steps after this one. Neither is built. For the first,
+[three things were asked of Windows](docs/ROADMAP.md#before-the-third-step-three-things-asked-of-windows)
+before any code takes something away from a real place that starts
+programs: with a user's rights from the pipe on its thread, a program
+that is the system as the installed service is was refused an
+administrator's task and service, which it removed by itself
+afterwards.
 
 ## How this project is built
 

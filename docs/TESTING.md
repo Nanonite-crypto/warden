@@ -4646,7 +4646,9 @@ of `5ec56ea`, 559 of them, is kept, with what the words for the ways
 of removal mean. What follows is what they say. The trial has run
 since, to find why a disk of another test was not taken away, and
 says of each of its own disks how the taking away went: that is the
-one kind of line which the record does not have.
+one kind of line which the record does not have. And it has asked
+[three things more](#three-things-before-the-third-step), before the
+piece's third step.
 [The roadmap](ROADMAP.md#the-trial-as-run) has what it changes in the
 layout.
 
@@ -4731,6 +4733,34 @@ with a task that the user may delete, as the control of the two
 refusals, and asked by the installed service, which is the system and
 no administrator: both are for before the piece's third step. And a
 power cut at any of these moments.
+
+#### Three things before the third step
+
+On 2026-12-26 the trial asked three things more, before anything is
+taken away from a real place that starts programs: a task that the
+second user made, the same questions from a program that is the
+system as the installed service is, and a Startup folder that is a
+link. [The roadmap](ROADMAP.md#before-the-third-step-three-things-asked-of-windows)
+says why, what stands in for the installed service, and what the
+review made of it.
+[Every line about them](benchmarks/2026-12-26-github-windows-runner-phase6-quarantine-trial-three-questions.txt)
+is kept, 66 of them, from the run of `55ebc30`.
+
+| What was asked | Who asked | How it went |
+|---|---|---|
+| A task that the second user made with Windows' own tool, asked to go by the code of phase 5 | The trial's program, the second user's rights on the thread | Goes, and is gone. In the same run an administrator's task and service were refused |
+| What describes the stand-in to Windows | The stand-in: the system, started by the service manager | The system, at the system's level, with two privileges: the two that the installed service keeps |
+| A caller as every caller of the service connects | The second user's program | First a look at the pipe, which hands over nothing, then the caller, whose rights are handed over: the second user, at the medium level, to act with on this computer |
+| An administrator's task and service | The stand-in, the caller's rights on the thread | Refused for want of rights, and still there |
+| The second user's own task | The same | Goes |
+| A task that denies the system its removal and allows the user everything | The stand-in by itself | Goes: the task's own rights did not hold the system back. Not asked with the caller's rights after that |
+| A service with such rights | The stand-in by itself, and then with the caller's rights on | Refused by itself, and still there. With the caller's rights on: goes, and is gone |
+| A caller that only lets itself be looked at | The second user's program | Named by the pipe. Its rights are not handed over, nothing is asked to go, and the administrator's task and service are still there |
+| The administrator's task and service at the very end | The stand-in by itself | Both go |
+| The Startup folder of the runner's user moved aside, and a junction put where it was | The trial's program, as an administrator, on a hosted runner only | Done, and undone in a step that always runs. The same one folder further up |
+| The service's way back of a shortcut that was taken from the folder before, with and without the word to replace | The same | Refused with the link named, and nothing lies behind the link. One folder further up: refused with that folder's name |
+| The way back of a shortcut by the quarantine of phase 4, by its path | The same | Goes, and the shortcut lies behind the link |
+| A shortcut behind the link, as the code of phase 5 sees what starts programs, and taken by the service's quarantine by the path through the link | The same | Seen under the path through the link. Taken, and the entry says where it really was: the folder behind the link |
 
 ### The quarantine for the whole computer
 

@@ -331,7 +331,7 @@ follows is about that.
 | 1. A scan through the pipe | The service runs in a terminal, as whoever started it. `warden service scan <folder>` in a second terminal shows the scan's progress as it happens, and Ctrl+C cancels it in the service. On every system; nothing is installed | [Built](#the-first-piece-as-built) on 2026-12-17 |
 | 2. Installed, for a user without administrator rights | `warden service install` registers it with Windows. It runs as the system, and a terminal without administrator rights drives a scan. That scan sees what its user may see and nothing more | [Planned](#the-second-piece-as-planned) on 2026-12-22, in four steps. The first three are built: the service knows who is calling, it scans with the caller's rights, and `warden service install` has Windows run it as the system. The fourth is the criterion, clause by clause: [shown on CI](#the-fourth-step-so-far) but for one clause that waits for later pieces, and not yet run in the virtual machine |
 | 3. What outlasts a restart | History, settings, exclusions and schedules. A scan runs at its time with nobody logged on, and all of it is still there after a restart | [Planned](#the-third-piece-as-planned) on 2026-12-22, in five steps. [The first is built](#the-third-pieces-first-step-as-built): the service keeps its settings, with a record of who changed them, and the first setting is whether scans look inside archives. So is [the second](#the-third-pieces-second-step-as-built): every scan leaves two lines in a history, of which a user is shown that user's own scans and an administrator everybody's, and a scan that the end of the service cut off is there as one that did not finish. [The third](#the-third-pieces-third-step-as-built) is built but for the author's word on who may read its list: an administrator names folders that scans leave out, each for where it really is and for which folder it is, a scan says what it left out, and an entry ends when its folder is gone or replaced. [A review of it as built](#the-review-of-the-step-as-it-was-built) is worked in. [The fourth](#the-third-pieces-fourth-step-as-laid-out) is laid out, and a review has read it. [The first of its three parts](#the-first-part-of-it-as-built) is built, a mend of how the service opens a folder of the list. [The second](#the-second-part-of-it-as-laid-out), which a scan with the service's own rights needs, is built in its four steps: every scan through the service walks on what is open, and [nothing else in such a scan goes by a path](#the-fourth-step-of-it-as-built). Of the third, the scans on a schedule, [the first two of five steps are built](#the-third-part-of-it-so-far), on a branch of their own: a schedule as the service keeps it, and the requests that set one, take one back and show them. Nothing runs a schedule yet |
-| 4. A quarantine for the machine | The quarantine moves into the service, closed to ordinary users, with what starts a file as in phase 5. The file of a program that runs can be taken, because the service stops the program first | [Laid out](#the-fourth-piece-as-laid-out) on 2026-12-25 and [read by the review](#the-review-of-the-layout), whose points are in. Its first step, a trial of what Windows does, [has run on CI's Windows](#the-trial-as-run), and the layout is set right by it. [Taking a file and the list are built](#the-fourth-pieces-first-step-as-built), on a branch of their own, and run on CI's Windows with the installed service and a second user. [The review read them](#the-review-of-the-first-step) and found two faults, which are mended: the name of a copy was not on its disk before the file went, and one opening could be held up by a program. [Putting a file back and removing an entry are built](#the-fourth-pieces-second-step-as-built) too, for administrators. [The review read them](#the-review-of-the-second-step) and found three things, which are mended: a file that could be left behind without a word, a mark of a cut putting back that could go unread, and a file that a program has open answered as missing rights. It read the mends and counts the step as done. What starts a file and stopping a program are not begun |
+| 4. A quarantine for the machine | The quarantine moves into the service, closed to ordinary users, with what starts a file as in phase 5. The file of a program that runs can be taken, because the service stops the program first | [Laid out](#the-fourth-piece-as-laid-out) on 2026-12-25 and [read by the review](#the-review-of-the-layout), whose points are in. Its first step, a trial of what Windows does, [has run on CI's Windows](#the-trial-as-run), and the layout is set right by it. [Taking a file and the list are built](#the-fourth-pieces-first-step-as-built), on a branch of their own, and run on CI's Windows with the installed service and a second user. [The review read them](#the-review-of-the-first-step) and found two faults, which are mended: the name of a copy was not on its disk before the file went, and one opening could be held up by a program. [Putting a file back and removing an entry are built](#the-fourth-pieces-second-step-as-built) too, for administrators. [The review read them](#the-review-of-the-second-step) and found three things, which are mended: a file that could be left behind without a word, a mark of a cut putting back that could go unread, and a file that a program has open answered as missing rights. It read the mends and counts the step as done. For what starts a file, [three things were asked of Windows first](#before-the-third-step-three-things-asked-of-windows), and the review has said what the building has to keep to; nothing of that step is built yet. Stopping a program is not begun |
 
 **What it takes.**
 
@@ -5650,7 +5650,8 @@ trial, which is set right. It reads next when the first step of the
 building is whole: the format of an entry, and who may see which,
 are what everything after stands on.
 
-**Before the third step**, three things that the trial has not asked.
+**Before the third step**, three things that the trial has not asked,
+and [has asked since](#before-the-third-step-three-things-asked-of-windows).
 A task that the second user may delete has to go by the way on which
 the administrator's was refused, or the refusal may only mean that
 nothing goes that way. Both once from the installed service, which is
@@ -6448,10 +6449,174 @@ again only if people meet that answer often because of programs that
 open files for a moment. These are the review's results, by its
 script; no run of Warden's has asked.
 
-**Next.** What starts a file. It begins with
-[the three things that the trial has not asked](#the-trial-as-run),
-before anything is taken away from a real autostart place. The
-review reads what they print before the building goes on.
+**Next.** What starts a file. It begins with the three things that
+the trial had not asked, before anything is taken away from a real
+autostart place: [below](#before-the-third-step-three-things-asked-of-windows).
+
+#### Before the third step: three things, asked of Windows
+
+On 2026-12-26 the trial asked
+[the three things that it had left](#the-trial-as-run), on CI's
+Windows, before any code takes something away from a real place that
+starts programs. The review had set how each is to be asked, read what
+they printed, and said that the building may go on.
+[TESTING.md](TESTING.md#three-things-before-the-third-step) has the
+table, and [every line is kept](benchmarks/2026-12-26-github-windows-runner-phase6-quarantine-trial-three-questions.txt).
+
+**Why they had to be asked.** The first trial had asked the code of
+phase 5 to remove an administrator's task and service with the second
+user's rights on the thread, and both stayed. That says that the
+user's rights held them only if something goes that way at all, and
+only if it is the same in a program that is the system: the trial's
+own program has an administrator's rights, and the installed service
+is the system. The part of Windows that keeps the tasks can go by the
+rights of the thread or by those of the program, by its settings. If
+it went by the service's, a user would remove an administrator's
+task.
+
+**What was asked, and what came of it.**
+
+| What | How it went |
+|---|---|
+| In the trial's own program, with the second user's rights on the thread: a task that the user made, with Windows' own tool, by a program that the user runs | It goes, and is gone afterwards. The administrator's task and service were refused again in the same run. So something goes that way, and the refusals were for want of rights |
+| The same from a program that is the system as the installed service is | Below |
+| The Startup folder of a real user, moved aside, with a junction where it was | Below |
+
+**The stand-in for the installed service.** "From the installed
+service" is asked of a stand-in, because the installed service has no
+code yet that removes anything that starts a program, and none was to
+be written into the product for a trial. The stand-in is a copy of
+the trial's program. It is registered as a service that runs as the
+system, with the two privileges that the installed service keeps set
+as its only ones, and the service manager starts it. It listens with
+the service's own listener, for the users of the computer, at a name
+in the part of the pipe names that Windows keeps for administrators
+and the system. A copy of the trial's program that the second user
+runs calls it, as every caller of the service connects, so the rights
+are those that the pipe hands over. What differs from the installed
+service: the program is the trial's and not the service's, it was
+registered with Windows' own tools and not by `warden service
+install`, and it does not check its own privileges when it starts.
+It prints them:
+
+```
+what describes the stand-in to Windows: user S-1-5-18; level system; a program's own; privileges 2: SeChangeNotifyPrivilege (on), SeImpersonatePrivilege (on)
+what describes the thread to Windows with that caller's rights on: user <the second user>; level medium; taken on by a thread, to act with on this computer; privileges 2: SeChangeNotifyPrivilege (on), SeIncreaseWorkingSetPrivilege (off)
+```
+
+| What the stand-in was asked | With whose rights | How it went |
+|---|---|---|
+| An administrator's task | The caller's, on the thread | Refused for want of rights, and still there |
+| An administrator's service | The caller's | Refused for want of rights, and still there |
+| The second user's own task | The caller's | Goes. By itself that says nothing here: the system could have removed it with its own rights |
+| A task whose access rights deny the system its removal and allow the user everything | Nobody's: the system by itself | Goes. The task's own rights did not hold the system back, so this control is dropped for tasks, as the review had said it should be then |
+| A service with such rights | The system by itself | Refused, and still there |
+| The same service | The caller's | Goes, and is gone |
+| An administrator's task and service, by a caller that only lets itself be looked at | None: the pipe hands none over | Nothing is asked to go, and both are still there. The caller is named, and that is all |
+| The administrator's task and service once more, at the very end | The system by itself | Both go |
+
+So for services the proof is whole both ways: what the system could
+not do by itself went with the user's rights on, and what the user
+may not do stayed. For tasks it is whole in the direction that
+counts. The system by itself removed the administrator's task, and
+even a task that denies it; with the second user's rights on its
+thread, the same program was refused that task. The thread's rights
+held back a program that could otherwise have done it. What stays
+unproved is only that the user's own task went because of the user's
+rights, which is the harmless direction. The last row is the
+review's, asked for after it had read the others.
+
+A caller of the service opens the pipe twice: once so that it can
+only be looked at, to see whose pipe it is, and again to be acted
+for. The first run of the stand-in took that look for the caller. It
+takes callers now until one hands its rights over, and says how many
+came before.
+
+**A Startup folder that is a link.** Done on a hosted runner and
+nowhere else, and the trial refuses to start this part anywhere else:
+it moves the Startup folder of the user that it runs as aside, puts a
+junction where it was, and moves the folder back in a step that
+always runs and says how it went. It went, both times.
+
+| What | How it went |
+|---|---|
+| The service's way back of a shortcut that it had taken from the folder before | Refused, with the link named: `a link has the name "Startup" on the way`. Nothing lies behind the link afterwards. The same with the word to replace what is there |
+| The way back of a second shortcut by the quarantine of phase 4, by its path | Goes, and the shortcut lies behind the link: in a folder of the trial's own, and not in the Startup folder |
+| A shortcut that lies behind the link, as the code of phase 5 sees what starts programs | Seen, under the path through the link |
+| That shortcut taken by the service's quarantine, by the path through the link | Taken, and the entry says to an administrator where it really was: the folder behind the link |
+| The link one folder further up, where the folder that holds the Startup folder was | The service's way back is refused, with that folder's name. Nothing lies in the Startup folder behind the link |
+| The service's log | A line for each of the three refusals |
+| With the folder a folder again | The first shortcut is put back, and the folder holds what it held before |
+
+The path under which a shortcut is seen is not where the shortcut
+is. The taking says where it really was, and what the third step
+answers has to say both.
+
+**What the review said**, having read the lines and the code of
+phase 5 that the third step will use inside the service. The building
+may go on, and it has to keep to three things.
+
+1. *Nothing is created or loaded while a caller's rights are on, and
+   the control is run again on the final shape.* The code of phase 5
+   makes its connection to the part of Windows that keeps the tasks
+   and uses it in one go, and in the stand-in all of that ran with
+   the user's rights on. That was right for a trial, and it is what
+   the layout forbids. So the making is split from the use: made
+   with nobody's rights on, connected and used with the caller's. The
+   split is also what could undo the proof: a connection that was
+   made as the system and is used later under a caller's rights may
+   be judged by who connected. So a connection is made anew for each
+   request with the rights on, none is kept from one request to the
+   next or from a look that the system took, and the administrator's
+   task is asked again with the second user's rights on exactly that
+   code. It has to be refused. The same split holds for the reader
+   of shortcuts.
+2. *What is removed is what was judged.* A shortcut is found by its
+   path and taken by a path, and in a folder that a user owns
+   something else can be put there in between. So a shortcut is
+   opened once, as a file that is taken is; what it starts is read
+   from that opening, by a reader of the service's own and not by the
+   shell, which takes a path; and it is taken through the same
+   opening. A task and a value in the registry have no such handle:
+   each is read again right before it is removed, with the rights on,
+   compared, and kept as that last reading had it. A small gap is
+   left there, and is to be written down.
+3. *Whose places.* The code of phase 5 asks for "the" Startup folder,
+   which in the service is the system's own. The caller's is handed
+   in. A user can point that folder elsewhere, at another computer
+   too: such a path is never opened with the system's rights, and a
+   path on another computer is named as not looked at. And the answer
+   says what was not looked at, other users' Startup folders and
+   parts of the registry that are not loaded, because "nothing starts
+   this file" would otherwise be more than the service knows.
+
+And three smaller things: a shortcut that is reached through a link
+and directly is one file, and is taken once. A shortcut that was
+taken through a link goes back to the real folder, through no link,
+and if the link is gone by then it is back and starts nothing, which
+the answer is to say. And the order has to survive a cut: every entry
+is kept and on its disk before the first is removed, and if a later
+removal is refused, the answer lists what went and what stayed.
+
+The review named the tests that it wants to see with the step,
+through the installed service. An administrator with full rights,
+for whom a task, a service, a value in the registry and a shortcut
+go with the file and come back with it: so far every control had the
+second user as the caller, and no run has shown an administrator's
+rights from the pipe removing something. An administrator whose
+program was not started as one, who is treated as a user. The second
+user, for whom the file goes and what starts it stays and is named.
+A shortcut that is exchanged between the look and the taking, by a
+stand-in. And a Startup folder that is a link, at the taking and on
+the way back.
+
+**What it cannot show.** A Windows 11: the stand-in and the first of
+the three can run from a kit in the virtual machine, and the third
+is not to run there. A caller with an administrator's rights at the
+stand-in. The installed service itself, which the third step's tests
+are for. Why the system is not held back by a task's own rights:
+that was seen, and not looked into. And a Startup folder that a user
+has pointed elsewhere.
 
 ## Decisions
 
@@ -6689,6 +6854,8 @@ review reads what they print before the building goes on.
 | 2026-12-26 | Where Windows refuses to put a file in the place of another with its word for missing rights, two things are asked about the file that has the name. First, of Windows, who has it: through the opening that looks at the file, as a taking asks, which changes nothing and keeps nobody out. Then, if Windows names nobody, the file itself: by one opening for deleting that shares nothing, with the caller's rights on, which waits for nobody and is closed at once, and for whose moment nobody else can open that file. A program that either finds makes the answer `in_use`, with the programs that Windows named. Where neither finds one, the answer keeps the code for rights and says both things that the refusal can mean. |
 | 2026-12-26 | Both of those questions are asked every time, and missing rights come first: where the opening for deleting says that the caller may not remove the file, the answer is one of rights, whoever Windows names, with a clause for a program that has the file open as well. A file that nobody may remove and that a program reads had been answered as a file in use, and ending the program would have changed nothing. [The review's second reading](#the-mends-of-the-second-step-read-again). |
 | 2026-12-26 | The way back keeps the older form of the call that names a file. The newer form, which replaces a file while programs have it open, was weighed and turned down: by the review's trial it is refused for a program that runs from the file as the older one is, and where it goes, the old content lives on in whoever had the file open while the answer says "replaced". An answer that says a file in use, and by which program, is better. To be looked at again only if that answer is met often because of programs that open files for a moment. |
+| 2026-12-26 | Before the third step of the fourth piece, the trial asked Windows three more things, as the review had set them: a task that the second user made goes with that user's rights on the thread; a program that is the system as the installed service is, with the second user's rights from the pipe on its thread, is refused an administrator's task and service that it removes by itself; and the service's way back makes nothing behind a Startup folder that has become a link. "From the installed service" was asked of a stand-in that the service manager starts with the service's two privileges, and no code was written into the product for it. |
+| 2026-12-26 | What the third step has to keep to, by the review's reading of those lines and of the code of phase 5. Nothing is created or loaded while a caller's rights are on: what is needed to reach Windows' list of tasks is made with nobody's rights on and connected anew for each request with the caller's, never kept from one request to the next, and the control with the administrator's task is run again on that code. What is removed is what was judged: a shortcut is opened once and read from that opening by a reader of the service's own, and a task and a value of the registry are read again right before they go. And the places are the caller's, handed in: a Startup folder that leads to another computer is not looked at, and the answer says what was not looked at. |
 
 ## Open decisions
 
