@@ -6,10 +6,14 @@ name: Quarantine trial
 # holds Windows to nothing.
 #
 # The trial changes the machine: a second user, a folder at the top of
-# the system's drive, a task and a service that start nothing, two small
-# disks in files. Each is removed again, and the runner is thrown away
-# after the run. So it is a workflow of its own with the variable that
-# says so, and the test does nothing in the CI's own run of the tests.
+# the system's drive, tasks and services that start nothing, a service
+# that stands in for the installed one for a moment, two small disks in
+# files. And on a runner like this one, and nowhere else, it moves the
+# Startup folder of the runner's user aside, puts a link where it was,
+# and moves it back. Each is removed again, and the runner is thrown
+# away after the run. So it is a workflow of its own with the variable
+# that says so, and the test does nothing in the CI's own run of the
+# tests.
 
 on:
   pull_request:

@@ -15,21 +15,29 @@
 //! for each thing, and asserts only what it stands on itself: that its
 //! folder could be made, that its copy of a program runs. What Windows
 //! answers is what it is run to learn, and a refusal where the layout
-//! hoped for a yes is a line like any other. No code of the service is
-//! tried here, because none of the piece is written.
+//! hoped for a yes is a line like any other. When it was first run, no
+//! code of the piece was written. What has been built since is used
+//! where a later question needs it: the service's listener, and its
+//! quarantine as far as the first two steps go.
 //!
 //! It changes the machine: it makes a second user, a folder at the top
-//! of the system's drive, a task and a service that start nothing, and
-//! two small disks in files, and removes each again. So it runs only
-//! where a variable says in as many words that the machine may be
-//! changed, on CI's runner, and it is built so that it can go into a
-//! kit for the virtual machine: CI's machine is a Windows Server and
-//! that one a Windows 11, and these are the things in which the two may
-//! differ.
+//! of the system's drive, tasks and services that start nothing, a
+//! service that stands in for the installed one for a moment, and two
+//! small disks in files, and removes each again. So it runs only where
+//! a variable says in as many words that the machine may be changed,
+//! on CI's runner, and it is built so that it can go into a kit for the
+//! virtual machine: CI's machine is a Windows Server and that one a
+//! Windows 11, and these are the things in which the two may differ.
+//! One part does more, and is done on CI's runner and nowhere else: it
+//! moves the Startup folder of the user that it runs as aside and puts
+//! a link where it was, and moves it back.
 //!
 //! The program that it runs "from a file" is a copy of this test
 //! program, started so that it runs one test that only sleeps:
-//! [`the_sleeper`]. Nothing else is started but tools of Windows.
+//! [`the_sleeper`]. The stand-in for the service and its caller are
+//! copies of it too: [`the_stand_in_for_the_service`] and
+//! [`the_caller_of_the_stand_in`]. Nothing else is started but tools of
+//! Windows.
 
 #![cfg(windows)]
 #![allow(unsafe_code)]
@@ -54,8 +62,14 @@ use windows_sys::Wdk::Storage::FileSystem::{
     NtQueryInformationFile, NtSetInformationFile,
 };
 use windows_sys::Win32::Foundation::{
-    HANDLE, INVALID_HANDLE_VALUE, NTSTATUS, OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError,
+    HANDLE, INVALID_HANDLE_VALUE, LocalFree, NTSTATUS, OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError,
     UNICODE_STRING,
+};
+use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+use windows_sys::Win32::Security::{
+    GetTokenInformation, LUID_AND_ATTRIBUTES, LookupPrivilegeNameW, SE_PRIVILEGE_ENABLED,
+    TOKEN_MANDATORY_LABEL, TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER, TokenImpersonationLevel,
+    TokenIntegrityLevel, TokenPrivileges, TokenType, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CreateFileW, CreateHardLinkW, DELETE, FILE_ADD_FILE,
@@ -71,8 +85,13 @@ use windows_sys::Win32::Storage::FileSystem::{
     SYNCHRONIZE, SetFileInformationByHandle,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+use windows_sys::Win32::System::Services::{
+    RegisterServiceCtrlHandlerExW, SERVICE_RUNNING, SERVICE_STATUS, SERVICE_STOPPED,
+    SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS, SetServiceStatus, StartServiceCtrlDispatcherW,
+};
 use windows_sys::Win32::System::Threading::{
-    OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    GetCurrentProcess, GetCurrentThread, OpenProcess, OpenProcessToken, OpenThreadToken,
+    PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
 };
 
@@ -3189,6 +3208,1274 @@ impl Drop for Disc {
     }
 }
 
+// ---------------------------------------------------------------------
+// The stand-in for the installed service.
+// ---------------------------------------------------------------------
+
+/// The service that stands in for the installed one, as the service
+/// manager knows it.
+const STAND_IN: &str = "WardenTrialStandIn";
+
+/// What the copy of this program is told so that it is the stand-in:
+/// the word, and behind it the folder that it reads from and writes to.
+const STANDS_IN: &str = "trial-stands-in=";
+
+/// What the copy of this program is told so that it is a caller: the
+/// word, and behind it the name of the endpoint.
+const CALLS: &str = "trial-calls=";
+
+/// The same caller, opening the pipe so that the other end may see who
+/// it is and not act for it.
+const ONLY_TO_BE_LOOKED_AT: &str = "trial-caller-lets-itself-be-looked-at-only";
+
+/// What the stand-in is asked about: an administrator's task and
+/// service, a task that the second user made, and a task and a service
+/// whose access rights let the second user remove them and deny that to
+/// the system.
+const ASKED_OF_THE_STAND_IN: [(&str, &str, bool); 5] = [
+    (
+        "an administrator's task",
+        "WardenTrialStandInAdminsTask",
+        true,
+    ),
+    (
+        "an administrator's service",
+        "WardenTrialStandInAdminsService",
+        false,
+    ),
+    (
+        "the second user's own task",
+        "WardenTrialStandInUsersTask",
+        true,
+    ),
+    (
+        "a task that the user may remove and the system may not",
+        "WardenTrialStandInTaskDeniesSystem",
+        true,
+    ),
+    (
+        "a service that the user may remove and the system may not",
+        "WardenTrialStandInServiceDeniesSystem",
+        false,
+    ),
+];
+
+/// A text as Windows' functions take one.
+fn wide_text(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(Some(0)).collect()
+}
+
+/// One piece of what describes a program or a thread to Windows, in
+/// memory that is aligned for any structure.
+fn of_the_token(token: &OwnedHandle, class: i32) -> io::Result<Vec<u64>> {
+    let mut needed = 0_u32;
+    // SAFETY: the handle is open. No room is given, so nothing is
+    // written but how much room it takes.
+    unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            class,
+            ptr::null_mut(),
+            0,
+            &raw mut needed,
+        );
+    }
+    let mut room = vec![0_u64; (needed as usize).div_ceil(8) + 1];
+    // SAFETY: the handle is open, `room` is writable for the length
+    // that is given, and `needed` is a place for one number.
+    let told = unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            class,
+            room.as_mut_ptr().cast::<c_void>(),
+            (room.len() * 8) as u32,
+            &raw mut needed,
+        )
+    };
+    if told == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(room)
+}
+
+/// A user or a group as Windows writes one: `S-1-...`.
+///
+/// # Safety
+///
+/// `name` has to point at a name that Windows made, in memory that
+/// lives through the call.
+unsafe fn written(name: *mut c_void) -> String {
+    let mut text: *mut u16 = ptr::null_mut();
+    // SAFETY: by this function's own condition `name` is a valid name,
+    // and `text` is a place for one pointer.
+    if unsafe { ConvertSidToStringSidW(name, &raw mut text) } == 0 {
+        return format!("not told: {}", number(&io::Error::last_os_error()));
+    }
+    let mut length = 0;
+    // SAFETY: Windows wrote a text that ends in a zero, and it is read
+    // up to that zero and no further.
+    let said = unsafe {
+        while *text.add(length) != 0 {
+            length += 1;
+        }
+        String::from_utf16_lossy(std::slice::from_raw_parts(text, length))
+    };
+    // SAFETY: the text is Windows' own, to be given back this way, and
+    // nothing uses it after this.
+    unsafe {
+        LocalFree(text.cast::<c_void>());
+    }
+    said
+}
+
+/// What describes a program or a thread to Windows, as far as it counts
+/// here: the user, the level, whether it is a program's own or one that
+/// a thread took on and how far that goes, and the privileges.
+fn described(token: &OwnedHandle) -> String {
+    let user = of_the_token(token, TokenUser).map_or_else(
+        |error| format!("not told: {}", number(&error)),
+        // SAFETY: Windows wrote a structure of this kind at the start
+        // of the room, with a name behind it in the same room.
+        |room| unsafe { written((*room.as_ptr().cast::<TOKEN_USER>()).User.Sid) },
+    );
+    let level = of_the_token(token, TokenIntegrityLevel).map_or_else(
+        |error| format!("not told: {}", number(&error)),
+        |room| {
+            // SAFETY: as above, for the structure that holds the level.
+            let name =
+                unsafe { written((*room.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid) };
+            match name.as_str() {
+                "S-1-16-4096" => "low".to_owned(),
+                "S-1-16-8192" => "medium".to_owned(),
+                "S-1-16-12288" => "high".to_owned(),
+                "S-1-16-16384" => "system".to_owned(),
+                other => other.to_owned(),
+            }
+        },
+    );
+    let number_of = |class: i32| {
+        of_the_token(token, class)
+            .ok()
+            .map(|room| (room[0] & 0xffff_ffff) as u32)
+    };
+    let kind = match number_of(TokenType) {
+        Some(1) => "a program's own".to_owned(),
+        Some(2) => format!(
+            "taken on by a thread, {}",
+            match number_of(TokenImpersonationLevel) {
+                Some(0) => "for nobody in particular",
+                Some(1) => "to be looked at only",
+                Some(2) => "to act with on this computer",
+                Some(3) => "to act with on other computers too",
+                _ => "how far is not told",
+            }
+        ),
+        _ => "of a kind that is not told".to_owned(),
+    };
+    let privileges = of_the_token(token, TokenPrivileges).map_or_else(
+        |error| format!("not told: {}", number(&error)),
+        |room| {
+            let list = room.as_ptr().cast::<TOKEN_PRIVILEGES>();
+            // SAFETY: Windows wrote the count and that many entries
+            // behind it into the room.
+            let (count, first) = unsafe {
+                (
+                    (*list).PrivilegeCount as usize,
+                    (&raw const (*list).Privileges).cast::<LUID_AND_ATTRIBUTES>(),
+                )
+            };
+            let mut names = Vec::new();
+            for index in 0..count {
+                // SAFETY: the entry is one of those that Windows wrote.
+                let entry = unsafe { *first.add(index) };
+                let mut name = [0_u16; 128];
+                let mut length = name.len() as u32;
+                // SAFETY: the number is one that Windows gave, `name`
+                // is writable for `length` characters, and `length` is
+                // a place for one number.
+                let named = unsafe {
+                    LookupPrivilegeNameW(
+                        ptr::null(),
+                        &raw const entry.Luid,
+                        name.as_mut_ptr(),
+                        &raw mut length,
+                    )
+                };
+                let text = if named == 0 {
+                    "one without a name".to_owned()
+                } else {
+                    String::from_utf16_lossy(&name[..length as usize])
+                };
+                names.push(format!(
+                    "{text} ({})",
+                    if entry.Attributes & SE_PRIVILEGE_ENABLED != 0 {
+                        "on"
+                    } else {
+                        "off"
+                    }
+                ));
+            }
+            names.sort();
+            format!("{}: {}", names.len(), names.join(", "))
+        },
+    );
+    format!("user {user}; level {level}; {kind}; privileges {privileges}")
+}
+
+/// What describes this program to Windows.
+fn this_program_described() -> String {
+    let mut token: HANDLE = ptr::null_mut();
+    // SAFETY: the handle of this process is always valid, and `token`
+    // is a place for one handle.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) } == 0 {
+        return format!("not told: {}", number(&io::Error::last_os_error()));
+    }
+    // SAFETY: the function succeeded, so this is an open handle that
+    // nothing else owns.
+    described(&unsafe { OwnedHandle::from_raw_handle(token) })
+}
+
+/// What describes this thread to Windows at this moment, if it has
+/// taken somebody's rights on.
+fn this_thread_described() -> String {
+    let mut token: HANDLE = ptr::null_mut();
+    // SAFETY: the handle of this thread is always valid, and `token` is
+    // a place for one handle. It is opened with the program's own
+    // rights, which is what the third argument says.
+    if unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &raw mut token) } == 0 {
+        return format!(
+            "nothing taken on, or not told: {}",
+            number(&io::Error::last_os_error())
+        );
+    }
+    // SAFETY: the function succeeded, so this is an open handle that
+    // nothing else owns.
+    described(&unsafe { OwnedHandle::from_raw_handle(token) })
+}
+
+/// The folder that a stand-in was started for.
+static STAND_INS_FOLDER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Not a test of anything: what a copy of this program does when the
+/// service manager starts it as the stand-in for the installed service.
+/// Run with the other tests it returns at once.
+#[test]
+fn the_stand_in_for_the_service() {
+    let Some(folder) = std::env::args().find_map(|argument| {
+        argument
+            .strip_prefix(STANDS_IN)
+            .map(|folder| PathBuf::from(folder.to_owned()))
+    }) else {
+        return;
+    };
+    let _ = STAND_INS_FOLDER.set(folder.clone());
+    let mut name = wide_text(STAND_IN);
+    let services = [
+        SERVICE_TABLE_ENTRYW {
+            lpServiceName: name.as_mut_ptr(),
+            lpServiceProc: Some(stand_in_main),
+        },
+        // The list ends with an entry of nothing.
+        SERVICE_TABLE_ENTRYW {
+            lpServiceName: ptr::null_mut(),
+            lpServiceProc: None,
+        },
+    ];
+    // SAFETY: `services` is a list that ends as the function wants it
+    // to, and it and the name in it live through the call, which comes
+    // back when the service has stopped.
+    if unsafe { StartServiceCtrlDispatcherW(services.as_ptr()) } == 0 {
+        // Started by something that is not the service manager.
+        let _ = fs::write(
+            folder.join("not-a-service.txt"),
+            io::Error::last_os_error().to_string(),
+        );
+    }
+}
+
+/// What the manager calls to run the stand-in, on a thread that it made
+/// for that.
+extern "system" fn stand_in_main(_count: u32, _arguments: *mut *mut u16) {
+    let name = wide_text(STAND_IN);
+    // SAFETY: the name ends in a zero and lives through the call, and
+    // the handler is a function that lives as long as the program.
+    let status = unsafe {
+        RegisterServiceCtrlHandlerExW(name.as_ptr(), Some(stand_in_handler), ptr::null())
+    };
+    if status.is_null() {
+        return;
+    }
+    let report = |state: u32| {
+        let report = SERVICE_STATUS {
+            dwServiceType: SERVICE_WIN32_OWN_PROCESS,
+            dwCurrentState: state,
+            dwControlsAccepted: 0,
+            dwWin32ExitCode: 0,
+            dwServiceSpecificExitCode: 0,
+            dwCheckPoint: 0,
+            dwWaitHint: 0,
+        };
+        // SAFETY: `status` is what the manager gave this service, and
+        // `report` is a whole structure that lives through the call.
+        unsafe {
+            SetServiceStatus(status, &raw const report);
+        }
+    };
+    report(SERVICE_RUNNING);
+    if let Some(folder) = STAND_INS_FOLDER.get() {
+        let said = Said::into(folder);
+        // A caller that never comes must not leave a program of the
+        // system waiting for it after the trial.
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(240));
+            let _ = fs::write(folder.join("done"), b"");
+            std::process::exit(3);
+        });
+        if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            as_the_stand_in(folder, &said)
+        })) {
+            said.say(
+                "the stand-in",
+                &format!(
+                    "FAILED: {}",
+                    panic
+                        .downcast_ref::<String>()
+                        .map(String::as_str)
+                        .or_else(|| panic.downcast_ref::<&str>().copied())
+                        .unwrap_or("with no words")
+                ),
+            );
+        }
+        let _ = fs::write(folder.join("done"), b"");
+    }
+    report(SERVICE_STOPPED);
+}
+
+/// The manager's words to the stand-in. It takes none.
+extern "system" fn stand_in_handler(
+    _control: u32,
+    _kind: u32,
+    _data: *mut c_void,
+    _context: *mut c_void,
+) -> u32 {
+    0
+}
+
+/// Where the stand-in writes what it learned: one line each, the thing
+/// and what came of it with a tab between them. The trial prints them.
+struct Said(PathBuf);
+
+impl Said {
+    fn into(folder: &Path) -> Self {
+        Self(folder.join("said.txt"))
+    }
+
+    fn say(&self, what: &str, how: &str) {
+        let line = format!("{what}\t{}\n", how.replace(['\r', '\n', '\t'], " "));
+        let _ = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.0)
+            .and_then(|mut file| file.write_all(line.as_bytes()));
+    }
+}
+
+/// What the stand-in does: it listens as the installed service does,
+/// takes a caller, and asks the code of phase 5 to remove things with
+/// that caller's rights on the thread, as the pipe hands them over.
+fn as_the_stand_in(folder: &Path, said: &Said) {
+    use warden_autostart::Entry;
+    use warden_service::{Callers, Known, Listener, Withheld};
+
+    said.say(
+        "what describes the stand-in to Windows",
+        &this_program_described(),
+    );
+    let system = warden_autostart::this_system();
+    // What starts programs, as the code of phase 5 sees it as the
+    // system, looked at once.
+    let survey = system.survey();
+    said.say(
+        "what starts programs, as the code of phase 5 sees it from here",
+        &format!(
+            "{} entries, {} things that could not be looked at",
+            survey.seen.len(),
+            survey.problems.len()
+        ),
+    );
+    let find = |name: &str, task: bool| {
+        survey.seen.iter().find_map(|seen| match &seen.entry {
+            Entry::Task(found) if task && found.path.ends_with(name) => Some(seen.entry.clone()),
+            Entry::Service(found) if !task && found.name == name => Some(seen.entry.clone()),
+            _ => None,
+        })
+    };
+    let there = |entry: &Entry| match system.current(entry) {
+        Ok(Some(_)) => "still there".to_owned(),
+        Ok(None) => "gone".to_owned(),
+        Err(failure) => format!("not said: {}", failure.reason),
+    };
+    let asked_to_go = |entry: &Entry| match system.remove(entry) {
+        Ok(()) => "goes".to_owned(),
+        Err(failure) => format!(
+            "refused (for want of rights: {}): {}",
+            failure.needs_rights, failure.reason
+        ),
+    };
+
+    let name = fs::read_to_string(folder.join("endpoint.txt")).unwrap_or_default();
+    let endpoint = warden_ipc::Endpoint::protected(name.trim()).unwrap();
+    let listener = match Listener::bind_for(&endpoint, Callers::Users) {
+        Ok(listener) => listener,
+        Err(error) => {
+            said.say(
+                "listening as the installed service does, for the users of the computer",
+                &format!("refused: {error}"),
+            );
+            return;
+        }
+    };
+    said.say(
+        "listening as the installed service does, for the users of the computer",
+        "goes",
+    );
+    let _ = fs::write(folder.join("listening"), b"");
+
+    // The first caller: one that lets the service act for it.
+    let mut caller = listener.accept().unwrap();
+    said.say(
+        "the first caller, as the pipe says who it is",
+        &match caller.who() {
+            Ok(who) => format!("user {}, an administrator: {}", who.user, who.administrator),
+            Err(error) => format!("not told: {error}"),
+        },
+    );
+    match caller.rights() {
+        Err(withheld) => said.say(
+            "the first caller's rights",
+            &format!("not handed over: {withheld:?}"),
+        ),
+        Ok(rights) => {
+            said.say(
+                "what describes the thread to Windows with that caller's rights on",
+                &warden_engine::rights::with(Some(&*rights), this_thread_described)
+                    .unwrap_or_else(|error| format!("they could not be taken on: {error}")),
+            );
+            for (what, name, task) in ASKED_OF_THE_STAND_IN {
+                let Some(entry) = find(name, task) else {
+                    said.say(what, "not seen among what starts programs");
+                    continue;
+                };
+                // What only the access rights of the thing can hold
+                // back from the system: asked of the system by itself
+                // first. If it goes then, the rest says nothing.
+                if name.ends_with("DeniesSystem") {
+                    said.say(
+                        &format!(
+                            "{what}, asked to go by the system itself, with nobody's rights on"
+                        ),
+                        &asked_to_go(&entry),
+                    );
+                    let after = there(&entry);
+                    said.say(&format!("{what} after that"), &after);
+                    if after != "still there" {
+                        said.say(
+                            &format!("{what}, with the caller's rights on"),
+                            "not asked: the system removed it by itself, so this says nothing",
+                        );
+                        continue;
+                    }
+                }
+                said.say(
+                    &format!("{what}, asked to go with the caller's rights on the thread"),
+                    &warden_engine::rights::with(Some(&*rights), || asked_to_go(&entry))
+                        .unwrap_or_else(|error| format!("they could not be taken on: {error}")),
+                );
+                said.say(&format!("{what} after that"), &there(&entry));
+            }
+        }
+    }
+    drop(caller);
+
+    // The second caller: one that only lets itself be looked at.
+    let mut caller = listener.accept().unwrap();
+    said.say(
+        "the second caller, as the pipe says who it is",
+        &match caller.who() {
+            Ok(who) => format!("user {}, an administrator: {}", who.user, who.administrator),
+            Err(error) => format!("not told: {error}"),
+        },
+    );
+    said.say(
+        "the second caller's rights, which it did not let the service use",
+        &match caller.rights() {
+            Ok(_) => "HANDED OVER".to_owned(),
+            Err(Withheld::ByTheCaller) => {
+                "not handed over: the caller only let itself be looked at. Nothing is asked \
+                 to go for it"
+                    .to_owned()
+            }
+            Err(Withheld::BySystem(error)) => format!("not handed over by Windows: {error}"),
+        },
+    );
+    for (what, name, task) in ASKED_OF_THE_STAND_IN.iter().take(2) {
+        if let Some(entry) = find(name, *task) {
+            said.say(&format!("{what} after that caller"), &there(&entry));
+        }
+    }
+}
+
+/// Not a test of anything: what a copy of this program does when the
+/// second user runs it as a caller of the stand-in. It connects, and
+/// stays until the other end lets go. Run with the other tests it
+/// returns at once.
+#[test]
+fn the_caller_of_the_stand_in() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    // What the other end may do with the caller: see who it is.
+    const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
+
+    let arguments: Vec<String> = std::env::args().collect();
+    let Some(name) = arguments
+        .iter()
+        .find_map(|argument| argument.strip_prefix(CALLS))
+    else {
+        return;
+    };
+    let endpoint = warden_ipc::Endpoint::protected(name).unwrap();
+    let mut one = [0_u8; 1];
+    if arguments
+        .iter()
+        .any(|argument| argument == ONLY_TO_BE_LOOKED_AT)
+    {
+        // Between two callers there is a moment in which a pipe has
+        // no end free, and Windows says "busy" or "not there" then.
+        let started = Instant::now();
+        let opened = loop {
+            let opened = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .security_qos_flags(SECURITY_IDENTIFICATION)
+                .open(endpoint.pipe());
+            match opened {
+                Err(error)
+                    if matches!(error.raw_os_error(), Some(2 | 231))
+                        && started.elapsed() < Duration::from_secs(20) =>
+                {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                other => break other,
+            }
+        };
+        match opened {
+            Ok(mut pipe) => {
+                let _ = pipe.read(&mut one);
+                println!("CALLER connected, to be looked at only");
+            }
+            Err(error) => println!("CALLER did not connect: {error}"),
+        }
+    } else {
+        // As every caller of the service connects: the pipe has to be
+        // the system's, and then the other end may act for the caller.
+        match endpoint.connect() {
+            Ok(mut stream) => {
+                let _ = stream.read(&mut one);
+                println!("CALLER connected");
+            }
+            Err(error) => println!("CALLER did not connect: {error}"),
+        }
+    }
+}
+
+/// The second control: the same questions from a program that is the
+/// system as the installed service is. The service manager starts a
+/// copy of this program with the two privileges that the installed
+/// service keeps; it listens with the service's own listener, and the
+/// second user's program calls it.
+fn from_a_program_that_is_the_system(user: &second::User, folder: &Path) {
+    let who = "the stand-in for the service";
+    let own = folder.join("stand-in");
+    fs::create_dir_all(&own).unwrap();
+    let copy = own.join("trial.exe");
+    if let Err(error) = fs::copy(std::env::current_exe().unwrap(), &copy) {
+        say(
+            who,
+            "a copy of the program for it",
+            &format!("not made: {error}"),
+        );
+        return;
+    }
+    let harmless = r"C:\Windows\System32\cmd.exe /c exit";
+    let system32 = Path::new(&std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()))
+        .join("System32");
+    let made = |made: bool, said: &str| {
+        if made {
+            "made".to_owned()
+        } else {
+            format!("NOT made: {said}")
+        }
+    };
+
+    // What it is asked about.
+    let [
+        admins_task,
+        admins_service,
+        users_task,
+        denies_task,
+        denies_service,
+    ] = ASKED_OF_THE_STAND_IN.map(|(_, name, _)| name);
+    let (went, said) = tool(
+        "schtasks",
+        &[
+            "/create",
+            "/tn",
+            admins_task,
+            "/tr",
+            harmless,
+            "/sc",
+            "once",
+            "/st",
+            "23:59",
+            "/ru",
+            "SYSTEM",
+            "/f",
+        ],
+    );
+    say(
+        "administrator",
+        "an administrator's task for the stand-in",
+        &made(went, &said),
+    );
+    let (went, said) = tool(
+        "sc",
+        &[
+            "create",
+            admins_service,
+            "binPath=",
+            harmless,
+            "start=",
+            "demand",
+        ],
+    );
+    say(
+        "administrator",
+        "an administrator's service for the stand-in",
+        &made(went, &said),
+    );
+    let ran = user.run(
+        &system32.join("schtasks.exe"),
+        &[
+            "/create", "/tn", users_task, "/tr", harmless, "/sc", "once", "/st", "23:59", "/f",
+        ],
+        &own,
+    );
+    say(
+        "second user",
+        "a task of the user's own for the stand-in",
+        &match &ran {
+            Ok(ran) => made(
+                ran.code == 0,
+                &format!("{} {}", ran.stdout.trim(), ran.stderr.trim()),
+            ),
+            Err(error) => format!("the tool did not run: {error}"),
+        },
+    );
+    // A task and a service that the user may remove and the system may
+    // not: made by the administrator, and then given access rights that
+    // deny the system the removal and allow the user everything.
+    let (went, said) = tool(
+        "schtasks",
+        &[
+            "/create",
+            "/tn",
+            denies_task,
+            "/tr",
+            harmless,
+            "/sc",
+            "once",
+            "/st",
+            "23:59",
+            "/ru",
+            "SYSTEM",
+            "/f",
+        ],
+    );
+    let rights = format!(
+        "D:(D;;SD;;;SY)(A;;FA;;;BA)(A;;FA;;;{})(A;;FRFX;;;SY)",
+        user.sid
+    );
+    let (set, set_said) = tool(
+        "powershell",
+        &[
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &format!(
+                "$s = New-Object -ComObject Schedule.Service; $s.Connect(); \
+                 $t = $s.GetFolder('\\').GetTask('{denies_task}'); \
+                 $t.SetSecurityDescriptor('{rights}', 0); $t.GetSecurityDescriptor(4)"
+            ),
+        ],
+    );
+    say(
+        "administrator",
+        "a task whose access rights deny the system its removal and allow the second user everything",
+        &format!(
+            "{}; the rights set: {}, and the task says of them: {}",
+            made(went, &said),
+            set,
+            set_said.replace(&user.sid, "<the second user>")
+        ),
+    );
+    let (went, said) = tool(
+        "sc",
+        &[
+            "create",
+            denies_service,
+            "binPath=",
+            harmless,
+            "start=",
+            "demand",
+        ],
+    );
+    let all = "CCDCLCSWRPWPDTLOCRSDRCWDWO";
+    let rights = format!(
+        "D:(D;;SD;;;SY)(A;;{all};;;BA)(A;;{all};;;{})(A;;CCLCSWLOCRRC;;;SY)",
+        user.sid
+    );
+    let (set, set_said) = tool("sc", &["sdset", denies_service, &rights]);
+    say(
+        "administrator",
+        "a service whose access rights deny the system its removal and allow the second user everything",
+        &format!(
+            "{}; the rights set: {set} ({})",
+            made(went, &said),
+            set_said.trim()
+        ),
+    );
+
+    // The stand-in, as the service manager starts it: with the two
+    // privileges of the installed service and no others.
+    let endpoint = format!("warden-trial-stand-in-{}", std::process::id());
+    fs::write(own.join("endpoint.txt"), &endpoint).unwrap();
+    let command = format!(
+        "{} the_stand_in_for_the_service --exact --nocapture {STANDS_IN}{}",
+        copy.display(),
+        own.display()
+    );
+    let (went, said) = tool(
+        "sc",
+        &["create", STAND_IN, "binPath=", &command, "start=", "demand"],
+    );
+    let (kept, kept_said) = tool(
+        "sc",
+        &[
+            "privs",
+            STAND_IN,
+            &warden_service::installed::PRIVILEGES.join("/"),
+        ],
+    );
+    say(
+        "administrator",
+        "the stand-in registered as a service that runs as the system, with the privileges that the installed service keeps",
+        &format!(
+            "{}; the privileges set: {kept} ({})",
+            made(went, &said),
+            kept_said.trim()
+        ),
+    );
+    let (started, said) = tool("sc", &["start", STAND_IN]);
+    say(
+        "administrator",
+        "the stand-in started by the service manager",
+        &if started {
+            "started".to_owned()
+        } else {
+            format!("NOT started: {}", said.trim())
+        },
+    );
+    let wait_for = |file: &str, seconds: u64| {
+        let waited = Instant::now();
+        while waited.elapsed() < Duration::from_secs(seconds) {
+            if own.join(file).exists() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        false
+    };
+    if started && wait_for("listening", 60) {
+        for (how, more) in [
+            ("as every caller of the service connects", None),
+            (
+                "so that the service may see who it is and not act for it",
+                Some(ONLY_TO_BE_LOOKED_AT),
+            ),
+        ] {
+            let calls = format!("{CALLS}{endpoint}");
+            let mut arguments = vec![
+                "the_caller_of_the_stand_in",
+                "--exact",
+                "--nocapture",
+                calls.as_str(),
+            ];
+            arguments.extend(more);
+            let ran = user.run(&copy, &arguments, &own);
+            say(
+                "second user",
+                &format!("a program of the user's that calls the stand-in, {how}"),
+                &match &ran {
+                    Ok(ran) => ran
+                        .stdout
+                        .lines()
+                        .find_map(|line| line.strip_prefix("CALLER "))
+                        .map_or_else(
+                            || format!("ended with {} and said nothing of it", ran.code),
+                            str::to_owned,
+                        ),
+                    Err(error) => format!("did not run to its end: {error}"),
+                },
+            );
+        }
+        if !wait_for("done", 60) {
+            say(who, "its end", "NOT reached in a minute");
+        }
+    } else if started {
+        say(who, "listening", "NOT reached in a minute");
+    }
+    if let Ok(not_a_service) = fs::read_to_string(own.join("not-a-service.txt")) {
+        say(who, "started as a service", &format!("NO: {not_a_service}"));
+    }
+    for line in fs::read_to_string(own.join("said.txt"))
+        .unwrap_or_default()
+        .lines()
+    {
+        let (what, how) = line.split_once('\t').unwrap_or((line, ""));
+        say(who, what, &how.replace(&user.sid, "<the second user>"));
+    }
+
+    // Everything that was made for it, away again.
+    let _ = tool("sc", &["stop", STAND_IN]);
+    let _ = tool("sc", &["delete", STAND_IN]);
+    for (_, name, task) in ASKED_OF_THE_STAND_IN {
+        let _ = if task {
+            tool("schtasks", &["/delete", "/tn", name, "/f"])
+        } else {
+            tool("sc", &["delete", name])
+        };
+    }
+}
+
+// ---------------------------------------------------------------------
+// A Startup folder that is a link.
+// ---------------------------------------------------------------------
+
+/// A folder that was moved aside, with a junction where it was. When
+/// this goes, the junction is removed and the folder moved back,
+/// whatever happened in between, and the trial says how that went.
+struct Swapped {
+    at: PathBuf,
+    aside: PathBuf,
+    linked: bool,
+}
+
+impl Swapped {
+    /// Moves the folder `at` aside and puts a junction to `to` where it
+    /// was.
+    ///
+    /// # Errors
+    ///
+    /// If the folder could not be moved, which is a result of its own:
+    /// a program can hold it. Or if no junction could be put there; the
+    /// folder is back then.
+    fn make(at: &Path, to: &Path) -> Result<Self, String> {
+        let mut name = at.file_name().unwrap().to_os_string();
+        name.push("-warden-trial-aside");
+        let aside = at.with_file_name(name);
+        fs::rename(at, &aside)
+            .map_err(|error| format!("the folder could not be moved aside ({error})"))?;
+        let mut swapped = Self {
+            at: at.to_owned(),
+            aside,
+            linked: false,
+        };
+        let (linked, said) = tool(
+            "cmd",
+            &[
+                "/c",
+                "mklink",
+                "/J",
+                at.to_str().unwrap(),
+                to.to_str().unwrap(),
+            ],
+        );
+        if !linked {
+            return Err(format!("no link could be put where the folder was: {said}"));
+        }
+        swapped.linked = true;
+        Ok(swapped)
+    }
+}
+
+impl Drop for Swapped {
+    fn drop(&mut self) {
+        use std::os::windows::fs::MetadataExt;
+
+        // A junction is removed as an empty folder is, and nothing
+        // behind it is touched by that.
+        let unlinked = if self.linked {
+            fs::remove_dir(&self.at)
+        } else {
+            Ok(())
+        };
+        let back = fs::rename(&self.aside, &self.at);
+        say(
+            "administrator",
+            &format!(
+                "the folder \"{}\" put back where it was",
+                self.at.file_name().unwrap().to_string_lossy()
+            ),
+            &format!(
+                "the link removed: {}; the folder moved back: {}; it is a folder again: {}",
+                outcome(&unlinked),
+                outcome(&back),
+                fs::symlink_metadata(&self.at)
+                    .is_ok_and(|what| what.is_dir() && what.file_attributes() & 0x400 == 0)
+            ),
+        );
+    }
+}
+
+/// The names in a folder, sorted, or why they could not be read.
+fn names_in(folder: &Path) -> String {
+    match fs::read_dir(folder) {
+        Ok(listing) => {
+            let mut names: Vec<String> = listing
+                .flatten()
+                .map(|item| item.file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            if names.is_empty() {
+                "nothing".to_owned()
+            } else {
+                names.join(", ")
+            }
+        }
+        Err(error) => format!("not read: {error}"),
+    }
+}
+
+/// The third control: the Startup folder of the user that the trial
+/// runs as is moved aside, and a junction is put where it was. Then
+/// what the code of phase 5 sees there, what the two ways back do with
+/// a shortcut that was taken from the folder before, and what the
+/// taking does with one that lies behind the link. And once more with
+/// the link one folder further up.
+///
+/// It moves a real folder of a real profile, so it is done on CI's
+/// runner and nowhere else: the runner is made for one run and thrown
+/// away.
+fn a_startup_folder_that_is_a_link(folder: &Path) {
+    use common::taking::{Scene, asked, config, service};
+    use common::{administrator, caller_from};
+    use warden_autostart::Entry;
+    use warden_ipc::{ClientError, Past};
+    use warden_quarantine::{Quarantine, Reason, RestoreOptions};
+
+    let who = "administrator, the Startup folder of the runner's own user";
+    let on_the_runner =
+        |variable: &str, value: &str| std::env::var(variable).is_ok_and(|said| said == value);
+    if !on_the_runner("GITHUB_ACTIONS", "true")
+        || !on_the_runner("RUNNER_ENVIRONMENT", "github-hosted")
+    {
+        say(
+            who,
+            "a Startup folder that is a link",
+            "not asked: it moves the Startup folder of a real user aside, and that is done on \
+             CI's runner and nowhere else",
+        );
+        return;
+    }
+    let Ok(roaming) = std::env::var("APPDATA") else {
+        say(
+            who,
+            "a Startup folder that is a link",
+            "not asked: no APPDATA",
+        );
+        return;
+    };
+    let programs = Path::new(&roaming).join(r"Microsoft\Windows\Start Menu\Programs");
+    let startup = programs.join("Startup");
+    let made_here = !startup.exists();
+    if made_here && fs::create_dir_all(&startup).is_err() {
+        say(who, "the folder", "is not there and could not be made");
+        return;
+    }
+    let shown = |text: &str| {
+        text.replace(folder.to_str().unwrap(), "<trial>")
+            .replace(programs.to_str().unwrap(), "<Programs>")
+    };
+    let shortcut = |at: &Path| {
+        tool(
+            "powershell",
+            &[
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                &format!(
+                    "$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{}'); \
+                     $s.TargetPath = 'C:\\Windows\\System32\\cmd.exe'; \
+                     $s.Arguments = '/c exit'; $s.Save()",
+                    at.display()
+                ),
+            ],
+        )
+    };
+    let system = warden_autostart::this_system();
+    // The shortcuts that the code of phase 5 sees whose path ends in
+    // `name`, by their paths.
+    let seen = |name: &str| -> Vec<String> {
+        system
+            .survey()
+            .seen
+            .iter()
+            .filter_map(|seen| match &seen.entry {
+                Entry::Shortcut(found) if found.path.ends_with(name) => Some(found.path.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let refusal = |answer: Result<warden_ipc::Returned, ClientError>| match answer {
+        Ok(back) => format!("PUT BACK, at {}", shown(&back.path)),
+        Err(ClientError::Service { code, message }) => {
+            format!("refused: {code:?}: {}", shown(&message))
+        }
+        Err(other) => format!("{other:?}"),
+    };
+
+    // Two shortcuts in the folder as it is: one for each way back.
+    let (for_the_service, for_phase_5) = (
+        startup.join("WardenTrialA.lnk"),
+        startup.join("WardenTrialB.lnk"),
+    );
+    let (made_a, said_a) = shortcut(&for_the_service);
+    let (made_b, said_b) = shortcut(&for_phase_5);
+    say(
+        who,
+        "two shortcuts made in it, which start nothing but a command that ends at once",
+        &format!(
+            "made: {made_a} and {made_b}{}; the folder was there before: {}; as the code of \
+             phase 5 sees them: {:?}",
+            if made_a && made_b {
+                String::new()
+            } else {
+                format!(" ({said_a} {said_b})")
+            },
+            !made_here,
+            seen("WardenTrialA.lnk")
+                .into_iter()
+                .chain(seen("WardenTrialB.lnk"))
+                .map(|path| shown(&path))
+                .collect::<Vec<_>>()
+        ),
+    );
+
+    // The service, in this program, takes the first; the quarantine of
+    // phase 4 and 5 takes the second by its path.
+    let scene = Scene::new();
+    let (server, log) = service(&scene, config(), |server| server);
+    let mut root = caller_from(&server, administrator("root")).0;
+    let taken = asked(&mut root, &for_the_service, Past::default(), None);
+    say(
+        who,
+        "the first shortcut taken by the service's quarantine, for an administrator",
+        &match &taken {
+            Ok(taken) => format!(
+                "taken; where it really was: {}",
+                shown(taken.entry.place.as_deref().unwrap_or("not said"))
+            ),
+            Err(error) => format!("NOT taken: {error:?}"),
+        },
+    );
+    let (quarantine, _) = Quarantine::open(folder.join("quarantine-for-the-startup")).unwrap();
+    let by_its_path = quarantine.add(&for_phase_5, Reason::note("the trial"));
+    say(
+        who,
+        "the second shortcut taken by the quarantine of phase 4, by its path",
+        &match &by_its_path {
+            Ok(_) => "taken".to_owned(),
+            Err(error) => format!("NOT taken: {error}"),
+        },
+    );
+
+    // The link where the folder was.
+    let behind = folder.join("behind-the-startup-link");
+    fs::create_dir_all(&behind).unwrap();
+    match Swapped::make(&startup, &behind) {
+        Err(why) => say(
+            who,
+            "the folder moved aside and a link put where it was",
+            &format!("NOT ASKED: {}", shown(&why)),
+        ),
+        Ok(swapped) => {
+            say(
+                who,
+                "the folder moved aside and a link put where it was",
+                "done: the link leads into a folder of the trial's own, which is empty",
+            );
+            if let Ok(taken) = &taken {
+                say(
+                    who,
+                    "the service's way back of the first shortcut, to where it really was",
+                    &refusal(root.quarantine_restore(taken.entry.entry.clone(), None, false)),
+                );
+                say(
+                    who,
+                    "what lies behind the link after that",
+                    &names_in(&behind),
+                );
+                say(
+                    who,
+                    "the same with the word to replace what is there",
+                    &refusal(root.quarantine_restore(taken.entry.entry.clone(), None, true)),
+                );
+                say(
+                    who,
+                    "what lies behind the link after that",
+                    &names_in(&behind),
+                );
+            }
+            if let Ok(entry) = &by_its_path {
+                let back = quarantine.restore(&entry.info.id, &RestoreOptions::default());
+                say(
+                    who,
+                    "the way back of the second shortcut by the quarantine of phase 4, by its path",
+                    &match back {
+                        Ok(_) => format!(
+                            "goes; what lies behind the link after that: {}",
+                            names_in(&behind)
+                        ),
+                        Err(error) => format!("refused: {}", shown(&error.to_string())),
+                    },
+                );
+            }
+            // A shortcut that lies behind the link, made there by its
+            // real place and not through the link.
+            let (made, said) = shortcut(&behind.join("WardenTrialC.lnk"));
+            let through = startup.join("WardenTrialC.lnk");
+            let found = seen("WardenTrialC.lnk");
+            say(
+                who,
+                "a shortcut made behind the link, by its real place: whether the code of phase 5 \
+                 sees it among what starts programs",
+                &format!(
+                    "made: {made}{}; seen: {:?}",
+                    if made {
+                        String::new()
+                    } else {
+                        format!(" ({said})")
+                    },
+                    found.iter().map(|path| shown(path)).collect::<Vec<_>>()
+                ),
+            );
+            let taken_through = asked(&mut root, &through, Past::default(), None);
+            say(
+                who,
+                "that shortcut taken by the service's quarantine, by the path through the link",
+                &match &taken_through {
+                    Ok(taken) => format!(
+                        "taken; what it was called: {}; where it really was, as the entry says \
+                         to an administrator: {}; what lies behind the link after that: {}",
+                        shown(&taken.entry.path),
+                        shown(taken.entry.place.as_deref().unwrap_or("NOT SAID")),
+                        names_in(&behind)
+                    ),
+                    Err(ClientError::Service { code, message }) => {
+                        format!("refused: {code:?}: {}", shown(message))
+                    }
+                    Err(other) => format!("{other:?}"),
+                },
+            );
+            drop(swapped);
+        }
+    }
+
+    // The link one folder further up: the folder that the Startup
+    // folder lies in. Behind it is a folder with the Startup folder's
+    // name, so that the rest of the way is there.
+    let further = folder.join("behind-the-link-further-up");
+    fs::create_dir_all(further.join("Startup")).unwrap();
+    match Swapped::make(&programs, &further) {
+        Err(why) => say(
+            who,
+            "the folder above it moved aside and a link put where it was",
+            &format!("NOT ASKED: {}", shown(&why)),
+        ),
+        Ok(swapped) => {
+            say(
+                who,
+                "the folder above it moved aside and a link put where it was",
+                "done: behind the link is a folder with the Startup folder's name, empty",
+            );
+            if let Ok(taken) = &taken {
+                say(
+                    who,
+                    "the service's way back of the first shortcut, to where it really was",
+                    &refusal(root.quarantine_restore(taken.entry.entry.clone(), None, false)),
+                );
+                say(
+                    who,
+                    "what lies behind that link, in the folder with the Startup folder's name",
+                    &names_in(&further.join("Startup")),
+                );
+            }
+            drop(swapped);
+        }
+    }
+    say(
+        who,
+        "what the service's log has about a link",
+        &format!(
+            "{} lines",
+            log.lock()
+                .unwrap()
+                .iter()
+                .filter(|line| line.contains("a link has the name"))
+                .count()
+        ),
+    );
+
+    // With the folder back: the first shortcut comes back to it, and
+    // everything of the trial's goes again.
+    if let Ok(taken) = &taken {
+        say(
+            who,
+            "the service's way back of the first shortcut once the folder is a folder again",
+            &match root.quarantine_restore(taken.entry.entry.clone(), None, false) {
+                Ok(back) => format!("put back at {}", shown(&back.path)),
+                Err(error) => format!("NOT put back: {error:?}"),
+            },
+        );
+    }
+    for name in ["WardenTrialA.lnk", "WardenTrialB.lnk", "WardenTrialC.lnk"] {
+        let _ = fs::remove_file(startup.join(name));
+    }
+    say(
+        who,
+        "the Startup folder at the end",
+        &format!(
+            "holds what it held before the trial: {}",
+            !["WardenTrialA.lnk", "WardenTrialB.lnk", "WardenTrialC.lnk"]
+                .iter()
+                .any(|name| startup.join(name).exists())
+        ),
+    );
+    if made_here {
+        let _ = fs::remove_dir(&startup);
+    }
+}
+
 #[test]
 fn what_windows_does_where_the_layout_of_the_quarantine_says_windows_lets() {
     if !switched_on() {
@@ -3217,6 +4504,7 @@ fn what_windows_does_where_the_layout_of_the_quarantine_says_windows_lets() {
     a_file_that_a_program_only_reads("administrator, the disk of Windows", &own, None);
     the_removal_with_the_mark_off_first("administrator, the disk of Windows", &own, None);
     a_scan_through_the_service("administrator, the disk of Windows", &own);
+    a_startup_folder_that_is_a_link(folder);
 
     // The same openings with the second user's rights on the thread, on
     // files that the user may change. The programs are started by this
@@ -3265,6 +4553,7 @@ fn what_windows_does_where_the_layout_of_the_quarantine_says_windows_lets() {
             who_could_delete(folder, user, logged_on);
             made_with_the_users_rights(folder, user, logged_on);
             an_administrators_task_and_service(user, logged_on, folder);
+            from_a_program_that_is_the_system(user, folder);
         }
         _ => say(
             "trial",
