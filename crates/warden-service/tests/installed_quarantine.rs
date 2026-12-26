@@ -64,8 +64,10 @@ use std::time::{Duration, Instant};
 
 use warden_ipc::{Client, ClientError, Endpoint, ErrorCode, Past, Stream, Taken};
 use warden_service::installed::{self, Source, State};
-use warden_service::quarantine;
+use warden_service::quarantine::{self, PATIENCE_WITH_A_HOLDER};
+use windows_sys::Win32::Foundation::GENERIC_READ;
 
+use common::holding::{Hold, Holder, settled};
 use common::second::{self, USERS, icacls};
 use common::{fixture, folder, text};
 
@@ -233,6 +235,90 @@ fn the_installed_service_takes_a_file_with_its_callers_rights_and_tells_each_of_
         assert_eq!(taken.entry.asked_by.as_ref(), Some(&who));
         taken.entry
     };
+
+    // A file that a program holds so that Windows asks it before the
+    // file goes, and the program does not answer. The holder is a
+    // thread of this test, which here is another program than the
+    // service. The service does not wait for it for longer than it
+    // says, names it, and takes the file when it has let go. And the
+    // same on the way back, with such a hold on the file that is to be
+    // replaced.
+    {
+        let this_program = std::process::id();
+        let content = fixture(5, 10_000);
+        let held = open.join("held.bin");
+        fs::write(&held, &content).unwrap();
+        settled(&held);
+        let hold = Holder::of(&held, GENERIC_READ, Hold::ForTheHandle).unwrap();
+        let asked_at = Instant::now();
+        let (code, why) = refused(asked(&mut administrator, &held, Past::default()));
+        let took = asked_at.elapsed();
+        say(&format!(
+            "a file that this test's program, number {this_program}, holds for reading and for \
+             the handle, and does not let go of when Windows asks: answered after {} ms: \
+             {code:?}: {}",
+            took.as_millis(),
+            why.replace(&text(&places), "<places>")
+        ));
+        assert_eq!(code, ErrorCode::InUse, "{why}");
+        assert!(why.contains(&quarantine::not_let_go()), "{why}");
+        // Named by the service's Windows, to which this test is
+        // another program.
+        let named = why
+            .split("names as having the file: ")
+            .nth(1)
+            .unwrap_or_default();
+        assert!(
+            named
+                .split(", ")
+                .any(|number| number == this_program.to_string()),
+            "{why}"
+        );
+        assert!(
+            took >= PATIENCE_WITH_A_HOLDER
+                && took < PATIENCE_WITH_A_HOLDER + Duration::from_secs(5),
+            "{took:?}"
+        );
+        assert!(hold.let_go(), "Windows asked the holder");
+        assert_eq!(fs::read(&held).unwrap(), content);
+        let taken = asked(&mut administrator, &held, Past::default()).unwrap();
+        assert!(!held.exists());
+
+        fs::write(&held, b"another file").unwrap();
+        settled(&held);
+        let hold = Holder::of(&held, GENERIC_READ, Hold::ForTheHandle).unwrap();
+        let asked_at = Instant::now();
+        let (code, why) =
+            refused(administrator.quarantine_restore(taken.entry.entry.clone(), None, true));
+        let took = asked_at.elapsed();
+        say(&format!(
+            "the same file put back in the place of one that is held so: answered after {} ms: \
+             {code:?}: {}",
+            took.as_millis(),
+            why.replace(&text(&places), "<places>")
+                .replace(&taken.entry.entry, "<entry>")
+        ));
+        assert_eq!(code, ErrorCode::InUse, "{why}");
+        assert!(
+            took >= PATIENCE_WITH_A_HOLDER
+                && took < PATIENCE_WITH_A_HOLDER + Duration::from_secs(5),
+            "{took:?}"
+        );
+        assert!(hold.let_go(), "Windows asked the holder");
+        assert_eq!(fs::read(&held).unwrap(), b"another file");
+        assert_eq!(
+            names_in(&open)
+                .iter()
+                .filter(|name| name.starts_with(".warden-restore-"))
+                .count(),
+            0
+        );
+        let back = administrator
+            .quarantine_restore(taken.entry.entry.clone(), None, true)
+            .unwrap();
+        assert!(back.replaced);
+        assert_eq!(fs::read(&held).unwrap(), content);
+    }
 
     if second::may_be_made() {
         let user = second::User::make();
