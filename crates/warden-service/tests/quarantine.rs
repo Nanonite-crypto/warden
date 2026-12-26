@@ -39,9 +39,9 @@ use warden_service::quarantine::guards::{Guard, Verdict, Which};
 use warden_service::quarantine::{
     self, ASKED, ASKED_LAYOUT, Asked, Held, Limits, Measures, NotGone, NotHeld, Removed, Takes,
 };
-use warden_service::{Config, QUARANTINE_USERS_FILE, RECORD_FILE};
+use warden_service::{Config, QUARANTINE_USERS_FILE, RECORD_FILE, ScansAs};
 
-use common::taking::{Says, Scene, asked, config, hex, ids, refused, service, take};
+use common::taking::{PATIENCE, Says, Scene, asked, config, hex, ids, refused, service, take};
 use common::{
     Counted, Lends, administrator, caller_from, caller_lending, connection_from, fixture, folder,
     rights_are_on, scanner, text, user,
@@ -1279,7 +1279,17 @@ fn the_message_before_the_removal_is_not_taken_by_a_real_endpoint_whose_caller_h
     // elsewhere, with the other end closed.
     let scene = Scene::new();
     let (guard, was_reached, go_on) = WaitsForTheTest::new();
-    let (server, log) = service(&scene, config(), |server| server.guarded_by(vec![guard]));
+    // With the service's own rights: whose rights open the file is not
+    // what this is about, and a caller that connects to a pipe of the
+    // tests the plain way lets the other end see who it is and no
+    // more. The service takes nothing for such a caller, which the
+    // first run of this test on Windows showed by never getting as
+    // far as the guards.
+    let config = Config {
+        scans_as: ScansAs::Itself,
+        ..config()
+    };
+    let (server, log) = service(&scene, config, |server| server.guarded_by(vec![guard]));
     let at = common::endpoint();
     let listener = warden_service::Listener::bind(&at.endpoint).unwrap();
     let stopper = warden_service::Stopper::new(&server, &at.endpoint);
@@ -1290,16 +1300,36 @@ fn the_message_before_the_removal_is_not_taken_by_a_real_endpoint_whose_caller_h
 
     let path = scene.file("large.bin", &fixture(3, 200_000));
     let mut raw = greeted(at.endpoint.connect().unwrap());
-    raw.send(&ClientMessage::QuarantineAdd {
-        id: 7,
-        path: text(&path),
-        past: Past::default(),
-        note: None,
-    })
-    .unwrap();
-    was_reached
-        .recv_timeout(Duration::from_secs(60))
-        .expect("the taking got as far as the guards");
+    // Asked until the taking has got as far as the guards. A file that
+    // was written a moment ago can be held by a resident antivirus,
+    // and the service does not wait for that: it answers, and the
+    // answer is read here, so that what stops the test is what the
+    // service said.
+    let started = std::time::Instant::now();
+    loop {
+        raw.send(&ClientMessage::QuarantineAdd {
+            id: 7,
+            path: text(&path),
+            past: Past::default(),
+            note: None,
+        })
+        .unwrap();
+        if was_reached.recv_timeout(Duration::from_secs(5)).is_ok() {
+            break;
+        }
+        let answer = raw.receive::<ServerMessage>().unwrap();
+        assert!(
+            matches!(
+                &answer,
+                ServerMessage::Error {
+                    code: ErrorCode::InUse,
+                    ..
+                }
+            ) && started.elapsed() < PATIENCE,
+            "the taking did not get as far as the guards: {answer:?}"
+        );
+        std::thread::sleep(Duration::from_millis(250));
+    }
     drop(raw);
     go_on.send(()).unwrap();
 
