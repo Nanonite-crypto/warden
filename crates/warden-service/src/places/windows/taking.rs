@@ -123,6 +123,12 @@ struct HeldFile {
     rights: Option<Arc<dyn Rights>>,
 }
 
+/// An error that says that another program has what was to be read:
+/// the kind by which whoever asked tells "in use" from "failed".
+fn busy(error: &io::Error) -> io::Error {
+    io::Error::new(io::ErrorKind::ResourceBusy, error.to_string())
+}
+
 /// What is said of something that another program holds back.
 fn held_back() -> io::Error {
     io::Error::new(
@@ -382,19 +388,33 @@ impl HeldFile {
         // A second opening, from the first and by no path. It has to
         // share deleting, because the first holds the right to delete;
         // the first goes on sharing reading alone.
+        //
+        // And it does not wait, like the two before it. A program can
+        // hold this stream alone in a way that has Windows ask it
+        // before anybody else gets the stream, and the file's own
+        // opening does not touch that: a review tried it, and without
+        // the word for not waiting this opening stood still for as
+        // long as the program liked, with the file held against
+        // everybody and a thread of the service with it.
         let opened = rights::with(self.rights.as_deref(), || {
             in_the_layer_below_sharing(
                 self.file.as_raw_handle(),
                 &name,
                 FILE_READ_DATA | SYNCHRONIZE,
                 FILE_SHARE_READ | FILE_SHARE_DELETE,
-                FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT,
+                FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_COMPLETE_IF_OPLOCKED,
                 OBJ_CASE_INSENSITIVE,
             )
         })?;
         let stream = match opened {
+            // Windows opened it and is still asking whoever holds it:
+            // nothing is read through that, and it is closed again.
+            Ok((_, STATUS_OPLOCK_BREAK_IN_PROGRESS)) => return Err(busy(&held_back())),
             Ok((stream, _)) => stream,
             Err(STATUS_OBJECT_NAME_NOT_FOUND) => return Ok(None),
+            Err(STATUS_SHARING_VIOLATION) => {
+                return Err(busy(&in_words(STATUS_SHARING_VIOLATION)));
+            }
             Err(status) => return Err(in_words(status)),
         };
         let mut content = Vec::new();

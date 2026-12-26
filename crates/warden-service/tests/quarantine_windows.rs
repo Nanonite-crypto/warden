@@ -437,6 +437,164 @@ fn a_file_that_a_program_holds_or_writes_to_is_not_waited_for() {
     assert!(!path.exists());
 }
 
+/// What a program holds that wants Windows to ask it before anybody
+/// else opens a file: a batch oplock, here on one stream of a file.
+/// It is held until this goes.
+#[allow(unsafe_code)]
+mod oplock {
+    use std::fs::File;
+    use std::io;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use std::ptr;
+
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_IO_PENDING, HANDLE};
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OVERLAPPED;
+    use windows_sys::Win32::System::IO::{DeviceIoControl, OVERLAPPED};
+    use windows_sys::Win32::System::Ioctl::FSCTL_REQUEST_BATCH_OPLOCK;
+    use windows_sys::Win32::System::Threading::CreateEventW;
+
+    pub struct Held {
+        // Closing the stream gives the oplock back, and the request
+        // that is still waiting ends with it.
+        stream: Option<File>,
+        event: HANDLE,
+    }
+
+    impl Held {
+        /// Asks for a batch oplock on what `path` names, which can be a
+        /// stream of a file.
+        pub fn on(path: &str) -> io::Result<Self> {
+            let stream = File::options()
+                .read(true)
+                .custom_flags(FILE_FLAG_OVERLAPPED)
+                .open(path)?;
+            // SAFETY: no attributes and no name; a handle comes back,
+            // or null.
+            let event = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
+            if event.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            // Windows writes into this when the request ends, whenever
+            // that is: it is never given back, which costs a test a few
+            // bytes and spares it the question of when it is safe to.
+            // SAFETY: a structure of numbers and one handle, for which
+            // all zeroes is a value.
+            let waiting: &'static mut OVERLAPPED =
+                Box::leak(Box::new(unsafe { std::mem::zeroed() }));
+            waiting.hEvent = event;
+            // SAFETY: the stream is open for requests that end later,
+            // the request takes and gives no buffer, and `waiting`
+            // lives for as long as the program.
+            let answered = unsafe {
+                DeviceIoControl(
+                    stream.as_raw_handle(),
+                    FSCTL_REQUEST_BATCH_OPLOCK,
+                    ptr::null(),
+                    0,
+                    ptr::null_mut(),
+                    0,
+                    ptr::null_mut(),
+                    ptr::from_mut(waiting),
+                )
+            };
+            let error = io::Error::last_os_error();
+            // The request ends when the oplock is broken. That it is
+            // still waiting is the oplock, held.
+            if answered == 0 && error.raw_os_error() == Some(ERROR_IO_PENDING as i32) {
+                Ok(Self {
+                    stream: Some(stream),
+                    event,
+                })
+            } else {
+                // SAFETY: the event is ours and is not used again.
+                unsafe { CloseHandle(event) };
+                Err(if answered == 0 {
+                    error
+                } else {
+                    io::Error::other("Windows answered the request at once, so no oplock is held")
+                })
+            }
+        }
+    }
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            drop(self.stream.take());
+            // SAFETY: the event is ours, and the request that named it
+            // has ended with the stream's handle.
+            unsafe { CloseHandle(self.event) };
+        }
+    }
+}
+
+#[test]
+fn a_program_that_holds_the_stream_beside_the_content_does_not_hold_up_the_service() {
+    // The mark of a file from the internet lies in a stream beside the
+    // content, and the service opens that stream from the file. A
+    // program can hold the stream alone, in the way that has Windows
+    // ask the holder before anybody else gets it, and the file's own
+    // opening does not touch that. A review found that the service
+    // waited there for as long as the program liked, with the file
+    // held against everybody. It does not wait: the file is in use.
+    let scene = Scene::new();
+    let (server, _log) = service(&scene, config(), |server| server);
+    let (mut alice, _a) = caller_from(&server, user("alice"));
+    let path = scene.file("marked.bin", &fixture(1, 4_000));
+    let stream = format!("{}:Zone.Identifier", text(&path));
+    fs::write(&stream, b"[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
+
+    // What looks at every new file has to have let go of the stream
+    // before an oplock is given for it.
+    let started = Instant::now();
+    let held = loop {
+        match oplock::Held::on(&stream) {
+            Ok(held) => break held,
+            Err(error) if started.elapsed() < PATIENCE => {
+                let _ = error;
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            Err(error) => panic!("no oplock on the stream: {error}"),
+        }
+    };
+    let asked_at = Instant::now();
+    let (code, why) = refused(alice.quarantine_add(text(&path), Past::default(), None));
+    let took = asked_at.elapsed();
+    say(&format!(
+        "a file whose stream beside the content another program holds with a batch oplock: answered after {} ms: {code:?}: {}",
+        took.as_millis(),
+        why.replace(&text(&path), "<the file>")
+    ));
+    assert_eq!(code, ErrorCode::InUse);
+    assert!(
+        why.contains("another program holds a part of it so that it cannot be read to be taken"),
+        "{why}"
+    );
+    assert!(
+        took < Duration::from_secs(3),
+        "the service waited {took:?} for whoever holds the stream"
+    );
+    assert_eq!(fs::read(&path).unwrap(), fixture(1, 4_000));
+    scene.the_store_holds_nothing();
+
+    // Let go, the file is taken, with its mark.
+    drop(held);
+    let taken = asked(&mut alice, &path, Past::default(), None).unwrap();
+    assert!(!path.exists());
+    let entries = entries_on_the_disk(&scene, &server);
+    let kept = entries
+        .iter()
+        .find(|entry| entry.id == taken.entry.entry)
+        .unwrap()
+        .windows
+        .clone()
+        .unwrap();
+    assert_eq!(
+        kept.zone_identifier,
+        Some(hex(b"[ZoneTransfer]\r\nZoneId=3\r\n"))
+    );
+}
+
 #[test]
 fn a_link_under_the_name_is_refused_and_a_junction_on_the_way_is_gone_through() {
     let scene = Scene::new();

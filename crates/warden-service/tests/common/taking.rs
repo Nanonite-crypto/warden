@@ -172,7 +172,8 @@ pub fn asked(
         match caller.quarantine_add(text(path), past, note.clone()) {
             Err(ClientError::Service { code, message })
                 if code == ErrorCode::InUse
-                    && message.contains("holds it so that it cannot be opened")
+                    && (message.contains("holds it so that it cannot be opened")
+                        || message.contains("holds a part of it so that it cannot be read"))
                     && started.elapsed() < PATIENCE =>
             {
                 std::thread::sleep(Duration::from_millis(250));

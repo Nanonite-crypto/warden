@@ -654,20 +654,23 @@ fn the_store_takes_no_more_than_its_limits_leave() {
 
     // What users put in is at most their share of the disk together:
     // two files of hers fit, and then a megabyte of his does not.
+    assert!((6 * MIB..7 * MIB).contains(&users_share));
     take(&mut alice, &scene.file("a1.bin", &megabytes(2, 3)));
     take(&mut alice, &scene.file("a2.bin", &megabytes(3, 3)));
     let his = scene.file("b1.bin", &megabytes(4, 1));
     let (code, why) = refused(asked(&mut bob, &his, Past::default(), None));
     assert_eq!(code, ErrorCode::OverALimit);
+    // He is not told how much is in there: that is the sum of what
+    // every user put in, and not his to know.
     assert_eq!(
         why,
         format!(
-            "\"{}\" was not taken: what users' requests have put into the quarantine may take {users_share} bytes of its disk together, has {}, and the file has {}; an administrator can remove entries",
+            "\"{}\" was not taken: the share of the quarantine's disk that users' requests may fill together does not have the room for this file of {} bytes; an administrator can remove entries",
             text(&his),
-            6 * MIB,
             MIB
         )
     );
+    assert!(!why.contains(&(6 * MIB).to_string()), "{why}");
     assert!(his.exists());
     // An administrator's request is not held to that share.
     take(&mut root, &scene.file("r1.bin", &megabytes(5, 3)));
@@ -1211,33 +1214,33 @@ fn what_a_cut_left_is_settled_inside_the_store_and_the_entry_says_that_the_file_
     let cut = scene.file("cut.bin", &fixture(1, 8_000));
     let early = scene.file("early.bin", &fixture(2, 8_000));
     let nobodys = scene.file("nobodys.bin", &fixture(3, 8_000));
+    let first = scene.file("first.bin", &fixture(4, 8_000));
     {
         // What a service that was cut off leaves: one taking of
-        // alice's after its copy was safe, one before its copy had its
-        // name, and an entry without the record of who asked, which a
+        // alice's after its copy had its name, one whose copy was
+        // whole and had not got its name yet, one right after its
+        // note, and an entry without the record of who asked, which a
         // service does not make.
         let (mut store, _) = Quarantine::open_keeping_to_itself(scene.store()).unwrap();
         let untouched = |_: &warden_quarantine::EntryInfo| -> Result<(), String> {
             panic!("the test cuts the taking off before the removal")
         };
-        store.interrupt_after(Step::EntryCommitted);
-        let mut open = File::open(&cut).unwrap();
-        let taken = store.add_handed(handed_as(&mut open, &cut, Some(("alice", false))), &mut {
-            untouched
-        });
-        assert!(
-            matches!(taken, Err(QuarantineError::Interrupted(_))),
-            "{taken:?}"
-        );
-        store.interrupt_after(Step::EntryWritten);
-        let mut open = File::open(&early).unwrap();
-        let taken = store.add_handed(handed_as(&mut open, &early, Some(("alice", false))), &mut {
-            untouched
-        });
-        assert!(
-            matches!(taken, Err(QuarantineError::Interrupted(_))),
-            "{taken:?}"
-        );
+        for (step, file) in [
+            (Step::EntryCommitted, &cut),
+            (Step::EntryWritten, &early),
+            (Step::Noted, &first),
+        ] {
+            store.interrupt_after(step);
+            let mut open = File::open(file).unwrap();
+            let taken = store
+                .add_handed(handed_as(&mut open, file, Some(("alice", false))), &mut {
+                    untouched
+                });
+            assert!(
+                matches!(taken, Err(QuarantineError::Interrupted(_))),
+                "{taken:?}"
+            );
+        }
     }
     {
         let (store, _) = Quarantine::open_keeping_to_itself(scene.store()).unwrap();
@@ -1248,13 +1251,17 @@ fn what_a_cut_left_is_settled_inside_the_store_and_the_entry_says_that_the_file_
     }
 
     let (server, log) = service(&scene, config(), |server| server);
-    // Nothing outside of the store was touched: all three files are
+    // Nothing outside of the store was touched: all four files are
     // where they were, whole.
     assert_eq!(fs::read(&cut).unwrap(), fixture(1, 8_000));
     assert_eq!(fs::read(&early).unwrap(), fixture(2, 8_000));
     assert_eq!(fs::read(&nobodys).unwrap(), fixture(3, 8_000));
-    // The log says what was found. The first opening above settled the
-    // taking that was cut early, so the service finds the other.
+    assert_eq!(fs::read(&first).unwrap(), fixture(4, 8_000));
+    // The log says what was found. The second opening above settled
+    // what was cut off, so the service finds the entries as they are:
+    // the two whose copies were whole, each with its mark, the one
+    // that is nobody's, and nothing of the taking that had only its
+    // note.
     let log = log.lock().unwrap().clone();
     assert!(
         log.iter().any(|line| line.starts_with("quarantine: entry ")
@@ -1264,30 +1271,39 @@ fn what_a_cut_left_is_settled_inside_the_store_and_the_entry_says_that_the_file_
     );
     assert!(
         log.iter()
-            .any(|line| line == "quarantine: the quarantine has 2 entries"),
+            .any(|line| line == "quarantine: the quarantine has 3 entries"),
         "{log:?}"
     );
 
-    // She is told of her entry, with its mark and what the mark means.
+    // She is told of her two entries, each with its mark and what the
+    // mark means. A whole copy is kept whether it had its name or not:
+    // whether its file is still at its place is not known to a store
+    // that does not go and look.
     let (mut alice, _a) = caller_from(&server, user("alice"));
     let (entries, notes) = alice.quarantine_list().unwrap();
     assert_eq!(notes, Vec::<String>::new());
-    assert_eq!(entries.len(), 1, "{entries:?}");
-    assert_eq!(entries[0].path, text(&cut));
-    assert!(entries[0].cut_off);
-    assert_eq!(
-        entries[0].notes,
-        [
-            "the taking was cut off after the copy was safe: the file may still be at its place, which the service does not go and look at"
-        ]
-    );
+    assert_eq!(entries.len(), 2, "{entries:?}");
+    let mut paths: Vec<&str> = entries.iter().map(|entry| entry.path.as_str()).collect();
+    paths.sort_unstable();
+    let mut expected = [text(&cut), text(&early)];
+    expected.sort_unstable();
+    assert_eq!(paths, expected);
+    for entry in &entries {
+        assert!(entry.cut_off, "{entry:?}");
+        assert_eq!(
+            entry.notes,
+            [
+                "the taking was cut off after the copy was safe: the file may still be at its place, which the service does not go and look at"
+            ]
+        );
+    }
     // Nobody but an administrator is told of the entry that is
     // nobody's, and an administrator is told what is so about it.
     let (mut bob, _b) = caller_from(&server, user("bob"));
     assert_eq!(bob.quarantine_list().unwrap().0, []);
     let (mut root, _r) = caller_from(&server, administrator("root"));
     let (entries, notes) = root.quarantine_list().unwrap();
-    assert_eq!(entries.len(), 2, "{entries:?}");
+    assert_eq!(entries.len(), 3, "{entries:?}");
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert!(
         notes[0].ends_with(": it has no record of who asked; it is shown to administrators only"),

@@ -234,6 +234,18 @@ impl Server {
         // 4. What is kept with it, the room, and the copy.
         let (kept, mut notes) = match held.kept_with() {
             Ok(kept) => kept,
+            // Another program holds a part of it, and that is not
+            // waited for: in use, like a file that is held as a whole.
+            Err(error) if error.kind() == std::io::ErrorKind::ResourceBusy => {
+                return caller.refuse(
+                    id,
+                    ErrorCode::InUse,
+                    &cannot(&format!(
+                        "another program holds a part of it so that it cannot be read to be \
+                         taken ({error})"
+                    )),
+                );
+            }
             Err(error) => {
                 return caller.refuse(id, ErrorCode::NotTaken, &not_told("what it is", &error));
             }

@@ -87,8 +87,10 @@ pub const ASKED_LAYOUT: u32 = 1;
 
 /// What an entry takes on the disk beyond its content, at most: its
 /// record, and the records that are kept with it. A request holds this
-/// much room on top of the file's size.
-const BESIDE_THE_CONTENT: u64 = 64 * 1024;
+/// much room on top of the file's size. The record has the mark of a
+/// file from the internet and its access rights in it, written as hex,
+/// and each can be tens of thousands of bytes.
+const BESIDE_THE_CONTENT: u64 = 512 * 1024;
 
 /// Why a file was not opened to be taken.
 #[derive(Debug)]
@@ -168,7 +170,11 @@ pub trait Held: Send {
     ///
     /// # Errors
     ///
-    /// If the system does not say what the open file is.
+    /// If the system does not say what the open file is. An error of
+    /// the kind [`io::ErrorKind::ResourceBusy`] says that another
+    /// program holds a part of the file that was to be read, such as
+    /// the stream beside its content: that is a file in use, and
+    /// nothing that failed.
     fn kept_with(&self) -> io::Result<(KeptWith, Vec<String>)>;
 
     /// The other names that lead to the file's content, written for a
@@ -682,12 +688,16 @@ impl Store {
                 .fold(0, u64::saturating_add);
             let share = room.total / 100 * limits.users_hundredths;
             if of_users.saturating_add(size) > share {
+                // How much is in there is the sum of what every user
+                // put in, and no user's to be told: the answer says
+                // that the share does not have the room, and no number
+                // but the file's own.
                 return Err(Refusal {
                     code: ErrorCode::OverALimit,
                     why: format!(
-                        "what users' requests have put into the quarantine may take {share} \
-                         bytes of its disk together, has {of_users}, and the file has {size}; \
-                         an administrator can remove entries"
+                        "the share of the quarantine's disk that users' requests may fill \
+                         together does not have the room for this file of {size} bytes; an \
+                         administrator can remove entries"
                     ),
                 });
             }
