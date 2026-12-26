@@ -120,6 +120,28 @@ pub enum QuarantineError {
         /// The folder.
         dir: String,
     },
+    /// Whoever was to put a file back for the quarantine said no, see
+    /// [`Quarantine::restore_handed`]. The entry is still there.
+    #[error("{path} was not put back: {why}")]
+    NotPutBack {
+        /// Where the file was to go.
+        path: String,
+        /// Why not, as whoever was to put it back said it.
+        why: String,
+    },
+    /// A file was put back by [`Quarantine::restore_handed`], and its
+    /// disk did not take its name for good. The file is there, and the
+    /// entry is too.
+    #[error(
+        "{path} is back, but that could not be written through to its disk ({why}), so its \
+         quarantine entry was kept"
+    )]
+    BackAndKept {
+        /// Where the file is.
+        path: String,
+        /// Why its name may not last, as whoever put it back said it.
+        why: String,
+    },
     /// The file that was handed over open could not be removed, so it was
     /// not quarantined, see [`Quarantine::add_handed`].
     #[error("{path} could not be removed, so it was not quarantined: {why}")]
@@ -259,6 +281,135 @@ pub const CUT_OFF: &str = "cut-off";
 pub struct CutOff {
     /// Where the file was, as the note of the operation had it.
     pub path: String,
+}
+
+/// The kind of record that a quarantine attaches to an entry whose
+/// putting back by [`Quarantine::restore_handed`] was cut off. The
+/// record is a [`PutBackCutOff`], as JSON.
+pub const PUT_BACK_CUT_OFF: &str = "put-back-cut-off";
+
+/// What is known of an entry whose putting back was cut off: a file may
+/// lie at the place under its name, whole, or in the folder of the
+/// place under the name that it was written under, whole or not. The
+/// entry is still there either way.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PutBackCutOff {
+    /// Where the file was being put, as whoever put it back said it.
+    pub path: String,
+    /// The name that the file had in the folder of that place while it
+    /// was written.
+    pub moment: String,
+    /// What whoever put it back kept about the place in a form of its
+    /// own: see [`BackTo::place`].
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub place: String,
+}
+
+/// Where a file is put back to by [`Quarantine::restore_handed`], as
+/// whoever puts it back says it. The quarantine goes to no place: it
+/// keeps these words, in its note of the operation and in the record
+/// of one that was cut off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BackTo<'a> {
+    /// The path of the file, for what is said and kept.
+    pub path: &'a str,
+    /// The name that the file has in the folder of that place until
+    /// it is complete: one that nobody could know beforehand, see
+    /// [`name_of_the_moment`].
+    pub moment: &'a str,
+    /// What whoever puts the file back keeps about the place in a
+    /// form of its own, to find it again without the path: a path
+    /// means what its names mean on the day. The quarantine does not
+    /// read it. Empty if there is nothing of the kind.
+    pub place: &'a str,
+}
+
+/// A name for a file while it is written into a folder, before it has
+/// its own: one that nobody can know beforehand, so that nothing can
+/// be put under it to wait for the file.
+///
+/// # Errors
+///
+/// If the system gives no random bytes.
+pub fn name_of_the_moment() -> io::Result<String> {
+    Ok(format!("{OF_THE_MOMENT}{}", hex::encode(&random::<16>()?)))
+}
+
+/// What every [`name_of_the_moment`] begins with.
+const OF_THE_MOMENT: &str = ".warden-restore-";
+
+/// Whether `name` is one that [`name_of_the_moment`] makes. Whoever
+/// removes what a putting back left behind goes by a name that has
+/// lain in a file since, and removes nothing that has another kind of
+/// name.
+#[must_use]
+pub fn is_a_name_of_the_moment(name: &str) -> bool {
+    name.strip_prefix(OF_THE_MOMENT).is_some_and(|random| {
+        random.len() == 32
+            && random
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    })
+}
+
+/// Why a file that was written is not back as [`PutsBack::finish`] was
+/// to leave it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotFinished {
+    /// The file is not back, and nothing is left of it: why.
+    NotBack(String),
+    /// The file is back under its name, and its disk did not take the
+    /// name for good: why. The entry is to stay, since the entry goes
+    /// from another disk, and two disks keep no order between them.
+    NotThrough(String),
+}
+
+/// What puts a file back for the quarantine: somebody who holds the
+/// folder that the file goes into, open, and makes the file by what
+/// they hold. The quarantine asks nothing by a name, and goes to no
+/// place outside its own folder.
+///
+/// The calls come in this order, each at most once: `make`, then
+/// `content` for as long as there is content, then `finish` if all of
+/// it was written and is what the entry's record says, or `give_up` if
+/// not.
+pub trait PutsBack {
+    /// Makes the file, empty, under the name of the moment that the
+    /// quarantine has noted. Nothing may have that name.
+    ///
+    /// # Errors
+    ///
+    /// Why it was not made. Nothing is left of it then.
+    fn make(&mut self, info: &EntryInfo) -> Result<(), String>;
+
+    /// Where the content goes: the file that was made.
+    fn content(&mut self) -> &mut dyn Write;
+
+    /// The content is written. Gives the file what was kept with it
+    /// and its name, and has the name written through to the file's
+    /// disk: the entry goes from the quarantine's disk after this, and
+    /// two disks keep no order between them.
+    ///
+    /// Returns what could not be put back, a sentence each.
+    ///
+    /// # Errors
+    ///
+    /// Why the file is not back as it was to be: see [`NotFinished`].
+    /// The entry stays in each case.
+    fn finish(&mut self, info: &EntryInfo) -> Result<Vec<String>, NotFinished>;
+
+    /// The content could not be written, or is not what the record
+    /// says: nothing of the file is to be left.
+    fn give_up(&mut self);
+}
+
+/// A file that was put back by [`Quarantine::restore_handed`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PutBack {
+    /// The record of the file.
+    pub info: EntryInfo,
+    /// What could not be put back, a sentence each.
+    pub notes: Vec<String>,
 }
 
 /// A file that is handed to the quarantine open, with what an entry
@@ -1005,6 +1156,117 @@ impl Quarantine {
         })
     }
 
+    /// Puts the file of the entry `id` back by the hand of `put`,
+    /// which holds the folder that the file goes into, and removes the
+    /// entry. `id` is an identifier in full, and `to` says where the
+    /// file goes, for what is said and kept.
+    ///
+    /// The quarantine reads the entry, checks its content against its
+    /// record on the way, and hands it to `put`: see [`PutsBack`] for
+    /// the order. The entry goes when `put` has said that the file is
+    /// back, under its name and on its disk. If the entry cannot be
+    /// removed then, the file is back all the same, and a note says
+    /// that the entry is still there.
+    ///
+    /// What is cut off is settled when the quarantine is next opened,
+    /// without a look at where the file was going: the entry is kept
+    /// and gets a record of the kind [`PUT_BACK_CUT_OFF`], which names
+    /// the place and the name of the moment.
+    ///
+    /// # Errors
+    ///
+    /// Fails if there is no such entry, if it is damaged, or if `put`
+    /// says no. The entry is still there in each case.
+    pub fn restore_handed(
+        &self,
+        id: &str,
+        to: &BackTo<'_>,
+        put: &mut dyn PutsBack,
+    ) -> Result<PutBack, QuarantineError> {
+        let path = to.path;
+        let Entry {
+            info,
+            file: entry_file,
+        } = self.entry(id)?;
+        journal::write(
+            &self.journal,
+            &Note::RestoreHanded {
+                id: info.id.clone(),
+                target: path.to_owned(),
+                moment: to.moment.to_owned(),
+                place: to.place.to_owned(),
+            },
+        )
+        .map_err(failed("cannot write to the quarantine's journal"))?;
+        self.reached(Step::Noted)?;
+
+        let not_back = |why: String| {
+            let _ = journal::remove(&self.journal, &info.id);
+            QuarantineError::NotPutBack {
+                path: path.to_owned(),
+                why,
+            }
+        };
+        if let Err(why) = put.make(&info) {
+            return Err(not_back(why));
+        }
+        let written = File::open(&entry_file)
+            .map_err(Problem::Io)
+            .and_then(|mut entry| {
+                // A reference to the place where the content goes is a
+                // place where content goes.
+                let mut out = put.content();
+                format::write_content(&mut entry, &info, &mut out)
+            });
+        if let Err(problem) = written {
+            put.give_up();
+            let _ = journal::remove(&self.journal, &info.id);
+            return Err(match problem {
+                Problem::Io(source) => QuarantineError::Io {
+                    context: format!("cannot write {path}"),
+                    source,
+                },
+                problem => QuarantineError::Damaged {
+                    file: entry_file.display().to_string(),
+                    problem,
+                },
+            });
+        }
+        self.reached(Step::RestoreWritten)?;
+
+        let mut notes = match put.finish(&info) {
+            Ok(notes) => notes,
+            Err(NotFinished::NotBack(why)) => return Err(not_back(why)),
+            // The file is back, and its name may not outlast a power
+            // cut. The entry stays, and nothing says "cut off": this
+            // was no cut, and whoever asked is told what there is.
+            Err(NotFinished::NotThrough(why)) => {
+                let _ = journal::remove(&self.journal, &info.id);
+                return Err(QuarantineError::BackAndKept {
+                    path: path.to_owned(),
+                    why,
+                });
+            }
+        };
+        self.reached(Step::RestoreCommitted)?;
+
+        // The file is back, whatever becomes of the entry: an error
+        // from here on would say that it is not.
+        match fs::remove_file(&entry_file) {
+            Ok(()) => {
+                sync_dir(&self.items);
+                self.forget_records_of(&info.id);
+            }
+            Err(error) => notes.push(format!(
+                "Its quarantine entry {} could not be removed ({error}), and is still there",
+                info.id
+            )),
+        }
+        self.reached(Step::EntryRemoved)?;
+        let _ = journal::remove(&self.journal, &info.id);
+        Ok(PutBack { info, notes })
+    }
+
     /// The entry with the identifier `id`, which is one in full. No
     /// other entry is read for it, so this is what a program asks that
     /// knows its entries and may not show every one to whoever asks:
@@ -1550,6 +1812,25 @@ impl Quarantine {
                     });
                     continue;
                 }
+                Some(Note::RestoreHanded {
+                    id,
+                    target,
+                    moment,
+                    place,
+                }) => {
+                    let (settled, keep_the_note) = self.recover_restore_handed(
+                        &id,
+                        &BackTo {
+                            path: &target,
+                            moment: &moment,
+                            place: &place,
+                        },
+                    );
+                    recovered.push(settled);
+                    if keep_the_note {
+                        continue;
+                    }
+                }
                 Some(Note::Restore { id, target, .. }) if self.keeps_to_itself => {
                     recovered.push(Recovered {
                         operation: Operation::Restore,
@@ -1763,6 +2044,47 @@ impl Quarantine {
                 operation: Operation::Quarantine,
                 id: id.to_owned(),
                 path: original.text.clone(),
+                outcome,
+            },
+            keep_the_note,
+        )
+    }
+
+    /// Settles a putting back by a hand that was cut off, without a
+    /// look at the place: if the entry is gone, the file had its name
+    /// and was on its disk before that. If it is there, it is kept and
+    /// says where a file may lie, whole under its name or under the
+    /// name of the moment.
+    fn recover_restore_handed(&self, id: &str, to: &BackTo<'_>) -> (Recovered, bool) {
+        let target = to.path;
+        let (outcome, keep_the_note) = if self.entry_path(id).exists() {
+            let marked = serde_json::to_vec(&PutBackCutOff {
+                path: target.to_owned(),
+                moment: to.moment.to_owned(),
+                place: to.place.to_owned(),
+            })
+            .map_err(|error| error.to_string())
+            .and_then(|record| {
+                self.attach(id, PUT_BACK_CUT_OFF, &record)
+                    .map_err(|error| error.to_string())
+            });
+            match marked {
+                Ok(()) => (Outcome::Marked, false),
+                Err(error) => (
+                    Outcome::LeftAlone(format!(
+                        "entry {id} is still in quarantine, and could not be marked as one whose putting back was cut off ({error})"
+                    )),
+                    true,
+                ),
+            }
+        } else {
+            (Outcome::Finished, false)
+        };
+        (
+            Recovered {
+                operation: Operation::Restore,
+                id: id.to_owned(),
+                path: target.to_owned(),
                 outcome,
             },
             keep_the_note,

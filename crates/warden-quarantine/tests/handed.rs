@@ -22,8 +22,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use warden_quarantine::{
-    CUT_OFF, CutOff, EntryInfo, Handed, KeptWith, Operation, Outcome, Quarantine, QuarantineError,
-    Reason, Recovered, RestoreOptions, Step,
+    BackTo, CUT_OFF, CutOff, EntryInfo, Handed, KeptWith, NotFinished, Operation, Outcome,
+    PUT_BACK_CUT_OFF, PutBackCutOff, PutsBack, Quarantine, QuarantineError, Reason, Recovered,
+    RestoreOptions, Step, is_a_name_of_the_moment, name_of_the_moment,
 };
 
 /// The kind of record that these tests keep with an entry.
@@ -700,4 +701,373 @@ fn two_files_are_taken_at_once() {
     assert_eq!(scene.in_the_store("attached").len(), 8);
     assert_eq!(scene.in_the_store("journal"), Vec::<String>::new());
     assert!(paths.iter().all(|path| !path.exists()));
+}
+
+/// Puts a file back as somebody would who holds its folder open: the
+/// file is made under the name of the moment, and gets its name at the
+/// end. A test can have it say no at one of its steps.
+struct IntoAFolder {
+    folder: PathBuf,
+    moment: String,
+    name: String,
+    file: Option<fs::File>,
+    asked: Vec<&'static str>,
+    says_no_at: Option<&'static str>,
+}
+
+impl IntoAFolder {
+    fn new(folder: &Path, moment: &str, name: &str) -> Self {
+        Self {
+            folder: folder.to_path_buf(),
+            moment: moment.to_owned(),
+            name: name.to_owned(),
+            file: None,
+            asked: Vec::new(),
+            says_no_at: None,
+        }
+    }
+}
+
+impl PutsBack for IntoAFolder {
+    fn make(&mut self, _info: &EntryInfo) -> Result<(), String> {
+        self.asked.push("make");
+        if self.says_no_at == Some("make") {
+            return Err("the folder does not take a file".to_owned());
+        }
+        let file = fs::File::options()
+            .write(true)
+            .create_new(true)
+            .open(self.folder.join(&self.moment))
+            .map_err(|error| error.to_string())?;
+        self.file = Some(file);
+        Ok(())
+    }
+
+    fn content(&mut self) -> &mut dyn std::io::Write {
+        self.file.as_mut().expect("the file was made")
+    }
+
+    fn finish(&mut self, info: &EntryInfo) -> Result<Vec<String>, NotFinished> {
+        self.asked.push("finish");
+        let written = self.folder.join(&self.moment);
+        if self.says_no_at == Some("finish") {
+            drop(self.file.take());
+            fs::remove_file(&written).unwrap();
+            return Err(NotFinished::NotBack(
+                "something has the name already".to_owned(),
+            ));
+        }
+        assert_eq!(fs::metadata(&written).unwrap().len(), info.size);
+        drop(self.file.take());
+        fs::rename(&written, self.folder.join(&self.name))
+            .map_err(|error| NotFinished::NotBack(error.to_string()))?;
+        if self.says_no_at == Some("the disk") {
+            return Err(NotFinished::NotThrough(
+                "the disk did not answer".to_owned(),
+            ));
+        }
+        Ok(vec!["Its owner could not be set back".to_owned()])
+    }
+
+    fn give_up(&mut self) {
+        self.asked.push("give up");
+        drop(self.file.take());
+        fs::remove_file(self.folder.join(&self.moment)).unwrap();
+    }
+}
+
+/// Where a file goes back to, as a test says it.
+fn to<'a>(path: &'a str, moment: &'a str) -> BackTo<'a> {
+    BackTo {
+        path,
+        moment,
+        place: "a place in a form of the test's own",
+    }
+}
+
+/// Takes the file at `path` into the quarantine, as whoever holds it
+/// would, and returns the entry's identifier.
+fn taken(quarantine: &Quarantine, path: &Path) -> String {
+    let mut open = fs::File::open(path).unwrap();
+    let entry = quarantine
+        .add_handed(handed(&mut open, path), &mut removing(path))
+        .unwrap();
+    entry.info.id
+}
+
+#[test]
+fn a_file_comes_back_through_a_hand_that_holds_its_folder_and_the_entry_goes() {
+    let scene = Scene::new();
+    let path = scene.file("back.bin");
+    fs::write(&path, content(11, 70_000)).unwrap();
+    let (quarantine, _) = scene.open();
+    let id = taken(&quarantine, &path);
+    assert!(!path.exists());
+
+    // Only by its whole identifier, as an entry is read.
+    let folder = path.parent().unwrap();
+    let mut put = IntoAFolder::new(folder, ".moment-1", "back.bin");
+    let by_a_part = quarantine.restore_handed(&id[..8], &to("somewhere", ".moment-1"), &mut put);
+    assert!(
+        matches!(by_a_part, Err(QuarantineError::NotFound(_))),
+        "{by_a_part:?}"
+    );
+    assert_eq!(put.asked, Vec::<&str>::new());
+
+    let back = quarantine
+        .restore_handed(&id, &to(&path.to_string_lossy(), ".moment-1"), &mut put)
+        .unwrap();
+    assert_eq!(put.asked, ["make", "finish"]);
+    assert_eq!(back.info.id, id);
+    assert_eq!(back.notes, ["Its owner could not be set back"]);
+    assert_eq!(fs::read(&path).unwrap(), content(11, 70_000));
+    assert!(!folder.join(".moment-1").exists());
+    // The entry is gone, with what was kept with it.
+    scene.holds_nothing();
+    assert!(quarantine.list().unwrap().entries.is_empty());
+}
+
+#[test]
+fn a_hand_that_says_no_keeps_the_entry_and_leaves_no_note() {
+    for at in ["make", "finish"] {
+        let scene = Scene::new();
+        let path = scene.file("kept.bin");
+        fs::write(&path, content(12, 9_000)).unwrap();
+        let (quarantine, _) = scene.open();
+        let id = taken(&quarantine, &path);
+
+        let folder = path.parent().unwrap();
+        let mut put = IntoAFolder::new(folder, ".moment-2", "kept.bin");
+        put.says_no_at = Some(at);
+        let refused = quarantine.restore_handed(&id, &to("the place", ".moment-2"), &mut put);
+        assert!(
+            matches!(
+                &refused,
+                Err(QuarantineError::NotPutBack { path, .. }) if path == "the place"
+            ),
+            "{at}: {refused:?}"
+        );
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            format!(
+                "the place was not put back: {}",
+                if at == "make" {
+                    "the folder does not take a file"
+                } else {
+                    "something has the name already"
+                }
+            )
+        );
+        // Nothing at the place, the entry with its record as it was,
+        // and nothing in flight.
+        assert_eq!(fs::read_dir(folder).unwrap().count(), 0, "{at}");
+        assert_eq!(scene.in_the_store("items").len(), 1);
+        assert_eq!(scene.in_the_store("attached").len(), 1);
+        assert_eq!(scene.in_the_store("journal"), Vec::<String>::new());
+        // And it comes back at the next try.
+        let mut put = IntoAFolder::new(folder, ".moment-3", "kept.bin");
+        quarantine
+            .restore_handed(&id, &to("the place", ".moment-3"), &mut put)
+            .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), content(12, 9_000));
+        scene.holds_nothing();
+    }
+}
+
+#[test]
+fn an_entry_whose_content_is_not_what_its_record_says_is_not_put_back() {
+    let scene = Scene::new();
+    let path = scene.file("damaged.bin");
+    fs::write(&path, content(13, 20_000)).unwrap();
+    let (quarantine, _) = scene.open();
+    let id = taken(&quarantine, &path);
+    // One byte of the content, changed where it lies.
+    let entry = scene
+        .store()
+        .join("items")
+        .join(&scene.in_the_store("items")[0]);
+    let mut bytes = fs::read(&entry).unwrap();
+    bytes[100] ^= 0x01;
+    fs::write(&entry, bytes).unwrap();
+
+    let folder = path.parent().unwrap();
+    let mut put = IntoAFolder::new(folder, ".moment-4", "damaged.bin");
+    let refused = quarantine.restore_handed(&id, &to("the place", ".moment-4"), &mut put);
+    assert!(
+        matches!(refused, Err(QuarantineError::Damaged { .. })),
+        "{refused:?}"
+    );
+    // The hand was told to leave nothing, and did.
+    assert_eq!(put.asked, ["make", "give up"]);
+    assert_eq!(fs::read_dir(folder).unwrap().count(), 0);
+    assert_eq!(scene.in_the_store("items").len(), 1);
+    assert_eq!(scene.in_the_store("journal"), Vec::<String>::new());
+}
+
+#[test]
+fn a_putting_back_that_is_cut_off_keeps_the_entry_and_says_where_a_file_may_lie() {
+    // After the note, after the content, and after the file has its
+    // name: the entry is there each time, and nothing at the place is
+    // looked at or touched when the quarantine is next opened.
+    for (step, left) in [
+        (Step::Noted, None),
+        (Step::RestoreWritten, Some(".moment-5")),
+        (Step::RestoreCommitted, Some("cut.bin")),
+    ] {
+        let scene = Scene::new();
+        let path = scene.file("cut.bin");
+        fs::write(&path, content(14, 6_000)).unwrap();
+        let folder = path.parent().unwrap().to_path_buf();
+        let id = {
+            let (mut quarantine, _) = scene.open();
+            let id = taken(&quarantine, &path);
+            quarantine.interrupt_after(step);
+            let mut put = IntoAFolder::new(&folder, ".moment-5", "cut.bin");
+            let cut =
+                quarantine.restore_handed(&id, &to(&path.to_string_lossy(), ".moment-5"), &mut put);
+            assert!(
+                matches!(cut, Err(QuarantineError::Interrupted(at)) if at == step),
+                "{cut:?}"
+            );
+            id
+        };
+        let there = |folder: &Path| -> Vec<String> {
+            let mut names: Vec<String> = fs::read_dir(folder)
+                .unwrap()
+                .map(|item| item.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        let before = there(&folder);
+        assert_eq!(before, left.into_iter().collect::<Vec<_>>(), "{step:?}");
+
+        let (quarantine, recovered) = scene.open();
+        assert_eq!(recovered.len(), 1, "{step:?}");
+        assert_eq!(recovered[0].operation, Operation::Restore);
+        assert_eq!(recovered[0].outcome, Outcome::Marked, "{step:?}");
+        assert_eq!(recovered[0].id, id);
+        assert_eq!(
+            recovered[0].to_string(),
+            format!(
+                "Restoring {} had been cut off. Entry {id} is still in quarantine, and what may lie at the place was not looked at",
+                path.display()
+            )
+        );
+        assert_eq!(there(&folder), before, "{step:?}");
+        let mark: PutBackCutOff =
+            serde_json::from_slice(&quarantine.attached(&id, PUT_BACK_CUT_OFF).unwrap().unwrap())
+                .unwrap();
+        assert_eq!(
+            mark,
+            PutBackCutOff {
+                path: path.to_string_lossy().into_owned(),
+                moment: ".moment-5".to_owned(),
+                place: "a place in a form of the test's own".to_owned(),
+            }
+        );
+        assert_eq!(quarantine.list().unwrap().entries.len(), 1);
+        assert_eq!(scene.in_the_store("journal"), Vec::<String>::new());
+        // The entry can be put back again, once what was left is out
+        // of the way, and its mark goes with it.
+        for name in before {
+            fs::remove_file(folder.join(name)).unwrap();
+        }
+        let mut put = IntoAFolder::new(&folder, ".moment-6", "cut.bin");
+        quarantine
+            .restore_handed(&id, &to(&path.to_string_lossy(), ".moment-6"), &mut put)
+            .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), content(14, 6_000));
+        scene.holds_nothing();
+    }
+}
+
+#[test]
+fn a_putting_back_that_is_cut_off_after_the_entry_went_is_over() {
+    let scene = Scene::new();
+    let path = scene.file("done.bin");
+    fs::write(&path, content(15, 6_000)).unwrap();
+    let folder = path.parent().unwrap().to_path_buf();
+    {
+        let (mut quarantine, _) = scene.open();
+        let id = taken(&quarantine, &path);
+        quarantine.interrupt_after(Step::EntryRemoved);
+        let mut put = IntoAFolder::new(&folder, ".moment-7", "done.bin");
+        let cut =
+            quarantine.restore_handed(&id, &to(&path.to_string_lossy(), ".moment-7"), &mut put);
+        assert!(
+            matches!(cut, Err(QuarantineError::Interrupted(Step::EntryRemoved))),
+            "{cut:?}"
+        );
+    }
+    assert_eq!(scene.in_the_store("journal").len(), 1);
+    let (quarantine, recovered) = scene.open();
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].outcome, Outcome::Finished);
+    assert_eq!(fs::read(&path).unwrap(), content(15, 6_000));
+    assert!(quarantine.list().unwrap().entries.is_empty());
+    scene.holds_nothing();
+}
+
+#[test]
+fn a_file_whose_name_its_disk_did_not_take_is_back_and_its_entry_is_kept() {
+    let scene = Scene::new();
+    let path = scene.file("both.bin");
+    fs::write(&path, content(16, 3_000)).unwrap();
+    let (quarantine, _) = scene.open();
+    let id = taken(&quarantine, &path);
+
+    let folder = path.parent().unwrap();
+    let mut put = IntoAFolder::new(folder, ".moment-8", "both.bin");
+    put.says_no_at = Some("the disk");
+    let kept = quarantine.restore_handed(&id, &to("the place", ".moment-8"), &mut put);
+    assert!(
+        matches!(&kept, Err(QuarantineError::BackAndKept { path, .. }) if path == "the place"),
+        "{kept:?}"
+    );
+    assert_eq!(
+        kept.unwrap_err().to_string(),
+        "the place is back, but that could not be written through to its disk (the disk did \
+         not answer), so its quarantine entry was kept"
+    );
+    // Both are there, and nothing is in flight: the next opening
+    // marks nothing.
+    assert_eq!(fs::read(&path).unwrap(), content(16, 3_000));
+    assert_eq!(scene.in_the_store("items").len(), 1);
+    assert_eq!(scene.in_the_store("journal"), Vec::<String>::new());
+    drop(quarantine);
+    let (quarantine, recovered) = scene.open();
+    assert_eq!(recovered, Vec::<Recovered>::new());
+    assert!(
+        quarantine
+            .attached(&id, PUT_BACK_CUT_OFF)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn a_name_of_the_moment_is_one_name_that_nobody_knows_beforehand() {
+    let first = name_of_the_moment().unwrap();
+    let second = name_of_the_moment().unwrap();
+    assert_ne!(first, second);
+    for name in [&first, &second] {
+        let random = name.strip_prefix(".warden-restore-").unwrap();
+        assert_eq!(random.len(), 32, "{name}");
+        assert!(random.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert!(is_a_name_of_the_moment(name), "{name}");
+    }
+    // And nothing else is taken for one.
+    for other in [
+        "",
+        "x.exe",
+        ".warden-restore-",
+        ".warden-restore-0123",
+        ".warden-restore-0123456789abcdef0123456789abcdeF",
+        ".warden-restore-0123456789abcdef0123456789abcdef0",
+        ".warden-restore-0123456789abcdef/123456789abcdef",
+        "a.warden-restore-0123456789abcdef0123456789abcdef",
+    ] {
+        assert!(!is_a_name_of_the_moment(other), "{other}");
+    }
 }

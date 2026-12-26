@@ -59,12 +59,33 @@ pub(crate) enum Note {
         /// The temporary name the file has until it is complete.
         partial: NotedPath,
     },
+    /// An entry was being put back by somebody who holds the folder
+    /// that the file goes into, open. What is cut off here is not
+    /// settled by going to that folder, for the reasons of
+    /// [`AddHanded`](Self::AddHanded).
+    RestoreHanded {
+        id: String,
+        /// Where the file was being put, as whoever put it back said
+        /// it.
+        target: String,
+        /// The name that the file has in the folder of that place
+        /// until it is complete: one that nobody could know
+        /// beforehand.
+        moment: String,
+        /// What whoever put it back keeps about the place in a form
+        /// of its own.
+        #[serde(default)]
+        place: String,
+    },
 }
 
 impl Note {
     pub(crate) fn id(&self) -> &str {
         match self {
-            Self::Add { id, .. } | Self::AddHanded { id, .. } | Self::Restore { id, .. } => id,
+            Self::Add { id, .. }
+            | Self::AddHanded { id, .. }
+            | Self::Restore { id, .. }
+            | Self::RestoreHanded { id, .. } => id,
         }
     }
 }

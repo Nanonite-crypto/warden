@@ -95,8 +95,11 @@ mod windows;
 pub use format::Problem;
 pub use guard::{AddOptions, Guard, Verdict};
 pub use info::{CIPHER, Cipher, EntryInfo, ExactPath, Reason, Stamp, Times, UnixMeta, WindowsMeta};
-pub use meta::KeptWith;
+pub use meta::{
+    KeptWith, attributes_to_make_with, give_back_after_name, give_back_before_name, zone_of,
+};
 pub use store::{
-    CUT_OFF, CutOff, Damaged, Entry, Handed, Listing, Operation, Outcome, Quarantine,
-    QuarantineError, Recovered, RestoreOptions, Restored, Step, default_dir,
+    BackTo, CUT_OFF, CutOff, Damaged, Entry, Handed, Listing, NotFinished, Operation, Outcome,
+    PUT_BACK_CUT_OFF, PutBack, PutBackCutOff, PutsBack, Quarantine, QuarantineError, Recovered,
+    RestoreOptions, Restored, Step, default_dir, is_a_name_of_the_moment, name_of_the_moment,
 };
