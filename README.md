@@ -785,14 +785,25 @@ same opening, and asks everything else of what it holds: where the
 file really is, who signed it, its content, its removal. A user sees
 that user's own entries and an administrator all, and somebody else's
 entry is answered as one that does not exist. The store has limits,
-so that one user cannot fill it for good. On CI's Windows the
+so that one user cannot fill it for good. Right before a file goes,
+the service tells its caller, and a caller that has gone away by then,
+because the command was ended with Ctrl+C, keeps its file. On CI's
+Windows the
 installed service took a file for a second user, refused one that the
 user may read and not delete, also through a junction that the user
 had made, and left a file of Windows and a boot driver where they
 were. Putting a file back, removing an entry, what starts a file and
 stopping a program are the steps after this one, and none is begun:
-until then nothing comes back out of this quarantine, and the review
-has not read the step yet.
+until then nothing comes back out of this quarantine.
+
+[A review read the step](docs/ROADMAP.md#the-review-of-the-first-step)
+and found two faults in it, each by trying. The name of a copy was not
+written through to its disk before the file was removed: with the
+quarantine on one disk and the file on another, a power cut at the
+wrong moment could have left neither. The same was so in the
+quarantine of phases 4 and 5, and both are mended. And a program could
+hold the service up by holding one small part of a file. Neither had
+shown in a test: no test cuts the power, and none had held that part.
 
 ## How this project is built
 

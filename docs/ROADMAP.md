@@ -331,7 +331,7 @@ follows is about that.
 | 1. A scan through the pipe | The service runs in a terminal, as whoever started it. `warden service scan <folder>` in a second terminal shows the scan's progress as it happens, and Ctrl+C cancels it in the service. On every system; nothing is installed | [Built](#the-first-piece-as-built) on 2026-12-17 |
 | 2. Installed, for a user without administrator rights | `warden service install` registers it with Windows. It runs as the system, and a terminal without administrator rights drives a scan. That scan sees what its user may see and nothing more | [Planned](#the-second-piece-as-planned) on 2026-12-22, in four steps. The first three are built: the service knows who is calling, it scans with the caller's rights, and `warden service install` has Windows run it as the system. The fourth is the criterion, clause by clause: [shown on CI](#the-fourth-step-so-far) but for one clause that waits for later pieces, and not yet run in the virtual machine |
 | 3. What outlasts a restart | History, settings, exclusions and schedules. A scan runs at its time with nobody logged on, and all of it is still there after a restart | [Planned](#the-third-piece-as-planned) on 2026-12-22, in five steps. [The first is built](#the-third-pieces-first-step-as-built): the service keeps its settings, with a record of who changed them, and the first setting is whether scans look inside archives. So is [the second](#the-third-pieces-second-step-as-built): every scan leaves two lines in a history, of which a user is shown that user's own scans and an administrator everybody's, and a scan that the end of the service cut off is there as one that did not finish. [The third](#the-third-pieces-third-step-as-built) is built but for the author's word on who may read its list: an administrator names folders that scans leave out, each for where it really is and for which folder it is, a scan says what it left out, and an entry ends when its folder is gone or replaced. [A review of it as built](#the-review-of-the-step-as-it-was-built) is worked in. [The fourth](#the-third-pieces-fourth-step-as-laid-out) is laid out, and a review has read it. [The first of its three parts](#the-first-part-of-it-as-built) is built, a mend of how the service opens a folder of the list. [The second](#the-second-part-of-it-as-laid-out), which a scan with the service's own rights needs, is built in its four steps: every scan through the service walks on what is open, and [nothing else in such a scan goes by a path](#the-fourth-step-of-it-as-built). Of the third, the scans on a schedule, [the first two of five steps are built](#the-third-part-of-it-so-far), on a branch of their own: a schedule as the service keeps it, and the requests that set one, take one back and show them. Nothing runs a schedule yet |
-| 4. A quarantine for the machine | The quarantine moves into the service, closed to ordinary users, with what starts a file as in phase 5. The file of a program that runs can be taken, because the service stops the program first | [Laid out](#the-fourth-piece-as-laid-out) on 2026-12-25 and [read by the review](#the-review-of-the-layout), whose points are in. Its first step, a trial of what Windows does, [has run on CI's Windows](#the-trial-as-run), and the layout is set right by it. [Taking a file and the list are built](#the-first-step-as-built), on a branch of their own, and run on CI's Windows with the installed service and a second user; the review has not read them yet. Putting a file back, removing an entry, what starts a file and stopping a program are not begun |
+| 4. A quarantine for the machine | The quarantine moves into the service, closed to ordinary users, with what starts a file as in phase 5. The file of a program that runs can be taken, because the service stops the program first | [Laid out](#the-fourth-piece-as-laid-out) on 2026-12-25 and [read by the review](#the-review-of-the-layout), whose points are in. Its first step, a trial of what Windows does, [has run on CI's Windows](#the-trial-as-run), and the layout is set right by it. [Taking a file and the list are built](#the-first-step-as-built), on a branch of their own, and run on CI's Windows with the installed service and a second user. [The review read them](#the-review-of-the-first-step) and found two faults, which are mended: the name of a copy was not on its disk before the file went, and one opening could be held up by a program. Putting a file back, removing an entry, what starts a file and stopping a program are not begun |
 
 **What it takes.**
 
@@ -5080,7 +5080,14 @@ programs without the rights: the rule of 2026-12-22.
    entry gets its name, and the entry and the folder that holds it
    are written through to the disk. From here on a copy is safe, and
    everything in the table of power cuts hangs on that order: the
-   copy is on the disk before the file goes.
+   copy is on the disk before the file goes. Windows has no call that
+   writes a folder through; there the copy is flushed once more
+   behind its rename, which has the file system write its log, and
+   the name is in the log. If the disk does not take that, the file
+   is not asked to go. The store and the file can lie on two disks,
+   and two disks keep no order between them:
+   [the review of the first step](#the-review-of-the-first-step)
+   found this missing, on a disk's image.
 5. If the caller asked for it: the programs that run from the file
    are stopped. See below.
 6. The file is removed, through the handle, in one of two ways,
@@ -5298,7 +5305,7 @@ So, in this piece:
 
 | What happens | What is where afterwards | What the service does at its next start |
 |---|---|---|
-| Power goes before the entry has its name | The file at its place, a piece of a copy in the store | Removes the piece. Nothing else was touched |
+| Power goes before the entry has its name | The file at its place, and in the store a copy without its name: half of one, or a whole one | Removes half a copy. A whole one is given its name and marked as in the next row: the service does not look whether the file is still at its place, and a whole copy is never removed without knowing that |
 | Power goes after the entry has its name, before the file is removed | The file at its place, and a whole copy in the store. On a file system without the newer way to remove, the file may be there without its read-only mark, which was taken off for the removal; the entry knows that it had one | Keeps the entry, and marks it: the file may still be at its place, and names the place. It removes nothing there |
 | Power goes after the file is removed | The copy in the store | Cannot tell this from the row above without looking outside, and does not look. The same mark |
 | Power goes while a file is put back, before it has its final name | The entry in the store, and a file under its name of the moment in the destination folder | Keeps the entry, and marks it with that folder and that name. Putting back again, by an administrator, replaces the leftover |
@@ -5307,6 +5314,14 @@ So, in this piece:
 | The disk is full, or a limit of the store is reached | The copy fails or is refused | Nothing: the piece of a copy is removed when it fails, and the file stays |
 | Another program holds the file so that it cannot be opened as in step 1 | Nothing was touched | Nothing. The answer says that the file is held open. With `--stop-program` the programs that run from the file are stopped first, as above; a program that only reads the file is not one of them |
 | The service is stopped in the middle | One of the rows above | The same as after a power cut |
+
+Two moments are smaller than the rows above. The note of a taking is
+cleared when the removal is set, and the file goes when what holds it
+is closed, right after: a power cut between the two leaves the file
+and an entry without a mark. And a removal that Windows had not yet
+written out to the file's disk is undone by a power cut, with the
+same result. In both the file is at its place and whole, the entry is
+there too, and nothing says so.
 
 A mark stays with its entry and is shown with it, to everybody who
 may see the entry: a user whose entry was cut off is told that the
@@ -5668,7 +5683,7 @@ begun: until they are built, an entry stays where it is.
 |---|---|---|
 | One handle from the opening to the removal, and nothing asked by the name in between | `places/windows/taking.rs`: the file is opened once, and what follows is asked of that handle or opened from it | On CI's Windows the openings that are made as the caller are counted: three for a file on the disk of Windows, which are the folder, the file and the stream beside its content. A link under the name is refused, and the installed service is asked for a file through a junction that the second user made. On the other systems, by their own means: a file that was written to since, or whose name leads elsewhere by now, does not go |
 | The caller's rights laid down again on every way out, before the store is touched | The rights are on for the length of one opening each, and whatever ends it lays them down, an error and a panic included. Nothing of the store is done with them on | Rights that count, in the place of a caller's: they cannot be taken on at the first opening or at the second, an opening panics with them on, and a caller's are not to be had at all, for whom nothing is opened with the service's. A stand-in around the system's side, the ones for the guards and the one for the disk each look that no rights are on when they are asked; the removal is asked right after the store has written the entry, on the same thread |
-| The entry and its folder written through before the removal; a refusal at the removal leaves neither an entry nor a changed file | `Quarantine::add_handed` in the quarantine's crate | At the moment of the removal a test finds the entry and its record on the disk under their names. A test stops the taking at each step. A removal that refuses leaves nothing in the store, the file as it was and its room given back |
+| The entry and its folder written through before the removal; a refusal at the removal leaves neither an entry nor a changed file | `Quarantine::add_handed` in the quarantine's crate. On Windows the name was not written through as this step was first built: [the review found it](#the-review-of-the-first-step), and it is mended | At the moment of the removal a test finds the entry and its record on the disk under their names. A disk that does not take the name, by a switch for tests, and the file is not asked to go. A test stops the taking at each step. A removal that refuses leaves nothing in the store, the file as it was and its room given back. No test cuts the power |
 | Somebody else's entry is answered as one that does not exist | `Store::entries` and `Store::entry` in the service | The same code, the same words and a count without it, in memory and by the second user at the installed service |
 | The limits hold when two requests come at once, and one large copy does not hold up another caller | `Store::reserve`: room is held from before the copy until the request has ended | Two requests at once against a limit that has room for one, and a second caller answered while the first one's copy is held up |
 | The choice between the two ways of removal in one place, with a test for each | `quarantine/removal.rs`, plain code over the answers of a handle | Ten tests with a stand-in for Windows, the answer 87 among them. On CI's Windows: a program that runs from the file, a second name with a program on it, a reader, a read-only file, and on FAT32 and exFAT the other way, with a reader and without |
@@ -5748,16 +5763,23 @@ building, and the review reads them with the step.
   store goes with the rest.
 
 **Of the layout's words about this step, not built.** *A caller that
-goes away in the middle.* The layout has such a request undone, and a
-copy that was begun removed. What is built carries the taking to its
-end: nothing looks whether the caller is still there before the
-answer is sent. So Ctrl+C at `warden service quarantine add` ends the
-command and not the taking, and the file is taken all the same, as
-the caller's entry, in the list and in the log: tried by hand, with a
-service in a terminal on Linux and a file of 300 MB. A scan notices that
-its caller is gone because the caller no longer takes the scan's
-progress; a taking sends none. Whether it should, for a large file,
-or the service should look at the pipe, is asked of the review.
+goes away in the middle* was not noticed as the step was first built.
+The layout has such a request undone, and a copy that was begun
+removed. What was built carried the taking to its end: nothing looked
+whether the caller was still there before the answer was sent. So
+Ctrl+C at `warden service quarantine add` ended the command and not
+the taking, and the file was taken all the same, as the caller's
+entry, in the list and in the log: tried by hand, with a service in a
+terminal on Linux and a file of 300 MB. A scan notices that its
+caller is gone because the caller no longer takes the scan's
+progress; a taking sent none.
+[The review's answer](#the-review-of-the-first-step) was one message
+to the caller right before the removal, and that is built since, as
+the first thing of the second step: `quarantine_removing`. A caller
+that is not there to take it keeps its file, and the copy is taken
+out again. A caller that leaves after it has a file that is taken.
+In memory and behind a real endpoint, a test has the caller go away
+while the guards look.
 `status` does
 not say how many entries carry the mark of a taking that was cut off.
 An administrator who looks at a marked entry is told what the mark
@@ -5785,6 +5807,148 @@ the content, and the service learns what a file is from the open
 file: what happens there was not tried. And a power cut between the
 copy and the removal, which the tests stand in for by stopping the
 taking at that step.
+
+#### The review of the first step
+
+On 2026-12-26 the review read the step at `9333f65`: the handler, the
+Windows side of the taking, the store, the choice of the removal and
+the guards in full, what the step changed in the quarantine's crate
+and in the service around it, and the two sections of the documents.
+It did not read the tests beyond their names, the command line, the
+messages or the other systems' side, and it did not run the step's
+code: its two experiments call Windows the same way from a script of
+its own, on a real Windows, as an administrator.
+
+Its word: the rule holds in the code that it read, the choice of the
+removal sits in one place, and somebody else's entry is a missing one
+in code, words and counts. Two things had to be mended before the step
+counts as done, and both are.
+
+**The copy's name was not on its disk before the file went.** The
+architecture said that the entry, its record and the folders that hold
+them are written through before the removal. On Windows that was not
+so: the content was flushed under its temporary name, the rename came
+after the flush, and for the rename nothing was done, because the
+code's own comment had it that Windows keeps a log and has no call
+for a folder. The log puts what happens on one disk in an order. With
+the store on the disk of Windows and the file on another disk or a
+stick, there is no order between the two. The review made a virtual
+disk of 64 MB with NTFS and read its raw image right after the last
+call, which is what a power cut leaves:
+
+| What was done | What the image had |
+|---|---|
+| Written, flushed, renamed, as built | The copy under its temporary name, no entry, and the note. Three runs of three |
+| The same, renamed with the word for writing through | The entry under its name |
+| Renamed, and then the file flushed | The entry under its name |
+
+The first line is the state in which the next start said "the copy
+never got its name", removed the copy and settled the taking as
+undone. Had the file's removal reached the other disk by then, both
+were gone, and the log said that nothing had been done. That the
+removal can be on the second disk at that moment the review did not
+try: it is reasoned, from two disks having two logs.
+
+Mended, in the quarantine's crate: the copy stays open over its
+rename and is flushed after it, which writes the name through, and
+the records' names with it; on the other systems the folder is
+written through, and that this fails counts now. If the disk does not
+take it, the copy is taken out again and the file is not asked to go.
+The older road by a path, of phases 4 and 5, had the same gap and has
+the same mend, and its way back has the mirror of it: a file that is
+put back is written through at its place before its entry goes. And a
+second belt, which the review asked for: at a start, a copy that is
+whole and has no name is not removed. The service's store gives it
+its name and marks it, like a copy that had its name. The worst that
+comes of that is an entry too many whose file is still at its place,
+which is what the mark is for. Half a copy is removed as before. The
+records that go with an entry are written before the copy now, so
+that a whole copy never lies there without them.
+
+**The stream beside the content was opened so that it could wait.**
+The folder and the file are opened with the word that does not wait
+for a program which holds an oplock. The stream with the mark of the
+internet was not, and a program can hold that stream alone: the
+file's own opening does not touch it. The review tried, with the
+service's access, sharing and options, from a second handle in one
+process:
+
+| Who holds the stream | The opening as it was built |
+|---|---|
+| Nobody | At once |
+| A batch oplock | The file opened, and the stream still waiting after six seconds. It came the moment the holder let go |
+| A filter oplock | At once |
+| A batch oplock, and the opening made with the word | Answered at once that Windows is still asking the holder, as at the other two openings |
+
+So a user's program could park a thread of the service for as long as
+it lived, with the file held against everybody. Mended: the word, and
+that answer is "in use", as is a stream that somebody has open and
+does not share. A test on Windows holds a batch oplock on the stream.
+The review went through the later openings as well, by reading: the
+one for the read-only mark comes after the file's own opening has
+broken what could hold it up, and a folder that another name lies in
+is opened for its attributes only.
+
+**What it said to the places where the building left the layout.**
+
+- *Two openings:* right. The folder that is held bridges the gap, the
+  file is opened once, and the content is what has to go into the
+  store.
+- *Guards that ask nothing by a name:* right. But the refusal for a
+  key that cannot be read stops every taking on a computer, so it has
+  to name the key, or nobody can repair it. It does now: the first
+  such service, and why.
+- *"Taken", with a note,* for a removal that cannot be taken back and
+  for a note that cannot be cleared: right. The file's end decides,
+  not the paperwork.
+- *The caller that goes away:* to be built with the second step and
+  not later. A user cannot get a file back without an administrator,
+  so Ctrl+C has to mean something. The small way: one message to the
+  caller right before the removal. If it cannot be sent, the file is
+  not removed, and the entry is taken out again by the road that is
+  there. Whoever leaves after that message has a file that is taken,
+  and the documents are to say so. Progress for a large file can come
+  with the app.
+- *Names that are refused:* fine for a path that somebody types. But
+  a scan that walks a folder can report a file with such a name, and
+  then nothing can take it. Before a scan's findings are handed to
+  the quarantine, the exact name has to get through, which the
+  opening by one name from an open folder can do.
+- *A file that a cloud keeps:* right.
+- *What is not built:* fine. The count of marked entries in `status`
+  goes with the second step.
+
+**For the way back**, from reading an entry. The record of who asked
+has a number for its layout that nothing looks at; for the list that
+is right, and the way back has to refuse a layout that it does not
+know. And the entry's own path and the record's are the same text
+when they are made: before anything is put back, they are to be
+compared, because the record lies beside the entry and is not under
+its digest.
+
+**Smaller things.**
+
+- The refusal over the users' share told a user how many bytes all
+  users have in the quarantine, which is a sum over other people's
+  entries. Mended: it says that the share does not have the room.
+- The share of 10 hundredths is for all users together, so one user
+  can fill it alone, with a few files that cost that user nothing,
+  and only an administrator empties it. The numbers were the
+  review's proposal, and it names the gap as its own: one user is to
+  have half of the share at most. Before a release, and not built.
+- A request held 64 KB of room beside a file's size. The record has
+  the mark of the internet and the access rights in it as hex, and
+  can be more. It holds 512 KB.
+- Two moments that are smaller than the rows of the table of power
+  cuts, and are in it now.
+- A file that Windows keeps encrypted for its user is read as that
+  user and lies in the store as its content: an administrator can
+  read it there. By reasoning, not tried, and said in the
+  architecture.
+
+**Next.** The way back may be built, the reading of entries with it.
+The review reads again when it is whole, before stopping a program is
+begun.
 
 ## Decisions
 
@@ -6005,6 +6169,10 @@ taking at that step.
 | 2026-12-26 | A file is taken into the service's quarantine through two openings that are made as the caller: the folder by the caller's path, and the file by its one name from the open folder, told to go through no link, as a scan opens a file that it reads. The layout had one opening of the whole path, of the file as what it is. An opening like that tells the parts of Windows that put a file's content together to stay out of the way, and the quarantine has to hold the content. The file is still opened once, with the right to delete in that opening, and nothing is asked by its name afterwards. [The first step, as built](#the-first-step-as-built) has this and the other places where the building left the layout. |
 | 2026-12-26 | The two guards of the service's quarantine ask nothing by a name. The one for files of Windows looks for no package, and the one for boot drivers compares where the held file really is, in full names, with what the registry says. `warden quarantine` asks by the path for both, so there are files that it leaves and the service takes: one that only its package vouches for, and a driver whose key writes short names. Neither was made for a test. |
 | 2026-12-26 | A taking through the service is answered as done from the moment the file is gone or is certain to go. A removal that was set and cannot be taken back, and a note of the store's journal that cannot be cleared after the removal, are each answered with the entry and a note, and not with an error: an error would say that the file is where it was. |
+| 2026-12-26 | The name of a copy is written through to the quarantine's disk before the file goes from its own, and the name of a file that is put back before its entry goes: on Windows by a flush of the file behind its rename, elsewhere by writing the folder through, and a disk that does not take it stops the operation there. The quarantine and the file can lie on two disks, which keep no order between them. [A review found](#the-review-of-the-first-step) that Windows was left to its own log for this, which holds for one disk only. It applies to the service's quarantine and to the user's own of phases 4 and 5. |
+| 2026-12-26 | At a start, a copy that is whole and has no name is not removed on the belief that its file is still at its place. The service's quarantine, which does not look outside its folder, gives it its name and marks it. The user's own looks at the place, removes the copy only if the file is there with this content, and names it otherwise. An entry too many is the price, and the mark says what is so. |
+| 2026-12-26 | Every opening that the service makes for a taking does not wait for a program that holds an oplock, the one of the stream beside the content included, and answers "in use". [The review held that stream](#the-review-of-the-first-step) and had a thread of the service wait for as long as it liked. |
+| 2026-12-26 | A caller that goes away during a taking is to be noticed by one message to the caller right before the removal, built with the way back: if it cannot be sent, the file stays and the entry is taken out again. Whoever leaves after that message has a file that is taken. The review's answer, after a trial by hand showed that Ctrl+C ended the command and not the taking. |
 
 ## Open decisions
 

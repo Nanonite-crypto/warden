@@ -139,7 +139,7 @@ What goes over it is frames, and in each frame one message.
 | `exclusions` | `exclusions`: the folders that scans leave out, each with how it stands at this moment and what there is to know about it. From a caller who may not: `needs_administrator` |
 | `exclude`: this folder | `exclusions`, as the list is after it, with the number that the folder got. From a caller who may not: `needs_administrator`, and nothing was changed |
 | `include`: the folder with that number | `exclusions`, as the list is after it, with the entry that was taken back |
-| `quarantine_add`: this file, the guards that it is waved past, and what a person said about why | `quarantined`: the entry that the file is now, how many other names lead to its content still, and to an administrator which. Or `error` with [the code of the reason](#the-quarantine-for-the-whole-computer) |
+| `quarantine_add`: this file, the guards that it is waved past, and what a person said about why | `quarantine_removing`, once, right before the file is removed, and then `quarantined`: the entry that the file is now, how many other names lead to its content still, and to an administrator which. Or `error` with [the code of the reason](#the-quarantine-for-the-whole-computer), without the first |
 | `quarantine_list` | The entries that are this caller's to know of, the oldest first, as `quarantine_part` as often as it takes, and `quarantine_list` with how many there were and what is to be known about the store |
 | `quarantine_info`: an entry, by its identifier or the beginning of it | `quarantine_info`: the entry. For one that is not this caller's to know of: `not_found`, as for an identifier that no entry has |
 | anything else | `error`, with a code for a program and a sentence for a person |
@@ -1773,7 +1773,8 @@ delete. So:
    the image of a disc refused the opening for deleting with the
    answer that Windows has for missing rights, so the volume is asked
    first, and the refusal says what is so. The opening does not wait
-   for a program that holds the file.
+   for a program that holds the file, and neither does the opening of
+   the stream beside its content, which a program can hold by itself.
 2. *Where it really is* and how many names it has, asked of what is
    open.
 3. *The guards* look at what is open: [below](#the-guards-handed-the-file-open).
@@ -1783,9 +1784,27 @@ delete. So:
    internet lies in a stream beside the content, which is opened from
    the file's own handle. With the entry goes a record of who asked,
    with which rights, by which path, and where the file really was, as
-   a volume and names. The entry, its record and the folders that hold
-   them are written through to the disk before the next step.
-5. *The removal*, through what is held. If the file does not go, the
+   a volume and names. The record is written first, then the copy,
+   and when the copy has its name, that name is written through to
+   the store's disk: by a flush of the copy behind its rename on
+   Windows, which has no call for a folder, and by writing the folder
+   through elsewhere. If the disk does not take it, the copy is taken
+   out again and the file is not asked to go. The store and the file
+   can lie on two disks, and two disks keep no order between them: a
+   file that is gone from one while its copy has no name on the other
+   would be a file that is lost.
+   [A review found](ROADMAP.md#the-review-of-the-first-step) that the
+   name was not written through on Windows as this was first built.
+5. *The caller is told* that the file goes now, in a message of its
+   own, `quarantine_removing`. That is how the service finds out
+   whether its caller is still there: a caller that has gone away does
+   not take the message, and then the file is not removed, and the
+   copy is taken out of the store again. So ending the command while
+   a large file is copied, with Ctrl+C for one, leaves the file where
+   it is. Ending it after that message does not: the file is taken,
+   and is in the list. A user cannot get a file back without an
+   administrator, which is why the moment has to be a clear one.
+6. *The removal*, through what is held. If the file does not go, the
    entry is taken out of the store again, and the file is where it
    was.
 
@@ -1894,7 +1913,7 @@ command line can say what to do about it:
 |---|---|
 | `not_with_these_rights` | Windows does not let this caller open the file for reading and for deleting |
 | `left_by_a_guard` | A guard left it. The message says which, and which word takes a file past it |
-| `in_use` | A program holds the file so that it cannot be opened, or uses it and Windows does not let it go |
+| `in_use` | A program holds the file so that it cannot be opened, or holds a part of it, such as the stream beside its content, or uses the file and Windows does not let it go |
 | `on_another_computer` | The file is on another computer |
 | `read_only_medium` | It lies on a medium that can only be read |
 | `too_large`, `no_room`, `over_a_limit` | The limits above |
@@ -1910,10 +1929,17 @@ command line can say what to do about it:
 | `quarantine-users.jsonl` | What users' requests changed in the quarantine, a line of JSON each, in the form of the record of who changed what. A record of its own, because a few thousand lines of users' files would push every line about an administrator out of the other, where an administrator's taking is written |
 
 After a start, what a run that was cut off left is settled inside the
-store's folder, and nothing outside of it is looked at: a copy that
-had not got its name is removed, and an entry that had is kept and
-marked, because its file may or may not be gone from its place. The
-entry says so to whoever may see it.
+store's folder, and nothing outside of it is looked at. Half a copy is
+removed. A copy that is whole is kept and marked, because its file
+may or may not be gone from its place: with its name, or given it
+then. A whole copy is never removed there, since nothing looks
+whether the file is still where it was. The entry says so to whoever
+may see it.
+
+A file that Windows keeps encrypted for its user is read as the
+caller, and lies in the store as its content, under the store's own
+cipher with the key beside it: an administrator can read it there.
+That follows from how the file is read, and no test has such a file.
 
 A service that is told to stop takes no more files, and lets go of the
 folder when the last taking has ended. `warden service uninstall`
@@ -1986,10 +2012,7 @@ no settings and no record on its own, and says what it found.
   into [it](#the-quarantine-for-the-whole-computer) and listed.
   Putting it back, removing an entry for good, stopping a program that
   runs from a file and removing what starts it are the steps after
-  this one, so until they are built an entry stays where it is. A
-  caller that goes away in the middle of a taking is not noticed
-  before the answer is sent: the taking is carried to its end, where
-  [the layout](ROADMAP.md#the-first-step-as-built) has it undone. The
+  this one, so until they are built an entry stays where it is. The
   record of what users changed in the quarantine is written and is not
   read back through the service. And a file whose name Windows reads
   as something else, with a dot or a space at its end, is refused as a

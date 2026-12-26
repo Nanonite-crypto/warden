@@ -160,7 +160,8 @@ command, every note that is still there is settled from what is on disk:
 
 | The program died | What the next command finds | What it does |
 |---|---|---|
-| while quarantining, before the copy had its final name | The file at its place, and a half-made copy | Removes the half-made copy. **Undone**: the file is where it was |
+| while quarantining, before the copy had its final name | The file at its place, and a copy without its name: half-made, or whole | Removes the copy. **Undone**: the file is where it was |
+| the same, and the file is not at its place | A whole copy without its name, and no file, or another one | Gives the copy its name: it is what there is of the file. **Finished**, or left with a sentence if another file has the place. Since the copy's name is written through before the file goes, see below, this should not come about. A whole copy is still not removed on that belief |
 | while quarantining, after the copy had its name | A whole entry, and the file still at its place, unchanged | Removes the file. **Finished**: what was asked for was a file out of harm's way |
 | the same, and something else has the file's place by now | A whole entry, and another file | Touches neither, and says so |
 | while restoring, before the file had its name | The entry, and a half-written file under a temporary name | Removes the half-written file. **Undone**: the entry is still there |
@@ -186,6 +187,18 @@ is removed only after that, and only if it is still the file that was
 copied: the same file, of the same size, not written to since. If it is
 not, the copy is thrown away and the file stays, with a message.
 
+The name itself has to be on the disk as well before the original goes.
+The quarantine and the file can lie on two disks, and each disk writes
+out what was done on it when it sees fit: there is no order between the
+two. Until 2026-12-26 the name was not written through on Windows, where
+a power cut could then leave the file gone from its disk and the copy
+without its name on the other, and the next command removed such a copy.
+[A review found it](ROADMAP.md#the-review-of-the-first-step) while it
+read the quarantine that the service keeps, on the image of a disk. The
+copy is flushed behind its rename now, and if the disk does not take
+that, the file is not touched. Putting a file back has the mirror of it:
+the file is written through at its place before its entry goes.
+
 Only one program has a quarantine open at a time; a second one waits. That
 is what lets a note be read as left behind by a run that died, and never as
 the work of one that is still going.
@@ -203,8 +216,12 @@ place, never lost and never there twice.
 That is a program that dies between two steps. A note that was itself cut
 short is covered too. What a power cut does to data that the system had
 not written to the disk yet is **not** tested. The code asks for every
-file to be on disk before it goes on, and on Unix for the folder entry as
-well; whether a given disk keeps that promise is outside its reach.
+file to be on disk before it goes on, and for the name of a copy and of a
+file that is put back as well: on Unix by writing the folder through, on
+Windows by a flush of the file behind its rename. A switch for tests has
+the disk refuse that, and the tests look that the file is then not
+touched. Whether a given disk keeps its promise is outside the code's
+reach, and no test cuts the power.
 
 ## What comes back
 
