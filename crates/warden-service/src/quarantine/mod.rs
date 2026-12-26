@@ -415,7 +415,11 @@ pub trait HeldFolder: Send {
     /// Makes a file in the folder under `name`, which nothing may
     /// have, to be written to. `info` is the record of the file that
     /// it is going to be: what a file has to be made with comes from
-    /// it.
+    /// it, and what it is to have before any content is written into
+    /// it. On Windows that is the mark of a file from the internet and
+    /// the access rights that the entry holds: a file is made with the
+    /// rights that its folder hands down, and what a power cut leaves
+    /// of it is not to lie there under those.
     ///
     /// # Errors
     ///
@@ -442,10 +446,9 @@ pub trait Made: Send {
     fn content(&mut self) -> &mut dyn io::Write;
 
     /// The content is all there: has it written out, and gives the
-    /// file what was kept with it and what it can have before it has
-    /// its name: its timestamps, and on Windows the mark of a file
-    /// from the internet. Returns what could not be put back, a
-    /// sentence each.
+    /// file its timestamps. Returns what could not be put back, a
+    /// sentence each, of this and of what the file got when it was
+    /// made.
     ///
     /// # Errors
     ///
@@ -464,10 +467,11 @@ pub trait Made: Send {
     /// made under.
     fn name(&mut self, name: &str, replace: bool) -> Result<(), NotMade>;
 
-    /// Gives the file what it can only get once it has its name, on
-    /// Windows the read-only mark and its access rights, and has the
-    /// system write the file and its name through to the disk.
-    /// Returns what could not be put back, a sentence each.
+    /// Gives the file what it gets when it has its name, on Windows
+    /// the read-only mark and its access rights once more, and has
+    /// the system write the file and its name through to the disk.
+    /// Returns what could not be put back, a sentence each: what is
+    /// said here of the access rights is what the file has.
     ///
     /// # Errors
     ///

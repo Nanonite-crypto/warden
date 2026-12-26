@@ -1730,18 +1730,21 @@ A user's own quarantine is a folder of that user's, and
 rights. The service keeps another, for the whole computer, in the
 folder of its state where the users of the computer are kept out, and
 a caller asks the service to put a file into it:
-`warden service quarantine add`, with `list` and `info` beside it.
-What is built is the first step of
+`warden service quarantine add`, with `list` and `info` beside it, and
+`restore` and `delete` for an administrator. What is built are the
+first two steps of
 [the piece of the roadmap that lays it out](ROADMAP.md#the-fourth-piece-as-laid-out):
-taking a file, and the list. Putting a file back, removing an entry,
-stopping a program and what starts a file are the steps after it.
+taking a file and the list, and putting a file back and removing an
+entry for good. Stopping a program and what starts a file are the
+steps after them.
 
-**The rule.** A file leaves its place with the rights of whoever asked,
-through something that is opened once. And the service's own rights
-change nothing outside the service's own folder, and open no file
-there. An antivirus that removes files for its callers with its own
-rights is a program that deletes on request whatever the system may
-delete. So:
+**The rule.** A file leaves its place, and comes back to one, with the
+rights of whoever asked, through something that is opened once. And
+the service's own rights change nothing outside the service's own
+folder, and open no file there. An antivirus that removes files for
+its callers with its own rights is a program that deletes on request
+whatever the system may delete, and one that puts files back with its
+own rights writes on request wherever the system may write. So:
 
 - The service opens the file *as the caller*, for reading and for
   deleting in the same opening. Whether a caller "could delete" a file
@@ -1750,6 +1753,10 @@ delete. So:
 - Everything after that is asked of what is open: where the file
   really is, who signed it, its content and what is kept with it, its
   removal. No path is read a second time.
+- A file comes back into a folder that the service opens *as the
+  caller* too, from the top of its volume down and through no link,
+  and is made by its one name from the folder that is held. Where a
+  file can be put is then Windows' answer to the caller as well.
 - That holds for an administrator too.
 
 **How a file is taken**, in the order in which the code does it
@@ -1775,6 +1782,9 @@ delete. So:
    first, and the refusal says what is so. The opening does not wait
    for a program that holds the file, and neither does the opening of
    the stream beside its content, which a program can hold by itself.
+   The removal at the end cannot be told not to wait, and is kept from
+   it another way:
+   [below](#a-program-that-is-asked-before-the-file-goes).
 2. *Where it really is* and how many names it has, asked of what is
    open.
 3. *The guards* look at what is open: [below](#the-guards-handed-the-file-open).
@@ -1806,7 +1816,8 @@ delete. So:
    administrator, which is why the moment has to be a clear one.
 6. *The removal*, through what is held. If the file does not go, the
    entry is taken out of the store again, and the file is where it
-   was.
+   was. That is so too when a program holds the file and does not let
+   go of it within three seconds.
 
 The system's side (`places/windows/taking.rs`, and
 `places/unix/taking.rs` for the service in a terminal on other systems)
@@ -1851,6 +1862,242 @@ names, an administrator is told, where the system names them, which
 Windows does of the open file; a user is told the number, because a
 name can lie in a folder that the user may not read.
 
+##### A program that is asked before the file goes
+
+A program can hold a file so that others go on reading it, and so that
+Windows asks the holder before the file is removed or given another
+name under it. Windows calls that an oplock for the handle. File
+servers hold files so for the computers that they serve, and so do
+programs that keep files open to be quicker with them: the holder is
+told, closes what it kept open, and the file goes. Windows waits for
+the holder's answer, and has no limit for it.
+
+An opening can be told not to wait for such a program, and every
+opening that the service makes for a caller is. A removal and a naming
+through what is held cannot be told so. And the opening of a file that
+is to be taken does not end such a hold, because the holder may go on
+reading: so the first call that waited was the removal, with the copy
+in the store already, for as long as the holder liked.
+
+Such a call is made with a watch beside it
+(`places/windows/waiting.rs`): a thread that, when the call has not
+come back after three seconds, tells Windows to give up what the
+calling thread is waiting for.
+[Microsoft documents](https://learn.microsoft.com/en-us/windows-hardware/drivers/ifs/breaking-oplocks)
+that a call which waits for a holder can be given up, and that it ends
+then with a word of its own. Nothing was done by a call that ended so:
+the file is where it was, the copy is taken out of the store again,
+and the answer is a file in use, with the programs that Windows names
+as having the file. A holder that lets go when it is told is waited
+for, and the file is taken.
+
+- *Three seconds* is the service's choice, and one number for every
+  such call. A program that answers at all answers in a moment, and
+  whoever asked can ask again.
+- *The watch gives up a call only while that call is not over.* The
+  calling thread says "over" and the watch gives up under one lock, so
+  the thread is still in the call then, or waiting for that lock.
+  Nothing that the request does afterwards is given up by the watch of
+  an earlier call.
+- *The watch is a thread of its own*, started before the call and
+  ended with it, and never started with a caller's rights on: a call
+  that needs them takes them on inside.
+- *It is the same for every call of the quarantine that Windows has
+  wait so*: the removal of a taking on both ways, and on the way back
+  the naming of the file, the removal of a file that is thrown away
+  and the removal of what a cut putting back left behind. The
+  emptying of a file that is thrown away is watched too. By
+  Microsoft's list it waits only for kinds of hold that nobody else
+  can have on a file while the service has it open, and a list that
+  was read is not a run.
+
+No run had shown the wait. After
+[a review found](ROADMAP.md#the-review-of-the-first-step) that the
+opening of the stream beside the content waited for a program that
+held it,
+[Microsoft's description](https://learn.microsoft.com/en-us/windows-hardware/drivers/ifs/irp-mj-set-information2)
+of which calls ask a holder first was read against every call that the
+quarantine makes, and it names the removal and the naming. Closing a
+file is on that list as a call that
+[never waits](https://learn.microsoft.com/en-us/windows-hardware/drivers/ifs/irp-mj-cleanup2).
+What CI's Windows did with a holder that never answers, with a call
+that nobody keeps from waiting beside each of the service's, is in
+[TESTING.md](TESTING.md#a-program-that-holds-a-file-and-is-asked-first).
+
+##### The way back
+
+Putting a file back and removing an entry are for a caller with an
+administrator's rights, whoever asked for the entry. Putting back is
+the strongest request there is: a file, with the owner and the access
+rights that it had, in a place of the caller's choosing. A caller
+without the rights is told so before any entry is looked up, in the
+same words whatever it named, so the answer says nothing about what is
+in the store. A user cannot get a file back without an administrator.
+
+**How a file is put back**, in the order in which the code does it
+(`server/returned.rs`):
+
+1. *The entry* is found, by its identifier or the beginning of it, and
+   held for this request: a second request for the same entry is told
+   that one is at it.
+2. *Where to.* The place that the entry's record has, as a volume and
+   names, which is where the file really was and not the path that its
+   caller once gave. Or the path that the request names, `--to`: its
+   folder is opened by that path as the caller, links gone through
+   because it is the caller's own path, and asked where it really is.
+   Two things are looked at before the record's place is gone by. The
+   record of who asked has a number for its layout, and one that this
+   program does not write is left to the Warden that wrote it, with a
+   place named or without: such a record may ask for more on the way
+   back than this program does. And the record lies beside the entry,
+   where the entry's own record lies under the entry's digest: the
+   two said the same place when they were made, and if they do not,
+   the place is not gone by and the request has to name one.
+3. *What an earlier putting back left behind*, if one was cut off, is
+   removed: see below.
+4. *The way.* The folder that is to hold the file is opened from the
+   top of its volume down: the top by the volume's own name, and each
+   folder by its one name from the folder above, as what it is, with
+   the caller's rights on. A link is opened as the link, asked what it
+   is, and ends the way: it is named in the refusal, and nothing
+   behind it is spoken to. That is the answer to a folder that
+   somebody swapped for a link since the taking, and the service's
+   log has it too, with who asked and for which entry. Every folder
+   of the way stays open until the file has its name.
+5. *The open folder is asked where it is*, and what has the file's
+   name in it. Something there is refused, unless it is a file and the
+   request says to replace it. A folder or a link is never replaced.
+6. *The file is made* in the open folder by one name, a name of the
+   moment that nobody could know beforehand, and only if nothing has
+   that name. On Windows it gets two things at once, before any
+   content: the mark of a file from the internet, without which the
+   way through the quarantine would take that mark off a file, and
+   the access rights that the entry holds for it, so that what is
+   written is under the original's rights from its first byte, as
+   far as the caller may give them. Then the
+   quarantine's crate writes the content into it and checks it
+   against the entry's record on the way: a file whose content is not
+   what was taken is thrown away again and not put back. Then its
+   times, through its handle.
+7. *It is given its name* within the same open folder, through its own
+   handle: without the word to replace, only if nothing has the name.
+   A naming that is refused, or that waits for
+   [a program that holds one of the two files](#a-program-that-is-asked-before-the-file-goes)
+   for longer than three seconds, changes nothing: the file is thrown
+   away again and the entry stays. Then, on Windows, the read-only
+   mark, and its access rights once more, which is where it is said
+   what could not be put back of them. And the file and its name are
+   written through to the disk.
+8. *The entry goes.* Its disk can be another than the file's, and two
+   disks keep no order between them: if the file's disk does not take
+   the name, the file is there and the entry is kept, and the answer
+   says both.
+
+The service hands the quarantine's crate something that makes the
+file (`quarantine::back`), as it hands it something that removes one
+at a taking. The crate goes to no place, and the system's side
+(`places/windows/returning.rs`, `places/unix/returning.rs`) does the
+openings.
+
+**What Windows is asked for on the way**, each with the caller's
+rights on:
+
+- No opening is made with the word for a program that may back files
+  up. With it, a caller that holds that privilege switched on would
+  pass every access right on the way. What an administrator may open
+  decides.
+- The folder that the file goes into is opened to have a file added,
+  so a caller that may not add one there is told before anything is
+  made, and without the word that shares deleting: nobody can remove
+  it or give it another name until the file has its name. The folders
+  above it are held by the one below each, since Windows gives no
+  other name to a folder while something in it is open. The top of a
+  volume is opened as everybody opens it.
+- The access rights are put back with the caller's rights on too,
+  though that is a call on a handle: Windows asks there whether
+  whoever is on the thread may make somebody the owner of a file, and
+  with the service's own rights on the answer would be the service's.
+  An owner that an administrator may not give stays the
+  administrator's, and a note says so.
+- They go on the file before its content, and not when it has its
+  name, where the quarantine of phases 4 and 5 puts them. That one
+  names a file by its path, which the rights of the original can
+  forbid. Here everything after the making goes through the one
+  handle, and a handle keeps what it was opened with whatever the
+  rights say afterwards: the content, the times, the naming, the
+  removal if it comes to that. Only the mark of the internet takes a
+  second opening, so it is made first.
+- In the place of a file: what has the name is looked at as what it
+  is, a read-only mark is taken off it through an opening of its own
+  and put back if the file stays after all, and the new file takes
+  the name. Between the look and the naming something else can get
+  the name. A folder there is refused by Windows itself. A link that
+  is put there in that moment is replaced as the link, and nothing is
+  written through it.
+- No call on the way waits for a program for as long as that program
+  likes. The file that is made is shared with nobody, so no program
+  reads or writes it while it is written. It can be found in its
+  folder all the same, and Windows lets a program open it without a
+  right to its content and hold it through that opening. So the
+  naming, and the removal of a file that is thrown away, are made
+  with [the watch](#a-program-that-is-asked-before-the-file-goes)
+  beside them, as the removal of a taking is. And the stream of the
+  mark is made by an opening that does not wait: if a program got
+  there first and holds it, in the moment between the making of the
+  file and that opening, the file comes back without the mark and a
+  note says so.
+- A file that is thrown away is emptied before it is removed, through
+  what is held. If it does not go, because a program holds it or for
+  another reason, what is left under the name of the moment has none
+  of the content, and the answer names it. Nothing in the store
+  remembers such a file: it is empty, and whoever asked was told.
+
+**Removing an entry** opens nothing outside the store, so it needs no
+rights of the caller's but to be an administrator. An entry file that
+cannot be used is no entry to anybody; an administrator is told that
+it is there, and removes it by its identifier in full.
+
+**What is cut off.** A putting back that the end of the service or of
+the power cuts off leaves the entry whole, and at the place nothing,
+or the file under its name of the moment, or the file under its own
+name. The next start settles it inside the store only, as for a
+taking: the entry gets a mark, which says where the file was going,
+as a path and as the folder that the system named, and which name it
+had while it was written. Nothing at the place is looked at then.
+
+What a cut leaves under the name of the moment is not emptied by
+anybody: it has what was written of the content, until the next
+putting back or a removal of the entry takes it away. Who can read it
+there is who could read the original. On Windows the access rights
+that the entry holds were put on the file before its content, as far
+as the caller could give them; an entry that holds none, of a file
+from a stick for one, has those of its folder, as it will have when it
+is back. On the other systems the file is made so that only its owner
+can read it, and gets the original's permission bits before its name.
+
+- The mark is shown with the entry to whoever may see the entry, and
+  `status` says how many entries have one. Where the file was going is
+  told to administrators only: it is an administrator's word, and can
+  name a folder that is not a user's to know of.
+- When an administrator looks at an entry with a mark,
+  `warden service quarantine info`, the service looks at the place
+  with that caller's rights, by the way that a file is put back, and
+  says what is there at that moment: nothing, a file of the entry's
+  size or of another, something else. It changes nothing, and it does
+  not read the file: a file of the entry's size is not said to be the
+  entry's file. The same for the mark of a taking that was cut off,
+  whose file may still be at its place.
+- The next putting back, and a removal of the entry, take away what
+  the cut left under the name of the moment: in the folder that the
+  mark names as the system named it, reached by the same way with the
+  same rights, and only a file whose name is one of the quarantine's
+  own making. A mark that only has a path, or names something else,
+  has nothing removed for it, and the answer says what may still lie
+  where.
+- A file that had its name already stays where it is. A second
+  putting back is then refused, because something is at the place,
+  and the administrator removes the entry.
+
 ##### The guards, handed the file open
 
 The two guards of `warden quarantine` look here too, each with its word
@@ -1885,8 +2132,10 @@ starts. Each is handed the file open and answers for what is held.
 | | A user | With an administrator's rights |
 |---|---|---|
 | Take a file | A file that Windows lets this caller open for reading and for deleting | The same, with the administrator's rights |
-| The list, and one entry | The entries that this user asked for without an administrator's rights: what the file was called, when, its size and hash, and the mark of a taking that was cut off | Every entry, with who asked and where the file really was |
+| The list, and one entry | The entries that this user asked for without an administrator's rights: what the file was called, when, its size and hash, and the marks of a taking or a putting back that was cut off | Every entry, with who asked and where the file really was; of an entry with a mark, where a file was being put back to and, asked for the one entry, what is at the place at that moment |
 | An entry that is somebody else's | The answer for an identifier that no entry has: the same code, the same words, and a count that leaves it out | |
+| Put a file back, remove an entry | Refused, in the same words whatever is named, before anything is looked up | Any entry, whoever asked for it |
+| How many entries there are, in `status` | How many are this user's to see, and how many of those have a mark | The same of all entries |
 
 At a service in a terminal every caller is its owner, and is told of
 all.
@@ -1913,12 +2162,26 @@ command line can say what to do about it:
 |---|---|
 | `not_with_these_rights` | Windows does not let this caller open the file for reading and for deleting |
 | `left_by_a_guard` | A guard left it. The message says which, and which word takes a file past it |
-| `in_use` | A program holds the file so that it cannot be opened, or holds a part of it, such as the stream beside its content, or uses the file and Windows does not let it go |
+| `in_use` | A program holds the file so that it cannot be opened, or holds a part of it, such as the stream beside its content, or uses the file and Windows does not let it go, or holds it so that Windows asks that program first and does not let go within three seconds |
 | `on_another_computer` | The file is on another computer |
 | `read_only_medium` | It lies on a medium that can only be read |
 | `too_large`, `no_room`, `over_a_limit` | The limits above |
 | `not_taken` | Something else that the message says: a cloud service keeps the file's content, the system did not say where the file is, or it answered the removal with something of its own, as for a drive that was taken out |
 | `not_found`, `bad_request`, `not_allowed`, `unavailable` | As for a scan: nothing is there, or a folder or a link; the path is none for the service; the caller's rights are not to be had; the service keeps no quarantine |
+
+And for the way back, where the entry is still in the store after
+each:
+
+| Code | What it means |
+|---|---|
+| `needs_administrator` | Putting back and removing take an administrator's rights |
+| `a_link_on_the_way` | A link is where a folder of the way should be. The message names it |
+| `something_there` | Something has the file's name at the place. A file is replaced with `--overwrite`, a folder or a link never |
+| `needs_a_place` | Where the file was is not known, or not gone by: the entry has no record of who asked, or the record does not say what the entry itself says. `--to` names a place |
+| `not_with_these_rights`, `in_use`, `read_only_medium`, `on_another_computer` | The caller may not add a file to the folder; another program holds a folder of the way, or holds the file that is to be replaced or the one that was written and does not let go within three seconds; the folder is on a medium that can only be read, or on another computer |
+| `not_found` | No entry begins so, or a folder of the way is not there, with its name |
+| `busy` | Another request is putting this entry back or removing it |
+| `not_put_back` | Something else that the message says: the content is not what the entry's record says, the record is of a layout that a later Warden wrote, the disk did not take the file, or the file is back and its disk did not take its name, so that the entry was kept |
 
 **What is on the disk.**
 
@@ -1926,6 +2189,7 @@ command line can say what to do about it:
 |---|---|
 | `quarantine` | The store, in the layout of every quarantine, by the crate that keeps one: an entry is the content under a cipher with its record behind it. A file `through-handles` marks it as a store that a program which works by paths does not open: `warden quarantine --dir` is turned away with a sentence. The service holds its lock for as long as it runs, and a service that finds it held starts without a quarantine and says so to every caller |
 | `quarantine\attached\<entry>.asked` | Who asked for the entry: the record that decides whose it is. It is on the disk before the entry has its name |
+| `quarantine\attached\<entry>.cut-off`, `<entry>.put-back-cut-off` | The marks of a taking and of a putting back that were cut off, made when the service next started |
 | `quarantine-users.jsonl` | What users' requests changed in the quarantine, a line of JSON each, in the form of the record of who changed what. A record of its own, because a few thousand lines of users' files would push every line about an administrator out of the other, where an administrator's taking is written |
 
 After a start, what a run that was cut off left is settled inside the
@@ -2891,3 +3155,5 @@ files instead, is this phase's question.
 - [Microsoft: OpenProcess](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-openprocess)
 - [Microsoft: security products and Windows Security Center](https://support.microsoft.com/en-us/kb/5011295)
 - [Microsoft: Scanner file system minifilter sample](https://learn.microsoft.com/en-us/samples/microsoft/windows-driver-samples/scanner-file-system-minifilter-driver)
+- [Microsoft: Breaking oplocks](https://learn.microsoft.com/en-us/windows-hardware/drivers/ifs/breaking-oplocks), with [the calls that ask a holder when something is set on a file](https://learn.microsoft.com/en-us/windows-hardware/drivers/ifs/irp-mj-set-information2) and [when a file is closed](https://learn.microsoft.com/en-us/windows-hardware/drivers/ifs/irp-mj-cleanup2)
+- [Microsoft: CIFS and SMB timeouts in Windows](https://learn.microsoft.com/en-us/archive/blogs/openspecification/cifs-and-smb-timeouts-in-windows)

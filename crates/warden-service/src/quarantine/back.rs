@@ -13,23 +13,27 @@
 //! The order, and what each step can leave behind:
 //!
 //! 1. *Made*, under a name that nobody could know beforehand, and only
-//!    if nothing has that name. Refused: nothing is there.
+//!    if nothing has that name. Refused: nothing is there. On Windows
+//!    the file gets two things at once, before any content: the mark
+//!    of a file from the internet, and the access rights that the
+//!    entry holds for it, so that what is written is under the
+//!    original's rights from its first byte.
 //! 2. *Written.* The quarantine checks the content while it goes
 //!    through. If it is not what the entry's record says, or the disk
 //!    does not take it, the file is thrown away again: emptied, and
 //!    then removed. If it does not go, what is left has none of the
 //!    content, and whoever asked is told its name.
-//! 3. *Dressed*, through its handle: its times, and on Windows the
-//!    mark of a file from the internet.
+//! 3. *Dressed*, through its handle: its times.
 //! 4. *Named*, within the folder that is held. Without the word to
 //!    replace, only if nothing has the name. With it, in the place of
 //!    a file, and never of a folder or of a link. Refused: the file is
 //!    thrown away again. A program that holds one of the two files so
 //!    that the system asks it first is waited for a few seconds and no
 //!    longer: that is a refusal too, of a file in use.
-//! 5. *Sealed*: what it can only get once it has its name, on Windows
-//!    the read-only mark and its access rights, and the file and its
-//!    name written through to its disk. The entry goes from another
+//! 5. *Sealed*: on Windows the read-only mark, and its access rights
+//!    once more, which is where it is said what of them could not be
+//!    put back; and the file and its name written through to its
+//!    disk. The entry goes from another
 //!    disk after this, and two disks keep no order between them: if
 //!    the disk does not take the name, the file is there and the entry
 //!    stays. Then the file is let go, before the entry is removed and

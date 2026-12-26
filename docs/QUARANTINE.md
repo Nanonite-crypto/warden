@@ -479,8 +479,10 @@ What the two guards do not cover:
 Everything above is about a user's own quarantine: a folder of the
 user who runs `warden quarantine`, used with that user's rights. The
 service of phase 6 keeps a second one, for the whole computer, in a
-folder that the users of the computer cannot read, and
-`warden service quarantine add` asks it to take a file.
+folder that the users of the computer cannot read.
+`warden service quarantine add` asks it to take a file, and in a
+terminal with administrator rights `restore` asks it to put one back
+and `delete` to remove an entry for good.
 [ARCHITECTURE.md](ARCHITECTURE.md#the-quarantine-for-the-whole-computer)
 describes it. What is the same and what is not:
 
@@ -492,8 +494,13 @@ describes it. What is the same and what is not:
 | How the file is taken | By its path, with a second look at whether the path still names the same file | Through one opening, for reading and deleting at once. Nothing is asked by the path afterwards |
 | The [guards](#the-guard) | Both, asking by the path | Both, handed the file open. They ask nothing by a name, so two kinds of file are left by `warden quarantine` and taken by the service: one that only its package vouches for, and a driver whose key writes short names. And where a key of the services cannot be read, the service leaves every file and says so, where `warden quarantine` goes by the keys that it could read |
 | A file with more names | Taken by the name that was given; the others stay, and nothing is said about them | The same, and the answer says how many others there are, and to an administrator which, with the exit code 4 |
+| A program that holds the file so that Windows asks it before the file goes | Waited for, as any program's removal waits: Windows has no limit for that, and Ctrl+C ends the command | Waited for three seconds, and then the file is in use: the service does not stand still for as long as somebody's program likes. The same on the way back, for the file that is to be replaced and for the one that is written |
 | What starts the file | Removed with it, put back with it | Not built yet |
-| Putting back, removing for good | Yes | Not built yet: an entry stays where it is |
+| Who puts a file back, and removes an entry for good | The user whose quarantine it is | A caller with an administrator's rights, whoever asked for the entry. A user is refused before anything is looked up, and cannot get a file back without an administrator |
+| Where a file goes back to | The path that it had, or the one after `--to` | Where the file really was when it was taken, as the system named the open file then, or the path after `--to` |
+| How the file is put back | Written beside the destination by its path, and renamed | Into a folder that is opened from the top of its volume down, each folder from the one above and through no link, with the caller's rights on: the file is made by one name from the folder that is held, and named within it. A link where a folder was is refused and named |
+| Something at the place | Refused; a file is replaced with `--overwrite`, a folder or a link never | The same |
+| A restore that was cut off | Settled by the next command, which looks at the place | Marked by the next start of the service, which looks at nothing outside the store. An administrator who asks for the entry is told what is at the place, and the next `restore` or `delete` takes away what was left there |
 
 The two do not share entries, and nothing moves from one to the other.
 
@@ -501,8 +508,8 @@ The two do not share entries, and nothing moves from one to the other.
 
 | | Comes with |
 |---|---|
-| A quarantine for the whole machine, in a folder that ordinary users cannot read | Begun in phase 6: [the service keeps one](#the-quarantine-that-the-service-keeps), a file can be taken into it and listed, and nothing comes back out of it yet |
-| Refusing to restore, on behalf of a user, to a place that user could not write to. A program with more rights than its user that restores through a link into a system folder is how antivirus products have been turned into a way of planting files. With the user's own rights there is nothing to gain | The Windows service (phase 6) |
+| A quarantine for the whole machine, in a folder that ordinary users cannot read | Begun in phase 6: [the service keeps one](#the-quarantine-that-the-service-keeps). A file can be taken into it and listed, and an administrator can put it back or remove its entry. What starts a file, and stopping a program that runs from it, are not built there yet |
+| Refusing to restore, on behalf of a user, to a place that user could not write to. A program with more rights than its user that restores through a link into a system folder is how antivirus products have been turned into a way of planting files. With the user's own rights there is nothing to gain | Answered in phase 6 by who may ask and how the folder is opened: [the service puts a file back](ARCHITECTURE.md#the-way-back) for administrators only, with the caller's rights and through no link. On the branch of that piece, not merged yet |
 | Quarantining a file that is in use. Windows does not let the file of a running program be removed, so today `add` fails for it: the copy is taken out of the quarantine again, and the error says that the file could not be removed. Stopping the program first takes the rights of a service | The Windows service (phase 6) |
 | Quarantine as the consequence of a scan. Today a person names the file | Later phases. The [guards](#the-guard) that had to come first are there |
 
