@@ -402,6 +402,7 @@ with made-up bytes in temporary folders:
 | The guard, with real files of Windows | Windows | Copies of `ntdll.dll`, which carries its signature, and of `whoami.exe`, which a catalogue lists: each stays, with the reason and the flag in the message, goes with the flag, and comes back byte for byte. The same file with one byte more goes without the flag, and so does a program that Microsoft signed as Microsoft Corporation |
 | The second guard, with made-up drivers | Everywhere | Of the entries of a survey, the drivers with the start "boot" and no others; a file is known as such a driver's however the entry writes its path, and a file that only begins the same way is not; several guards leave a file if one of them would |
 | The second guard, with a real entry | CI on Windows | A harmless file is put into the drivers folder of Windows and registered with `sc` as a driver with the start "boot", on a runner that is never restarted. In a temporary folder the service manager turns the same driver down, and takes it with the start "demand". The library knows the file in the drivers folder for the driver's and a file of the same name elsewhere for nobody's, and the entry goes and comes back as `sc` and `reg` showed it. Through `warden`, the file stays, with the driver's name and the flag in the message, and nothing is changed. The flag for files of Windows does not take it. Its own flag does, and the entry goes with it; a restore brings back the file and the entry as `sc` and `reg` showed it |
+| A file that is handed over open, and a quarantine that keeps to itself | Everywhere | What the service's quarantine stands on, 14 tests: a file is taken through what somebody else holds open and removes, and what was cut off is settled inside the quarantine's own folder. [The service's tests](#the-quarantine-for-the-whole-computer) have the table |
 
 Two things about the Windows tests.
 
@@ -4730,6 +4731,155 @@ refusals, and asked by the installed service, which is the system and
 no administrator: both are for before the piece's third step. And a
 power cut at any of these moments.
 
+### The quarantine for the whole computer
+
+The first step of the phase's fourth piece
+([ROADMAP.md](ROADMAP.md#the-first-step-as-built)): a caller's file
+goes into the quarantine that the service keeps, and the list.
+[ARCHITECTURE.md](ARCHITECTURE.md#the-quarantine-for-the-whole-computer)
+describes it. Nothing in these tests is malware: what is taken are
+files of harmless bytes that a test wrote, and the programs that hold
+a file are copies of the test's own program that sleep.
+
+| Where | Tests | What stands in | What they show |
+|---|---|---|---|
+| The quarantine's crate, on every system | 14 in `tests/handed.rs` | Nothing: a folder of the test's own | A file that is handed over open is on the disk with its records, under their names, at the moment it is asked to go. A file that does not go, a content that goes on after the most that is taken, one that cannot be read to its end, one that is not what a guard read: nothing is left in the store. The taking stopped at each of its four steps, and what the next opening makes of it, inside the store's folder only. A file that is gone is taken whatever becomes of the note about it. A store that keeps to itself turns away a program that works by paths, and does not wait for another program that has its folder |
+| The service in memory, on every system | 18 in `tests/quarantine.rs` | The caller, who it is and its rights, which count how often they are taken on; the guards; the disk's room; and a watcher around the system's side that looks, at each of its calls, that no rights are on | Who is told of what, and that somebody else's entry is answered as one that does not exist, in code, words and counts. The guards and the words past them. The limits, each, and two requests at once against a limit that has room for one. That one request's copy does not hold up another caller. A removal that refuses. Rights that cannot be taken on at the first opening or the second, and an opening that panics with them on. What a cut left, after a new start. A list of 200 entries with long paths, in parts |
+| The choice between the two ways of removal, on every system | 10 in `quarantine/removal.rs` | Windows: a handle that answers as the test says | Each turn of the choice: the newer way and nothing else, the one refusal and only then the question for names, a Windows that answers 87, the other way with the read-only mark, a reader there, a question that failed, a mark that cannot be put back, and a removal that cannot be taken back |
+| The other systems' side | 5 in `places/unix/taking.rs` | Nothing | A link, a folder and nothing are not held. The name goes from the folder that is held. A file that was written to since, or whose name leads elsewhere by now, does not go |
+| The guards, on every system | 4 in `quarantine/guards.rs` | The registry, for one of them | Each guard has the word that the command line has for it. What the guard for boot drivers says, by what the registry said: a driver's file in whatever case its place is written, a name that only begins like a driver's, a key that writes short names, which is not known, and one key that could not be read, after which every file stays |
+| The protocol and its caller's half | 1 in `message.rs`, 2 in `client.rs` of `warden-ipc` | The service | The three requests and their answers travel under the names that the document gives. A list in parts is put together, and one that lost a part is not shown as the whole |
+| The command line, on every system | 3 in `tests/service.rs` of `warden-cli` | For two of them nothing: a service in the test, with a guard and a disk of the test's own. For the third, a program in the service's place | `add`, `list` and `info` as a person uses them, with `--json`, the exit code 4 for a file with a second name, the word past a guard, a path with `..` in it, and what to do about a refusal, said once. A service that keeps nothing says so. And text from the other end cannot rewrite the terminal |
+| CI's Windows, the real calls | 8 in `tests/quarantine_windows.rs`, one of them with disks that Windows makes, under `WARDEN_DISK_TESTS` | The caller and its rights. The files, the programs and the media are real | Below |
+| CI's Windows, [installed](#the-installed-service) | 1 in `tests/installed_quarantine.rs`, under `WARDEN_SERVICE_INSTALL_TESTS` | Nothing | Below |
+
+**The command line's test found a fault.** The identifier of an entry
+was printed as the other end sent it, and every other text of an entry
+was made safe first. A program in the service's place could have
+written to the terminal through it. It is made safe like the rest
+since, and the test that sends an escape in every text of an entry
+holds that.
+
+#### On a Windows, with the real calls
+
+`tests/quarantine_windows.rs` has the service in memory and everything
+else real: it asks of what was built what
+[the trial](#what-windows-lets-tried-for-the-quarantine) had asked of
+Windows before anything was built. What it printed on CI's Windows, a
+Server 2025, in the run of `9333f65`, with the folders of the test
+shortened:
+
+```
+a file that another program holds and shares with nobody: InUse: "<the file>" was not taken: another program holds it so that it cannot be opened to be taken (The process cannot access the file because it is being used by another process. (os error 32))
+a file that another program has open to write, and shares with everybody: InUse: "<the file>" was not taken: another program holds it so that it cannot be opened to be taken (The process cannot access the file because it is being used by another process. (os error 32))
+a symbolic link under the name: NotFound: "<the folder>\link.bin" was not taken: it is a link, and a link is not gone through: name the file itself
+a file behind a junction on the way: taken; called <scene>\way\target.bin, really at <scene>\files\target.bin
+a file that program 9668 only reads: taken; its name is listed afterwards: false; a new file under the name: made
+`compact /c` on a file ended well, attributes 0x820; taken: 400000 bytes, the content's hash: true
+`compact /c /exe:xpress4k` on a file ended well, attributes 0x20; taken: 400000 bytes, the content's hash: true
+openings with the caller's rights on: 3 for a plain file, 3 for a read-only one
+kept with a plain file: attributes 0x20, access rights: true, mark of the internet: false
+kept with a file from the internet: the mark, 61 bytes; with a read-only file: attributes 0x21
+a file that a program runs from, program 4660: InUse: "<the file>" was not taken: it could not be removed from its place: a program uses it; the program that Windows names as having the file: 4660
+the same file after the program's end: taken at try 1, 25838592 bytes
+a file with two names, a program running from the one that was not given: InUse: "<the file>" was not taken: it could not be removed from its place: a program uses it; the program that Windows names as having the file: 9392
+the same after the program's end: taken at try 1; other names: 1; named to an administrator: 1
+[fat32] a plain file: taken with 2 openings as the caller; notes: ["its file system (FAT32) keeps no mark of where a file came from, so none was there to keep", "its file system (FAT32) keeps no owner and no access rights for a file, so none were there to keep"]
+[fat32] a read-only file: taken with 3 openings as the caller
+[fat32] a read-only file that program 1364 reads: InUse: "<the file>" was not taken: it could not be removed from its place: a program uses it; the program that Windows names as having the file: 1364
+[fat32] the same after the reader's end: taken at try 1
+[exfat] a plain file: taken with 2 openings as the caller; notes: ["its file system (exFAT) keeps no mark of where a file came from, so none was there to keep", "its file system (exFAT) keeps no owner and no access rights for a file, so none were there to keep"]
+[exfat] a read-only file: taken with 3 openings as the caller
+[exfat] a read-only file that program 6248 reads: InUse: "<the file>" was not taken: it could not be removed from its place: a program uses it; the program that Windows names as having the file: 6248
+[exfat] the same after the reader's end: taken at try 1
+[a disc with UDF] a file: ReadOnlyMedium after 1 opening as the caller: "<the file>" was not taken: it lies on a medium that can only be read, so it cannot be removed from there
+```
+
+So, on that Windows:
+
+- *One opening of the file.* Three openings are made as the caller
+  for a file on NTFS: the folder, the file, and the stream beside its
+  content. Two on FAT32 and exFAT, where there is no stream, and three
+  for a read-only file there, the third being the one that takes the
+  mark off. One on a disc: the folder, whose volume says that it can
+  only be read, and the file is not asked for.
+- *A program that runs from the file keeps it*, by the name that was
+  given and by another name, and is named in the refusal. After its
+  end the file went at the first try.
+- *A program that only reads the file does not keep it* on NTFS: the
+  file is taken, its name is gone at once, and a new file can take
+  the name. On FAT32 and exFAT such a reader does keep it: the removal
+  is taken back, the read-only mark is on the file again, and the
+  refusal names the reader.
+- *A file that another program holds or writes to is not waited for*:
+  refused as in use, each.
+- *A link under the name is refused, and a junction on the way is gone
+  through*: the entry has the path as it was given and, for an
+  administrator, where the file really was.
+- *What Windows keeps with a file is in the entry*: its attributes,
+  its access rights, and the mark of a file from the internet with the
+  bytes that were written.
+- *A file that Windows keeps compressed is taken as its content*, in
+  each of the two ways that `compact` has. After the first the file's
+  attributes say that it is compressed. After the second, the one for
+  programs, they say nothing of it, so that the file was compressed
+  there is `compact`'s own word: it ended well.
+
+#### With the installed service
+
+`tests/installed_quarantine.rs` installs the service as
+`tests/installed.rs` does, makes the second user, and takes all of it
+off again. Nothing stands in for anything: the service is the system,
+the callers are the test, which has an administrator's rights, and a
+user without them, and the guards are the two of the computer. What it
+printed in the same run:
+
+```
+the second user's file, in a folder where users may change what is there: taken as 30000 bytes; told who asked: false, told where it really was: false
+a file that the second user may read and not delete: NotWithTheseRights: "<places>\closed\not-theirs.bin" was not taken: the system does not let this caller open it for reading and for deleting (Access is denied. (os error 5)), and the service opens it with the caller's own rights and no others: a file that the caller could not delete is not taken for the caller
+the same file through a junction that the second user made (mklink ended with 0): NotWithTheseRights: "<places>\open\way\not-theirs.bin" was not taken: the system does not let this caller open it for reading and for deleting (Access is denied. (os error 5)), and the service opens it with the caller's own rights and no others: a file that the caller could not delete is not taken for the caller
+the second user asks for an administrator's entry: NotFound: there is no quarantine entry <its identifier>
+`warden service quarantine add` as the second user ended with 0:
+Quarantined  <places>\open\theirs-too.bin
+  entry      d1610e344eb348d6
+  taken      2026-12-26T10:29:27.677Z
+  sha256     e9712d000349f1fb477fd3b106af87965bf0c2a7be142993d28bf704dfb53b97 (30,000 bytes)
+a copy of kernel32.dll: LeftByAGuard: "<places>\open\copy-of-kernel32.dll" was left where it is: it is part of the operating system (signed for Microsoft Windows, found in the file itself); --even-if-signed-by-windows takes it all the same
+a copy of cmd.exe: LeftByAGuard: "<places>\open\copy-of-cmd.exe" was left where it is: it is part of the operating system (signed for Microsoft Windows, found in a catalogue of Windows); --even-if-signed-by-windows takes it all the same
+a copy of notepad.exe: LeftByAGuard: "<places>\open\copy-of-notepad.exe" was left where it is: it is part of the operating system (signed for Microsoft Windows, found in a catalogue of Windows); --even-if-signed-by-windows takes it all the same
+2 of the 3 copies were known by a catalogue, which the guard asks by the content of what it holds, and by no name
+the file of a driver that is loaded at boot: LeftByAGuard: "C:\Windows\System32\drivers\wardentest.sys" was left where it is: Windows loads it as the driver WardenTestBootDriver while it starts; --even-if-loaded-at-boot takes it all the same
+the same with the word for it: taken, 20248576 bytes, really at C:\Windows\System32\drivers\wardentest.sys
+the service's log has 6 takings
+uninstalled with what it kept; left: [("C:\\ProgramData\\Warden\\quarantine", "the quarantine holds entries, and files that were taken are not removed with the service"), ("C:\\ProgramData\\Warden", "something is still in it, and a folder is removed only when it is empty")]
+```
+
+| What the test does | What it asserts |
+|---|---|
+| As an administrator, has a file taken | It is gone, and the answer says who asked and where it really was |
+| As the second user, has a file taken in a folder where users may change what is there | It is gone. The answer says neither who asked nor where the file really was |
+| As the second user, asks for a file that users may read and not delete | Refused with `not_with_these_rights`, and the file is as it was: the service could have removed it, and opens it with the user's rights |
+| Has the second user make a junction to that file's folder, in a folder of the user's own, and ask for the file through it | The same refusal. Asked the same way by an administrator, it is taken, and the entry says where the file really was: the path was no obstacle, the rights were |
+| Asks for the list as each | The user is told of the user's one entry. The administrator is told of all, the oldest first, with who asked for the user's and with which rights |
+| As the second user, asks for the administrator's entry by its identifier, and for an identifier that no entry has | The same code and, but for the identifier, the same words |
+| Has the second user start `warden service quarantine add`, `list` and `info` | The file is taken, with the exit code 0. The list has the user's entries and not the administrator's, and no line about who asked. The administrator's entry is "no quarantine entry" to `info`, with the exit code 2 |
+| Asks for copies of three files of Windows, outside of Windows' folder: `kernel32.dll`, `cmd.exe` and `notepad.exe` | Each is left by the guard, with its word in the answer, which also says how the file was known. In this run one carried its signature and two were named in a catalogue of Windows, which the guard asks by the content of what it holds. With the word, a copy is taken |
+| Registers a driver that Windows would load while it starts, as [the tests of phase 5](#autostart-entries) do, and asks for its file | Left by the guard, which names the driver. With the word, it is taken. The entry of the driver is removed again by the test |
+| Reads the service's log | A line for each taking, as many as the store has entries |
+| Uninstalls the service with what it kept | The quarantine stays, with the folder around it, and the answer says that it holds entries. The test removes the entries, which are its own files, and then nothing is left |
+
+**Not shown** by any of these. Everything that
+[the trial could not show](#what-windows-lets-tried-for-the-quarantine):
+a Windows 11, a stick or a disc itself, a resident antivirus, a
+program that defends itself. A Windows that answers 87 to the newer
+way's flags, and a removal that cannot be taken back: each is a turn
+of the choice that only the stand-in has taken. A file whose content a
+cloud service keeps, a driver whose key writes short names, and a file
+that only its package vouches for: none was made. Two callers at once
+at the installed service. A power cut: the tests stop a taking at a
+step, and the service's program was not ended from outside in the
+middle of one. And none of it has run in the virtual machine.
+
 ### What of the service is not tested
 
 - **Ctrl-C on Windows.** Where a test can send Ctrl-C it does, as a
@@ -4996,6 +5146,14 @@ power cut at any of these moments.
   the places and of the scans are tried in memory, with the installed
   service's own limits. Against the service as Windows runs it, with
   many callers at once, they are not.
+- **The service's quarantine beyond its first step.** A file is taken
+  and listed, and
+  [the tests of that](#the-quarantine-for-the-whole-computer) say
+  what they do not show. Nothing comes back out of that quarantine
+  yet, so no test puts a file back. And a caller that goes away in
+  the middle of a taking was tried by hand only, with a service in a
+  terminal on Linux: the taking goes on to its end, and the file is
+  in the list afterwards.
 
 ## Signatures
 

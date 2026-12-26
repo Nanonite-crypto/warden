@@ -139,6 +139,9 @@ What goes over it is frames, and in each frame one message.
 | `exclusions` | `exclusions`: the folders that scans leave out, each with how it stands at this moment and what there is to know about it. From a caller who may not: `needs_administrator` |
 | `exclude`: this folder | `exclusions`, as the list is after it, with the number that the folder got. From a caller who may not: `needs_administrator`, and nothing was changed |
 | `include`: the folder with that number | `exclusions`, as the list is after it, with the entry that was taken back |
+| `quarantine_add`: this file, the guards that it is waved past, and what a person said about why | `quarantined`: the entry that the file is now, how many other names lead to its content still, and to an administrator which. Or `error` with [the code of the reason](#the-quarantine-for-the-whole-computer) |
+| `quarantine_list` | The entries that are this caller's to know of, the oldest first, as `quarantine_part` as often as it takes, and `quarantine_list` with how many there were and what is to be known about the store |
+| `quarantine_info`: an entry, by its identifier or the beginning of it | `quarantine_info`: the entry. For one that is not this caller's to know of: `not_found`, as for an identifier that no entry has |
 | anything else | `error`, with a code for a program and a sentence for a person |
 
 A connection is always one side talking and the other listening. While a
@@ -745,6 +748,7 @@ and switching it off weakens what the service does for everybody.
 | `changes.jsonl`, and `changes.jsonl.1` before it | Who changed what: one line of JSON for each change, at most 2,042 bytes long. 256 KiB, then the file is put aside in place of the one before it. If that cannot be done, nothing is dropped: the file grows on, and says so |
 | `scans-users.jsonl` and `scans-administrators.jsonl` | [The history of scans](#the-history-of-scans): two lines of JSON for each scan, at most 4,096 bytes each. 512 KiB for each file, then it is cut to its newer half |
 | `exclusions.json` | [The folders that scans leave out](#the-folders-that-scans-leave-out), as JSON, with the number of the file's layout. At most 64 folders |
+| `quarantine`, and `quarantine-users.jsonl` | [The quarantine for the whole computer](#the-quarantine-for-the-whole-computer), and what users' requests changed in it |
 | `service.log`, and `service.log.1` | The installed service's log. A mebibyte each |
 | any of these with `.broken-1`, `-2`, ... | A file that the service could not use and put aside. With `.seen` after it, one that an administrator has seen to since |
 
@@ -1719,6 +1723,204 @@ rights goes this way, and a scan on a schedule is the only such scan.
 When one has ended, the service takes the way's count and says in its
 log for how many files the search ended before it came to a package.
 
+#### The quarantine for the whole computer
+
+A user's own quarantine is a folder of that user's, and
+[`warden quarantine`](QUARANTINE.md) works on it with the user's
+rights. The service keeps another, for the whole computer, in the
+folder of its state where the users of the computer are kept out, and
+a caller asks the service to put a file into it:
+`warden service quarantine add`, with `list` and `info` beside it.
+What is built is the first step of
+[the piece of the roadmap that lays it out](ROADMAP.md#the-fourth-piece-as-laid-out):
+taking a file, and the list. Putting a file back, removing an entry,
+stopping a program and what starts a file are the steps after it.
+
+**The rule.** A file leaves its place with the rights of whoever asked,
+through something that is opened once. And the service's own rights
+change nothing outside the service's own folder, and open no file
+there. An antivirus that removes files for its callers with its own
+rights is a program that deletes on request whatever the system may
+delete. So:
+
+- The service opens the file *as the caller*, for reading and for
+  deleting in the same opening. Whether a caller "could delete" a file
+  is then Windows' answer to the caller, and nothing that the service
+  works out from an access list.
+- Everything after that is asked of what is open: where the file
+  really is, who signed it, its content and what is kept with it, its
+  removal. No path is read a second time.
+- That holds for an administrator too.
+
+**How a file is taken**, in the order in which the code does it
+(`server/quarantined.rs`):
+
+1. *The opening, as the caller.* The path is checked as text, by the
+   rules for a path to scan. Then the folder of the path is opened by
+   that path, links on the way gone through, because it is the caller's
+   path; and the file by its one name from the open folder, in one
+   call, told to go through no link and to open nothing that is a
+   folder, for reading and for deleting, shared for reading alone. That
+   is the way a scan opens a file that it reads, for the same reason: a
+   link under the name is refused before anything behind it is spoken
+   to, and a file that Windows keeps in another form, compressed for
+   one, is read as its content. A file whose content is not on the
+   disk, because a cloud service keeps it, is refused: taking it would
+   fetch it. Between the two openings the folder is asked what the
+   file cannot be asked before it is open: whether it is on this
+   computer, and whether its volume can be written to at all. In
+   [the trial](TESTING.md#what-windows-lets-tried-for-the-quarantine)
+   the image of a disc refused the opening for deleting with the
+   answer that Windows has for missing rights, so the volume is asked
+   first, and the refusal says what is so. The opening does not wait
+   for a program that holds the file.
+2. *Where it really is* and how many names it has, asked of what is
+   open.
+3. *The guards* look at what is open: [below](#the-guards-handed-the-file-open).
+4. *Room is held* in the store, and the file is copied into it: its
+   content, and what the quarantine keeps with a file, each asked of
+   the open file. The mark that Windows keeps with a file from the
+   internet lies in a stream beside the content, which is opened from
+   the file's own handle. With the entry goes a record of who asked,
+   with which rights, by which path, and where the file really was, as
+   a volume and names. The entry, its record and the folders that hold
+   them are written through to the disk before the next step.
+5. *The removal*, through what is held. If the file does not go, the
+   entry is taken out of the store again, and the file is where it
+   was.
+
+The system's side (`places/windows/taking.rs`, and
+`places/unix/taking.rs` for the service in a terminal on other systems)
+takes the caller's rights on for each opening that it makes and lays
+them down after it: the folder, the file, the stream, for an
+administrator the folders in which the file's other names lie, and on
+a stick the second opening that takes a read-only mark off. Nothing
+else is done with them on. The copy reads through what is held with
+the service's own rights, and the store is written with them.
+
+**The removal has two ways on Windows**, and the choice between them
+is in one place, `quarantine::removal`, in plain code over the answers
+of a handle, so that a stand-in for Windows can take it through every
+turn. What Windows does at each was asked of Windows before anything
+was built: [the trial](ROADMAP.md#the-trial-as-run).
+
+- Where the file system has the newer way to remove, which the volume
+  says and which is so on NTFS and ReFS: that way, with three flags
+  together. One passes over a read-only mark. One has Windows look for
+  programs that use the file as a program or a library, whatever other
+  names the file has. One takes the name when the handle is closed and
+  not when the last reader lets go. Refused, which is one answer of
+  Windows and no other: a program uses it, and only then is Windows
+  asked which programs have the file, for the answer. If Windows calls
+  the question itself wrong, the other way is taken.
+- Where it has not, which is FAT32 and exFAT: a read-only mark is
+  taken off first, the removal is set the usual way, and then Windows
+  is asked which programs have the file. If it names one, the removal
+  is taken back and the mark put back: there the name would stay for
+  as long as that program has the file, and a stick is pulled out. A
+  question that failed never counts as "nobody".
+- A removal that was set, finds a program on the file, and cannot be
+  taken back is a file that goes when it is let go. That is answered
+  as a file that was taken, with a note that says what is so until
+  then: an answer of "not taken" would take the entry out of the store
+  and be followed by the file's end.
+
+**A file with more names** is taken by the name that was given, and the
+content is still on the disk under the others. The answer says so, with
+how many there are, and the command ends with the exit code 4. Which
+names, an administrator is told, where the system names them, which
+Windows does of the open file; a user is told the number, because a
+name can lie in a folder that the user may not read.
+
+##### The guards, handed the file open
+
+The two guards of `warden quarantine` look here too, each with its word
+that takes a file past it: a file that is part of the operating system
+stays where it is, and so does a driver that Windows loads while it
+starts. Each is handed the file open and answers for what is held.
+
+- *Files of Windows.* The check of who signed the file reads through
+  what is held, by a second handle to the same opening: a second
+  opening that keeps the file from changing would have to forbid
+  deleting, which the first holds the right to. It asks nobody over
+  the network, on purpose, and it looks for no package of the file: a
+  package is found by the folders above a file and vouched for by two
+  files in it, and those would have to be opened by a name, or with
+  the service's own rights. So a file that only its package says is
+  part of the operating system is not known to this guard, which
+  `warden quarantine` knows. A file that carries its signature, and
+  one that a catalogue of Windows names, is.
+- *Boot drivers.* Which files Windows loads while it starts is in the
+  services' keys of the registry, which every user can read. They are
+  read anew for each file, with the service's own rights, and compared
+  with where the held file really is, in the full names that Windows
+  writes. A driver whose key writes its path in the short names of an
+  older Windows is not known by this comparison: telling would take a
+  question by a name, which is not asked here. And one key that could
+  not be read is enough for every file to stay, with what could not be
+  read in the answer: it can be the key of a driver whose file this
+  is. `warden quarantine` goes by the keys that it could read.
+
+##### Who is told of what, and how much the store holds
+
+| | A user | With an administrator's rights |
+|---|---|---|
+| Take a file | A file that Windows lets this caller open for reading and for deleting | The same, with the administrator's rights |
+| The list, and one entry | The entries that this user asked for without an administrator's rights: what the file was called, when, its size and hash, and the mark of a taking that was cut off | Every entry, with who asked and where the file really was |
+| An entry that is somebody else's | The answer for an identifier that no entry has: the same code, the same words, and a count that leaves it out | |
+
+At a service in a terminal every caller is its owner, and is told of
+all.
+
+What a user puts in, the user cannot take out, so without limits one
+user could fill the store for good:
+
+| Limit | For whom |
+|---|---|
+| The store never takes its disk below 2 GB free or 5 hundredths of it, whichever is more | Everybody |
+| One file is at most 4 GiB, as no scan reads a larger one | Everybody |
+| What users' requests put in is at most 10 hundredths of the disk together | Users |
+| One user has at most 1,000 entries | Users |
+
+A request holds its room from before the copy until it has ended, so
+the limits hold when two requests come at once, and the store is not
+held closed while one of them copies. An entry that is on its way is in
+no list: it may still be taken out again.
+
+**A refusal has a code of its own for each reason**, so that the
+command line can say what to do about it:
+
+| Code | What it means |
+|---|---|
+| `not_with_these_rights` | Windows does not let this caller open the file for reading and for deleting |
+| `left_by_a_guard` | A guard left it. The message says which, and which word takes a file past it |
+| `in_use` | A program holds the file so that it cannot be opened, or uses it and Windows does not let it go |
+| `on_another_computer` | The file is on another computer |
+| `read_only_medium` | It lies on a medium that can only be read |
+| `too_large`, `no_room`, `over_a_limit` | The limits above |
+| `not_taken` | Something else that the message says: a cloud service keeps the file's content, the system did not say where the file is, or it answered the removal with something of its own, as for a drive that was taken out |
+| `not_found`, `bad_request`, `not_allowed`, `unavailable` | As for a scan: nothing is there, or a folder or a link; the path is none for the service; the caller's rights are not to be had; the service keeps no quarantine |
+
+**What is on the disk.**
+
+| In the folder of the state | What it is |
+|---|---|
+| `quarantine` | The store, in the layout of every quarantine, by the crate that keeps one: an entry is the content under a cipher with its record behind it. A file `through-handles` marks it as a store that a program which works by paths does not open: `warden quarantine --dir` is turned away with a sentence. The service holds its lock for as long as it runs, and a service that finds it held starts without a quarantine and says so to every caller |
+| `quarantine\attached\<entry>.asked` | Who asked for the entry: the record that decides whose it is. It is on the disk before the entry has its name |
+| `quarantine-users.jsonl` | What users' requests changed in the quarantine, a line of JSON each, in the form of the record of who changed what. A record of its own, because a few thousand lines of users' files would push every line about an administrator out of the other, where an administrator's taking is written |
+
+After a start, what a run that was cut off left is settled inside the
+store's folder, and nothing outside of it is looked at: a copy that
+had not got its name is removed, and an entry that had is kept and
+marked, because its file may or may not be gone from its place. The
+entry says so to whoever may see it.
+
+A service that is told to stop takes no more files, and lets go of the
+folder when the last taking has ended. `warden service uninstall`
+removes a quarantine that holds nothing with the rest of the state,
+and leaves one that holds entries where it is, with the folder around
+it: what is in it are people's files.
+
 #### A file that is in the way
 
 A file in the folder whose access rights give the system nothing, or
@@ -1780,6 +1982,19 @@ no settings and no record on its own, and says what it found.
   reading who changed it, naming a folder that scans leave out and
   setting a scan for a time of day are there. To restore from the
   quarantine comes with the piece that brings it.
+- **Getting a file out of the service's quarantine.** A file is taken
+  into [it](#the-quarantine-for-the-whole-computer) and listed.
+  Putting it back, removing an entry for good, stopping a program that
+  runs from a file and removing what starts it are the steps after
+  this one, so until they are built an entry stays where it is. A
+  caller that goes away in the middle of a taking is not noticed
+  before the answer is sent: the taking is carried to its end, where
+  [the layout](ROADMAP.md#the-first-step-as-built) has it undone. The
+  record of what users changed in the quarantine is written and is not
+  read back through the service. And a file whose name Windows reads
+  as something else, with a dot or a space at its end, is refused as a
+  path to scan is; `warden quarantine` takes such a file into the
+  user's own quarantine.
 - **Starting again after a failure.** If the service stops with one of
   its numbers, or its program ends, it stays down until the computer
   starts again or an administrator starts it. Windows can be told to

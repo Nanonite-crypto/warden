@@ -15,7 +15,9 @@ hardware and reviews it before the next one starts:
 > that run on a schedule, has begun: the first of its four pieces is
 > built, the second but for its run in a virtual machine, and of the
 > third the first three of five steps, and the fourth on a branch of
-> its own that is not merged.** The scan
+> its own that is not merged. Of the fourth piece, a quarantine that
+> the service keeps for the whole computer, the first step is built,
+> on a branch of its own as well.** The scan
 > engine has three detection layers: hash matching, YARA rules, and
 > heuristics that judge a Windows executable by its structure. It looks
 > inside zip archives, and it reads a path as it is written, so a file
@@ -38,9 +40,12 @@ hardware and reviews it before the next one starts:
 > replaced. That has run on the machines of the continuous
 > integration and nowhere else yet. An administrator can also set a
 > scan for a time of day, and the service starts it when that time
-> comes, with its own rights. That part is half built and has run in
-> tests only: a scan which the end of the service cuts off is not run
-> again yet, and the installed service has not run one.
+> comes, with its own rights. The installed service has run such
+> scans on the machines of the continuous integration, and not yet in
+> the virtual machine. And a file can be taken into a quarantine that
+> the service keeps for the whole computer, with the rights of
+> whoever asks: a file that the caller could not delete is not taken.
+> Nothing comes back out of that quarantine yet.
 > Everything is driven from the command line: there is no GUI, no
 > installer and no real-time protection yet.
 > Warden is not a replacement for your antivirus; it runs next to
@@ -220,7 +225,8 @@ routes to a signature, the list, and the limits.
 | `warden service settings` / `set <setting> on\|off` / `changes` | Shows what the service is set to; changes one setting; shows who changed what and when. The one setting so far is `archives`: whether scans look inside zip archives. A scan goes by the settings as they are when it starts. Every user may read them. At the installed service, changing one and reading who did take an administrator's rights. |
 | `warden service history` | Shows the scans that the service ran, the newest last: when each began, how it ended, what was scanned and the worst of the files that were reported. A user is shown the scans that the same user asked for without an administrator's rights, and a terminal with those rights everybody's, with who asked. A scan that was running when the service ended is there as one that did not finish. `--limit <n>` for more or fewer than twenty, `--json` for the answer as it came. |
 | `warden service exclusions` / `add <folder>` / `remove <number>` | Shows the folders that scans through the service leave out; names one; takes one back by its number. A folder is left out for where it really is and for which folder it is: a link to it, a drive letter that a user made up or another spelling leads to the same folder, and a folder that somebody puts in its place later is scanned: the scan that sees it takes the entry out of the list and says so, and the record of changes has what is needed to name the folder again. The list says of each folder who else can write into it, because whoever can write there can hide there. At the installed service all three take an administrator's rights, and every user is told how many folders the list has. |
-| `warden service schedules` / `add <days> <time> <folder>...` / `remove <number>` | Shows the scans that are set for a time of day; sets one; takes one back by its number. `<days>` is `daily` or a day of the week, `<time>` is a time of day as `03:00`, by the clock of the computer that the service runs on, and `--everything` in place of folders is every drive that is built into the computer. Every user is shown when each schedule runs and how much it scans; which folders it names, whoever may set one. At the installed service, setting one and taking one back take an administrator's rights. When its time comes the service starts the scan itself, with its own rights and each place of the schedule by itself, and the command shows of each schedule when its last scan ran, how it ended, and whether it scanned all that the schedule names. **Half built**: a scan that the end of the service cuts off is not run again yet, and the installed service has not run one. |
+| `warden service schedules` / `add <days> <time> <folder>...` / `remove <number>` | Shows the scans that are set for a time of day; sets one; takes one back by its number. `<days>` is `daily` or a day of the week, `<time>` is a time of day as `03:00`, by the clock of the computer that the service runs on, and `--everything` in place of folders is every drive that is built into the computer. Every user is shown when each schedule runs and how much it scans; which folders it names, whoever may set one. At the installed service, setting one and taking one back take an administrator's rights. When its time comes the service starts the scan itself, with its own rights and each place of the schedule by itself, and the command shows of each schedule when its last scan ran, how it ended, and whether it scanned all that the schedule names. The installed service has run its schedules on CI's Windows, and not yet in the virtual machine. |
+| `warden service quarantine add <file>...` / `list` / `info <entry>` | Takes files into the quarantine that the service keeps for the whole computer, in a folder that the users of the computer cannot read. The service opens a file with the rights of whoever asks, for reading and deleting at once, so a file that the caller could not delete is not taken. `add` leaves a file of Windows and a driver that Windows loads while it starts, unless `--even-if-signed-by-windows` or `--even-if-loaded-at-boot` is given. A file that has more names than the one given keeps the others: the command says so and ends with the exit code 4. `list` and `info` show a user the entries that this user asked for, and an administrator all, with who asked and where the file really was. **The first step of four**: nothing comes back out of this quarantine yet, what starts a file is not removed, and a program that runs from a file is not stopped. A user's own quarantine is `warden quarantine`. |
 | `warden service install` / `uninstall` | With an administrator's rights, on Windows: copies the programs into `C:\Program Files\Warden`, registers the service with Windows and starts it, or stops it and takes all of that off again. Installed, it runs as the system, starts with the computer, and scans for every user who is logged on, each with that user's own rights. `--rules <bundle>` and `--sigdb <file>` give it a rule bundle and a signature database of its own. |
 | `warden trust check <file>...` / `list` / `survey <folder>` | Says who signed a file, by which of three routes, and whether that publisher is on the trust list; prints the list; or checks every file of a folder and counts. Windows only. |
 | `warden quarantine add` / `list` / `info` / `restore` / `delete` | Moves files into the quarantine, shows what is in it, puts a file back with its content, timestamps and permissions, or removes an entry for good. `add` leaves a file that Windows itself signed where it is, unless `--even-if-signed-by-windows` is given, and a driver that Windows loads while it starts, unless `--even-if-loaded-at-boot` is given. On Windows, `add` also removes what starts the file, and `restore` puts it back. |
@@ -766,7 +772,27 @@ Windows what it does wherever the layout counts on Windows, and prints
 it. It has run on CI's Windows, on six kinds of medium, and
 [the layout is set right by it](docs/ROADMAP.md#the-trial-as-run):
 how a file is removed through its handle is not what was first laid
-out. Nothing else of the piece is built.
+out.
+
+[The first step of the building](docs/ROADMAP.md#the-first-step-as-built)
+is there: `warden service quarantine add` has the service take a
+file, and `list` and `info` show what it holds. The rule of the piece
+is that a file leaves its place with the rights of whoever asked,
+through something that is opened once, and that the service's own
+rights change nothing outside the service's own folder. So the
+service opens the file as the caller, for reading and deleting in the
+same opening, and asks everything else of what it holds: where the
+file really is, who signed it, its content, its removal. A user sees
+that user's own entries and an administrator all, and somebody else's
+entry is answered as one that does not exist. The store has limits,
+so that one user cannot fill it for good. On CI's Windows the
+installed service took a file for a second user, refused one that the
+user may read and not delete, also through a junction that the user
+had made, and left a file of Windows and a boot driver where they
+were. Putting a file back, removing an entry, what starts a file and
+stopping a program are the steps after this one, and none is begun:
+until then nothing comes back out of this quarantine, and the review
+has not read the step yet.
 
 ## How this project is built
 

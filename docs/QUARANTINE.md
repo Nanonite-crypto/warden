@@ -457,11 +457,34 @@ What the two guards do not cover:
 - **Systems that are not Windows.** Nothing can be checked there, and there
   is nothing to guard.
 
+## The quarantine that the service keeps
+
+Everything above is about a user's own quarantine: a folder of the
+user who runs `warden quarantine`, used with that user's rights. The
+service of phase 6 keeps a second one, for the whole computer, in a
+folder that the users of the computer cannot read, and
+`warden service quarantine add` asks it to take a file.
+[ARCHITECTURE.md](ARCHITECTURE.md#the-quarantine-for-the-whole-computer)
+describes it. What is the same and what is not:
+
+| | `warden quarantine` | `warden service quarantine` |
+|---|---|---|
+| Where the entries lie | In a folder of the user's | In the folder of the service's state, closed to users |
+| On the disk | An entry as [above](#what-an-entry-is) | The same, by the same crate, with a record of who asked beside it |
+| With whose rights a file leaves its place | The user's own | The rights of whoever asked, which the service takes on to open the file: a file that the caller could not delete is not taken |
+| How the file is taken | By its path, with a second look at whether the path still names the same file | Through one opening, for reading and deleting at once. Nothing is asked by the path afterwards |
+| The [guards](#the-guard) | Both, asking by the path | Both, handed the file open. They ask nothing by a name, so two kinds of file are left by `warden quarantine` and taken by the service: one that only its package vouches for, and a driver whose key writes short names. And where a key of the services cannot be read, the service leaves every file and says so, where `warden quarantine` goes by the keys that it could read |
+| A file with more names | Taken by the name that was given; the others stay, and nothing is said about them | The same, and the answer says how many others there are, and to an administrator which, with the exit code 4 |
+| What starts the file | Removed with it, put back with it | Not built yet |
+| Putting back, removing for good | Yes | Not built yet: an entry stays where it is |
+
+The two do not share entries, and nothing moves from one to the other.
+
 ## What is not there yet
 
 | | Comes with |
 |---|---|
-| A quarantine for the whole machine, in a folder that ordinary users cannot read. Today it is a folder of the user who runs Warden, used with that user's rights | The Windows service (phase 6) |
+| A quarantine for the whole machine, in a folder that ordinary users cannot read | Begun in phase 6: [the service keeps one](#the-quarantine-that-the-service-keeps), a file can be taken into it and listed, and nothing comes back out of it yet |
 | Refusing to restore, on behalf of a user, to a place that user could not write to. A program with more rights than its user that restores through a link into a system folder is how antivirus products have been turned into a way of planting files. With the user's own rights there is nothing to gain | The Windows service (phase 6) |
 | Quarantining a file that is in use. Windows does not let the file of a running program be removed, so today `add` fails for it: the copy is taken out of the quarantine again, and the error says that the file could not be removed. Stopping the program first takes the rights of a service | The Windows service (phase 6) |
 | Quarantine as the consequence of a scan. Today a person names the file | Later phases. The [guards](#the-guard) that had to come first are there |
