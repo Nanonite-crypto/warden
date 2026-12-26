@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
+use crate::Name;
 use crate::Sha256;
 use crate::finding::Finding;
 
@@ -99,7 +100,7 @@ pub enum DetectorError {
 }
 
 /// A value in [`DetectorInfo::details`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum InfoValue {
     /// A count, such as a number of signatures.
@@ -110,12 +111,27 @@ pub enum InfoValue {
 
 /// A detector's description of itself, recorded in every report so that a
 /// result can be traced back to the exact signatures that produced it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DetectorInfo {
     /// The detector's identifier.
-    pub id: &'static str,
+    pub id: Name,
     /// Detector-specific facts, for example signature counts.
-    pub details: BTreeMap<&'static str, InfoValue>,
+    pub details: BTreeMap<Name, InfoValue>,
+}
+
+impl DetectorInfo {
+    /// What a detector says about itself, from names that are part of the
+    /// program.
+    #[must_use]
+    pub fn new(id: &'static str, details: BTreeMap<&'static str, InfoValue>) -> Self {
+        Self {
+            id: Name::Borrowed(id),
+            details: details
+                .into_iter()
+                .map(|(key, value)| (Name::Borrowed(key), value))
+                .collect(),
+        }
+    }
 }
 
 /// One detection layer.
@@ -136,10 +152,7 @@ pub trait Detector: Send + Sync {
 
     /// Describes the detector for the report.
     fn describe(&self) -> DetectorInfo {
-        DetectorInfo {
-            id: self.id(),
-            details: BTreeMap::new(),
-        }
+        DetectorInfo::new(self.id(), BTreeMap::new())
     }
 
     /// Creates the state one thread uses to inspect files.

@@ -1,0 +1,31 @@
+[package]
+name = "warden-layers"
+description = "The scanner as Warden ships it: the engine with its detection layers put together, the same for every program that scans."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# The layers as options of a command line, for the programs that take them
+# there.
+clap = ["dep:clap"]
+
+[dependencies]
+warden-engine.workspace = true
+warden-pe.workspace = true
+warden-sigdb.workspace = true
+warden-trust.workspace = true
+warden-yara.workspace = true
+
+clap = { workspace = true, features = ["env"], optional = true }
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

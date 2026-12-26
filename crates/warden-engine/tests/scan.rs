@@ -6,15 +6,18 @@
 
 #![allow(clippy::unwrap_used)]
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use common::{ByNames, DEEP_ENOUGH};
 use warden_engine::{
     CancelToken, Confidence, Detection, Detector, DetectorError, FileView, Finding, HashDetector,
-    NoObserver, PartialReason, Progress, ScanError, ScanObserver, ScanOptions, ScanReport, Scanner,
-    Session, SkipReason, ThreatCategory, Verdict, eicar,
+    LeftOut, NoObserver, PartialReason, Progress, ScanError, ScanObserver, ScanOptions, ScanReport,
+    Scanner, Session, SkipReason, ThreatCategory, Verdict, eicar,
 };
 use warden_sigdb::{Category, SigDb, SigDbBuilder};
 
@@ -302,6 +305,103 @@ fn exclusions_prune_whole_subtrees() {
     // One pruned directory and one excluded file.
     assert_eq!(report.stats.excluded, 2);
     assert_eq!(report.stats.files_scanned, 2);
+}
+
+/// A client that opens files itself, by other means than a path, hands
+/// them over open. What comes of one is what comes of the file at its
+/// path, and nothing is opened by the path that it is shown under.
+#[test]
+fn a_file_that_is_already_open_is_scanned_as_the_file_at_its_path_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let trojan = fixture(1, 5000);
+    // One above the limit for content, which is hashed without being
+    // kept, and one below it.
+    let large = fixture(3, 9000);
+    write(&dir.path().join("trojan.bin"), &trojan);
+    write(&dir.path().join("large.bin"), &large);
+    write(&dir.path().join("clean.bin"), &fixture(2, 300));
+    let scanner = hash_scanner(
+        &[
+            (&trojan, "Test.Trojan", Category::Malware),
+            (&large, "Test.Large", Category::Malware),
+        ],
+        ScanOptions {
+            max_content_bytes: 8000,
+            ..ScanOptions::default()
+        },
+    );
+    let mut session = scanner.session();
+    for name in ["trojan.bin", "large.bin", "clean.bin"] {
+        let path = dir.path().join(name);
+        let by_its_path = session.scan_file(&path).unwrap();
+        let open = session
+            .scan_open(&path, fs::File::open(&path).unwrap())
+            .unwrap();
+        assert_eq!(open, by_its_path, "{name}");
+        assert_eq!(open.findings.is_empty(), name == "clean.bin", "{name}");
+    }
+
+    // Shown under a path at which nothing is: what is read is what is
+    // open.
+    let found = session
+        .scan_open(
+            &dir.path().join("no such folder").join("shown.bin"),
+            fs::File::open(dir.path().join("trojan.bin")).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(found.sha256, warden_engine::sha256(&trojan));
+    assert_eq!(found.size, 5000);
+    assert_eq!(found.findings.len(), 1);
+
+    // What is open is asked what it is before it is read: a folder is
+    // no file.
+    let folder = warden_engine::places::open_to_ask(dir.path()).unwrap();
+    assert_eq!(
+        session.scan_open(dir.path(), folder).unwrap_err(),
+        (SkipReason::SpecialFile, "not a regular file".to_owned())
+    );
+}
+
+/// The answers of a listing may be older than the opening. A file whose
+/// content is not on this disk when it is open is not read, whatever a
+/// listing said of it: reading it would fetch it. Windows lets a
+/// program mark a file so, and the mark is all that this test makes.
+#[cfg(windows)]
+#[test]
+fn an_open_file_whose_content_is_not_on_this_disk_is_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let trojan = fixture(1, 5000);
+    let path = dir.path().join("kept elsewhere.bin");
+    write(&path, &trojan);
+    let scanner = hash_scanner(
+        &[(&trojan, "Test.Trojan", Category::Malware)],
+        ScanOptions::default(),
+    );
+    let mut session = scanner.session();
+    assert_eq!(
+        session
+            .scan_open(&path, fs::File::open(&path).unwrap())
+            .unwrap()
+            .findings
+            .len(),
+        1
+    );
+
+    let marked = std::process::Command::new("attrib")
+        .arg("+O")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(marked.status.success(), "{marked:?}");
+    assert_eq!(
+        session
+            .scan_open(&path, fs::File::open(&path).unwrap())
+            .unwrap_err(),
+        (
+            SkipReason::CloudPlaceholder,
+            "content is not stored on this disk".to_owned()
+        )
+    );
 }
 
 #[test]
@@ -912,7 +1012,8 @@ fn the_report_serialises_to_the_documented_json_shape() {
     let report = scan(&scanner, dir.path());
     let json = serde_json::to_value(&report).unwrap();
 
-    assert_eq!(json["schema"], 5);
+    assert_eq!(json["schema"], 8);
+    assert_eq!(json["archives"], true);
     assert_eq!(json["engine_version"], env!("CARGO_PKG_VERSION"));
     assert!(json["started_at"].as_str().unwrap().contains('T'));
     assert!(json["finished_at"].is_string());
@@ -957,6 +1058,17 @@ fn the_report_serialises_to_the_documented_json_shape() {
     assert!(detection.get("trust").is_none());
     assert!(detection["findings"][0].get("yields_to_trust").is_none());
 
+    // And this scan was told to leave nothing out. The list and the
+    // counters are there all the same, and empty.
+    assert_eq!(json["left_out"], serde_json::json!([]));
+    assert_eq!(json["left_out_truncated"], false);
+    assert_eq!(json["stats"]["folders_left_out"], 0);
+    assert_eq!(json["stats"]["files_left_out"], 0);
+    assert_eq!(json["stats"]["scanned_with_more_names"], 0);
+    assert_eq!(json["stats"]["places_not_told"], 0);
+    assert!(json.get("place_not_told_because").is_none());
+    assert!(!report.nothing_was_scanned());
+
     assert_eq!(json["stats"]["files_recorded"], 0);
     assert_eq!(json["recorded"], serde_json::json!([]));
     assert_eq!(json["recorded_truncated"], false);
@@ -969,4 +1081,301 @@ fn the_report_serialises_to_the_documented_json_shape() {
     assert!(detection["findings"][0].get("member").is_none());
     assert!(detection["findings"][0].get("counts").is_none());
     assert!(detection.get("findings_omitted").is_none());
+}
+
+#[test]
+fn a_report_that_is_read_back_is_the_report_that_was_written() {
+    // A real scan, with two detections from two signatures and a clean
+    // file between them. The files are harmless bytes that the test's own
+    // database names: nothing here is written that a resident antivirus
+    // would take away.
+    let dir = tempfile::tempdir().unwrap();
+    let threat = fixture(71, 16);
+    let unwanted = fixture(72, 32);
+    write(&dir.path().join("threat.bin"), &threat);
+    write(&dir.path().join("clean.txt"), b"nothing to see");
+    write(&dir.path().join("unwanted.bin"), &unwanted);
+    let scanner = hash_scanner(
+        &[
+            (&threat, "Test.RoundTrip", Category::Malware),
+            (
+                &unwanted,
+                "Test.RoundTrip.Unwanted",
+                Category::PotentiallyUnwanted,
+            ),
+        ],
+        ScanOptions::default(),
+    );
+    let report = scan(&scanner, dir.path());
+    assert!(report.detections.len() >= 2, "{:?}", report.detections);
+
+    let written = serde_json::to_string(&report).unwrap();
+    let read: ScanReport = serde_json::from_str(&written).unwrap();
+
+    // Everything is there again, and writing it once more gives the same
+    // text, byte for byte.
+    assert_eq!(read.detections, report.detections);
+    assert_eq!(read.stats, report.stats);
+    assert_eq!(read.detectors, report.detectors);
+    assert_eq!(read.started_at, report.started_at);
+    assert_eq!(read.duration.as_millis(), report.duration.as_millis());
+    assert_eq!(serde_json::to_string(&read).unwrap(), written);
+}
+
+/// A report as layout 6 wrote it, by hand, with every field that a
+/// report leaves out when it is empty: an answer about the signature, a
+/// file inside an archive, a finding that leans on another, omitted
+/// findings, a folder that could not be opened, a file that was scanned
+/// in part. `more` goes in after the counters and `rest` at the end,
+/// each with the comma that it needs.
+fn a_report_by_hand(schema: u32, more_counters: &str, rest: &str) -> String {
+    let text = r#"{
+        "schema": SCHEMA, "engine_version": "9.9.9",
+        "started_at": "2026-12-17T10:00:00Z", "finished_at": "2026-12-17T10:00:02.5Z",
+        "duration_ms": 2500, "cancelled": true, "roots": ["C:\\Users\\a"], "threads": 4,
+        "detectors": [{"id": "hash", "details": {"builtin_signatures": 1, "database_digest": "ab"}}],
+        "trust_check": {"available": true, "trust_list": "builtin", "publishers": 12},
+        "archives": false,
+        "stats": {
+            "files_scanned": 10, "bytes_scanned": 2048, "detections": 1, "files_recorded": 1,
+            "trust_checks": 2, "files_trusted": 1, "files_skipped": 1, "folders_skipped": 1,
+            "skipped_by_reason": {"access_denied": 2}, "links_not_followed": 3, "excluded": 0,
+            "files_partially_scanned": 1, "partial_by_reason": {"too_large": 1},
+            "archives_unpacked": 1, "archive_members_scanned": 2, "archive_member_bytes": 136,
+            "files_per_second": 4.0, "megabytes_per_second": 0.5 MORE_COUNTERS
+        },
+        "detections": [{
+            "path": "C:\\Users\\a\\x.zip", "size": 184, "sha256": "00", "verdict": "malicious",
+            "trust": {"answer": "not_trusted", "reason": "no_signature", "detail": "none found"},
+            "findings": [{
+                "detector": "rules", "name": "Some.Rule", "category": "malware",
+                "confidence": "medium", "counts": "with_second_sign", "yields_to_trust": true,
+                "reasons": ["a", "b"],
+                "member": {"path": ["inner.zip", "x.exe"], "size": 68, "sha256": "11"}
+            }],
+            "findings_omitted": 3
+        }],
+        "recorded": [{
+            "path": "C:\\Users\\a\\signed.exe", "size": 10, "sha256": "22",
+            "trust": {"answer": "trusted", "publisher": "Example", "route": "embedded", "detail": "d"},
+            "findings": []
+        }],
+        "recorded_truncated": true,
+        "skipped": [{"path": "C:\\Users\\a\\closed", "folder": true, "reason": "access_denied", "detail": "os error 5"}],
+        "skipped_truncated": false,
+        "partially_scanned": [{"path": "C:\\Users\\a\\huge.bin", "reason": "too_large", "detail": "5 GB"}],
+        "partially_scanned_truncated": false REST
+    }"#;
+    text.replace("SCHEMA", &schema.to_string())
+        .replace("MORE_COUNTERS", more_counters)
+        .replace("REST", rest)
+}
+
+#[test]
+fn a_report_with_everything_in_it_survives_the_trip() {
+    // With what layout 7 added: a folder and a file that were left out
+    // for where they are, a file that was scanned for its second name,
+    // and why the system did not say where something is.
+    let text = a_report_by_hand(
+        7,
+        r#", "folders_left_out": 1, "files_left_out": 1, "scanned_with_more_names": 1,
+            "places_not_told": 2"#,
+        r#", "left_out": [
+                {"path": "C:\\Users\\a\\Games", "folder": true, "root": false},
+                {"path": "C:\\Users\\a\\one.bin", "folder": false, "root": true}
+            ],
+            "left_out_truncated": true,
+            "place_not_told_because": "where it is: os error 1""#,
+    );
+    let text = text.as_str();
+    let report: ScanReport = serde_json::from_str(text).unwrap();
+
+    assert_eq!(report.engine_version, "9.9.9");
+    assert!(report.cancelled);
+    assert_eq!(report.duration, Duration::from_millis(2500));
+    let finding = &report.detections[0].findings[0];
+    assert_eq!(finding.detector, "rules");
+    assert_eq!(finding.counts, warden_engine::Counts::WithSecondSign);
+    assert!(finding.yields_to_trust);
+    assert_eq!(
+        finding.member.as_ref().unwrap().path,
+        ["inner.zip", "x.exe"]
+    );
+    assert_eq!(report.detections[0].findings_omitted, 3);
+    assert!(report.recorded[0].trust.as_ref().unwrap().is_trusted());
+    assert!(report.skipped[0].folder);
+
+    assert_eq!(
+        report.left_out,
+        [
+            LeftOut {
+                path: r"C:\Users\a\Games".into(),
+                folder: true,
+                root: false
+            },
+            LeftOut {
+                path: r"C:\Users\a\one.bin".into(),
+                folder: false,
+                root: true
+            },
+        ]
+    );
+    assert!(report.left_out_truncated);
+    assert_eq!(report.stats.folders_left_out, 1);
+    assert_eq!(report.stats.files_left_out, 1);
+    assert_eq!(report.stats.scanned_with_more_names, 1);
+    assert_eq!(report.stats.places_not_told, 2);
+    assert_eq!(
+        report.place_not_told_because.as_deref(),
+        Some("where it is: os error 1")
+    );
+    // Ten files were read, so something was scanned.
+    assert!(!report.nothing_was_scanned());
+
+    // And nothing was lost on the way in: what is written again is the
+    // same data.
+    let again: serde_json::Value = serde_json::to_value(&report).unwrap();
+    let original: serde_json::Value = serde_json::from_str(text).unwrap();
+    assert_eq!(again, original);
+}
+
+#[test]
+fn a_report_from_before_anything_could_be_left_out_reads_as_one_that_left_nothing_out() {
+    // Layout 6 has none of the fields that layout 7 added.
+    let text = a_report_by_hand(6, "", "");
+    let report: ScanReport = serde_json::from_str(&text).unwrap();
+    assert_eq!(report.schema, 6);
+    assert!(report.left_out.is_empty());
+    assert!(!report.left_out_truncated);
+    assert_eq!(report.stats.folders_left_out, 0);
+    assert_eq!(report.stats.files_left_out, 0);
+    assert_eq!(report.stats.scanned_with_more_names, 0);
+    assert_eq!(report.stats.places_not_told, 0);
+    assert_eq!(report.place_not_told_because, None);
+    assert!(!report.nothing_was_scanned());
+    // What it did have is all there.
+    assert_eq!(report.stats.files_scanned, 10);
+    assert_eq!(report.stats.links_not_followed, 3);
+    assert_eq!(report.detections.len(), 1);
+    assert!(report.skipped[0].folder);
+}
+
+#[test]
+fn a_scan_that_read_nothing_and_left_something_out_did_not_scan() {
+    let read = |files_scanned: u64, folders: u64, files: u64| {
+        let mut report: ScanReport = serde_json::from_str(&a_report_by_hand(7, "", "")).unwrap();
+        report.stats.files_scanned = files_scanned;
+        report.stats.folders_left_out = folders;
+        report.stats.files_left_out = files;
+        report.nothing_was_scanned()
+    };
+    // It goes by what was read, whatever was left out: a folder, or
+    // files one by one.
+    assert!(read(0, 1, 0));
+    assert!(read(0, 0, 3));
+    assert!(read(0, 2, 5));
+    // One file read is a scan, and so is a scan of nothing at all: an
+    // empty folder was looked at, and there was nothing in it.
+    assert!(!read(1, 1, 0));
+    assert!(!read(1, 0, 3));
+    assert!(!read(0, 0, 0));
+}
+
+/// Cancels the scan the first time it is told how the scan is going, a
+/// tenth of a second in.
+struct CancelAtFirstProgress<'a>(&'a CancelToken);
+
+impl ScanObserver for CancelAtFirstProgress<'_> {
+    fn on_progress(&mut self, _progress: &Progress) {
+        self.0.cancel();
+    }
+}
+
+/// A gigabyte in `dir` that was never written: a file made longer
+/// without writing to it reads as zeros, and takes seconds to hash. A
+/// tenth of a second in, a scan is in the middle of it.
+fn a_gigabyte_that_was_never_written(dir: &Path) {
+    let path = dir.join("large.bin");
+    let large = fs::File::create(&path).unwrap();
+    // On Windows a file that is made longer has its room set aside unless
+    // it is marked as sparse first. If that does not work the file takes
+    // a gigabyte for the moment of the test, and is no less a test.
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("fsutil")
+            .args(["sparse", "setflag"])
+            .arg(&path)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    large.set_len(1 << 30).unwrap();
+}
+
+#[test]
+fn a_file_that_is_being_read_when_the_scan_is_cancelled_is_left() {
+    let dir = tempfile::tempdir().unwrap();
+    a_gigabyte_that_was_never_written(dir.path());
+
+    let scanner = hash_scanner(
+        &[],
+        ScanOptions {
+            threads: 1,
+            ..ScanOptions::default()
+        },
+    );
+    let cancel = CancelToken::new();
+    let report = scanner
+        .scan(
+            &[dir.path().to_path_buf()],
+            &mut CancelAtFirstProgress(&cancel),
+            &cancel,
+        )
+        .unwrap();
+
+    // Read to its end, the file would count as scanned. It was left, and
+    // it is not listed as a file that could not be read either: the report
+    // of a cancelled scan says that the scan did not get to everything.
+    assert!(report.cancelled);
+    assert_eq!(report.stats.files_scanned, 0);
+    assert_eq!(report.stats.bytes_scanned, 0);
+    assert_eq!(report.stats.files_skipped, 0);
+    assert!(report.skipped.is_empty());
+}
+
+/// The same of a scan that walks on what is open. Its readers are
+/// handed their files open and set themselves up in a way of their
+/// own, and what they set up has to hear of the flag as well: such a
+/// scan is the one that a service makes, and a caller that stops a scan
+/// must not wait for the image of a disk to be read to its end.
+#[test]
+fn a_file_that_is_being_read_when_a_scan_on_what_is_open_is_cancelled_is_left() {
+    let dir = tempfile::tempdir().unwrap();
+    a_gigabyte_that_was_never_written(dir.path());
+
+    let scanner = hash_scanner(
+        &[],
+        ScanOptions {
+            threads: 1,
+            ..ScanOptions::default()
+        },
+    );
+    let tree = ByNames::new();
+    let cancel = CancelToken::new();
+    let report = scanner
+        .scan_open_folders(
+            vec![tree.start(dir.path())],
+            &tree,
+            &mut CancelAtFirstProgress(&cancel),
+            &cancel,
+            None,
+            DEEP_ENOUGH,
+        )
+        .unwrap();
+
+    assert!(report.cancelled);
+    assert_eq!(report.stats.files_scanned, 0);
+    assert_eq!(report.stats.bytes_scanned, 0);
+    assert_eq!(report.stats.files_skipped, 0);
+    assert!(report.skipped.is_empty());
 }

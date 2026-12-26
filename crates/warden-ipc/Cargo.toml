@@ -1,0 +1,39 @@
+[package]
+name = "warden-ipc"
+description = "What Warden's service and its callers say to each other: the messages, how they are framed, the caller's half of a conversation, and where the service is reached."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# For the tests of the service. They cannot run it as the system, and
+# have to see it act for a caller all the same, so they tell a caller in
+# code which owner of a pipe to trust. No program of Warden's is built
+# with this: a build that is not a build of the tests does not have the
+# function at all.
+test-trust = []
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+# One question that only Windows can answer: who owns a pipe. Microsoft's
+# own bindings, and already part of the build.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+] }
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true

@@ -12,12 +12,15 @@ use zip::unstable::read::ZipIterable;
 
 use crate::Sha256;
 use crate::archive::{self, Budget, Cap, ZipHint};
+use crate::cancel::CancelToken;
 use crate::detector::{DetectorError, FileView, Session};
 use crate::file;
 use crate::finding::{Finding, Member, Verdict};
+use crate::places::{Answer, LeaveOut};
 use crate::report::{Partial, PartialReason, SkipReason};
+use crate::rights::Whose;
 use crate::scanner::Scanner;
-use crate::trust::TrustAnswer;
+use crate::trust::{ByName, TrustAnswer};
 
 /// Read size for files that are hashed without being buffered.
 pub(crate) const STREAM_CHUNK_BYTES: usize = 256 * 1024;
@@ -61,6 +64,28 @@ pub struct FileResult {
     pub member_bytes: u64,
 }
 
+/// What became of a file that a scan opened.
+pub(crate) enum Looked {
+    /// It was read and checked. With it comes what the question where
+    /// the file is came to, when that is worth counting.
+    Scanned(Box<FileResult>, Option<Unanswered>),
+    /// The scan was cancelled while the file was being read, and the
+    /// file was left: it is neither scanned nor skipped.
+    Abandoned,
+    /// It was not read, because it lies in a folder that the scan
+    /// leaves out.
+    LeftOut,
+}
+
+/// Why a file was scanned although the scan asked where it is, with
+/// folders to leave out.
+pub(crate) enum Unanswered {
+    /// It lies in one of the folders, and has more than one name.
+    MoreNames,
+    /// The system did not say where it is, or how many names it has.
+    NotTold(String),
+}
+
 /// Everything gathered while one file is being checked.
 #[derive(Default)]
 struct Collected {
@@ -71,6 +96,9 @@ struct Collected {
     unpacked: bool,
     members_scanned: u64,
     member_bytes: u64,
+    /// The scan was cancelled while the file's archive was being
+    /// unpacked, and the rest of it was left.
+    cut_short: bool,
 }
 
 #[derive(Default)]
@@ -124,6 +152,17 @@ impl Collected {
     }
 }
 
+/// The file that a session has at hand, for what is asked about the
+/// file itself and not about its bytes.
+#[derive(Clone, Copy)]
+struct AtHand<'a> {
+    /// The file as it was read, still open.
+    open: &'a std::fs::File,
+    /// Whether the session opened it by its path. If not, it was handed
+    /// over open, and its path is only what it is called.
+    by_its_path: bool,
+}
+
 /// One thread's working state for a [`Scanner`]: a session for every
 /// detector, and buffers that are reused from file to file.
 ///
@@ -138,6 +177,17 @@ pub struct ScanSession<'s> {
     chunk: Vec<u8>,
     /// Unpacked archive members, one buffer per nesting level.
     members: Vec<Vec<u8>>,
+    /// The flag of the scan that this session works for, if it works for
+    /// one. A file that is being read when the flag goes up is left.
+    cancel: Option<CancelToken>,
+    /// Whose scan this session works for, if it is a scan on what is
+    /// open. Only such a scan is handed rights, and only in such a scan
+    /// is a file handed to a session whose path may be gone by.
+    whose: Option<Whose<'s>>,
+    /// The folders that the scan leaves out, if it leaves any out.
+    leave_out: Option<LeaveOut<'s>>,
+    /// Whether the file at hand was left because of that flag.
+    abandoned: bool,
 }
 
 impl<'s> ScanSession<'s> {
@@ -152,13 +202,51 @@ impl<'s> ScanSession<'s> {
             content: Vec::new(),
             chunk: vec![0u8; STREAM_CHUNK_BYTES],
             members: Vec::new(),
+            cancel: None,
+            whose: None,
+            leave_out: None,
+            abandoned: false,
         }
+    }
+
+    /// A session for a worker of a scan by paths that `cancel` stops.
+    /// Such a scan opens its files by their paths, with the program's
+    /// own rights, and leaves no folder out by where it is.
+    pub(crate) fn for_scan(scanner: &'s Scanner, cancel: &CancelToken) -> Self {
+        Self {
+            cancel: Some(cancel.clone()),
+            ..Self::new(scanner)
+        }
+    }
+
+    /// A session for a worker of a scan on what is open that `cancel`
+    /// stops and that leaves out what lies in the folders of
+    /// `leave_out`, if there are any. Its files are handed to it open.
+    /// Each has a path that it is shown under, and whether anything may
+    /// go by that path, and with whose rights, is what `whose` says.
+    pub(crate) fn on_what_is_open(
+        scanner: &'s Scanner,
+        cancel: &CancelToken,
+        whose: Whose<'s>,
+        leave_out: Option<LeaveOut<'s>>,
+    ) -> Self {
+        Self {
+            cancel: Some(cancel.clone()),
+            whose: Some(whose),
+            leave_out,
+            ..Self::new(scanner)
+        }
+    }
+
+    /// Whether the scan that this session works for was cancelled.
+    fn stopped(&self) -> bool {
+        self.cancel.as_ref().is_some_and(CancelToken::is_cancelled)
     }
 
     /// Checks a buffer that is already in memory.
     pub fn scan_bytes(&mut self, bytes: &[u8]) -> FileResult {
         let sha256 = crate::sha256(bytes);
-        self.inspect(Path::new(""), bytes.len() as u64, sha256, Some(bytes))
+        self.inspect(Path::new(""), None, bytes.len() as u64, sha256, Some(bytes))
     }
 
     /// Reads one file once, hashing it on the way, and checks it.
@@ -168,13 +256,165 @@ impl<'s> ScanSession<'s> {
     /// Returns why the file could not be read, in the form the report uses
     /// for skipped files.
     pub fn scan_file(&mut self, path: &Path) -> Result<FileResult, (SkipReason, String)> {
+        match self.scan_file_unless_cancelled(path)? {
+            Looked::Scanned(result, _) => Ok(*result),
+            // Only a session that works for a scan has a flag that can go
+            // up, or folders to leave out, and a scan does not come this
+            // way.
+            Looked::Abandoned => Err((
+                SkipReason::ReadError,
+                "the scan was cancelled while the file was being read".to_owned(),
+            )),
+            Looked::LeftOut => Err((
+                SkipReason::ReadError,
+                "the file lies in a folder that the scan leaves out".to_owned(),
+            )),
+        }
+    }
+
+    /// Reads a file that is already open, once, hashing it on the way,
+    /// and checks it: for a client that opens a file by other means
+    /// than its path, such as by its name from an open folder
+    /// ([`Tree`](crate::Tree)). `shown` is the path that the detectors
+    /// are told of, and nothing is opened by it here.
+    ///
+    /// Before the first byte is read, what is open is asked what it is.
+    /// The answers of a listing may be older than the opening: a file
+    /// can have become one whose content a cloud service would have to
+    /// fetch, and reading it would fetch it. Such a file is not read.
+    ///
+    /// # Errors
+    ///
+    /// As [`scan_file`](Self::scan_file), in the form that the report
+    /// uses for skipped files: also if what is open is no file, or its
+    /// content is not on this disk.
+    pub fn scan_open(
+        &mut self,
+        shown: &Path,
+        file: std::fs::File,
+    ) -> Result<FileResult, (SkipReason, String)> {
+        match self.scan_open_unless_cancelled(shown, file)? {
+            Looked::Scanned(result, _) => Ok(*result),
+            // Only a session that works for a scan has a flag that can
+            // go up, or folders to leave out, and the worker of a scan
+            // asks for more than this says.
+            Looked::Abandoned => Err((
+                SkipReason::ReadError,
+                "the scan was cancelled while the file was being read".to_owned(),
+            )),
+            Looked::LeftOut => Err((
+                SkipReason::ReadError,
+                "the file lies in a folder that the scan leaves out".to_owned(),
+            )),
+        }
+    }
+
+    /// [`scan_open`](Self::scan_open) for the worker of a scan that
+    /// walks on what is open: with everything that
+    /// [`scan_file_unless_cancelled`](Self::scan_file_unless_cancelled)
+    /// does with a file once it is open. A file is left if the scan was
+    /// cancelled before it was done, and left out, unread, if it lies
+    /// in a folder that the scan leaves out.
+    pub(crate) fn scan_open_unless_cancelled(
+        &mut self,
+        shown: &Path,
+        file: std::fs::File,
+    ) -> Result<Looked, (SkipReason, String)> {
+        self.abandoned = false;
+        let about = file
+            .metadata()
+            .map_err(|error| (file::classify_io_error(&error), error.to_string()))?;
+        if !about.is_file() {
+            return Err((SkipReason::SpecialFile, "not a regular file".to_owned()));
+        }
+        if let Some(reason) = file::reason_not_to_read(&about) {
+            return Err((reason, "content is not stored on this disk".to_owned()));
+        }
+        self.looked_at(shown, file, false)
+    }
+
+    /// What every scan does with a file once it is open, and has been
+    /// asked what it is where that is asked: the question where it is,
+    /// and the read.
+    ///
+    /// `by_its_path` is whether the session opened the file by `path`
+    /// itself. A file that it was handed open was come to by other
+    /// means, and `path` is then only what it is called.
+    fn looked_at(
+        &mut self,
+        path: &Path,
+        file: std::fs::File,
+        by_its_path: bool,
+    ) -> Result<Looked, (SkipReason, String)> {
+        // Where the file is, is asked of what is open, with the
+        // program's own rights, and before a byte of it is read: what
+        // is read below is read through the handle that was asked.
+        let unanswered = match self.leave_out.map(|leave_out| leave_out.file(&file)) {
+            None | Some(Answer::Elsewhere) => None,
+            Some(Answer::LeftOut) => return Ok(Looked::LeftOut),
+            Some(Answer::MoreNames) => Some(Unanswered::MoreNames),
+            Some(Answer::NotTold(why)) => Some(Unanswered::NotTold(why)),
+        };
+        Ok(match self.read_and_check(path, file, by_its_path)? {
+            Some(result) => Looked::Scanned(Box::new(result), unanswered),
+            None => Looked::Abandoned,
+        })
+    }
+
+    /// [`scan_file`](Self::scan_file) for the worker of a scan by paths.
+    ///
+    /// The file is left if the scan was cancelled before it was done: a
+    /// large file is not read to its end and an archive is not unpacked
+    /// to its last member for a scan that nobody waits for. Such a file
+    /// is neither scanned nor skipped; the report of a cancelled scan
+    /// says that it did not get to everything.
+    ///
+    /// What is not cut short is one pass of the detectors over one file
+    /// or one member of an archive, which the limits on their sizes bound.
+    ///
+    /// No file is left out here: a scan by paths has no folders to
+    /// leave out. Only a scan on what is open has, and its worker comes
+    /// by [`scan_open_unless_cancelled`](Self::scan_open_unless_cancelled).
+    pub(crate) fn scan_file_unless_cancelled(
+        &mut self,
+        path: &Path,
+    ) -> Result<Looked, (SkipReason, String)> {
+        self.abandoned = false;
+        let file = file::open_for_scan(path)
+            .map_err(|error| (file::classify_io_error(&error), error.to_string()))?;
+        self.looked_at(path, file, true)
+    }
+
+    /// Reads a file that is open, once, and checks it. `None` if the
+    /// scan was cancelled before the file was done.
+    fn read_and_check(
+        &mut self,
+        path: &Path,
+        mut file: std::fs::File,
+        by_its_path: bool,
+    ) -> Result<Option<FileResult>, (SkipReason, String)> {
+        let cancel = self.cancel.clone();
+        let stopped = || cancel.as_ref().is_some_and(CancelToken::is_cancelled);
         let failed = |error: io::Error| (file::classify_io_error(&error), error.to_string());
-        let mut file = file::open_for_scan(path).map_err(failed)?;
         let mut hasher = sha2::Sha256::new();
 
         if !self.scanner.needs_content {
-            let size = hash_stream(&mut file, &mut hasher, &mut self.chunk).map_err(failed)?;
-            return Ok(self.inspect(path, size, hasher.finalize().into(), None));
+            let hashed =
+                hash_stream(&mut file, &mut hasher, &mut self.chunk, &stopped).map_err(failed)?;
+            let Some(size) = hashed else {
+                return Ok(None);
+            };
+            let at_hand = AtHand {
+                open: &file,
+                by_its_path,
+            };
+            return Ok(Some(self.inspect(
+                path,
+                Some(at_hand),
+                size,
+                hasher.finalize().into(),
+                None,
+            )));
         }
 
         let limit = self.scanner.options.max_content_bytes;
@@ -193,26 +433,54 @@ impl<'s> ScanSession<'s> {
 
         if content.len() as u64 <= limit {
             let size = content.len() as u64;
-            let result = self.inspect(path, size, hasher.finalize().into(), Some(&content));
+            let at_hand = AtHand {
+                open: &file,
+                by_its_path,
+            };
+            let result = self.inspect(
+                path,
+                Some(at_hand),
+                size,
+                hasher.finalize().into(),
+                Some(&content),
+            );
             if content.capacity() <= RETAINED_BUFFER_BYTES {
                 self.content = content;
             }
-            return Ok(result);
+            return Ok((!self.abandoned).then_some(result));
         }
 
         // Too large to keep: let go of the buffer and finish the hash in a
         // streaming fashion.
         let already_read = content.len() as u64;
         drop(content);
-        let rest = hash_stream(&mut file, &mut hasher, &mut self.chunk).map_err(failed)?;
-        Ok(self.inspect(path, already_read + rest, hasher.finalize().into(), None))
+        let hashed =
+            hash_stream(&mut file, &mut hasher, &mut self.chunk, &stopped).map_err(failed)?;
+        let Some(rest) = hashed else {
+            return Ok(None);
+        };
+        let at_hand = AtHand {
+            open: &file,
+            by_its_path,
+        };
+        Ok(Some(self.inspect(
+            path,
+            Some(at_hand),
+            already_read + rest,
+            hasher.finalize().into(),
+            None,
+        )))
     }
 
     /// Runs the detectors over a file and, if it is an archive, over what
     /// is packed inside it.
+    ///
+    /// `at_hand` is the file itself, where there is one: bytes that
+    /// were handed over in memory have none.
     fn inspect(
         &mut self,
         path: &Path,
+        at_hand: Option<AtHand<'_>>,
         size: u64,
         sha256: Sha256,
         content: Option<&[u8]>,
@@ -230,7 +498,7 @@ impl<'s> ScanSession<'s> {
             );
         }
         let view = FileView::new(path, &[], size, &sha256, content);
-        self.run_detectors(&view, None, &mut collected);
+        self.run_detectors(&view, None, at_hand, &mut collected);
 
         let archives = &scanner.options.archives;
         if let Some(content) = content
@@ -242,6 +510,7 @@ impl<'s> ScanSession<'s> {
             let mut chain = Vec::new();
             self.unpack(path, content, hint, &mut chain, &mut budget, &mut collected);
         }
+        self.abandoned = collected.cut_short;
 
         FileResult {
             size,
@@ -262,6 +531,7 @@ impl<'s> ScanSession<'s> {
         &mut self,
         view: &FileView<'_>,
         member: Option<&Member>,
+        at_hand: Option<AtHand<'_>>,
         collected: &mut Collected,
     ) {
         // Everything the layers say about this one file or member. The
@@ -289,7 +559,7 @@ impl<'s> ScanSession<'s> {
                 }
             }
         }
-        let trust = self.ask_about_trust(view, &found);
+        let trust = self.ask_about_trust(view, &found, at_hand);
         self.scanner
             .policy
             .settle_with_trust(&mut found, trust.as_ref());
@@ -309,13 +579,39 @@ impl<'s> ScanSession<'s> {
     /// file, and a signature on the archive around it does not cover it for
     /// certain: the structure that holds a signature has room for data the
     /// signature does not cover, and an archive can sit there.
-    fn ask_about_trust(&self, view: &FileView<'_>, found: &[Finding]) -> Option<TrustAnswer> {
+    ///
+    /// The check is handed the file as it was read, still open, and
+    /// never opens it by its path. What it may do by a name besides
+    /// follows from whose scan it is. In a scan on what is open that
+    /// is said outright: such a scan goes by a file's path with the
+    /// rights that it was handed, or with the program's own where
+    /// those are the rights of whoever asked for it, or not at all.
+    /// Outside of one, a file that the session opened by its path is
+    /// gone to by that path, with the program's own rights, which is
+    /// how it was come to. And a file that was handed open to a session
+    /// of no scan was come to by other means: nothing goes by its path.
+    fn ask_about_trust(
+        &self,
+        view: &FileView<'_>,
+        found: &[Finding],
+        at_hand: Option<AtHand<'_>>,
+    ) -> Option<TrustAnswer> {
         let check = self.scanner.trust.as_ref()?;
-        let a_file_on_disk = view.member().is_empty() && !view.path().as_os_str().is_empty();
-        if !a_file_on_disk || !self.scanner.policy.asks_about_trust(found) {
+        // Bytes that were handed over in memory, and what is packed
+        // inside an archive, are no file that is open: nobody is asked
+        // about them.
+        let at_hand = at_hand?;
+        if !self.scanner.policy.asks_about_trust(found) {
             return None;
         }
-        Some(check.check(view.path(), view.sha256()))
+        let by_name = match self.whose {
+            Some(Whose::Theirs(rights)) => ByName::As(view.path(), rights),
+            Some(Whose::OwnAndTheirs) => ByName::AsItself(view.path()),
+            Some(Whose::Own) => ByName::Never,
+            None if at_hand.by_its_path => ByName::AsItself(view.path()),
+            None => ByName::Never,
+        };
+        Some(check.check(at_hand.open, view.sha256(), by_name))
     }
 
     /// Unpacks a zip archive in memory and checks every member, going into
@@ -373,6 +669,12 @@ impl<'s> ScanSession<'s> {
 
         for entry in entries {
             if budget.spent {
+                break;
+            }
+            if self.stopped() {
+                // Nobody waits for the rest. The file is left as a whole:
+                // half an archive is no result.
+                collected.cut_short = true;
                 break;
             }
             let entry = match entry {
@@ -519,7 +821,7 @@ impl<'s> ScanSession<'s> {
                 sha256: warden_sigdb::hex::encode(&sha256),
             };
             let view = FileView::new(path, chain, size, &sha256, Some(&buffer));
-            self.run_detectors(&view, Some(&member), collected);
+            self.run_detectors(&view, Some(&member), None, collected);
 
             if let Some(hint) = archive::zip_hint(&buffer) {
                 // `depth` counts the archives around this member's archive.
@@ -545,16 +847,22 @@ impl<'s> ScanSession<'s> {
     }
 }
 
-/// Feeds the rest of `reader` into `hasher`. Returns the number of bytes read.
+/// Feeds the rest of `reader` into `hasher`. Returns the number of bytes
+/// read, or `None` if `stopped` said so before the end was reached. It is
+/// asked before every piece that is read.
 pub(crate) fn hash_stream(
     reader: &mut impl Read,
     hasher: &mut sha2::Sha256,
     chunk: &mut [u8],
-) -> io::Result<u64> {
+    stopped: &dyn Fn() -> bool,
+) -> io::Result<Option<u64>> {
     let mut total = 0u64;
     loop {
+        if stopped() {
+            return Ok(None);
+        }
         match reader.read(chunk) {
-            Ok(0) => return Ok(total),
+            Ok(0) => return Ok(Some(total)),
             Ok(read) => {
                 hasher.update(&chunk[..read]);
                 total += read as u64;
@@ -578,6 +886,29 @@ mod tests {
             confidence,
             Vec::new(),
         )
+    }
+
+    #[test]
+    fn hashing_goes_to_the_end_unless_it_is_told_to_stop() {
+        let mut chunk = vec![0u8; 1024];
+
+        let mut hasher = sha2::Sha256::new();
+        let bytes = [7u8; 5000];
+        let read = hash_stream(&mut &bytes[..], &mut hasher, &mut chunk, &|| false).unwrap();
+        assert_eq!(read, Some(5000));
+        let digest: Sha256 = hasher.finalize().into();
+        assert_eq!(digest, crate::sha256(&bytes));
+
+        // A reader without an end, and a stop at the fourth time of asking.
+        let asked = std::cell::Cell::new(0);
+        let mut hasher = sha2::Sha256::new();
+        let read = hash_stream(&mut io::repeat(0), &mut hasher, &mut chunk, &|| {
+            asked.set(asked.get() + 1);
+            asked.get() > 3
+        })
+        .unwrap();
+        assert_eq!(read, None);
+        assert_eq!(asked.get(), 4);
     }
 
     #[test]

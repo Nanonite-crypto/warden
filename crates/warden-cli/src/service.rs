@@ -1,0 +1,1574 @@
+//! `warden service`: the command line as a caller of Warden's service,
+//! and as what installs it.
+//!
+//! `warden scan` scans in its own process. `warden service scan` asks the
+//! service to, shows how the scan goes while it runs, and prints the same
+//! report at its end. Ctrl-C cancels the scan in the service.
+//!
+//! Which service: the one that is installed on the computer, if one is,
+//! and otherwise one that runs in a terminal. Windows' service manager
+//! says whether one is installed, and no user can make it say otherwise.
+//! If the installed one does not run, that is an error, and the command
+//! does not go looking for another: where the service in a terminal
+//! listens, any program can.
+//!
+//! Nothing but an `--endpoint` that was typed on the command line
+//! names another service while one is installed. The variable
+//! `WARDEN_ENDPOINT` does not: any program of a user's can write a
+//! variable into that user's environment for good, the user's next
+//! terminal has it, also one that is started as administrator, and a
+//! scan would then be asked of a stranger and its "nothing found"
+//! printed. The variable is for a computer without an installed
+//! service, where a terminal's service is all there is.
+//!
+//! `warden service settings` shows what the service is set to, to
+//! every user. `warden service set` changes one setting and `warden
+//! service changes` shows who changed what; at a service that is
+//! installed for all users these two take an administrator's rights,
+//! and the service is what refuses, not this program: whether the
+//! caller has the rights is Windows' word about the caller's end of the
+//! pipe, and nothing that a program could say about itself.
+//!
+//! `warden service history` shows the scans that the service ran: to a
+//! user those that the same user asked for without an administrator's
+//! rights, and to a terminal with those rights everybody's. Which of the
+//! two an answer is, the service says with it.
+//!
+//! The program at the other end is taken for a stranger, as the service
+//! takes its callers. What it sends is printed only after it was made
+//! safe to print. The installed service is the one exception to "a
+//! stranger": its pipe is where only the system and administrators can
+//! listen, and the command makes sure that the system owns it before it
+//! says a word.
+
+use std::path::{Component, Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::mpsc::{self, Sender};
+use std::thread;
+use std::time::Duration;
+
+use anyhow::{Context, anyhow, bail};
+use clap::{Args, Subcommand};
+use warden_engine::{Progress, REPORT_SCHEMA, ScanObserver, ScanReport};
+use warden_ipc::transport::nobody_listens;
+use warden_ipc::{
+    Asked, By, Client, ClientError, Ending, Endpoint, ErrorCode, Exclusion, PastScan, ScanEvent,
+    Setting, Settings, Stands, Stream,
+};
+
+use crate::render::{self, ProgressLine, shown};
+use crate::scan::cancel_on_ctrl_c;
+use crate::{EXIT_FOUND, EXIT_NOTHING_SCANNED};
+
+/// What this program calls itself when it says `hello`.
+const CALLER: &str = concat!("warden ", env!("CARGO_PKG_VERSION"));
+
+#[derive(Debug, Subcommand)]
+pub enum ServiceCommand {
+    /// Scan files and folders through the service
+    ///
+    /// The scan runs in the service, with the service's signatures and
+    /// rules. This command shows how it goes and prints the report, as
+    /// `warden scan` does for a scan of its own. Ctrl-C cancels the scan.
+    Scan(ScanArgs),
+
+    /// Show how the service is doing
+    Status(StatusArgs),
+
+    /// Show what the service is set to
+    ///
+    /// Every user may read the settings.
+    Settings(SettingsArgs),
+
+    /// Change one of the service's settings: `warden service set
+    /// archives off`
+    ///
+    /// A scan goes by the settings as they are when it starts. The
+    /// service keeps them from one run to the next. At a service that
+    /// is installed for all users of a computer this takes an
+    /// administrator's rights: a setting that is switched off weakens
+    /// what the service does for everybody.
+    Set(SetArgs),
+
+    /// Show who changed the service's settings, and when
+    ///
+    /// At a service that is installed for all users of a computer this
+    /// takes an administrator's rights.
+    Changes(ChangesArgs),
+
+    /// Show the scans that the service ran, the newest last
+    ///
+    /// A user is shown the scans that the same user asked for without
+    /// administrator rights. A terminal with administrator rights is
+    /// shown everybody's. A scan that the end of the service cut off is
+    /// there as one that did not finish.
+    History(HistoryArgs),
+
+    /// Show the folders that scans through the service leave out, name
+    /// one (`add`), or take one back (`remove`)
+    ///
+    /// A folder is left out as that folder and for where it really is,
+    /// whatever path a scan reaches it by, and every user's scans
+    /// through the service leave it out. Whoever can put a file into
+    /// such a folder can hide a file there, so the list says for every
+    /// folder what the service sees about that. At a service that is
+    /// installed for all users of a computer, the list and every change
+    /// of it take an administrator's rights. `warden service status`
+    /// tells every user how many folders there are.
+    Exclusions(ExclusionsArgs),
+
+    /// Install the service for all users of this computer (Windows,
+    /// with an administrator's rights)
+    ///
+    /// Copies the programs into the folder that Windows has for
+    /// programs, registers the service with Windows and starts it. It
+    /// runs with the system's rights, starts with Windows, and scans for
+    /// each user with that user's own rights.
+    Install(InstallArgs),
+
+    /// Stop the installed service and remove it (Windows, with an
+    /// administrator's rights)
+    Uninstall(UninstallArgs),
+}
+
+/// Where the service is.
+#[derive(Debug, Args)]
+struct Reach {
+    /// Where a service in a terminal listens: the name of a pipe on
+    /// Windows, the path of a socket elsewhere. Without it, the service
+    /// that is installed on this computer, or, if none is, the one that
+    /// was started in a terminal with `warden-service run --console`,
+    /// where the variable WARDEN_ENDPOINT says if it is set
+    #[arg(long, value_name = "NAME")]
+    endpoint: Option<String>,
+}
+
+/// The variable that names the endpoint of a service in a terminal,
+/// for both programs. The command line goes by it only on a computer
+/// that has no installed service.
+const ENDPOINT_VARIABLE: &str = "WARDEN_ENDPOINT";
+
+#[derive(Debug, Args)]
+pub struct InstallArgs {
+    /// Rule bundle for the service to use instead of only the built-in
+    /// YARA rules. It is copied next to the service's program
+    #[arg(long, value_name = "FILE")]
+    rules: Option<PathBuf>,
+
+    /// Signature database for the service to use on top of the built-in
+    /// signatures. It is copied next to the service's program
+    #[arg(long, value_name = "FILE")]
+    sigdb: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct UninstallArgs {
+    /// Also remove what the service kept: its log, its settings, the
+    /// folders that scans leave out, the record of who changed them and
+    /// the history of its scans
+    #[arg(long)]
+    remove_state: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct ScanArgs {
+    /// Files or folders to scan
+    #[arg(required = true, value_name = "PATH")]
+    paths: Vec<PathBuf>,
+
+    #[command(flatten)]
+    reach: Reach,
+
+    /// Print the full report as JSON on standard output
+    #[arg(long)]
+    json: bool,
+
+    /// Also write the full JSON report to this file
+    #[arg(long, value_name = "FILE")]
+    report: Option<PathBuf>,
+
+    /// List every skipped and partially scanned file, and what was
+    /// left out, instead of only counting them
+    #[arg(long)]
+    show_skipped: bool,
+
+    /// Do not draw the progress line
+    #[arg(long)]
+    no_progress: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct StatusArgs {
+    #[command(flatten)]
+    reach: Reach,
+
+    /// Print the answer as JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct SettingsArgs {
+    #[command(flatten)]
+    reach: Reach,
+
+    /// Print the answer as JSON
+    #[arg(long)]
+    json: bool,
+}
+
+/// A setting by the name that the command line has for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum SettingName {
+    /// Whether scans look inside zip archives. Switched off, a scan
+    /// says nothing about what is in an archive, and its report says so
+    Archives,
+}
+
+/// On or off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum Switch {
+    On,
+    Off,
+}
+
+#[derive(Debug, Args)]
+pub struct SetArgs {
+    /// The setting
+    #[arg(value_enum, value_name = "SETTING")]
+    setting: SettingName,
+
+    /// What it is to be
+    #[arg(value_enum, value_name = "VALUE")]
+    value: Switch,
+
+    #[command(flatten)]
+    reach: Reach,
+
+    /// Print the answer as JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct ChangesArgs {
+    #[command(flatten)]
+    reach: Reach,
+
+    /// Show this many changes, the newest. 0 for as many as the
+    /// service gives in one answer
+    #[arg(long, value_name = "N", default_value_t = 20)]
+    limit: u32,
+
+    /// Print the answer as JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct HistoryArgs {
+    #[command(flatten)]
+    reach: Reach,
+
+    /// Show this many scans, the newest. 0 for as many as the service
+    /// gives in one answer
+    #[arg(long, value_name = "N", default_value_t = 20)]
+    limit: u32,
+
+    /// Print the answer as JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Args)]
+#[command(args_conflicts_with_subcommands = true)]
+pub struct ExclusionsArgs {
+    #[command(subcommand)]
+    change: Option<ExclusionsChange>,
+
+    #[command(flatten)]
+    to: ToTheList,
+}
+
+/// Where the list is, and how it is printed.
+#[derive(Debug, Args)]
+struct ToTheList {
+    #[command(flatten)]
+    reach: Reach,
+
+    /// Print the answer as JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Subcommand)]
+enum ExclusionsChange {
+    /// Leave a folder out of every scan through the service from now on
+    ///
+    /// The folder has to be there. It is left out as that folder: if it
+    /// is removed and another is made under its name, that one is
+    /// scanned.
+    Add {
+        /// The folder
+        #[arg(value_name = "FOLDER")]
+        folder: PathBuf,
+
+        #[command(flatten)]
+        to: ToTheList,
+    },
+
+    /// Take a folder back, by its number in the list: scans read it
+    /// again
+    Remove {
+        /// The number that the folder has in the list
+        #[arg(value_name = "NUMBER")]
+        number: u64,
+
+        #[command(flatten)]
+        to: ToTheList,
+    },
+}
+
+pub fn run(command: &ServiceCommand) -> anyhow::Result<ExitCode> {
+    match command {
+        ServiceCommand::Scan(args) => scan(args),
+        ServiceCommand::Status(args) => status(args),
+        ServiceCommand::Settings(args) => settings(args),
+        ServiceCommand::Set(args) => set(args),
+        ServiceCommand::Changes(args) => changes(args),
+        ServiceCommand::History(args) => history(args),
+        ServiceCommand::Exclusions(args) => exclusions(args),
+        ServiceCommand::Install(args) => install(args),
+        ServiceCommand::Uninstall(args) => uninstall(args),
+    }
+}
+
+/// The service that a command talks to.
+struct Reached {
+    endpoint: Endpoint,
+    /// Whether it is the one that is installed on this computer.
+    installed: bool,
+}
+
+/// Whether Warden's service is installed on this computer, as Windows'
+/// service manager says. Other systems have no installed service.
+fn a_service_is_installed() -> anyhow::Result<bool> {
+    #[cfg(windows)]
+    {
+        Ok(warden_service::installed::registered()
+            .context("cannot ask Windows whether Warden's service is installed")?
+            .is_some())
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(false)
+    }
+}
+
+impl Reach {
+    fn reached(&self) -> anyhow::Result<Reached> {
+        let installed = a_service_is_installed()?;
+        // Typed on the command line: whoever typed it meant it, and is
+        // told what that means on a computer with an installed service.
+        if let Some(name) = &self.endpoint {
+            let endpoint = Endpoint::new(name)?;
+            if installed {
+                errln!(
+                    "note: asking the service at {endpoint}, as --endpoint says, and not the one that is installed on this computer"
+                );
+            }
+            return Ok(Reached {
+                endpoint,
+                installed: false,
+            });
+        }
+        let variable = std::env::var_os(ENDPOINT_VARIABLE).filter(|name| !name.is_empty());
+        if installed {
+            if variable.is_some() {
+                errln!(
+                    "note: {ENDPOINT_VARIABLE} is set and is not used: Warden's service is installed on this computer, and only an --endpoint on the command line names another"
+                );
+            }
+            #[cfg(windows)]
+            return Ok(Reached {
+                endpoint: Endpoint::installed(),
+                installed: true,
+            });
+        }
+        let endpoint = match variable {
+            Some(name) => {
+                let Some(name) = name.to_str() else {
+                    bail!("{ENDPOINT_VARIABLE} is not text that can name an endpoint");
+                };
+                Endpoint::new(name)?
+            }
+            None => Endpoint::console()?,
+        };
+        Ok(Reached {
+            endpoint,
+            installed: false,
+        })
+    }
+}
+
+/// Why the installed service does not answer, as Windows' service
+/// manager has it.
+#[cfg(windows)]
+fn why_it_does_not_run() -> String {
+    use warden_service::installed::{SERVICE_NAME, State, exit, registered};
+    let how = match registered() {
+        Ok(Some(service)) => match (service.state, service.stopped_with) {
+            (State::Stopped, Some(number)) if number != 0 => format!(
+                "it stopped with its number {number}: {}",
+                exit::meaning(number)
+            ),
+            (State::Stopped, _) => "it is stopped (if it was just uninstalled, Windows forgets it once every program has let go of it)".to_owned(),
+            (State::Starting, _) => "it is starting; try again in a moment".to_owned(),
+            (State::Stopping, _) => "it is stopping".to_owned(),
+            (State::Running | State::Unknown, _) => {
+                "Windows has it as running, and it does not listen".to_owned()
+            }
+        },
+        Ok(None) => "it is not installed any more".to_owned(),
+        Err(error) => format!("Windows' service manager cannot be asked ({error})"),
+    };
+    format!(
+        "Warden's service is installed on this computer and does not answer: {how}. An \
+         administrator starts it with: sc start {SERVICE_NAME}"
+    )
+}
+
+/// Connects to the service and says `hello`.
+fn call(reached: &Reached) -> anyhow::Result<Client<Stream>> {
+    let endpoint = &reached.endpoint;
+    let stream = endpoint.connect().map_err(|error| {
+        if nobody_listens(&error) {
+            #[cfg(windows)]
+            if reached.installed {
+                return anyhow!(why_it_does_not_run());
+            }
+            anyhow!(
+                "no service listens at {endpoint}. Start one in another terminal: warden-service run --console"
+            )
+        } else if error.kind() == std::io::ErrorKind::PermissionDenied
+            && error.raw_os_error().is_some()
+        {
+            // Windows' own refusal at the opening. A refusal of this
+            // program's own, which has no number of Windows', says what
+            // it is about itself and is passed on below.
+            if reached.installed {
+                anyhow!(
+                    "the service at {endpoint} does not take this caller: it takes users who are logged on at this computer, and administrators"
+                )
+            } else {
+                anyhow!(
+                    "the service at {endpoint} does not take this caller: it runs as another user, or with an administrator's rights that this terminal does not have"
+                )
+            }
+        } else {
+            anyhow!(error).context(format!("cannot connect to the service at {endpoint}"))
+        }
+    })?;
+    Client::connect(stream, CALLER).map_err(|error| from_service(&error))
+}
+
+/// An error of a conversation, with what the other end said made safe to
+/// print.
+fn from_service(error: &ClientError) -> anyhow::Error {
+    anyhow!("{}", shown(&error.to_string()))
+}
+
+/// A path as the service takes it: a full path, as text.
+fn for_the_service(path: &Path) -> anyhow::Result<String> {
+    let mut full = std::path::absolute(path)
+        .with_context(|| format!("{} cannot be made a full path", path.display()))?;
+    // The service takes no `..`: where that leads depends on links along
+    // the way. Here, where the path means what the user meant, it can be
+    // followed.
+    if full.components().any(|part| part == Component::ParentDir) {
+        full = std::fs::canonicalize(&full)
+            .with_context(|| format!("cannot scan {}", path.display()))?;
+    }
+    match full.to_str() {
+        Some(text) => Ok(text.to_owned()),
+        None => bail!(
+            "{} has a name that is not valid Unicode, and the service is asked in text. `warden scan` can scan it",
+            path.display()
+        ),
+    }
+}
+
+fn scan(args: &ScanArgs) -> anyhow::Result<ExitCode> {
+    let reached = args.reach.reached()?;
+    let roots = args
+        .paths
+        .iter()
+        .map(|path| for_the_service(path))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let mut client = call(&reached)?;
+    let ctrl_c = cancel_on_ctrl_c();
+
+    let mut progress = ProgressLine::new(!args.json && !args.no_progress);
+    let mut job = None;
+    let mut asked_to_stop = false;
+    let outcome = with_a_voice(
+        |say| match say {
+            Say::Numbers(numbers) => progress.on_progress(&numbers),
+            Say::Warning(text) => errln!("{text}"),
+        },
+        |voice| {
+            client.scan(roots, &mut |event| {
+                match event {
+                    ScanEvent::Accepted { job: number } => job = Some(number),
+                    ScanEvent::Progress(numbers) => say(
+                        voice,
+                        Say::Numbers(Progress {
+                            files_scanned: numbers.files_scanned,
+                            bytes_scanned: numbers.bytes_scanned,
+                            files_skipped: numbers.files_skipped,
+                            detections: numbers.detections,
+                            elapsed: Duration::from_millis(numbers.elapsed_ms),
+                        }),
+                    ),
+                    // The report lists them at the end, as `warden scan`
+                    // does.
+                    ScanEvent::Detection(_) => {}
+                }
+                // The service says something a few times a second, so
+                // Ctrl-C is seen here soon after it was pressed. The
+                // scan's own connection is busy with the scan; the
+                // request to stop goes over a second.
+                if ctrl_c.is_cancelled()
+                    && !asked_to_stop
+                    && let Some(job) = job
+                {
+                    asked_to_stop = true;
+                    let stopped = call(&reached).and_then(|mut second| {
+                        second.cancel(job).map_err(|error| from_service(&error))
+                    });
+                    if let Err(error) = stopped {
+                        say(
+                            voice,
+                            Say::Warning(format!(
+                                "warning: the service could not be asked to stop the scan ({error:#}). Press Ctrl-C again to leave it running and end this program."
+                            )),
+                        );
+                    }
+                }
+            })
+        },
+    );
+    progress.clear();
+    let result = outcome.map_err(|error| from_service(&error))?;
+
+    // A report is read with the engine's own types, and those are of one
+    // layout.
+    let schema = result
+        .report
+        .get("schema")
+        .and_then(serde_json::Value::as_u64);
+    if schema != Some(u64::from(REPORT_SCHEMA)) {
+        bail!(
+            "the service writes its reports in layout {}, and this program reads layout {REPORT_SCHEMA}: use the `warden` that came with the service",
+            schema.map_or_else(|| "?".to_owned(), |schema| schema.to_string())
+        );
+    }
+    let report: ScanReport = serde_json::from_value(result.report).map_err(|error| {
+        anyhow!(
+            "the service's report cannot be read: {}",
+            shown(&error.to_string())
+        )
+    })?;
+    if result.omitted > 0 {
+        errln!(
+            "warning: {} entries of the report were too large for the service to send, and are missing from its lists",
+            render::group_digits(result.omitted)
+        );
+    }
+    // The report is the engine's and knows nothing of the list. That a
+    // folder of the list was scanned after all is the service's to
+    // say, and whoever set the list wants to know.
+    if let Some(note) = list_note(result.list_resting, result.list_taken_out) {
+        errln!("note: {note}");
+    }
+
+    if let Some(path) = &args.report {
+        let json = serde_json::to_string_pretty(&report)?;
+        std::fs::write(path, json)
+            .with_context(|| format!("cannot write the report to {}", path.display()))?;
+    }
+    if args.json {
+        outln!("{}", serde_json::to_string_pretty(&report)?)?;
+    } else {
+        out!("{}", render::report_text(&report, args.show_skipped))?;
+    }
+
+    Ok(if report.nothing_was_scanned() {
+        // No file was read, because all of it is left out: that is
+        // neither "clean" nor "found something", and a script that goes
+        // by the exit code must not take it for either.
+        ExitCode::from(EXIT_NOTHING_SCANNED)
+    } else if report.is_clean() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(EXIT_FOUND)
+    })
+}
+
+/// What the reading of a scan wants written to the terminal.
+enum Say {
+    /// How far the scan is.
+    Numbers(Progress),
+    /// Something the user has to know now.
+    Warning(String),
+}
+
+/// Hands something to whoever writes to the terminal. If that one is
+/// gone, there is no terminal to write to either.
+fn say(voice: &Sender<Say>, what: Say) {
+    let _ = voice.send(what);
+}
+
+/// Runs `read`, which reads what the service says about a scan, and has
+/// what it wants written to the terminal written by `show`, on a thread
+/// of its own.
+///
+/// A terminal can stop taking output. In a console window of Windows,
+/// text that is selected holds everything that is written up for as long
+/// as it stays selected. If the reading waited for the terminal, the
+/// service would see a caller that has stopped listening, and when its
+/// patience was over it would let the caller go and stop the scan. So
+/// the reading never waits for the writing: what is to be written queues
+/// up, a few numbers at a time, and is written when the terminal takes
+/// it.
+fn with_a_voice<T>(mut show: impl FnMut(Say) + Send, read: impl FnOnce(&Sender<Say>) -> T) -> T {
+    let (voice, said) = mpsc::channel();
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            for what in said {
+                show(what);
+            }
+        });
+        let result = read(&voice);
+        // Nothing more will be said: the thread above writes what is
+        // left and ends, and the scope waits for it.
+        drop(voice);
+        result
+    })
+}
+
+fn status(args: &StatusArgs) -> anyhow::Result<ExitCode> {
+    let reached = args.reach.reached()?;
+    let endpoint = &reached.endpoint;
+    let mut client = call(&reached)?;
+    let status = client.status().map_err(|error| from_service(&error))?;
+    if args.json {
+        outln!("{}", serde_json::to_string_pretty(&status)?)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    outln!(
+        "Warden service {} (engine {}) at {endpoint}",
+        shown(&status.service),
+        shown(&status.engine)
+    )?;
+    if reached.installed {
+        outln!("Installed       for all users of this computer; it runs as the system")?;
+    }
+    outln!(
+        "Running for     {}",
+        render::human_uptime(status.uptime_seconds)
+    )?;
+    // Who the service takes this program for, which decides what it is
+    // told: a service older than this says nothing here.
+    if let Some(caller) = &status.caller {
+        outln!(
+            "Calling as      {}{}",
+            shown(&caller.user),
+            if caller.administrator {
+                ", with administrator rights"
+            } else {
+                ""
+            }
+        )?;
+    }
+    let jobs: Vec<String> = status.jobs.iter().map(u64::to_string).collect();
+    outln!(
+        "Scans running   {}",
+        if jobs.is_empty() {
+            "none".to_owned()
+        } else {
+            format!("{} (job {})", jobs.len(), jobs.join(", "))
+        }
+    )?;
+    outln!(
+        "Scans finished  {}",
+        render::group_digits(status.scans_finished)
+    )?;
+    if status
+        .caller
+        .as_ref()
+        .is_some_and(|caller| !caller.administrator)
+    {
+        outln!(
+            "These are the scans that this user asked for without administrator rights. Others \
+             are shown to administrators."
+        )?;
+    }
+    // What a scan through this service scans with, in the words of a
+    // scan's report. A service older than this says nothing here.
+    if let Some(runs_with) = &status.runs_with {
+        match serde_json::from_value::<RunsWith>(runs_with.clone()) {
+            Ok(runs_with) => {
+                outln!(
+                    "Signatures      {}",
+                    shown(&render::signature_summary(&runs_with.detectors))
+                )?;
+                if let Some(rules) = render::rule_summary(&runs_with.detectors) {
+                    outln!("Rules           {}", shown(&rules))?;
+                }
+                if let Some(heuristics) = render::heuristic_summary(&runs_with.detectors) {
+                    outln!("Heuristics      {}", shown(&heuristics))?;
+                }
+                if let Some(trust) = render::trust_summary(runs_with.trust_check.as_ref(), None) {
+                    outln!("Trust           {}", shown(&trust))?;
+                }
+            }
+            Err(_) => outln!(
+                "Scans with      what the service says here is not in a form that this program reads"
+            )?,
+        }
+    }
+    if let Some(settings) = &status.settings {
+        setting_lines(settings)?;
+    }
+    // A service older than this says nothing about the list.
+    if let Some(in_the_list) = status.exclusions {
+        outln!(
+            "Left out        {}",
+            left_out_line(
+                in_the_list,
+                status.exclusions_resting,
+                status.exclusions_open
+            )
+        )?;
+    }
+    notes(&status.notes)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// What the status says about the list of folders that scans leave
+/// out. How many folders the list has is told to everybody, and it is
+/// the caller's own scans that leave them out too. How many of them
+/// are left out at this moment, and into how many of those others can
+/// write, is told to a caller that may read the list: `resting` and
+/// `open` are there for nobody else.
+fn left_out_line(in_the_list: u64, resting: Option<u64>, open: Option<u64>) -> String {
+    if in_the_list == 0 {
+        return "nothing: the list of folders that scans leave out is empty".to_owned();
+    }
+    let folders = counted(in_the_list, "folder", "folders");
+    let Some(resting) = resting else {
+        return format!(
+            "{folders} in the list of what scans through the service leave out. Which, and \
+             whether each is left out at this moment, is told to administrators."
+        );
+    };
+    // What a service says is not taken apart: no more rest than there
+    // are.
+    let resting = resting.min(in_the_list);
+    let left_out = in_the_list - resting;
+    let mut line = format!(
+        "{folders} in the list of what scans leave out: {} left out of every scan through the \
+         service at this moment",
+        if left_out == 0 {
+            "none".to_owned()
+        } else {
+            render::group_digits(left_out)
+        }
+    );
+    if resting > 0 {
+        line.push_str(&format!(
+            ", {} not (not there, or not the folder that was named)",
+            render::group_digits(resting)
+        ));
+    }
+    match open {
+        Some(open) if open > 0 && left_out > 0 => line.push_str(&format!(
+            "; others than administrators can write into {} of the {}",
+            render::group_digits(open.min(left_out)),
+            render::group_digits(left_out)
+        )),
+        _ => {}
+    }
+    line.push_str(&format!(
+        ". `warden service exclusions` lists {}.",
+        if in_the_list == 1 { "it" } else { "them" }
+    ));
+    line
+}
+
+/// What the service says about the list at the end of a scan, in
+/// sentences: how many folders of the list the scan did not leave out,
+/// and how many the service took out of the list for what it saw.
+/// Nothing, if neither.
+fn list_note(resting: u64, taken_out: u64) -> Option<String> {
+    const THE_LIST: &str = "the list of what scans leave out";
+    let mut said = Vec::new();
+    if resting == 1 {
+        said.push(format!(
+            "1 folder of {THE_LIST} was not left out by this scan: it was not there, was not \
+             the folder that was named, or could not be looked at."
+        ));
+    } else if resting > 1 {
+        said.push(format!(
+            "{} folders of {THE_LIST} were not left out by this scan: they were not there, \
+             were not the folders that were named, or could not be looked at.",
+            render::group_digits(resting)
+        ));
+    }
+    if taken_out > 0 {
+        let of_which = if said.is_empty() {
+            THE_LIST
+        } else {
+            "that list"
+        };
+        said.push(if taken_out == 1 {
+            format!(
+                "The service has taken 1 folder out of {of_which}: the folder that was named is \
+                 gone, or something else is at its place. Name the folder again if it is to be \
+                 left out."
+            )
+        } else {
+            format!(
+                "The service has taken {} folders out of {of_which}: the folders that were \
+                 named are gone, or something else is at their places. Name them again if they \
+                 are to be left out.",
+                render::group_digits(taken_out)
+            )
+        });
+    }
+    if said.is_empty() {
+        return None;
+    }
+    said.push(
+        "`warden service exclusions` shows the list, and `warden service changes` what was \
+         taken out of it, to an administrator."
+            .to_owned(),
+    );
+    Some(said.join(" "))
+}
+
+/// What the service says it scans with, as a scan's report has it.
+#[derive(Debug, serde::Deserialize)]
+struct RunsWith {
+    detectors: Vec<warden_engine::DetectorInfo>,
+    #[serde(default)]
+    trust_check: Option<warden_engine::TrustCheckInfo>,
+}
+
+/// One line for each setting.
+fn setting_lines(settings: &Settings) -> anyhow::Result<()> {
+    outln!(
+        "Archives        {}",
+        if settings.archives {
+            "on: scans look inside zip archives"
+        } else {
+            "off: scans do not look inside zip archives, and their reports say so"
+        }
+    )?;
+    Ok(())
+}
+
+/// What the service has to say about its state, each as a line of its
+/// own. They are the service's words, so they are made safe to print.
+fn notes(notes: &[String]) -> anyhow::Result<()> {
+    for note in notes {
+        outln!("Note: {}", shown(note))?;
+    }
+    Ok(())
+}
+
+/// The settings with what there is to know about them, as text or as
+/// JSON.
+fn show_settings(settings: &Settings, said: &[String], json: bool) -> anyhow::Result<()> {
+    if json {
+        outln!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "settings": settings,
+                "notes": said,
+            }))?
+        )?;
+        return Ok(());
+    }
+    setting_lines(settings)?;
+    notes(said)
+}
+
+/// What to say to a caller that the service refused for want of an
+/// administrator's rights. The service's own words follow those of this
+/// program, which knows what the user can do about it.
+fn needs_an_administrator(reached: &Reached, to: &str, error: &ClientError) -> anyhow::Error {
+    if reached.installed {
+        anyhow!(
+            "{to} takes administrator rights at the service that is installed on this computer, \
+             and this terminal has none. Open a terminal as administrator and run the command \
+             there. (The service: {})",
+            shown(&error.to_string())
+        )
+    } else {
+        // A service in a terminal lets its callers do this. One that
+        // does not is set up in some other way, and its own words are
+        // all there is to say.
+        anyhow!(
+            "the service at {} refuses: {}",
+            reached.endpoint,
+            shown(&error.to_string())
+        )
+    }
+}
+
+fn settings(args: &SettingsArgs) -> anyhow::Result<ExitCode> {
+    let reached = args.reach.reached()?;
+    let mut client = call(&reached)?;
+    let (settings, said) = client.settings().map_err(|error| from_service(&error))?;
+    show_settings(&settings, &said, args.json)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn set(args: &SetArgs) -> anyhow::Result<ExitCode> {
+    let reached = args.reach.reached()?;
+    let mut client = call(&reached)?;
+    let setting = match args.setting {
+        SettingName::Archives => Setting::Archives(args.value == Switch::On),
+    };
+    let (settings, said) = client.set(setting).map_err(|error| {
+        if error.code() == Some(ErrorCode::NeedsAdministrator) {
+            needs_an_administrator(&reached, "changing a setting", &error)
+        } else {
+            from_service(&error)
+        }
+    })?;
+    // The settings as the service has them now: what it answered, and
+    // not what was asked for.
+    show_settings(&settings, &said, args.json)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// How many characters of a value in the record of changes are printed,
+/// and of a reason. Room for what the service writes about a file that
+/// it put aside, which is the longest there is so far.
+const VALUE_CHARS: usize = 400;
+
+fn changes(args: &ChangesArgs) -> anyhow::Result<ExitCode> {
+    let reached = args.reach.reached()?;
+    let mut client = call(&reached)?;
+    let record = client.changes(args.limit).map_err(|error| {
+        if error.code() == Some(ErrorCode::NeedsAdministrator) {
+            needs_an_administrator(&reached, "reading who changed the settings", &error)
+        } else {
+            from_service(&error)
+        }
+    })?;
+    if args.json {
+        outln!("{}", serde_json::to_string_pretty(&record)?)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if record.omitted > 0 {
+        outln!(
+            "{} older {} in the record and not shown (--limit)",
+            render::group_digits(record.omitted),
+            if record.omitted == 1 {
+                "change is"
+            } else {
+                "changes are"
+            }
+        )?;
+    }
+    if record.changes.is_empty() && record.omitted == 0 {
+        outln!("Nothing was changed since the record was begun.")?;
+    }
+    // A value is JSON in the record, and is printed as that: `false`,
+    // `"a text"`. Everything in a line is the service's and is made
+    // safe to print, with a bound on each value. A line of the
+    // service's own has a reason, and often no values.
+    let value =
+        |value: &serde_json::Value| warden_engine::text::printable(&value.to_string(), VALUE_CHARS);
+    for change in &record.changes {
+        let who = match change.by {
+            By::User => shown(&change.who),
+            By::Service => "the service".to_owned(),
+        };
+        let mut line = format!("{}  {who}  {}", shown(&change.at), shown(&change.what));
+        if !change.from.is_null() || !change.to.is_null() {
+            line.push_str(&format!(
+                ": {} -> {}",
+                value(&change.from),
+                value(&change.to)
+            ));
+        }
+        if let Some(reason) = &change.reason {
+            line.push_str(&format!(
+                ": {}",
+                warden_engine::text::printable(reason, VALUE_CHARS)
+            ));
+        }
+        outln!("{line}")?;
+    }
+    notes(&record.notes)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// One folder of the list as lines of text. Every word of it is the
+/// service's and is made safe to print.
+fn exclusion_lines(folder: &Exclusion) -> Vec<String> {
+    let mut lines = vec![format!("{:>3}  {}", folder.id, shown(&folder.written))];
+    // Where the folder really is, if that is not what was written:
+    // a link, another spelling, a folder that was moved.
+    let same = |one: &str, other: &str| {
+        let bare = |text: &str| {
+            text.trim_end_matches(std::path::is_separator)
+                .trim_start_matches(r"\\?\")
+                .to_owned()
+        };
+        bare(one) == bare(other)
+    };
+    if !same(&folder.written, &folder.place) {
+        lines.push(format!("     really at {}", shown(&folder.place)));
+    }
+    lines.push(format!(
+        "     named {} by {}",
+        shown(&folder.at),
+        shown(&folder.by)
+    ));
+    lines.push(format!(
+        "     {}",
+        match folder.stands {
+            Stands::LeftOut => "scans leave it out",
+            Stands::NotThere => "NOT LEFT OUT: its folder is not there",
+            Stands::AnotherFolder => "NOT LEFT OUT: something else is at its place",
+            Stands::NotLookedAt => "NOT LEFT OUT: the service could not look at its folder",
+            Stands::Other => "how it stands is not known to this program",
+        }
+    ));
+    for note in &folder.notes {
+        lines.push(format!("     Note: {}", shown(note)));
+    }
+    lines
+}
+
+fn exclusions(args: &ExclusionsArgs) -> anyhow::Result<ExitCode> {
+    let to = match &args.change {
+        Some(ExclusionsChange::Add { to, .. } | ExclusionsChange::Remove { to, .. }) => to,
+        None => &args.to,
+    };
+    let reached = to.reach.reached()?;
+    let mut client = call(&reached)?;
+    let refused = |doing: &str, error: ClientError| {
+        if error.code() == Some(ErrorCode::NeedsAdministrator) {
+            needs_an_administrator(&reached, doing, &error)
+        } else {
+            from_service(&error)
+        }
+    };
+    let list = match &args.change {
+        None => client
+            .exclusions()
+            .map_err(|error| refused("reading which folders scans leave out", error))?,
+        Some(ExclusionsChange::Add { folder, .. }) => client
+            .exclude(for_the_service(folder)?)
+            .map_err(|error| refused("naming a folder that scans leave out", error))?,
+        Some(ExclusionsChange::Remove { number, .. }) => client
+            .include(*number)
+            .map_err(|error| refused("taking back a folder that scans leave out", error))?,
+    };
+    if to.json {
+        outln!("{}", serde_json::to_string_pretty(&list)?)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let Some(number) = list.added {
+        outln!("Left out of every scan through the service from now on, as number {number}.")?;
+        outln!()?;
+    }
+    if let Some(removed) = &list.removed {
+        outln!(
+            "Taken back: number {}, {}. Scans read it again.",
+            removed.id,
+            shown(&removed.written)
+        )?;
+        outln!()?;
+    }
+    if list.folders.is_empty() {
+        outln!("Scans through the service leave no folder out.")?;
+    } else {
+        outln!(
+            "Scans through the service leave out what is in {}:",
+            if list.folders.len() == 1 {
+                "this folder".to_owned()
+            } else {
+                format!("these {} folders", list.folders.len())
+            }
+        )?;
+        for folder in &list.folders {
+            outln!()?;
+            for line in exclusion_lines(folder) {
+                outln!("{line}")?;
+            }
+        }
+    }
+    if !list.notes.is_empty() {
+        outln!()?;
+    }
+    notes(&list.notes)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn history(args: &HistoryArgs) -> anyhow::Result<ExitCode> {
+    let reached = args.reach.reached()?;
+    let mut client = call(&reached)?;
+    let history = client
+        .history(args.limit)
+        .map_err(|error| from_service(&error))?;
+    if args.json {
+        outln!("{}", serde_json::to_string_pretty(&history)?)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if history.omitted > 0 {
+        outln!(
+            "{} older {} in the history and not shown{}",
+            render::group_digits(history.omitted),
+            if history.omitted == 1 {
+                "scan is"
+            } else {
+                "scans are"
+            },
+            // Fewer than were asked for: the service's answer was full.
+            if args.limit > 0 && history.scans.len() >= args.limit as usize {
+                " (--limit)"
+            } else {
+                ": one answer of the service holds no more"
+            }
+        )?;
+    }
+    if history.scans.is_empty() && history.omitted == 0 {
+        outln!(
+            "{}",
+            if history.of_everybody {
+                "No scan is in the service's history."
+            } else {
+                "No scan of this user's is in the service's history."
+            }
+        )?;
+    }
+    for scan in &history.scans {
+        for line in scan_lines(scan, history.of_everybody) {
+            outln!("{line}")?;
+        }
+    }
+    if !history.of_everybody {
+        outln!(
+            "These are the scans that this user asked for without administrator rights. Others \
+             are shown to administrators."
+        )?;
+    }
+    notes(&history.notes)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `count` with the word for what is counted.
+fn counted(count: u64, one: &str, many: &str) -> String {
+    format!(
+        "{} {}",
+        render::group_digits(count),
+        if count == 1 { one } else { many }
+    )
+}
+
+/// One scan of the service's history as lines of text: what became of
+/// it first, and then, set in, who asked for it if the answer is about
+/// everybody's scans, what was scanned, and what was reported.
+///
+/// Every word of it is the service's and is made safe to print.
+fn scan_lines(scan: &PastScan, of_everybody: bool) -> Vec<String> {
+    let at = [&scan.started, &scan.ended]
+        .into_iter()
+        .find(|time| !time.is_empty())
+        .map_or_else(|| "at an unknown time".to_owned(), |time| shown(time));
+    let mut first = format!(
+        "{at}  {}",
+        match scan.ending {
+            Ending::Running => "running",
+            Ending::Finished => "finished",
+            Ending::Stopped => "stopped",
+            Ending::Failed => "failed",
+            Ending::Unfinished => "not finished: the service ended while it ran",
+            Ending::EndNotWritten =>
+                "ended, and how is not known: the line about its end could not be written",
+            Ending::Other => "ended in a way that this program does not know",
+        }
+    );
+    if let Some(end) = &scan.end {
+        match &end.why {
+            // Nothing ran, or not to an end that has numbers.
+            Some(why) => first.push_str(&format!(": {}", shown(why))),
+            None => {
+                first.push_str(&format!(
+                    "  {}, {} detected, {}",
+                    counted(end.files, "file", "files"),
+                    render::group_digits(end.detected),
+                    render::human_duration(Duration::from_millis(end.milliseconds))
+                ));
+                // What it left out, and never as a number of files in
+                // a folder: nobody counted those.
+                let left_out: Vec<String> = [
+                    (end.folders_left_out, "folder", "folders"),
+                    (end.files_left_out, "file", "files"),
+                ]
+                .into_iter()
+                .filter(|(count, ..)| *count > 0)
+                .map(|(count, one, many)| counted(count, one, many))
+                .collect();
+                if !left_out.is_empty() {
+                    first.push_str(&format!(", {} left out", left_out.join(" and ")));
+                }
+                // A scan that read nothing because of that did not find
+                // "nothing".
+                if end.nothing_was_scanned() {
+                    first.push_str(": nothing was scanned");
+                }
+                // And what it did not leave out, of what the list has.
+                if end.list_resting > 0 {
+                    first.push_str(&format!(
+                        "; {} of the list not left out",
+                        counted(end.list_resting, "folder", "folders")
+                    ));
+                }
+            }
+        }
+    }
+    let mut lines = vec![first];
+    if of_everybody {
+        let mut by = format!("    by {}", shown(&scan.who));
+        if scan.administrator {
+            by.push_str(", with administrator rights");
+        }
+        if !scan.scan.is_empty() {
+            by.push_str(&format!("; scan {}", shown(&scan.scan)));
+        }
+        lines.push(by);
+    }
+    match &scan.start {
+        Some(start) => {
+            for root in &start.roots {
+                lines.push(format!("    {}", shown(root)));
+            }
+            if start.roots_more > 0 {
+                lines.push(format!(
+                    "    and {}",
+                    counted(start.roots_more, "more path", "more paths")
+                ));
+            }
+            if !start.archives {
+                lines.push("    archives were not unpacked".to_owned());
+            }
+            if start.asked == Asked::Other {
+                lines.push("    it came to be in a way that this program does not know".to_owned());
+            }
+        }
+        None => lines.push(
+            "    what was scanned is not known: the line about its start is not in the history"
+                .to_owned(),
+        ),
+    }
+    if let Some(end) = &scan.end {
+        for found in &end.found {
+            lines.push(format!(
+                "    {}  {}  ({})",
+                shown(&found.verdict),
+                shown(&found.path),
+                shown(&found.name)
+            ));
+        }
+        if end.found_more > 0 {
+            lines.push(format!(
+                "    and {} that the history does not name",
+                counted(end.found_more, "more file", "more files")
+            ));
+        }
+    }
+    lines
+}
+
+/// What is not on Windows: a service manager to install into.
+#[cfg(not(windows))]
+const ONLY_ON_WINDOWS: &str = "the service is installed on Windows only, where the service manager starts it. Here it runs in a terminal: warden-service run --console";
+
+#[cfg(not(windows))]
+fn install(_args: &InstallArgs) -> anyhow::Result<ExitCode> {
+    bail!(ONLY_ON_WINDOWS)
+}
+
+#[cfg(not(windows))]
+fn uninstall(_args: &UninstallArgs) -> anyhow::Result<ExitCode> {
+    bail!(ONLY_ON_WINDOWS)
+}
+
+#[cfg(windows)]
+fn install(args: &InstallArgs) -> anyhow::Result<ExitCode> {
+    use warden_service::installed::{SERVICE_NAME, SERVICE_PROGRAM, Source};
+
+    // The service's program is the one that came with this one: it is
+    // looked for next to it and nowhere else.
+    let itself = std::env::current_exe().context("cannot find out where this program is")?;
+    let service = itself.with_file_name(SERVICE_PROGRAM);
+    if !service.is_file() {
+        bail!(
+            "{SERVICE_PROGRAM} is not next to this program, in {}: the two are installed together",
+            itself.parent().unwrap_or(&itself).display()
+        );
+    }
+    let installed = warden_service::installed::install(&Source {
+        service,
+        command_line: Some(itself),
+        rules: args.rules.clone(),
+        sigdb: args.sigdb.clone(),
+    })?;
+    outln!("Warden's service is installed and runs.")?;
+    outln!("Programs        {}", installed.layout.programs.display())?;
+    outln!("Its log         {}", installed.layout.log().display())?;
+    outln!(
+        "Windows         starts it with the computer, as the system; its name there is {SERVICE_NAME}"
+    )?;
+    outln!("Every user who is logged on at this computer can now ask it:")?;
+    outln!("  warden service status")?;
+    outln!("  warden service scan <folder>")?;
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(windows)]
+fn uninstall(args: &UninstallArgs) -> anyhow::Result<ExitCode> {
+    let removed = warden_service::installed::uninstall(args.remove_state)?;
+    if removed.was_registered {
+        outln!("Warden's service was stopped and is not installed any more.")?;
+    } else {
+        outln!("Warden's service was not installed. What was left of an installation is removed.")?;
+    }
+    if removed.state_kept {
+        outln!(
+            "Kept            {} (its log, its settings, the folders that scans leave out and the history of its scans). To remove that too: warden service uninstall --remove-state",
+            removed.layout.state.display()
+        )?;
+    }
+    for (path, why) in &removed.left {
+        outln!("Still there     {}: {why}", path.display())?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_status_says_how_long_the_list_is_and_to_some_how_it_stands() {
+        const LISTS_IT: &str = "`warden service exclusions` lists it.";
+        const LISTS_THEM: &str = "`warden service exclusions` lists them.";
+        assert_eq!(
+            left_out_line(0, None, None),
+            "nothing: the list of folders that scans leave out is empty"
+        );
+        assert_eq!(
+            left_out_line(0, Some(0), Some(0)),
+            left_out_line(0, None, None)
+        );
+        // A caller that may not read the list is told how long it is,
+        // and no more: not even that it could ask.
+        assert_eq!(
+            left_out_line(3, None, None),
+            "3 folders in the list of what scans through the service leave out. Which, and \
+             whether each is left out at this moment, is told to administrators."
+        );
+        assert_eq!(
+            left_out_line(1, None, Some(1)),
+            "1 folder in the list of what scans through the service leave out. Which, and \
+             whether each is left out at this moment, is told to administrators."
+        );
+        // One that may is told how many are left out now, how many are
+        // not, and into how many of the first others can write.
+        assert_eq!(
+            left_out_line(1, Some(0), Some(0)),
+            format!(
+                "1 folder in the list of what scans leave out: 1 left out of every scan through \
+                 the service at this moment. {LISTS_IT}"
+            )
+        );
+        assert_eq!(
+            left_out_line(3, Some(1), Some(1)),
+            format!(
+                "3 folders in the list of what scans leave out: 2 left out of every scan \
+                 through the service at this moment, 1 not (not there, or not the folder that \
+                 was named); others than administrators can write into 1 of the 2. {LISTS_THEM}"
+            )
+        );
+        assert_eq!(
+            left_out_line(2, Some(2), Some(0)),
+            format!(
+                "2 folders in the list of what scans leave out: none left out of every scan \
+                 through the service at this moment, 2 not (not there, or not the folder that \
+                 was named). {LISTS_THEM}"
+            )
+        );
+        assert_eq!(
+            left_out_line(2, Some(0), Some(2)),
+            format!(
+                "2 folders in the list of what scans leave out: 2 left out of every scan \
+                 through the service at this moment; others than administrators can write into \
+                 2 of the 2. {LISTS_THEM}"
+            )
+        );
+        // Numbers that no service gives are not taken apart: more that
+        // rest than there are, and more that are open than are left
+        // out.
+        assert_eq!(
+            left_out_line(2, Some(5), Some(9)),
+            left_out_line(2, Some(2), Some(0))
+        );
+        assert_eq!(
+            left_out_line(2, Some(1), Some(9)),
+            format!(
+                "2 folders in the list of what scans leave out: 1 left out of every scan \
+                 through the service at this moment, 1 not (not there, or not the folder that \
+                 was named); others than administrators can write into 1 of the 1. {LISTS_THEM}"
+            )
+        );
+    }
+
+    #[test]
+    fn a_scan_says_what_it_did_not_leave_out_and_what_was_taken_out_of_the_list() {
+        const POINTER: &str = "`warden service exclusions` shows the list, and `warden service \
+                               changes` what was taken out of it, to an administrator.";
+        assert_eq!(list_note(0, 0), None);
+        // A folder that rests and stays: a drive that is away.
+        assert_eq!(
+            list_note(1, 0).unwrap(),
+            format!(
+                "1 folder of the list of what scans leave out was not left out by this scan: it \
+                 was not there, was not the folder that was named, or could not be looked at. \
+                 {POINTER}"
+            )
+        );
+        // One that was gone when the scan started, and was taken out.
+        assert_eq!(
+            list_note(1, 1).unwrap(),
+            format!(
+                "1 folder of the list of what scans leave out was not left out by this scan: it \
+                 was not there, was not the folder that was named, or could not be looked at. \
+                 The service has taken 1 folder out of that list: the folder that was named is \
+                 gone, or something else is at its place. Name the folder again if it is to be \
+                 left out. {POINTER}"
+            )
+        );
+        // Several, and not all of them taken out.
+        assert_eq!(
+            list_note(2000, 3).unwrap(),
+            format!(
+                "2,000 folders of the list of what scans leave out were not left out by this \
+                 scan: they were not there, were not the folders that were named, or could not \
+                 be looked at. The service has taken 3 folders out of that list: the folders \
+                 that were named are gone, or something else is at their places. Name them \
+                 again if they are to be left out. {POINTER}"
+            )
+        );
+        // One that was left out by this scan and was gone when it
+        // ended.
+        assert_eq!(
+            list_note(0, 1).unwrap(),
+            format!(
+                "The service has taken 1 folder out of the list of what scans leave out: the \
+                 folder that was named is gone, or something else is at its place. Name the \
+                 folder again if it is to be left out. {POINTER}"
+            )
+        );
+    }
+
+    #[test]
+    fn a_terminal_that_takes_nothing_does_not_stop_the_reading() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        // Whoever writes to the terminal is held up at its first word,
+        // as by a console in which text is selected, until the reading
+        // is through with everything the service had to say.
+        let read_is_done = &AtomicBool::new(false);
+        let (open, gate) = mpsc::channel::<()>();
+        let shown = &std::sync::Mutex::new(Vec::new());
+        let held_up = &std::sync::Mutex::new(None);
+        let read = with_a_voice(
+            // The gate goes with whoever waits at it.
+            move |what| {
+                if held_up.lock().unwrap().is_none() {
+                    let _ = gate.recv_timeout(Duration::from_secs(30));
+                    *held_up.lock().unwrap() = Some(read_is_done.load(Ordering::SeqCst));
+                }
+                if let Say::Numbers(numbers) = what {
+                    shown.lock().unwrap().push(numbers.files_scanned);
+                }
+            },
+            |voice| {
+                let mut read = 0_u64;
+                for files_scanned in 0..5_000 {
+                    say(
+                        voice,
+                        Say::Numbers(Progress {
+                            files_scanned,
+                            bytes_scanned: 0,
+                            files_skipped: 0,
+                            detections: 0,
+                            elapsed: Duration::ZERO,
+                        }),
+                    );
+                    read += 1;
+                }
+                read_is_done.store(true, Ordering::SeqCst);
+                open.send(()).unwrap();
+                read
+            },
+        );
+        // Everything was read while nothing could be written, and all
+        // of it was written afterwards, in its order.
+        assert_eq!(read, 5_000);
+        assert_eq!(*held_up.lock().unwrap(), Some(true));
+        assert_eq!(*shown.lock().unwrap(), (0..5_000).collect::<Vec<u64>>());
+    }
+
+    #[test]
+    fn a_path_is_made_full_before_it_is_sent() {
+        let sent = for_the_service(Path::new("some-folder")).unwrap();
+        assert!(Path::new(&sent).is_absolute(), "{sent}");
+        assert!(sent.ends_with("some-folder"), "{sent}");
+    }
+
+    #[test]
+    fn a_path_that_goes_back_up_is_followed_here() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("a")).unwrap();
+        std::fs::create_dir(dir.path().join("b")).unwrap();
+        let sent = for_the_service(&dir.path().join("a").join("..").join("b")).unwrap();
+        assert!(!sent.contains(".."), "{sent}");
+        assert!(Path::new(&sent).ends_with("b"), "{sent}");
+
+        // What is not there. Windows takes a `..` out of the text of a
+        // path without looking at the disk, so the path comes out full
+        // and the service is the one to say that nothing is there.
+        // Elsewhere the `..` has to be followed, and what is not there
+        // cannot be: the error says which path it was.
+        let missing = dir.path().join("a").join("..").join("not-there");
+        if cfg!(windows) {
+            let sent = for_the_service(&missing).unwrap();
+            assert!(!sent.contains(".."), "{sent}");
+            assert!(Path::new(&sent).ends_with("not-there"), "{sent}");
+        } else {
+            let error = for_the_service(&missing).unwrap_err();
+            assert!(format!("{error:#}").contains("not-there"), "{error:#}");
+        }
+    }
+}

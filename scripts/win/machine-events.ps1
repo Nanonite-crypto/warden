@@ -23,7 +23,9 @@
     what such a line is for. It names what Defender called the file, what
     found it and what was done, and the file's place if that is inside
     this repository. Of anything else that Defender found on this machine
-    the list says when, and nothing more.
+    the list says when, and whether it was inside this repository: yes or
+    no, or unknown if the event names no place. It does not say what was
+    found, and it does not say where.
 
     The list is printed and written to target\check\machine-events.txt.
 
@@ -32,11 +34,17 @@
 
 .PARAMETER Out
     The file to write the list to.
+
+.PARAMETER SelfTest
+    Reads no log and writes no file. Tries what decides how much of a
+    place is shown on places that are made up for it, and says what came
+    of that. CI runs it.
 #>
 [CmdletBinding()]
 param(
     [int]$Days = 14,
-    [string]$Out = ''
+    [string]$Out = '',
+    [switch]$SelfTest
 )
 
 $ErrorActionPreference = 'Stop'
@@ -181,11 +189,53 @@ function Get-Fields($Record) {
     return ($parts -join '; ')
 }
 
+# Where in a place the path of a folder begins, or -1 if the place is not
+# inside the folder. Inside means that a backslash follows the folder's
+# path: D:\Warden2 is not inside D:\Warden. Defender writes a place with
+# a word before the path, "file:_" for one, so the path is looked for and
+# not expected at the start.
+function Find-Folder([string]$Place, [string]$Folder) {
+    $start = $Folder.TrimEnd('\') + '\'
+    return $Place.IndexOf($start, [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+# A place as it may be shown: its path within the folder if it is inside
+# the folder, and otherwise only that it is not.
+function Format-Place([string]$Place, [string]$Folder) {
+    $at = Find-Folder $Place $Folder
+    if ($at -ge 0) {
+        return '<repository>' + $Place.Substring($at + $Folder.TrimEnd('\').Length)
+    }
+    return '(a place outside this repository)'
+}
+
+# Whether what an event speaks of was inside a folder. An event can name
+# several places, separated by semicolons: 'yes' if one of them is inside,
+# 'no' if it names places and none is, 'unknown' if it names none.
+function Get-Inside([string]$Places, [string]$Folder) {
+    $named = $false
+    foreach ($place in @($Places -split ';')) {
+        if (-not $place.Trim()) {
+            continue
+        }
+        $named = $true
+        if ((Find-Folder $place $Folder) -ge 0) {
+            return 'yes'
+        }
+    }
+    if ($named) {
+        return 'no'
+    }
+    return 'unknown'
+}
+
 # What may be shown of an event that says Defender found something. If it
 # is the EICAR test file: what Defender called it, what found it, what was
 # done, and where the file was if that is inside this repository. Of
-# anything else, nothing: what an antivirus found on a machine is the
-# business of whoever owns it.
+# anything else: whether it was inside this repository, yes or no, and
+# nothing more. What an antivirus found on a machine is the business of
+# whoever owns it; whether it was one of this project's own files is the
+# project's as well.
 function Get-Finding($Record) {
     $values = @{}
     try {
@@ -200,8 +250,11 @@ function Get-Finding($Record) {
     # The test file is known by its name in what Defender calls it, looked
     # for in every field: the fields have had other names in other versions.
     $all = (@($values.Values) | ForEach-Object { [string]$_ }) -join ' '
+    # Where it was: the fields whose names begin with "Path". Today's
+    # Defender has one, "Path".
+    $named = @($values.Keys | Where-Object { $_ -match '^Path' } | Sort-Object | ForEach-Object { [string]$values[$_] }) -join ';'
     if (-not ($all -match 'EICAR')) {
-        return 'not the test file'
+        return "not the test file; inside this repository: $(Get-Inside $named $repo)"
     }
     $parts = @()
     foreach ($name in $shownOfTheTestFile) {
@@ -211,22 +264,64 @@ function Get-Finding($Record) {
     }
     # The place, or the places: several are separated by semicolons.
     $places = @()
-    foreach ($place in @(([string]$values['Path']) -split ';')) {
+    foreach ($place in @($named -split ';')) {
         $place = $place.Trim()
         if (-not $place) {
             continue
         }
-        $at = $place.ToLowerInvariant().IndexOf($repo.ToLowerInvariant())
-        if ($at -ge 0) {
-            $places += '<repository>' + $place.Substring($at + $repo.Length)
-        } else {
-            $places += '(a place outside this repository)'
-        }
+        $places += Format-Place $place $repo
     }
     if ($places.Count -gt 0) {
         $parts += "Path=$($places -join ', ')"
     }
     return ($parts -join '; ')
+}
+
+# What decides how much of a place is shown, tried on places that are made
+# up for it. A folder whose name only begins like the repository's is not
+# inside it, and its name is not shown.
+if ($SelfTest) {
+    $folder = 'D:\Warden'
+    $cases = @(
+        @{ Want = 'yes'; Places = 'file:_D:\Warden\target\a.bin' },
+        @{ Want = 'yes'; Places = 'file:_d:\WARDEN\Target\a.bin' },
+        @{ Want = 'yes'; Places = 'file:_C:\elsewhere\a.bin; file:_D:\Warden\b.zip->c.bin' },
+        @{ Want = 'yes'; Places = 'behavior:_process: D:\Warden\target\debug\a.exe, pid:1' },
+        @{ Want = 'no'; Places = 'file:_D:\Warden2\a.bin' },
+        @{ Want = 'no'; Places = 'file:_D:\Warden' },
+        @{ Want = 'no'; Places = 'file:_C:\elsewhere\a.bin; process:_pid:1' },
+        @{ Want = 'unknown'; Places = '' },
+        @{ Want = 'unknown'; Places = ' ; ' }
+    )
+    $shownCases = @(
+        @{ Want = '<repository>\target\a.bin'; Place = 'file:_D:\Warden\target\a.bin'; Folder = 'D:\Warden' },
+        @{ Want = '<repository>\Target\a.bin'; Place = 'file:_d:\WARDEN\Target\a.bin'; Folder = 'D:\Warden' },
+        @{ Want = '<repository>\b.zip->c.bin'; Place = 'file:_D:\Warden\b.zip->c.bin'; Folder = 'D:\Warden\' },
+        @{ Want = '<repository>\a.bin'; Place = 'file:_D:\a.bin'; Folder = 'D:\' },
+        @{ Want = '(a place outside this repository)'; Place = 'file:_D:\Warden2\a.bin'; Folder = 'D:\Warden' },
+        @{ Want = '(a place outside this repository)'; Place = 'file:_C:\elsewhere\a.bin'; Folder = 'D:\Warden' }
+    )
+    $wrong = 0
+    foreach ($case in $cases) {
+        $said = Get-Inside $case.Places $folder
+        if ($said -ne $case.Want) {
+            $wrong++
+        }
+        Write-Host ("inside {0}: {1,-7}  wanted {2,-7}  for [{3}]" -f $folder, $said, $case.Want, $case.Places)
+    }
+    foreach ($case in $shownCases) {
+        $said = Format-Place $case.Place $case.Folder
+        if ($said -cne $case.Want) {
+            $wrong++
+        }
+        Write-Host ("shown of [{0}] with the repository at {1}: {2}  (wanted {3})" -f $case.Place, $case.Folder, $said, $case.Want)
+    }
+    if ($wrong -gt 0) {
+        Write-Host "$wrong of $($cases.Count + $shownCases.Count) are not as wanted."
+        exit 1
+    }
+    Write-Host "All $($cases.Count + $shownCases.Count) are as wanted."
+    exit 0
 }
 
 $lines = New-Object 'System.Collections.Generic.List[string]'

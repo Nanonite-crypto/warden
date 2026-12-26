@@ -1,0 +1,62 @@
+What leaving a folder out costs a scan through the service.
+
+Measured on 2026-12-23 in the development container: Intel Xeon @ 2.10 GHz,
+2 virtual CPUs, 7 GB RAM, Linux 6.18. Release build of commit 293e978, both
+programs. A shared cloud machine: the numbers are indicative.
+
+The service ran in a second shell for all of it, with a folder for its state:
+  warden-service run --console --endpoint /tmp/bench3/s --state /tmp/bench3/state
+Each scan was started as a program and timed from its start to its end
+("program_ms"). "scan_ms" is the duration that the scan's own report states.
+
+  warden service scan /usr --endpoint /tmp/bench3/s --no-progress --report r.json
+
+/usr here: 128,474 files, 7.06 GB, every layer on, nothing found. (It had
+140,430 files when the scan through the service was first measured, on
+2026-12-17: the container is not the same one.)
+
+Three states of the list, the first two in turns:
+
+  "list empty"                          no folder is left out, and the scan asks
+                                        nothing about where a file is
+  "one folder in the list, elsewhere"   /tmp/bench3/elsewhere, an empty folder
+                                        outside of /usr: the scan asks where
+                                        every file is that it opens, and
+                                        leaves none out
+  "/usr/share in the list"              a folder of what is scanned: it is
+                                        passed over as a folder
+
+Before each scan with a folder in the list, the folder was named with
+  warden service exclusions add <folder> --endpoint /tmp/bench3/s
+and after it, taken back by its number. The first scan read the files from
+the disk and is not part of the comparison.
+
+warm-up, list empty exit 0 program_ms 36721 scan_ms 36712 files 128474 bytes 7063185309 skipped 0 partial 7 detections 0 folders_left_out 0 files_left_out 0 more_names 0 places_not_told 0 threads 2
+list empty, run 1 exit 0 program_ms 15450 scan_ms 15442 files 128474 bytes 7063185309 skipped 0 partial 7 detections 0 folders_left_out 0 files_left_out 0 more_names 0 places_not_told 0 threads 2
+one folder in the list, elsewhere, run 1 exit 0 program_ms 15994 scan_ms 15987 files 128474 bytes 7063185309 skipped 0 partial 7 detections 0 folders_left_out 0 files_left_out 0 more_names 0 places_not_told 0 threads 2
+list empty, run 2 exit 0 program_ms 15887 scan_ms 15881 files 128474 bytes 7063185309 skipped 0 partial 7 detections 0 folders_left_out 0 files_left_out 0 more_names 0 places_not_told 0 threads 2
+one folder in the list, elsewhere, run 2 exit 0 program_ms 16465 scan_ms 16457 files 128474 bytes 7063185309 skipped 0 partial 7 detections 0 folders_left_out 0 files_left_out 0 more_names 0 places_not_told 0 threads 2
+list empty, run 3 exit 0 program_ms 15798 scan_ms 15790 files 128474 bytes 7063185309 skipped 0 partial 7 detections 0 folders_left_out 0 files_left_out 0 more_names 0 places_not_told 0 threads 2
+one folder in the list, elsewhere, run 3 exit 0 program_ms 16439 scan_ms 16431 files 128474 bytes 7063185309 skipped 0 partial 7 detections 0 folders_left_out 0 files_left_out 0 more_names 0 places_not_told 0 threads 2
+list empty, run 4 exit 0 program_ms 15688 scan_ms 15680 files 128474 bytes 7063185309 skipped 0 partial 7 detections 0 folders_left_out 0 files_left_out 0 more_names 0 places_not_told 0 threads 2
+one folder in the list, elsewhere, run 4 exit 0 program_ms 16423 scan_ms 16412 files 128474 bytes 7063185309 skipped 0 partial 7 detections 0 folders_left_out 0 files_left_out 0 more_names 0 places_not_told 0 threads 2
+list empty, run 5 exit 0 program_ms 16974 scan_ms 16967 files 128474 bytes 7063185309 skipped 0 partial 7 detections 0 folders_left_out 0 files_left_out 0 more_names 0 places_not_told 0 threads 2
+one folder in the list, elsewhere, run 5 exit 0 program_ms 16542 scan_ms 16536 files 128474 bytes 7063185309 skipped 0 partial 7 detections 0 folders_left_out 0 files_left_out 0 more_names 0 places_not_told 0 threads 2
+/usr/share in the list, run 1 exit 0 program_ms 12182 scan_ms 12175 files 82826 bytes 5896485202 skipped 0 partial 7 detections 0 folders_left_out 1 files_left_out 0 more_names 0 places_not_told 0 threads 2
+/usr/share in the list, run 2 exit 0 program_ms 12968 scan_ms 12960 files 82826 bytes 5896485202 skipped 0 partial 7 detections 0 folders_left_out 1 files_left_out 0 more_names 0 places_not_told 0 threads 2
+
+What the service wrote in its own shell for three of these:
+  scan 9: started, 1 path
+  scan 9: finished, 128474 files, 0 detected, 15.68 s
+  exclusions: number 4 added by uid 0: /tmp/bench3/elsewhere
+  scan 10: started, 1 path, leaving out 1 folder
+  scan 10: finished, 128474 files, 0 detected, 16.41 s
+  exclusions: number 4 taken back by uid 0: /tmp/bench3/elsewhere
+  ...
+  exclusions: number 6 added by uid 0: /usr/share
+  scan 13: started, 1 path, leaving out 1 folder
+  scan 13: finished, 82826 files, 0 detected, 12.18 s, left out: 1 folder
+
+On Linux the question where an open file is, is one readlink of the
+program's own link to that file and one look at what the link leads to.
+On Windows it is other calls, and this file says nothing about them.

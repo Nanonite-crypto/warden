@@ -6,6 +6,9 @@
 *.log
 .DS_Store
 .idea/
+# What Python leaves next to a script that it has checked or run.
+__pycache__/
+*.pyc
 
 # Rule packages fetched by scripts/fetch-rules.sh and scripts\win\fetch-rules.ps1.
 /rules/vendor/

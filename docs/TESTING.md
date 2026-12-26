@@ -46,7 +46,8 @@ heuristic indicator, a test that fits the heuristic weights to the counts
 in `calibration/` again and compares them with the scanner's, the tests of
 the quarantine with every operation cut off at every step, the tests of the
 signature check and of the autostart entries with stand-ins that answer for
-Windows, and tests that drive the `warden` binary the way a user would.
+Windows, the tests of the service and of a conversation with it, and tests
+that drive the `warden` binary the way a user would.
 Among the last are two that give the program an output nobody reads any
 more, as `warden scan … | head` does: it has to end quietly, and it used to
 panic.
@@ -60,12 +61,22 @@ cargo doc --workspace --no-deps --locked        (with RUSTDOCFLAGS=-D warnings)
 cargo test --workspace --locked
 ```
 
-On Windows, `scripts\win\check.cmd` builds the release binary, checks EICAR
-detection, asks who signed two files of Windows, times a look at what
-Windows starts on the machine, runs the tests and measures scan speed in
-one go. It writes its results to `target\check\`. Of the look it keeps
-how long it took and how many entries of each kind there are, and not the
-list: that would say what is installed on the machine. With `-Rules` it
+CI has one more check, which asks cargo and compiles nothing: that no
+ordinary build of the programs switches on the one function that is
+there for tests only. [The service](#the-service) says which.
+
+On Windows, `scripts\win\check.cmd` builds the release binaries, checks
+EICAR detection, asks who signed two files of Windows, times a look at what
+Windows starts on the machine, runs the tests, measures scan speed, and
+scans the benchmark folder through the service and by `warden scan` in
+turns, all in one go. It writes its results to `target\check\`. Of the
+look it keeps how long it took and how many entries of each kind there
+are, and not the list: that would say what is installed on the machine.
+For the scan through the service it starts `warden-service` in its own
+terminal, as the user who runs the script, and ends it when the step is
+over: nothing is installed, and the script takes away the variables
+that would let a test install the service, make a user, or register
+anything with Windows. With `-Rules` it
 also downloads the pinned rule package, builds the rule bundle and counts
 false positives in the Windows system folder.
 
@@ -199,6 +210,41 @@ on both systems, and starts the tests on Windows from PowerShell.
 The same holds for Warden itself: which folders a scan may open on Windows
 depends on how it was started, and not only on the account.
 
+## Names that Windows reads as something else
+
+Windows drops a dot or a space from the end of a name and takes `NUL` or
+`COM1` for a device, and the file system does neither. A file can be
+given such a name by a path that begins with `\\?\`, and a program that
+opens it the ordinary way gets another file, nothing, or the device.
+[ARCHITECTURE.md](ARCHITECTURE.md#paths-as-they-are-written) says how
+Warden writes paths so that this does not happen to it. The tests are in
+four places:
+
+| Where | On | What it holds |
+|---|---|---|
+| `warden-path`, in the crate | Every system | The two forms of a path, as text: what is made of a path with `..`, `/`, a share, a drive without a folder, the current folder; which paths are turned down; which names are shown the ordinary way; and that the exact form of what is shown is the path it was made from |
+| `warden-engine`, `tests/windows_names.rs` | Windows | A scan finds a file named `NUL`, `COM1`, `aux.exe`, one with a dot and one with a space at its end, one in a folder named `folder.`, and the file `setup.exe.` next to a clean `setup.exe`. Each path in the report, opened, has the bytes that were found. An exclusion of one of two namesakes leaves the other in the scan |
+| `warden-quarantine`, `tests/windows_names.rs` | Windows | Asked for such a file, by its ordinary path or by the `\\?\` form, the quarantine takes that file and no other, and puts it back under its own name. A device is not taken for a file |
+| `warden`, `tests/names_windows.rs` | Windows | The seam between the two, which is text: the path that `warden scan` prints for `setup.exe.` is given to `warden quarantine add`, the file with the dot goes, the clean one stays, a second scan is clean, and a restore brings the file back next to its namesake |
+
+The files hold harmless bytes that a throwaway database names. Each test
+makes them by their `\\?\` paths in a temporary folder and removes them
+the same way, so that nothing with such a name is left for whoever
+clears that folder.
+
+These tests were written before the fix, to find out what Warden did,
+and run on CI's Windows as they were: nine of them failed. A scan passed
+over `NUL` and over `setup.exe.` next to its namesake without a word,
+and the quarantine, asked for `setup.exe.`, took the clean `setup.exe`.
+The branch `names-probe` keeps that state, and
+[the roadmap](ROADMAP.md#on-the-way-a-file-that-hid-behind-its-name)
+has what each case showed.
+
+Not tested: a Windows older than the runner's, where more names are read
+as devices; names with characters that only a file system mounted from
+another system can hold; and a scan through the service of a place that
+is itself named so, which the service turns down.
+
 ## Hostile input
 
 Anything Warden parses is treated as hostile, because for a scanner it is.
@@ -267,7 +313,7 @@ Anything Warden parses is treated as hostile, because for a scanner it is.
 
 The tests above try the damage somebody thought of. A fuzzer tries what
 nobody thought of: it runs a function millions of times on inputs it
-mutates, and keeps the mutations that reach new code. `fuzz/` holds six
+mutates, and keeps the mutations that reach new code. `fuzz/` holds seven
 targets for [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz):
 
 | Target | What it runs | What must hold |
@@ -278,6 +324,7 @@ targets for [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz):
 | `trust_signature_file` | The reader that digs the signed digests out of a package's signature file | No panic |
 | `trust_block_map` | The reader of a package's block map, and the comparison of a file with its entry | No panic, no hang |
 | `trust_signature_area` | The look through the table of an executable that holds its signature | No panic |
+| `ipc_messages` | The frames and the messages that the service and its callers exchange, read from a stream of arbitrary bytes | No panic, no hang, and no frame beyond the largest size |
 
 The YARA layer has no target here: YARA-X fuzzes its own parsers and
 compiler upstream.
@@ -290,7 +337,9 @@ The first run, on 2026-11-18, made 123,277 executions of `pe_read`, 54,970
 of `scan_bytes` and 18.2 million of `sigdb`, and found nothing. The three
 targets of the signature check ran first on 2026-11-21: 12.9 million
 executions of `trust_signature_file`, 1.9 million of `trust_block_map` and
-15.1 million of `trust_signature_area`, and nothing found either. To run a
+15.1 million of `trust_signature_area`, and nothing found either. The
+target for the service's messages ran first on 2026-12-17: 3.9 million
+executions, and nothing found. To run a
 target yourself (Linux or macOS, nightly toolchain):
 
 ```
@@ -345,6 +394,7 @@ with made-up bytes in temporary folders:
 | Round trips | Everywhere | A file comes back with its content and its timestamps, to the fraction of a second; files of every size, from empty to larger than the buffer they are copied through; restoring elsewhere; not replacing a file unless asked, and never a folder; a damaged entry is not restored, and nothing appears at the destination |
 | Unix | Linux, macOS | Permission bits come back, set-user-id included; a link is not followed; a file name that is not Unicode comes back byte for byte; every file of the quarantine is closed to other users |
 | Interruptions | Everywhere | Every operation stopped after every step, the quarantine opened again: the file is whole and in exactly one place. A property test does it with random content and random stopping points |
+| A name that the disk does not take, and a copy without one | Everywhere | A switch for tests has the disk refuse to write a name through. When a file is taken, the copy is thrown away and the file is not touched; when one is put back, the file is back and its entry is kept. And what an opening makes of a copy without its name: half a copy is removed; a whole one is removed if the file is at its place with this content, and given its name if the file is gone or another has its place. No test cuts the power |
 | Windows | Windows | Attribute bits, all three timestamps, the mark of the internet, and the security descriptor come back; so do access rights that deny the restoring user everything but reading; a restore cut off after the file had its name still gives the file its rights |
 | The check of security descriptors | Everywhere | A descriptor whose parts do not lie inside it is refused, and no input makes the check panic: every prefix of a good descriptor and a good one with each byte changed in turn |
 | The command line | Everywhere | The round trip, the refusals and a run that died, through `warden quarantine` the way a person would type it; and the EICAR file, see above |
@@ -545,6 +595,3471 @@ had run, and two of the ten after it had not
 ([BENCHMARKS.md](BENCHMARKS.md#restarts-with-and-without-warden)). For
 whoever repeats the run in a virtual machine: a restart that hangs there
 says nothing about what ran before it.
+
+## The service
+
+[ARCHITECTURE.md](ARCHITECTURE.md#the-service-and-its-callers) describes
+the service and what a caller says to it. It is tested in four places.
+The first three install nothing and change nothing on the machine: the
+service in them is a program that the test starts and ends, or a part
+of the test's own process. The fourth installs the service, and runs
+only on machines that are thrown away afterwards.
+
+| Where | What runs | What it shows |
+|---|---|---|
+| In memory, on every system | The service's side of a conversation, with the caller in the same process and two ends of a queue for a connection, which can be given so little room that it is full | What is answered to what. A scan through the service is the scan the engine makes. A report of four thousand detections comes in parts that each fit a frame. A caller of another protocol, a request before `hello`, a frame whose length lies, and a request that makes no sense each get their answer. Two callers that scan at once get their own detections and none of the other's |
+| Behind a real endpoint | The same service, listening on a named pipe on Windows and a Unix socket elsewhere, under a name of the test's own | Callers reach it. A second service does not start where one listens. One caller more than the service takes is told that it is busy. Stopping the service ends the scan that runs, and the caller still gets its report |
+| As the programs | `warden-service run --console`, started by the test as a person starts it, with a caller in the test; and `warden service ...`, against a service in the test | What the two programs do as they are shipped: `warden service scan` prints what `warden scan` prints, line for line but the two lines with times; the exit codes; a second service at the same endpoint ends with an error; Ctrl-C |
+| [Installed](#the-installed-service), on CI's Windows only | The service's program, registered with Windows, started and stopped by Windows' service manager, as the system | What only the installed service can show: the system as the owner of the pipe and the command line's trust in it, a scan for a user with fewer rights than the service, the folders closed, a start that fails, and all of it gone again after the uninstall |
+
+Each of the two programs is tried against the library that the other is
+made of. Both programs together, as two processes, are what the
+acceptance script runs: see [Running the tests](#running-the-tests).
+The service's settings and what it keeps of them are tried in the same
+four places, and have [a table of their own](#what-the-service-keeps).
+
+**A scan that lasts.** A test that stops a scan needs one that would run
+on. Two kinds are used. Where the service is part of the test, its
+scanner gets a detector that finds nothing and sleeps a twentieth of a
+second over every file, which makes a scan of 400 files last twenty
+seconds on one worker. Where the service is the program as shipped, the
+scan is of one file of four gigabytes that was never written: a file that
+is made longer without being written to reads as zeros, and hashing it
+takes a test build minutes. Such a file takes no room on the disk, on
+Linux by itself and on Windows because the test first marks it as sparse
+with the system's own `fsutil`. If that fails, it takes its four
+gigabytes for the moment of the test.
+
+**Four tests assert a time**, and print what they measured:
+
+| What | Has to be under | In the development container, five runs | On CI's Windows, two runs |
+|---|---|---|---|
+| A scan that is cancelled over a second connection, until it has ended | 1 s | 3 ms to 8 ms | 13 ms both times |
+| The scan of the four gigabytes by the program, from the request to cancel until it has ended | 1 s | 1 ms to 6 ms | 7 ms and 8 ms |
+| The scan of a caller that vanished, until it is over in the service | 2 s in memory, 3 s for the program | 151 ms to 155 ms in memory, 121 ms to 127 ms for the program | 153 ms and 103 ms in memory, 124 ms and 123 ms for the program |
+| Ctrl-C to `warden service scan`, until the program has printed the report of its cancelled scan and ended | 2 s | 152 ms to 155 ms | Not run there |
+
+The first of them can take up to the twentieth of a second that the
+sleeping detector spends on the file at hand; the test happens to cancel
+shortly before a file is done. The last two are as long as they are
+because of the tenth of a second between two words of the service while a
+scan runs: that is when the service finds out that a caller is gone, and
+when `warden service scan` looks whether Ctrl-C was pressed.
+
+**A resident antivirus** looks at a new file before others may read it,
+and for a file of four gigabytes that is time a test would count against
+Warden. So that file is made in the folder that `WARDEN_EICAR_DIR` names,
+if the variable is set, which is a folder the antivirus was told to leave
+alone ([EICAR and your antivirus](#eicar-and-your-antivirus)); the test
+reads its first bytes once before the watch runs. No test of the service
+writes the EICAR test file: what the scans find are harmless bytes that a
+throwaway database names.
+
+**Callers that hold on.** A caller takes one of the service's places,
+and the service gives up on one that it is not heard from, or that does
+not listen: [the four waits](ARCHITECTURE.md#every-caller-is-a-stranger-and-so-is-the-service).
+In memory, each wait is tried with a service whose patience is a few
+tenths of a second: a caller that says nothing, one that sends two of
+the four bytes of a length and stops, one that says `hello` and asks for
+nothing while a second caller keeps asking and stays, and one that asks
+for a scan with 600 detections and reads none of it. Each is told
+`timeout` and its connection ends, or for the last, its place is free
+again. That a message has one time as a whole is tried on the connection
+itself: a `hello` that arrives a byte every fiftieth of a second, each
+byte long before a wait for the next would give up, is given up after
+its fifth of a second.
+
+Behind a real endpoint the service has one place, and the test is
+whether the next caller gets it. On Windows this is where a read and a
+write on a pipe are cancelled, which nothing else in the tests does:
+
+| A caller that | Patience | Let go after, in the development container, five runs | On CI's Windows, two runs |
+|---|---|---|---|
+| Connects and says nothing | 0.5 s for `hello` | 511 ms to 536 ms | 500.5 ms and 499.6 ms |
+| Asks for a scan with 1,500 detections and reads nothing | 0.5 s for each message | 537 ms to 549 ms | 536 ms and 523 ms |
+
+The second of the two runs failed the first of these tests, and rightly:
+the test held that the caller was let go no sooner than after its half
+second, and Windows, which waits by the ticks of its clock, came back
+four tenths of a thousandth of a second early. What the test is there to
+show is that the caller is not let go at once, and that is what it holds
+now.
+
+A third test behind the endpoint is for a caller that is given up
+before it listens at all: it connects, the service lets go of it and
+closes its end, and only a second later does the caller read. It still
+gets `timeout`, and after it the end of the connection. And the command
+line has one for its own half: whoever writes to the terminal is held up
+at the first word, as by a console in which text is selected, and the
+reading gets through five thousand messages meanwhile.
+
+The Windows half was written where it cannot run, and type-checked
+there. Its first run was this one on CI, and every test of the service
+passed in it, those from before over the changed pipe included.
+
+**Who is calling.** The rules that follow from who a caller is are
+plain code, and their tests hand the service identities that they make
+up: the service's end of a connection in memory answers the question
+"who is at the other end" with what the test told it. Ann scans; Bob is
+not told of it, and when he asks to stop it by its number he gets the
+answer for a scan that is not there, and the scan goes on; Ann's second
+connection stops it, which is how Ctrl-C works; an administrator sees
+and stops anybody's. A third connection of a user who may have two is
+told why not while another user is taken, and two users fill what is
+anybody's while an administrator still gets one of the places that are
+kept. Ann with an administrator's rights gets in while Ann without them
+has filled her share, three times over, and a test of its own has her
+ordinary programs fill everything that is anybody's and her elevated
+one take the place that is kept: the case that a review found, in which
+the count by user came before the question of rights. Of two scans
+that may run, one may be one user's: Ann's second is told that one of
+this user's runs already, Bob's starts, and with two running the next
+caller is told that the service is full.
+
+On Windows one user has programs with an administrator's rights and
+programs without them at a time, and the same tests have Ann twice for
+it. She asks for a scan from a program that has the rights. Her
+program without them is not told of it, gets the answer for a scan
+that is not there when it asks to stop it, and does not have it
+counted among hers when it has ended. Another administrator is told
+of it and stops it. The first of these tests fails with the rule as
+it was until 2026-12-22, when a scan was its user's whatever it was
+asked with: [the rehearsal of the kit](#the-kit-for-the-virtual-machine-rehearsed)
+is where that showed.
+
+What only the system can answer is tried behind a real endpoint: the
+service takes its caller for the user that the tests run as, which on
+Windows is read off the pipe and compared with what `whoami` says. A
+second test on Windows asks the other way round, as a caller will before
+it trusts the program at the other end: who owns the pipe.
+
+**With the caller's rights.** A service that has more rights than its
+callers scans with the caller's, or not at all:
+[ARCHITECTURE.md](ARCHITECTURE.md#with-the-callers-rights) has the
+design. It is tested in four layers, from what every system can show to
+what takes a second user of the computer.
+
+*The engine's seam, on every system.* The rights here are a stand-in
+that changes nothing about what a thread may open and keeps count.
+Only a scan on what is open is handed rights, so these four tests walk
+on what is open, over a tree that is a stand-in as well
+([below](#one-scan-by-paths)), from starts that the test opens before
+the scan. A scan of thirteen files under two starts has them on
+fourteen times: never on the thread that asked for the scan, once on
+the thread that lists, for as long as it walks, and once for the
+opening of each file. Each time is followed by laying them down on the
+same thread, and never is one time inside another. No detector is set
+up or run with them on, which the stand-in detector checks itself.
+Rights that refuse from the first moment leave a report with nothing
+scanned and one entry that says no folder was listed. Rights that last
+for the thread that lists and for three files leave three scanned and
+nine in the report as not opened. The check of a signature is handed
+the rights of the scan, is not called with them on, and takes them on
+for its own opening. What comes before the listing is the service's,
+which opens what a scan starts at: its test is in the next layer but
+one.
+
+*The signature check, on every system and on Windows.* With the same
+kind of stand-in: for somebody else the file is opened with their
+rights, and so are the search for a package's folder and the package's
+two files, four times in all for a file in a package, while the
+stand-in for Windows checks that it is never asked with them on. What
+was read of a package that way is read again for the next check, and
+nothing of it is left for a check with the program's own rights. Rights
+that give out before the file, before the search, or before the
+package's files leave the file untrusted, each with its own sentence,
+and nothing is opened in their place. One test runs on Windows only and
+asks Windows itself: about a file that is open and signed, three ways,
+with the file's own path, with a path that is not there, and with the
+path of another file that nobody signed. The answers have to be the
+same, in the file and in a catalogue. On CI's Windows that was nine
+signatures on seven files of Windows and of Microsoft: five found in a
+catalogue, four in the file. That is what lets the service hand Windows
+a path that its caller chose.
+
+*The service, in memory, on every system.* The service's end of a
+connection hands over what the test tells it to. With rights that
+count, a scan of 23 files has them on 25 times, and a second scan of
+the same conversation uses the same. A caller whose connection lends
+nothing is refused its scan with `not_allowed`, also for a path that is
+not there, and still gets its status and may ask to stop a scan. If the
+system does not hand the rights over, the caller is told that and the
+log says why. Rights that cannot be taken on end the scan before it
+looks at anything, and its place is free again; for a path at which
+nothing is, what comes back is that refusal and not "no such path",
+because the question was never asked. And the service as it
+is started today, in a terminal, scans with its own rights whatever a
+connection would lend. Two more are about the moment a caller
+connects. A connection that does not say who made it is turned away
+with `not_allowed` before it is heard. And a caller has one of its
+user's places from that moment: a user who may have one connection
+makes one and says nothing on it, and the next of that user is turned
+away while another user is taken.
+
+*The real thing on Windows, with the user of the tests as the caller.*
+These run wherever the tests run. The service listens at a pipe for
+the users of the computer, in the test's own process, and scans as its
+callers. A caller that connects as the command line connects to the
+system's pipe gets its scan, 34 files and 4 detections, and the
+service's log says `scan 1: started, 1 path, with the caller's rights`.
+Every thread of that scan had the caller's token handed to it, and the
+first was asked what Windows had really given it. A caller that
+connects as the command line connects to anybody else's pipe is known
+to the service and gets no scan:
+
+```
+this service scans with the rights of whoever asks, and this caller connected in a way that lets the service see who it is and not act for it; nothing was scanned
+```
+
+Four tests are about what Windows knows of a caller, and when. They
+exist because the command line's second look was built twice on a
+wrong idea of it, and the first of them found the first mistake. Three
+ask the service's own listener about a caller that has connected: one
+that opened the pipe the plain way, one that had Windows take its
+identity along with each message, and one that lets nobody see who it
+is. The fourth has the service meet a caller of the second kind. On
+CI's Windows (the middle of the user's number is left out):
+
+```
+a caller that opened the pipe the plain way and has not written is known: Identity { user: "S-1-5-21-...-500", administrator: true }
+
+asked who a caller of that kind is that has not written: Unable to impersonate using a named pipe until data has been read from that pipe. (os error 1368)
+asked again after its first message: Identity { user: "S-1-5-21-...-500", administrator: true }
+the same for one that has written and was not read yet: Unable to impersonate using a named pipe until data has been read from that pipe. (os error 1368)
+
+asked who a caller is that lets nobody see: Cannot open an anonymous level security token. (os error 1347)
+```
+
+So a pipe that is opened the plain way hands its caller over at the
+opening, which is why the command line settles who serves a pipe
+before it opens it so that the other end may act for it. A caller of
+the second kind is nobody when it connects and somebody once a
+message of its was read, which is why the service does not take that
+kind: it would be whoever wrote. The line about one "that has written
+and was not read yet" is there for the service's gate. The service
+asks who is calling before it reads, and a caller can have its first
+message in the pipe before the service has taken it. If Windows named
+such a caller as soon as it had written, now and then one would get
+through. It does not: what counts is what the service has read. And a
+caller that lets nobody see who it is stays nobody, before and after it
+has spoken. What a caller that the service cannot name is told, and
+what the service's log says:
+
+```
+the service could not find out who is calling; it takes callers whose connection says who made it
+a caller was let go: who it is could not be found out: Unable to impersonate using a named pipe until data has been read from that pipe. (os error 1368); that makes 1 since the service started
+```
+
+The count at the end is there because the log does not get a line for
+every such caller: for the first, the tenth, the hundredth and so on.
+A program can send them without end, and what is not taken as a
+caller must not be able to push everything else out of the log. On
+every system that is tested with a connection that does not say who
+is calling: forty of them leave two lines.
+
+*A second user, where the machine may be changed.* While the caller is
+the user that the service runs as, "the caller's rights" and "the
+service's rights" are the same rights, and nothing shows which were
+used. So one test makes a user of the computer that has fewer: an
+ordinary account, with a password that the test makes up from the
+system's random numbers at that moment and that is shown, stored and
+logged nowhere. It logs the account on, and a thread of the test
+connects as that user. Everything that is then said on the connection,
+the first message included, the thread writes as itself, which is the
+user of the service and an administrator: the service has to take the
+caller for who connected, not for who writes. The account is removed
+when the test ends, also if it fails, and an account of that name
+which a run left behind is removed by the next, if it says of itself
+that these tests made it. All of that runs only where the environment
+says so:
+
+```
+WARDEN_SECOND_USER_TESTS=this-machine-may-be-changed
+```
+
+CI sets that on the hosted Windows runner. `scripts\win\check.cmd`
+takes the variable away before it runs the tests. Do not set it on a
+machine you use.
+
+The service in that test runs as an administrator, which is as near to
+the system as a test gets without installing anything. The folder that
+is scanned is open to the users of the computer, with one folder in it
+that only administrators and the system may read, and a file in each
+that the test's database names. What CI's Windows printed, with the
+middle of each user's number, the start of one sentence and the
+start of one pipe's name left out:
+
+```
+the second user is S-1-5-21-...-1003
+the service's pipe belongs to S-1-5-32-544
+the service takes this caller for S-1-5-21-...-1003, with administrator rights: false
+its scan: 7 files, 1 detected, 1 folders skipped: [Skipped { path: "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\.tmpkv420i\\closed", folder: true, reason: AccessDenied, detail: "... Access is denied. (os error 5)" }]
+asked for the file in the closed folder: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\.tmpkv420i\closed\kept-from-users.bin: Access is denied. (os error 5)
+the second user tried to add an instance of the pipe: Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." })
+the user of the service tried the same: Ok(())
+the second user tried to take the name \\.\pipe\ProtectedPrefix\Administrators\Warden\warden-test-6960-8-826747100 (as the first of it: false): Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." })
+the second user tried to take the name \\.\pipe\ProtectedPrefix\Administrators\Warden\warden-test-6960-8-826747100 (as the first of it: true): Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." })
+the second user tried to take an ordinary name: Ok(())
+asked Windows without a token whether an administrator asks, as the second user: Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." }); and as the program itself: Ok(true)
+the second user tried to run a service there: a pipe named \\.\pipe\ProtectedPrefix\Administrators\Warden\warden-test-6960-8-826747100 can only be made with an administrator's rights: Windows keeps that part of the pipe names for administrators and the system
+the second user called at a service there and read its owner: Ok("S-1-5-32-544")
+and connected as the command line does: Err(Custom { kind: PermissionDenied, error: "the pipe ...\\warden-test-6960-8-826747100 belongs to S-1-5-32-544 and not to S-1-5-18, so whatever answers there is not the service that was asked for; nothing was said to it" })
+Z:\ for the second user: 7 files, 1 detected; for the user of the service: 1 files, 0 detected
+```
+
+Line by line: the service knows the second user for who it is, although
+an administrator wrote every word on that connection. Its scan
+finds what is open to it, reports the closed folder as closed, and the
+name of the file in there is nowhere in its report; the test searches
+the whole report for it. Asked for that file by its full path, the
+service says what Windows would say to the user. The same scan for the
+user of the service, who may read the closed folder, finds both files,
+so it is the caller's rights that decide. The second user may call at
+the pipe and may not serve it, while the user of the service, asking in
+the very same way, may: the access rights make the difference, not the
+question. In the part of the pipe names that Windows keeps for
+administrators and the system, the second user cannot take a name at
+all, whether or not it asks to be the first of that name, and can take
+one anywhere else. That is what the command line's trust in a pipe
+rests on, and Microsoft documents it thinly, so it is tried here.
+
+A service that is started there without an administrator's rights is
+told that this is what it lacks. Windows' own answer is the one that it
+gives for a name that is taken, and the listener's first version passed
+that on: its test, this one, failed on CI with the second user told
+that "a pipe named ... is there already". The listener had asked
+Windows, without handing it a token, whether its thread counts as an
+administrator. The line above shows what Windows makes of that question
+while a thread acts as somebody else: it refuses it. The listener now
+opens the token that its thread has on and asks about that one.
+
+An administrator's service listens at a name there, and the second
+user can call at it and read who owns it. Connecting to it as the
+command line does is an error, for the second user and for an
+administrator alike: to the command line a pipe in that part of the
+names is the system's or it is nothing, and it says nothing to one
+that is not. The test then tells a caller in code to trust the owner
+that this service has, and the second user gets its answer from it.
+Only a build of the tests has the function for that: it is behind a
+feature of the crate that nothing but the tests' own dependencies
+switch on, a step of CI asks cargo that no ordinary build does, and
+the acceptance job builds the programs in that ordinary way, so a
+program that called the function would not build.
+
+And a drive letter means what each user made it mean: both give `Z:`
+to a folder, and each one's scan of `Z:\` is a scan of its own.
+
+**The other end as a stranger.** `warden service scan` is run against a
+stand-in that has the endpoint and is not the service. It answers with a
+report that has terminal escape sequences in every place that takes text,
+the engine's own names included, and counts that do not fit its lists;
+with an error whose text has them; and with a `hello` that has them. None
+gets through to the terminal, and the program neither panics nor prints a
+number below zero. A report of another layout than the program reads is
+turned down by its number.
+
+### The installed service
+
+Everything above leaves the machine as it was. This does not. One test
+installs the service: it copies the service's program into the folder
+that Windows has for programs, registers it with Windows, has Windows
+start and stop it, and takes all of it off again, also when it fails on
+the way. It runs only where the environment says so:
+
+```
+WARDEN_SERVICE_INSTALL_TESTS=this-machine-may-be-changed
+```
+
+CI sets that on the hosted Windows runner, which is deleted when the
+job ends. `scripts\win\check.cmd` takes the variable away before it
+runs the tests, as it does the two others of its kind. Do not set it
+on a machine you use. And no test runs `warden service install` or
+`uninstall` as commands: the tests of the command line run on a
+developer's machine too. On CI a step of the workflow runs them, and
+says in the workflow what it does.
+
+The test installs the service with a signature database of its own,
+the throwaway one that names harmless bytes, next to the service's
+program. That is how there is something to find without the EICAR
+file, and it is also how the test sees that the service reads its
+signatures from its own folder. The first run of the test was the run
+on CI, on Windows Server 2025, and what it then held of this went
+through as it stood. It has grown since, by what a review asked for
+and by the second user's own program. What a later run printed, whole,
+with the middle of each user's number and the start of one sentence
+left out:
+
+```
+installed: the programs in C:\Program Files\Warden, the state in C:\ProgramData\Warden; the service is Running, process 4712
+the service manager's record: Record { command: "\"C:\\Program Files\\Warden\\warden-service.exe\" service", account: "LocalSystem", starts_with_windows: true, privileges: ["SeChangeNotifyPrivilege", "SeImpersonatePrivilege"] }
+the installed service's pipe, \\.\pipe\ProtectedPrefix\Administrators\Warden\service, belongs to S-1-5-18
+it takes the test for S-1-5-21-...-500, with administrator rights: true
+the test at the low level, at the installed service's pipe: Access is denied. (os error 5)
+the same, opening to read only: Windows let it in, and the service let it go after 304.9µs
+its log after the start:
+2026-12-22T13:44:14Z Warden's service 0.1.0 starts as S-1-5-18, with the privileges SeChangeNotifyPrivilege, SeImpersonatePrivilege
+2026-12-22T13:44:14Z signatures from C:\Program Files\Warden\signatures.wdb
+2026-12-22T13:44:14Z listening at \\.\pipe\ProtectedPrefix\Administrators\Warden\service
+2026-12-22T13:44:14Z a caller was let go: it runs below the level of an ordinary program; that makes 1 since the service started
+
+a scan for the test: 8 files, 2 detected, 0 folders skipped
+the second user is S-1-5-21-...-1004
+the service takes this caller for S-1-5-21-...-1004, with administrator rights: false
+the second user at the low level, at the pipe: Access is denied. (os error 5)
+its scan: 7 files, 1 detected, 1 folders skipped: [Skipped { path: "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\.tmpuDWVLk\\closed", folder: true, reason: AccessDenied, detail: "... Access is denied. (os error 5)" }]
+asked for the file in the closed folder: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\.tmpuDWVLk\closed\kept-from-users.bin: Access is denied. (os error 5)
+the second user tried to list the folder of the state: Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." }); and to read the log: Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." })
+the second user tried to put a rule bundle next to the service: Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." }); and to write over its program: Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." })
+the second user tried to stop the service: Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." })
+the test asked for a scan that lasts, scan 4; of scans that run, the second user is told [] and an administrator [4]
+the second user asked to stop scan 4: the answer says stopped: false; after it, of scans that run an administrator is told [4]
+the test stopped it itself, from a second connection: its report says cancelled: true
+the second user asked for a scan that lasts, scan 5: the user and an administrator are told of it, and the test stopped it: its report says cancelled: true
+of scans that have ended, the second user is told 3 and an administrator 5
+the groups of a program that the second user started:
+"Everyone","Well-known group","S-1-1-0","Mandatory group, Enabled by default, Enabled group"
+"BUILTIN\Users","Alias","S-1-5-32-545","Mandatory group, Enabled by default, Enabled group"
+"NT AUTHORITY\INTERACTIVE","Well-known group","S-1-5-4","Mandatory group, Enabled by default, Enabled group"
+"CONSOLE LOGON","Well-known group","S-1-2-1","Mandatory group, Enabled by default, Enabled group"
+"NT AUTHORITY\Authenticated Users","Well-known group","S-1-5-11","Mandatory group, Enabled by default, Enabled group"
+"NT AUTHORITY\This Organization","Well-known group","S-1-5-15","Mandatory group, Enabled by default, Enabled group"
+"NT AUTHORITY\Local account","Well-known group","S-1-5-113","Mandatory group, Enabled by default, Enabled group"
+"LOCAL","Well-known group","S-1-2-0","Mandatory group, Enabled by default, Enabled group"
+"NT AUTHORITY\NTLM Authentication","Well-known group","S-1-5-64-10","Mandatory group, Enabled by default, Enabled group"
+"Mandatory Label\Medium Mandatory Level","Label","S-1-16-8192",""
+
+`warden service status`, started by the second user (exit code 0):
+Warden service 0.1.0 (engine 0.1.0) at \\.\pipe\ProtectedPrefix\Administrators\Warden\service
+Installed       for all users of this computer; it runs as the system
+Running for     1 s
+Calling as      S-1-5-21-...-1004
+Scans running   none
+Scans finished  3
+These are the scans that this user asked for without administrator rights. Others are shown to administrators.
+
+`warden service scan` of the folder, started by the second user: exit code 1;
+its report: 7 files, 1 detected, 1 folders skipped
+`warden service scan` of the file in the closed folder: exit code 2; error: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\.tmpuDWVLk\closed\kept-from-users.bin: Access is denied. (os error 5)
+stopped through the service manager: Registered { state: Stopped, stopped_with: None, windows_error: 0, process: 0 }
+a caller while it is stopped: The system cannot find the file specified. (os error 2)
+started again through the service manager: Registered { state: Running, stopped_with: None, windows_error: 0, process: 5844 }
+round 1: stopped the moment it ran, and it had stopped after 603.9µs
+round 2: stopped the moment it ran, and it had stopped after 631.3µs
+round 3: stopped the moment it ran, and it had stopped after 875.1µs
+started with a signature database that users may change: Registered { state: Stopped, stopped_with: Some(2), windows_error: 0, process: 0 }
+which means: the rule bundle or the signature database in the folder of its programs cannot be used: it is not what it should be, or a user could have written it
+the last line of its log: 2026-12-22T13:44:16Z cannot start: C:\Program Files\Warden\signatures.wdb is not closed to the users of this computer (its access rights give S-1-5-32-545 the rights 0x1301bf), and the service reads no rules and no signatures that a user could have written
+started while another program has the name of its pipe: Registered { state: Stopped, stopped_with: Some(3), windows_error: 0, process: 0 }
+which means: the name of its pipe was taken by another program
+the last line of its log: 2026-12-22T13:44:16Z cannot listen at \\.\pipe\ProtectedPrefix\Administrators\Warden\service: a pipe named \\.\pipe\ProtectedPrefix\Administrators\Warden\service is there already: another service runs, or another program has taken the name
+a caller of the program that has the name: the pipe \\.\pipe\ProtectedPrefix\Administrators\Warden\service belongs to S-1-5-32-544 and not to S-1-5-18, so whatever answers there is not the service that was asked for; nothing was said to it
+`warden service status`, started by the second user meanwhile: exit code 2; error: cannot connect to the service at \\.\pipe\ProtectedPrefix\Administrators\Warden\service: the pipe \\.\pipe\ProtectedPrefix\Administrators\Warden\service belongs to S-1-5-32-544 and not to S-1-5-18, so whatever answers there is not the service that was asked for; nothing was said to it
+uninstalled: Removed { was_registered: true, layout: Layout { programs: "C:\\Program Files\\Warden", state: "C:\\ProgramData\\Warden" }, left: [], state_kept: true }
+and with what it kept: Removed { was_registered: false, layout: Layout { programs: "C:\\Program Files\\Warden", state: "C:\\ProgramData\\Warden" }, left: [], state_kept: false }
+```
+
+What that shows, in its order:
+
+- **The registration.** The path in quotes, the system as the account,
+  a start with the computer, and the two privileges.
+- **The system as the owner of the pipe.** Every other service in these
+  tests is an administrator's program, and its pipe belongs to the
+  administrators. This is the first that the system owns, and the
+  first time that a caller connects as the command line does, with its
+  two looks and its trust in the system alone, and is answered.
+- **Not from the low level.** Windows gives every program a level, and
+  lets none write to what is above its own. The pipe counts as
+  medium, the level of an ordinary program. So a program at the low
+  level, where the part of a browser runs that reads web pages, is
+  turned away when it opens the pipe as a caller does, with Windows'
+  "Access is denied". The test tries it twice, with copies of an
+  identity that a thread takes on: its own, which has the
+  administrators' group, and the second user's. The first is the one
+  that matters most. The service takes a caller for an administrator
+  by that group and not by the level, so such a caller must not get as
+  far as being asked. Opened only to read, Windows lets it in, and the
+  service lets it go at once:
+  [more below](#a-caller-from-the-low-level-that-only-reads).
+- **What the service says of itself.** It runs as the system and holds
+  the two privileges and no others. The test looks for six by name
+  that must not be there: the ones that read and write any file, take
+  any file for one's own, look into any program, load a driver, and
+  act as part of Windows.
+- **Two callers, one folder.** The test itself is an administrator and
+  gets all eight files and both findings. The second user gets seven,
+  one finding, and the closed folder as closed, from a service that is
+  the system and could read every byte of it. The name of the file in
+  there is nowhere in that report.
+- **The folders.** The second user can neither list the folder of the
+  state nor read the log, can read the service's program and not write
+  over it, cannot put a rule bundle next to it, and cannot stop the
+  service.
+- **Whose scans.** A scan is its caller's, and an administrator's to
+  see and to stop. The test asks for a scan that lasts, of the folder
+  in which Windows keeps its own programs. The second user is not
+  told that it runs. Asked to stop it by its number, the service
+  answers the user as for a scan that is not there; a moment later it
+  still runs, and the service's log has no request to stop it. Then
+  the test stops it. The other way round, the user asks for the scan
+  that lasts, and the test is told of it and stops it. Of the scans
+  that have ended, the user is told its own three and the test all
+  five. This is the one thing so far that the service does for a
+  caller with an administrator's rights and not for one without.
+- **A program of the second user's own.** Up to here the second user
+  is a thread of the test, which acts as the user while it connects.
+  Then Windows starts programs for the user, from a logon of that
+  user's own. First its own `whoami`, to see from inside such a
+  program what it is: logged on as somebody at the keyboard is
+  (`INTERACTIVE`), which is what lets it in at the service's pipe; at
+  the medium level, which is that of an ordinary program; and in no
+  administrators' group. A pass or a refusal after that is not for
+  some other reason. Then the command line as it was
+  installed. `warden service status` says who the service takes it
+  for. `warden service scan` of the folder ends with exit code 1, the
+  code for "something was found", and its report has the seven files,
+  the one finding and the closed folder. Asked for the file in the
+  closed folder it ends with exit code 2 and Windows' own words.
+- **Windows stops and starts it.** Stopped, it says that it stopped
+  because it was asked; a caller then finds nothing at its name;
+  started again it is another process, and its log goes on where it
+  was.
+- **Stopped the moment it runs**, three times. In this run it had
+  stopped within a thousandth of a second each time. Before a fix it
+  could hang there for good:
+  [see below](#a-request-to-stop-that-was-lost).
+- **A signature database that a user could have written.** The test
+  gives the users of the computer the right to change the installed
+  database, as a file has it that was moved there from a user's
+  folder. The folder's own rights are as they were. The service does
+  not start, tells Windows its number 2, and its log names the file
+  and the entry that is wrong with it. With the rights that the folder
+  gives, it starts again.
+- **A program that has the pipe's name first.** In this part of the
+  pipe names that takes an administrator's rights, which the test has.
+  The other program is a service of the test's own that takes callers.
+  The installed service does not start, tells Windows its number 3,
+  and writes the reason into its log. A caller does not take the other
+  program for the service, because its pipe is not the system's, and
+  neither does the command line that the second user starts: exit
+  code 2, and nothing was said to the program that is not the service.
+- **Gone again.** After the uninstall nothing is registered and the
+  folder of the programs is gone, with nothing left over. The log is
+  kept, and goes when that is asked for.
+
+**By its commands.** A step of the acceptance job does the same by
+the commands a person would type, with the programs as they are built
+for handing out: `warden service install`, what Windows' own `sc` says
+about the registration, `warden service status`, a scan of a folder of
+Windows' own and one of the EICAR test files in their three forms, the
+service's log, and `warden service uninstall --remove-state`. The
+EICAR files are written where the acceptance script wrote them a few
+steps before, by the same command. One more question is asked with the
+variable `WARDEN_ENDPOINT` set to somebody else's pipe: the command
+has to say that the variable is not used, and has to be answered by
+the installed service all the same. From the first such run,
+shortened:
+
+```
+Warden's service is installed and runs.
+Programs        C:\Program Files\Warden
+Its log         C:\ProgramData\Warden\service.log
+Windows         starts it with the computer, as the system; its name there is WardenService
+
+        BINARY_PATH_NAME   : "C:\Program Files\Warden\warden-service.exe" service
+        SERVICE_START_NAME : LocalSystem
+        PRIVILEGES       : SeChangeNotifyPrivilege
+                         : SeImpersonatePrivilege
+
+Warden service 0.1.0 (engine 0.1.0) at \\.\pipe\ProtectedPrefix\Administrators\Warden\service
+Installed       for all users of this computer; it runs as the system
+Calling as      S-1-5-21-...-500, with administrator rights
+
+3 detections
+  MALICIOUS   EICAR-Test-File
+    D:\a\warden\warden\testdata\eicar-zone\eicar-padded.com
+  MALICIOUS   EICAR-Test-File
+    D:\a\warden\warden\testdata\eicar-zone\eicar.com
+  MALICIOUS   EICAR-Test-File
+    D:\a\warden\warden\testdata\eicar-zone\eicar.zip
+    inside: eicar.com (68 bytes, sha256 275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f)
+
+2026-12-22T11:03:23Z Warden's service 0.1.0 starts as S-1-5-18, with the privileges SeChangeNotifyPrivilege, SeImpersonatePrivilege
+2026-12-22T11:03:23Z listening at \\.\pipe\ProtectedPrefix\Administrators\Warden\service
+2026-12-22T11:03:23Z scan 1: started, 1 path, with the caller's rights
+2026-12-22T11:03:23Z scan 1: finished, 5 files, 0 detected, 0.00 s
+2026-12-22T11:03:23Z scan 2: started, 1 path, with the caller's rights
+2026-12-22T11:03:23Z scan 2: finished, 3 files, 3 detected, 0.00 s
+
+Warden's service was stopped and is not installed any more.
+```
+
+**What needs no installation** is tested where the other tests run.
+
+| Where | What |
+|---|---|
+| Every system | The log: a line has its time and stays one line, whatever line breaks and control characters are in the text; the file and the one put aside never pass the limit, over two hundred lines into a file that has room for ten; a log that was full is put aside by the next run; a line that is too long is cut between two characters. The limits of the installed service, and what they do in a conversation: a user is turned away at the ninth connection while another is taken, and a caller that lends no rights gets no scan. `warden-service service` started by hand says that only Windows' service manager starts it so, and ends |
+| Every system, behind a real endpoint | A service that was told to stop before it waited for its first caller stops. Sixty callers that come and go without a word, more than the failures in a row that the service takes, do it no harm. With the variable `WARDEN_ENDPOINT` set and no service installed, the command line goes where the variable says |
+| Every system, reading only | The kit's script for the virtual machine names what the installer makes by the installer's own names, and is plain ASCII with Windows' line endings. No command line that it hands to `cmd.exe` has a parenthesis that `cmd.exe` would take for its own: the fault that stopped [the kit's first rehearsal](#the-kit-for-the-virtual-machine-rehearsed), and which shows only on Windows and only when the line runs |
+| Every system | A caller that the connection says runs below the level of an ordinary program is refused before it is heard and has no place. Two hundred and fifty of them leave three lines in the log, for the first, the tenth and the hundredth, and the service's two places are still there for others afterwards |
+| Windows, on every machine | A program at the low level cannot open a pipe of either kind, for the users or for the owner alone, the way a caller does that wants something: Windows says "Access is denied". The caller is the test itself, on a thread that takes on a copy of its own identity at that level, which changes nothing on the machine. A copy at the test's own level gets in, so the level is the only difference. Opened only to read, Windows lets the program at the low level in, and then the service lets it go: [see below](#a-caller-from-the-low-level-that-only-reads) |
+| Windows | The access rights of the two folders are ones that Windows can read, and the users' entry has no bit that changes anything. A folder that was made the ordinary way, in the user's temporary folder, is not taken for the service's, and neither is a file; with an administrator's rights the test also makes both kinds of folder there and has them taken. Windows says where its two folders are. The test's own program holds the privilege that every program holds |
+| Windows, with an administrator's rights | A file in the folder of the programs that the users may change, as one is that was moved there: the look at the folder finds nothing wrong, the look at the file does. The installer does not write over it. It removes it and makes the file new, from a file in a user's own folder, and the new file has the folder's rights |
+
+On CI the folder that was made the ordinary way was turned down with
+`its access rights give S-1-5-21-...-500 the rights 0x1f01ff`: the
+user's own entry, which every folder in a user's temporary folder has.
+The file that the users may change was turned down with `its access
+rights give S-1-5-32-545 the rights 0x1301bf`.
+
+#### The kit for the virtual machine, rehearsed
+
+One thing a hosted runner cannot show is a restart: that Windows
+starts the service by itself with the computer. That is for the
+virtual machine, and `scripts\win\service-kit.cmd` is the kit for it.
+It takes two runs with a restart of Windows between them. The first
+runs the automated test above as a program, then installs the service
+by its command with a signature database that names two harmless
+files, one of them in a folder that is closed to users, and asks it
+how it is and for a scan, with administrator rights and from a program
+that Windows starts without them. The second, after the restart,
+checks that the service runs and was started after Windows was, asks
+the same again, and takes the service off.
+
+On CI a step goes through both runs one after the other, with the
+programs as they are built for handing out and no restart in between.
+There everything has to hold but the three checks that only a restart
+can make true, and exactly those three have to fail. The script had
+never run anywhere before that step, and the step found three things
+before the kit was taken to any machine.
+
+- **Its first rehearsal stopped at a parenthesis.** The script runs
+  Windows' tools through `cmd.exe`, between a pair of parentheses, and
+  the `(OI)(CI)F` of an `icacls` line ended that pair early:
+  `(CI)F was unexpected at this time.` The line is written with carets
+  now, and the test in the table above reads the script for the same
+  fault.
+- **What `runas /trustlevel` starts is not an ordinary program.** The
+  kit checked that its caller without administrator rights runs at
+  the level of an ordinary program. That check was written from what
+  was expected and not from anything seen, and it failed. Windows does
+  not count that program among the administrators, its administrators'
+  group is there for refusals only, and it runs at the high level all
+  the same. The check now asks for what the kit is about, that Windows
+  does not count the program among the administrators, and writes the
+  level down. The caller that is ordinary in every respect is the
+  second user of the automated test.
+- **A program without the rights was told of a scan that its user had
+  asked for with them.** The kit's two callers are one user. After
+  each had asked for one scan, the one without the rights was told
+  that two had ended. A scan belonged to its user, and to Windows the
+  two kinds of program are one user. Now a scan that was asked for
+  with an administrator's rights is the administrators' alone, and
+  the kit has a check for it: of the two scans, the caller with the
+  rights is told of both and the caller without them of its own only.
+
+What the two runs of the rehearsal printed:
+
+```
+== Warden: the installed service ==
+
+The automated test of the installed service
+  ok      the automated test of the installed service ran here, and passed
+  ok      it had a second user of the computer start the command line
+  ok      it left nothing behind: no service, no folder, no account
+
+Installing the service
+  ok      warden service install installs the service and it runs
+  ok      Windows has it registered with its path in quotes, as the system, to start with the computer
+  ok      Windows has two privileges on record for it and no other
+  ok      Windows says that it runs
+  ok      its log says that it runs as the system, with those two privileges and no other
+
+Asking the service, after the install
+  ok      after the install, asked with administrator rights: the installed service answers, and takes its caller for one with those rights
+  ok      after the install, the program that Windows starts without administrator rights has none: Windows does not count it among the administrators
+  ok      after the install, asked without administrator rights: the installed service answers, and takes its caller for one without them
+  ok      after the install, a scan with administrator rights finds both files, the one in the closed folder too
+  ok      after the install, a scan without administrator rights finds the file that is open to it, and reports the closed folder as closed
+  ok      after the install, that scan names the file in the closed folder nowhere
+  ok      after the install, of the two scans the caller with administrator rights is told of both, and the caller without them of its own only
+  ok      a program without administrator rights cannot read the service's log
+  ok      a program without administrator rights cannot stop the service
+  ok      a program without administrator rights cannot put a rule bundle next to the service
+
+Now restart Windows, and run this script again.
+
+Run 1 of 2 is done: 18 checks so far, all held.
+Results: C:\warden-out
+Run 1 ended with exit code 0.
+
+== Warden: the installed service ==
+
+After the restart
+  ok      the service runs when the script comes back
+  WRONG   after the restart: Windows was started after the first run ended
+          the first run ended 2026-12-22 13:17:23Z, Windows started 2026-12-22 12:57:20Z, the service's program started 2026-12-22 13:17:18Z
+  WRONG   after the restart: the service's program was started after that, by Windows and nobody else
+          the first run ended 2026-12-22 13:17:23Z, Windows started 2026-12-22 12:57:20Z, the service's program started 2026-12-22 13:17:18Z
+  WRONG   after the restart: its log has a second start, as the system and with the two privileges
+          1 such lines
+
+Asking the service, after the restart
+  ok      after the restart, asked with administrator rights: the installed service answers, and takes its caller for one with those rights
+  ok      after the restart, the program that Windows starts without administrator rights has none: Windows does not count it among the administrators
+  ok      after the restart, asked without administrator rights: the installed service answers, and takes its caller for one without them
+  ok      after the restart, a scan with administrator rights finds both files, the one in the closed folder too
+  ok      after the restart, a scan without administrator rights finds the file that is open to it, and reports the closed folder as closed
+  ok      after the restart, that scan names the file in the closed folder nowhere
+  ok      after the restart, of the two scans the caller with administrator rights is told of both, and the caller without them of its own only
+
+Taking the service off
+  ok      warden service uninstall takes the service off
+  ok      nothing of it is left: no service, no folder
+
+Run 2 of 2 is done: 3 of 31 checks so far did not hold.
+Results: C:\warden-out
+Run 2 ended with exit code 1.
+```
+
+From what the programs without administrator rights printed there:
+the groups of one, shortened to the three lines that say what it is,
+and the status that it was given after the two scans, with the middle
+of the user's number left out.
+
+```
+"BUILTIN\Administrators","Alias","S-1-5-32-544","Group used for deny only"
+"NT AUTHORITY\INTERACTIVE","Well-known group","S-1-5-4","Mandatory group, Enabled by default, Enabled group"
+"Mandatory Label\High Mandatory Level","Label","S-1-16-12288",""
+
+Warden service 0.1.0 (engine 0.1.0) at \\.\pipe\ProtectedPrefix\Administrators\Warden\service
+Installed       for all users of this computer; it runs as the system
+Running for     3 s
+Calling as      S-1-5-21-...-500
+Scans running   none
+Scans finished  1
+These are the scans that this user asked for without administrator rights. Others are shown to administrators.
+```
+
+The run in the virtual machine has not been made.
+
+#### A caller from the low level that only reads
+
+The tests of a caller at the low level first opened the pipe as the
+command line does, to read and to write, and Windows refused. The
+architecture document then said that such a program is turned away at
+the opening. A review pointed out what those tests could not see:
+Windows' rule for a pipe that says nothing about its level is about
+writing. So a test opens the pipe only to read, prints what Windows
+says to that, and asks of the service what the document had promised
+of Windows. With a pipe of each kind, on CI:
+
+```
+at a pipe for Users, a caller at this program's own level that opened it to read only was let go after 3.0005046s
+at a pipe for Users, this program at the low level opened it to read only, and the service let it go after 322.3µs
+after 120 more such openings the log has 3 lines about them
+at a pipe for Owner, a caller at this program's own level that opened it to read only was let go after 3.0002186s
+at a pipe for Owner, this program at the low level opened it to read only, and the service let it go after 427.5µs
+after 120 more such openings the log has 3 lines about them
+```
+
+Windows lets the program in. A caller that opens the pipe this way
+cannot ask for anything. But nothing in the service asked for a
+caller's level, so by its code it would have been a caller like any
+other, with a place for as long as a caller has for its first word,
+and an administrator's place if it has that group. That was not tried
+before the fix. Now the service asks every caller for its level, and
+one from below the medium level is let go before it has a place or a
+name.
+
+The first line of each three is the same opening by a copy of the
+test's identity at its own level: that caller is taken, and let go
+when it has said nothing for the three seconds that this test gives a
+caller. The level is the only difference between the two. The
+installed service does the same in its own test, where a caller has
+ten seconds for its first word:
+
+```
+the test at the low level, at the installed service's pipe: Access is denied. (os error 5)
+the same, opening to read only: Windows let it in, and the service let it go after 304.9µs
+```
+
+#### A request to stop that was lost
+
+A review of the installed service read the code and said: a request to
+stop can be lost on Windows, and the service then hangs in "stopping"
+until somebody calls. A service is made to look at the flag that says
+"stop" by a caller of its own that connects and leaves at once, and
+the listener passed over a caller that had left again before it was
+taken. So the test for it went in alone first, without the fix, to see
+whether the reading was right: the service is told to stop before it
+serves at all, and has to come back from serving within twenty
+seconds. On Linux it passed, because a socket hands over a caller that
+has left like any other. On CI's Windows:
+
+```
+the service went on waiting for a caller after it was told to stop: Timeout
+```
+
+With the fix it passes there. The installed service is stopped the
+moment it says that it runs, three times in a run of its test. In
+nine such runs on CI, twenty-seven rounds, it had stopped within a
+thousandth of a second in twenty-three, and in four the test found it
+stopped at its second look, a tenth of a second later.
+
+### What the service keeps
+
+The service's settings, the record of who changed them, and what
+happens to a file of its state that it cannot use:
+[ARCHITECTURE.md](ARCHITECTURE.md#what-the-service-keeps) describes it.
+It is tested in the same four places as the rest of the service. The
+history of scans has [a table of its own](#the-history-of-scans-and-its-tests)
+below, and so have [the folders that scans leave
+out](#the-folders-that-scans-leave-out-and-their-tests).
+
+| Where | What runs | What it shows |
+|---|---|---|
+| In memory, on every system: `tests/settings.rs`, 29 tests | The service's side with a folder for its state in the test's temporary folder, and callers that the test names: a user of the computer, an administrator | An administrator changes the setting, a user reads it and is refused the change and the record, with the code for it, on a connection that goes on. What was set is there for a second service with the same folder. A scan unpacks archives or leaves them closed as the setting says, and one that was running when the setting changed goes on as it began. Settings that cannot be understood, that are of a newer layout, that could have been written by a caller, or that cannot be looked at: what the service does with each, and what it says for how long. The record: the newest changes, how many were left out, lines that cannot be read, a record that cannot be opened, one that a caller could have written. A change that cannot be written is refused and changes nothing. One that was made and that the record cannot take is said to be missing there, in the answers and by a line in the record itself, which is still there after a restart. A record that is full and cannot be put aside loses nothing and says so. Setting the settings after a file of them was put aside leaves a line with who did it. The file of the settings' one layout so far, kept as it was written, is read. Four callers that change the setting at the same time. A setting that the service does not know. Every file that the state can leave is on the list for whoever removes it. What the record lacks is said once for each line, also when two lines in a row could not be written. The line about files that were seen to names the newest ten and counts the older. Settings that are [in the way](#a-file-that-the-service-itself-is-refused) are left as they are until an administrator's change puts a new file in their place, which the record then says; a user's request does not. A record in the way is not replaced, and administrators are told what ends that. The record before the current one, in the way, is neither read back nor written over when the current one is full, and is read again once it is gone. A change that cannot replace settings in the way is refused with what is to be done, and changes nothing; one whose new file cannot even be made is an error like any other, and nobody is told to remove a file. A record whose file another program holds when the service starts is opened by the first change after that program lets go, with a line for what was missed; one that cannot even be looked at is not kept for that run |
+| Unit tests of the modules: 24 for the state, one of them on Unix only and one on Windows only, 15 for the file of lines, two of them on Windows only, and one for a line of the record | One part of the state with a made-up layout, the file that the log and the record are written to, and the making of a line of the record | The file is replaced whole and says its layout. Six ways for a file not to be what it should be. A file of the layout before is read, and one of a layout that the program has no way to read is put aside. A second file put aside does not take the place of the first, and only the newest three that were seen to are kept. A new file that was left half written changes nothing. A file that is in the way under the new file's name is not what takes the part's place. A file that the service is refused in its own folder is put aside after the tries, and without a look at the files it is left where it is. A line of data is written as it is and through to the disk, the two files of a log never pass their limit, lines of data are not dropped when the file cannot be put aside, and a line that was cut off, at the start or in the middle of a run, does not take the next one with it. A line of data is written as it is or not at all: the longest that is taken has 2,042 bytes, and the lengths after it, a line break and a character that a log would lose are refused, with nothing of them in the file. A file that is in the way, in both ways of not being the service's: a part's file is replaced by the next change and by nothing else, while a file that is busy, one of a newer layout and a broken one of the service's own are not; a log is replaced and a file of data is not; the file before the current one is left alone, not read back though it could be, and not written over by a full file of data. A reason that is too long for a line of the record is cut to the longest beginning that fits, between two characters, with characters of one to four bytes and with ones that JSON writes longer than they are. A file that another program holds: a log is tried again and opened by one of the tries, and a file of data is opened without its file and tries again with every line. The stand-in for the other program is the file opened for nobody else on Windows, and a folder in the file's place elsewhere. If somebody removed the file that was in the way, a change replaces nothing and does not say that it did. On Windows: a file that is marked read-only is replaced all the same, one of the service's own is opened and added to, and a file of data that the program is refused is an error for whoever opens it |
+| As the programs | `warden-service run --console --state <folder>`, started by the test, and `warden service settings`, `set` and `changes` against a service in the test | The folder is made if it is not there, on Unix for the user alone. The program is ended without a word right after it answered a change, and the next one has the setting. Without `--state` a change is refused and says why. A folder that cannot be one is an error at the start. What the command line prints, its exit codes, that a value other than `on` and `off` is refused before anybody is asked, and that nothing the other end sends can rewrite the terminal |
+| [Installed](#the-settings-with-two-real-users), on CI's Windows only | The installed service as the system, the test as an administrator, and a second user as a thread of the test and as a program that Windows starts | The same with two real users of a Windows and the service's own folder: who is refused, what is on the disk, that the second user can neither read nor write the file, that the setting is there after Windows stopped the service and started it, what the service does with settings and with a log that users could change or that belong to one account, what it does with each of five files that the system is refused, with files that are marked read-only, and that the uninstaller removes all of it |
+
+**Ten ways of breaking the code** were tried against these tests before
+they were trusted, and each made tests fail: a change that is open to
+everybody; a scan that does not go by the setting; a scan that never
+reads it; the note about a file that was put aside kept in memory only;
+the look at the settings and the look at the record skipped, one at a
+time; a full record emptied as a log is; a file that is opened again
+in the middle of a run not looked at for a line that was cut off; no
+line in the record about what is missing from it; and no line for the
+seeing to of a file that was put aside.
+
+**Eighteen more** were tried against what the second review changed,
+and each made at least one test fail: a line of data that would be cut
+written all the same; the count of missing lines not reset by the line
+about them; a file that is somebody else's read back; a full record
+written over such a file; a part whose file is in the way that cannot
+be changed; a file of data in the way replaced like a log; a log in
+the way taken for an error; the oldest files named and not the newest;
+a file that the look finds open, and one that the service is refused,
+each taken for a busy one when it cannot be moved; a broken file of
+the service's own taken for one in the way; a busy file taken for one
+in the way; the look at the file before the current one skipped; that
+file not marked as somebody else's; no line in the record about a
+file that was replaced; no advice about a record in the way; a long
+reason not shortened; and a reason cut one character shorter than it
+has to be.
+
+**Ten more** against what came of the review after that. Nine made a
+test fail on Linux: a file of data that is held at the start taken for
+an error; a log in the same place opened without its file; the note
+that a file was not opened never taken back; a log not tried again; a
+file that somebody removed by hand said to have been replaced; a
+replacement that fails reported like any other error; the line about a
+replaced file without the settings; no note about a record that is not
+open yet; and a replacement that fails kept out of the log. The tenth,
+a refusal taken for a reason of the moment, is seen by no test on
+Linux: none there makes a file that refuses the test's own program.
+One of the tests that run on Windows alone asks for it, with a file
+that is marked read-only, and passed on CI.
+
+#### The history of scans, and its tests
+
+What the service scanned, for whom, and how each scan ended:
+[ARCHITECTURE.md](ARCHITECTURE.md#the-history-of-scans) describes it.
+
+| Where | What runs | What it shows |
+|---|---|---|
+| Unit tests of the module: 23, in `src/history.rs` | The making of a line, the reading of one, the cut of a full file and one file of the history, as plain functions with small limits passed in, so that no test has to write half a mebibyte; and the two files together, without a service | A long text keeps its beginning and its end. The line about a start and the line about an end are never longer than a line may be, whatever was asked for or found: 64 paths of 32,000 bytes, made of backslashes, of quotes, of control characters, of plain letters and of characters of four bytes, come out as one line of valid JSON that accounts for every path by name or by count; with plain letters as many are named as a line ever names. A path of a hundred and some characters of three bytes each is whole, alone and eight times over, and so is the path of a file that was found; a path of five thousand bytes keeps as much as the most that a path is given, with both its ends. A line that cannot be read is one of three things. The two lines of a scan are one entry, and so is a line alone. A cut keeps the newest scans, says how many went, and a second cut adds to the count of the first. One user's two thousand scans do not push out another user's five, through more than ten cuts, and a cut leaves no more than there is room for and no less than fits. A cut keeps what is held open, takes a scan with both lines or not at all, and does not hold an old scan open for having the name of one that runs. A cut writes no line anew, drops the old lines that are not about a scan, keeps the new ones, and carries on what a dropped line said about missing lines. A file is made by its first line, never passes its size, and is added to by the next service. A line that cannot be written is counted, and the next one says how many are missing, once. A file that another program holds is tried again with every line. A file that cannot be cut grows, is not cut at with every line, is cut when the way is clear, and stops growing at four times its size. There the cut is tried with one of every 64 lines that are refused and with no other, and once the way is clear, lines go in again, after one that says how many are missing. A cut that makes no room, because of what is held open, is not made again with every line either. A caller is told of its own scans and an administrator of everybody's, in the order in which they ran, with all times the same. Between two files the names decide and each file keeps its own order. A scan without an end runs, was cut off, or lost its last line. An answer is bounded by bytes and by a count, and what it leaves out is counted among the caller's own. A line that does not say the rights is shown to administrators only. A file that cannot be read at the moment is said to be missing from the answer. Each file stands for itself. What a file says about itself is told to administrators with numbers and to its user without |
+| In memory, on every system: `tests/history.rs`, 10 tests, and three of the server's own unit tests | The service's side with a folder for its state in the test's temporary folder, and callers that the test names: two users of the computer and an administrator | A scan is in the history while it runs and when it has ended, with what the report says and the first eight files of it. The line about its start is on the disk at the moment the service tells the caller that the scan began: the test looks at the file from inside the service's own write of that message. Seven scans of four callers, one of them a user once more with an administrator's rights: each user is told of the scans that the user asked for without those rights, a caller with them of all seven in the order in which they ran, and a second service with the same folder has them all. A scan that was stopped, one of a path that is not there, and one that ran with archives switched off are each there as that. A scan whose caller is gone at the moment it would be told is there as stopped, with why, and does not go on being counted as running. A service that is told to stop has the end of its scan in the file when its wait for the scans is over. A service without a folder answers with an error. A file that another program holds when the service starts costs no scan, is said to be so to administrators with the file's name and to the user in general words, and is written to by the first scan after the other program lets go. A file of four kilobytes through sixty-two scans: it never passes its size, one user's two scans outlast the other's sixty, and the callers are told that older scans went, the administrator how many. Every file that the history can leave is on the list for whoever removes the state. Only four callers are answered out of the history at a time, and only two of one user, while another user and an administrator are still answered; who is being answered is set by the test, since callers that really are cannot be had on demand. A scan that leaves without an end is given one. Of what a scan reported, the history names the worst: two malicious files after eight suspicious ones by their paths are named first |
+| As the programs | `warden-service run --console --state <folder>`, started by the test, and `warden service history` against a service in the test | The program is ended from outside in the middle of a scan of a file of four gigabytes, and the next program with the same folder has the scan as one that did not finish, with what was asked for and nothing about an end. What the command line prints for a finished and for a failed scan, with and without the names of who asked, depending on whether the test runs with an administrator's rights; `--limit` and `--json`; that the history is there after another service took the folder over; the error of a service that keeps nothing; and that nothing the other end sends can rewrite the terminal, with the escape in every text of an answer, texts of a hundred thousand characters and the largest counts there are |
+| [Installed](#the-history-with-two-real-users), on CI's Windows only | The installed service as the system, the test as an administrator, and a second user as a thread of the test and as a program that Windows starts | What an administrator and a user are each told of, that the user cannot read the files, that the scans are there after Windows stopped the service and started it, a scan that ran when the service's process was ended from outside, and one that ran when Windows stopped the service in good order |
+
+**Forty-eight ways of breaking the code** were tried against these
+tests, one at a time. Forty-three made a test fail as the tests were.
+Four did not, and each showed a test that asked too little: the name
+of a finding was not shortened and the line still fit, because the
+test did not ask that a line with room for names has them; every user
+was given the whole room at a cut, and what room was left over was
+left empty, because no test measured what a cut leaves; and an old
+scan stayed for having the name of one that runs. Each of the four
+has an assertion now and fails with its mutation. The forty-eighth
+did not compile as it was written, and was caught when it did.
+
+The whole list was run once more against the code as it was
+committed, and each of the forty-eight made a test fail.
+
+**Eleven more** against what the review of the step asked for, and
+each made a test fail: a file at its largest that never tries the cut
+again, one that tries it with every line, and one whose refused lines
+are not counted towards a try; a path that is given the least room
+whatever room there is, and one that is given the most; the first
+files of a report named and not the worst, and the least named first;
+all the places of the history's readers for one user, an
+administrator held to a user's share of them, a place that is not
+given back, and no bound at all.
+
+One of them is caught by timing and not by logic: the end of a scan
+written after its place is given back. The test asks for the line at
+the moment the wait for the scans is over, and with the two in the
+wrong order the line is not there yet in that moment. It failed in
+both runs that were made with the mutation.
+
+#### The folders that scans leave out, and their tests
+
+Which folders scans through the service leave out, and how a scan
+leaves one out:
+[ARCHITECTURE.md](ARCHITECTURE.md#the-folders-that-scans-leave-out)
+describes the list, and [the scan pipeline](ARCHITECTURE.md#the-scan-pipeline)
+has the engine's five rules.
+
+| Where | What runs | What it shows |
+|---|---|---|
+| The engine, on every system: 15 tests in `tests/places.rs` | A scan on what is open, which is the scan that leaves folders out, over a tree in a temporary folder and a stand-in tree to open by names with ([below](#one-scan-by-paths)), with a stand-in for the system that knows each of the test's files by what it is and never by a path, says where the test says that file is, and writes down every question it is asked | A folder that lies in one to leave out is passed over, and nothing in it is opened. A folder that the scan was given is left out whole, and a file that the scan was given is asked like every file. A file is left out for where it is and not for the path that led to it. A file with a second name is scanned, whichever name the system answers with. A folder that should lie in one by its path, and does not, is walked, and what is below it is reckoned from where it is. Names are counted from the folder that is being listed. A folder whose place is not told is walked, and its files are asked one by one. A path of the scan without a place leaves nothing to count from. A file about which the system does not answer is scanned, and the report keeps the first reason that the system gave. What was left out is named up to a bound, and a path of the scan always. The observer hears of it, and the number of threads changes nothing. A file is asked with the program's own rights and a folder with those of the scan. Without folders to leave out, nothing is asked |
+| The engine, on Linux: 5 more in `tests/places.rs`, and 4 of the 6 unit tests in `src/places.rs` | The same scans with Linux's own answers, and those answers by themselves | A folder is left out by whatever path the scan comes to it: its own, a link to it, a link to a folder above it. A link that is put where the folder was leads to files that are scanned. A second name gets a file scanned. Names are compared as they are written, and the folder next to one whose name is not text is not taken for it. The system says where an open file is whatever it was opened by. A file has one name until it is given another. A file that is no longer where it was opened has no place, and neither has one that is called what Linux calls a removed file. A name that is not text is no answer |
+| The engine's report: 2 in `tests/scan.rs` | Reports that the test writes by hand | A report of layout 7 is read back as it was written. One of layout 6 is read as a scan that left nothing out. When "nothing was scanned" holds: no file read, and something left out |
+| The list: 11 unit tests in `src/exclusions.rs`, 2 in `src/state.rs` | The list as it is kept, and what is said about a place, with places that the test makes up | A folder gets a number that is not given out again. A folder is in the list once, by its own number, and the list has an end. The same folder is the same number, owner and mark: with another owner or another mark it is another entry, and a list with both is read back. A list that the service could not have written is not read: every one of an entry's ten fields has to be there, nothing may be there besides, and there are twelve ways for an entry to be wrong, the same folder twice, and more folders than the list takes. Only an entry that is still, field for field, the one that was looked at is taken out of the list: one that was taken back, or named anew under another number or the same, stays. What counted when a scan started is compared with what counts when it ends. A whole drive and the folders that have a name are said by what they are, and that comes before everything else that is said of an entry; with six sentences about who can write, a folder below that was open and three folders of the list that it lies in, a whole drive that can be taken out says all of it, and with more about who can write than is sent, the first are sent with a count of the rest and nothing else gives way. Folders of the list are named by their numbers in one sentence, however many. What was found below a folder is said as what was looked at, and folders that nobody looked at are not said to have had none among them. A file of the state that the next start would refuse to read for its size is not written |
+| The seam to the system: 2 unit tests in `src/places/mod.rs` | The two rules that both systems' answers go through | "Nothing is there" has to be said twice before it stands: a first answer of that kind is asked for once more, the second answer is the answer whatever it is, and no other answer is asked for twice. A folder's number begins with its volume's own part, and a text without such a part is all of it |
+| Linux's answers about folders: 6 unit tests in `src/places/unix.rs` | The questions that the list asks, as Linux answers them | The way to a place goes through no link, and each stop is what it is: a link at the last name is something else at the place, a link at a name on the way, to a folder or to a file, is no answer and says at which name it is, and a name that is not there, on the way or at the end, or a file where a folder of the way was, is nothing at the place; the folders in a folder are listed through what was opened, and a folder behind a link is not listed, which a whole path would list. A folder is opened by its place, and nothing, a link or a file there is each told apart. The same names on a volume that the place does not name are a volume that is away, whether a folder, a link, a file or nothing is at the path, and "nothing is there" is an answer where the nearest folder above it that is there is on the place's volume, also when the folders above it are gone as well. A folder's number stays with it through another name and another place, and a new folder under its name has another. Who owns it, and who else can write, are read from the owner and the mode. The folders in a folder are listed without the links and the files. The volume at a place is the one that a folder's number begins with, also when the folder is gone, and not the one of a number that begins otherwise |
+| Windows' answers about folders: 18 unit tests in `src/places/windows.rs`, on Windows only, 5 of them on CI only | The same questions, as Windows answers them, and what the documents quote: [what Windows answered](#what-windows-answered-about-folders) | Where an open file is whatever it was opened by; a file reached over the network has no place, by each of the two looks; a file on the computer's own disk is on this computer by both; a file has one name until it is given another; a folder is opened by its place, and a link or a file there is no folder; the way to a place goes through no link, with a junction at each name in turn, and each stop is what it is, a folder that is closed to whoever asks among them, a folder on the way that gives nobody the right to pass through is passed as a whole path passes it, and the folder behind a junction is not listed where the old way of opening finds it; a place is given to the layer below by the name of its volume that holds for everybody, and a name that is none, or has a colon in it, is refused; a volume that is not there is told apart from a folder that is gone; a folder's number stays with it; a folder has no mark until it is given one, keeps the one it was given, and a new folder of its name is given another; a mark of somebody's choosing is refused without the right to restore files; who else can write is read from the owner and the access rights; the folders that have a name are found; the volume at a place is the one that a folder's number begins with, is not the one of a number with another serial number, and of a volume that is not there nothing is said. On CI only: the share of the computer itself; what the questions cost; whether a mark goes to another file when Windows is told that a file moved, of which nothing is asserted; a symbolic link further up that leads to a pipe which the test holds, where the old way of opening brings a caller to the pipe and the new way brings nobody; and what Windows does when one call is told to go through no link, of which nothing is asserted |
+| In memory: `tests/exclusions.rs`, 30 tests. 4 run on Unix only, 1 on Windows only, and 1 everywhere but on Windows | The service's side with a folder for its state, callers that the test names, and the computer's own answers about folders. Some answers the test makes up in their place: who else can write into a folder, always, because the real answer depends on who runs the tests; the mark of a folder, always, kept by the folder's number so that no test writes one to a real folder and the test can count the marks that were made; and what a real folder cannot be made to say on demand, such as having no number, another owner than a moment ago, a drive that is away, another medium in its drive, a name that is found under another spelling, or a mark that is gone by the time a scan ends | An administrator names a folder: the answer has its number, where it really is and what the service sees about it; the file has every field, the mark among them, which is the one that the folder carries; the user's scan and the administrator's own leave it out and say so, by the path that led there; a scan of the folder itself, and of a file in it, reads nothing and does not end like a scan that looked; every caller is told how many folders there are; the history has what each scan left out; the record says who named it, as what, and where it is; and the log has all of it. A user is refused the list and every change of it, and nothing changes. A folder is taken back by its number, is scanned again, and its number is not given to the next. What cannot be left out is refused with the reason: a file, nothing, a path that is not full or goes back up, a folder without a number of its own, one without a place, one on a file system that keeps no mark, one that is given no mark without a word of why, one whose drive is gone by the time the service opens it, a path that is too long, a folder that the service itself cannot open, one that is swapped while it is looked at, the same folder twice, and a 65th; no folder that was refused was given a mark, a list that is full says so before it opens anything, and with 64 in the list a scan still leaves each of them out. The list is there after a restart and holds. An entry that has lost its names makes the file one that cannot be used: no folder is left out, every caller is told, the log and the record say since when, and naming the folder again sees to it. **An entry ends with its folder:** a folder that is gone, a folder that somebody makes under its name, and a file under its name are each said by the list for what they are, reading the list changes nothing, and the next scan, a user's, reads what is there, tells its caller that a folder of the list was not left out and that one was taken out, and takes the entry out of the list and its file, with a line in the log and one in the record as the service's own that has the path as it was named, who named it and when, and what was seen; the next scan says nothing of the list; the folder is named again under a number of its own. A folder with the number and the owner and without the mark, or with another mark, is not left out, and neither is one with another owner; if the system does not say which mark a folder carries or whose it is, the entry rests and stays, through a scan as well, and counts again when it does. Looking never gives a folder a mark. A mark that is carried away and back before a scan saw it changes nothing; carried away through a scan, the folder is scanned and the entry is gone, and carried back the folder is in no list, also after a restart. A folder that is named again before a scan saw it without its mark is given a new mark and a number of its own, next to the entry for what it was; the next start of the service takes that old entry out, and the mark that was kept fits nothing. A drive that is away, and a folder that the service cannot open, leave their entries resting through scans and a restart, with nothing taken out, and left out again when they are back. Another medium in the drive ends no entry: with nothing at the folder's place on it, and with another folder there, the entry rests and says that another volume is there, through scans and a start of the service; if the system does not say which volume is there, it rests as one that could not be looked at; with its own volume back the folder is left out again under its number, and on its own volume a folder that is gone ends its entry as before. A service that starts opens no folder of its list until it is told to look: then the entry of a folder that went while no service ran is taken out, with its line in the log and in the record, and a look at an empty list opens nothing. A medium that is changed for the moment of a look ends no entry either: where the look finds nothing and the volume then says that it is the folder's own, the place is looked at once more, the folder is found and left out; nothing there at both looks is an answer. An entry that cannot be taken out, because the list cannot be written, stays and rests, the log says what was tried, and the next scan takes it out. The status tells an administrator how many folders of the list are not left out and into how many of the others somebody else can write, counting one that could not be looked at for that; it tells a user how long the list is and no more. A scan tells its caller how many folders of the list it did not leave out, the history has it, and the log has it at the scan's start, with into how many folders others can write, and at its end. A folder that loses its mark while a scan runs was left out by that scan, the log says so, by the entries' numbers in one sentence, the caller is told that it was taken out of the list, and the next scan reads it. An entry says who else can write into its folder, what was found below it and where, how far the look got, that it is the system's folder or holds it or lies in it, that it holds the users' folders, that other entries leave it out already, and that its drive can be taken out. The look below goes level by level, stops at its bound, counts what it tried towards the bound and what it opened as looked at, and says when it did not get everywhere. A folder of which the system does not say whose it is cannot be named, and one that changed hands is named again as what it is now. The caller's rights are taken on once, for the one opening of the path that the caller wrote; reading the list and taking a folder back take none; a caller whose rights are not to be had, or cannot be taken on, gets nothing opened with the service's in their place. A scan in which the system did not say where two files are scans them, and the log says so once. A service without a folder for its state keeps no list and says so before it opens anything. A folder is left out where the system says that it is now: with its name written in other letters, and found by the spelling that its entry has, as a system finds it that takes the two for the same, the entry says the name as it is written now, a scan leaves the folder out there, and the file of the list keeps it as it was named. On Unix: a folder that is named through a link is left out where it really is; one that was moved and is still reached by its old name, through a link that was put where a folder above it was, is not looked at through that link: its entry rests and says at which name the link is, a scan reads the folder, nothing is taken out of the list, and with the link gone and the folder back it is left out again; a long path is shown without its middle, and a place that is too long is refused; a folder below whose name is not text is not looked at, and the entry says so. On Windows: a folder whose name is written in other letters after it was named is still left out. Elsewhere such a folder is not at its place: back under its name before a scan saw it gone, nothing has happened, and away while a scan starts, the entry is gone, also when the folder is back a moment later |
+| As the programs: 2 tests in the command line's `tests/service.rs`, and 2 unit tests in its `src/service.rs` | `warden service exclusions`, `add` and `remove`, `scan`, `status`, `history` and `changes` against a service in the test that keeps its state; the same commands against a stand-in for the service that answers what the test tells it to; and the two sentences that the command line makes of the service's counts, by themselves | What the command line prints for an empty list, for a folder that was named and one that was taken back, and for a scan that left a folder out; that a scan of nothing but what is left out says "Nothing was scanned" and never "No threats found", and ends with the exit code 3, also as JSON and also for a file in the folder; that a path which was asked for and left out is the first thing the report says; `--show-skipped`; the history's words for each scan; the record's line; the errors of the service for a file and for a folder that is in the list; and that the list is there for a second service with the same folder. When the folder is gone: the status says that none is left out and one is not; the next scan says on standard error that a folder of the list was not left out and that the service took it out, with its report or its JSON untouched on standard output; the list is empty after it and the scan after that says nothing; the history has it with the scan that saw it; and the record has the service's line. The status line by itself: how long the list is for everybody, how it stands for a caller who may read it, no pointer to the list for one who may not, and numbers that no service gives are not taken apart. The note by itself: what was not left out, what was taken out, both, and neither. Against the stand-in: how each way for a folder to stand is printed, a place that is shown when it is not what was written, and that nothing the other end sends can rewrite the terminal, with the escape in every text of an answer and texts of twenty thousand characters |
+| The protocol: 3 unit tests in `warden-ipc`, and the tests of a scan's messages | The messages and the caller's half | The three requests and their answer travel under the names that the module's documentation gives, and a word for how a folder stands that this program does not know is read as "other". The end of a scan says whether anything was scanned, and one from before the counts is read as a scan that left nothing out. The caller's half takes the answer to each of the three requests, and hands on what the service says about the list with the end of a scan: how many folders it did not leave out, and how many were taken out. Neither is written when it is zero, and the status and the history carry their counts as fields that an older reader passes over |
+
+**Forty-two ways of breaking the engine's code** were tried against
+its tests, one at a time. Thirty-eight made a test fail as the tests
+were. Three did not apply, because the formatter had put the
+expression on one line, and made a test fail once their text matched.
+One was seen by no test: the name that Linux has for an open file,
+taken without a look at where it leads. The unit test for Linux's
+answers now makes a file that is called what Linux calls a removed
+one, and fails with that mutation.
+
+**Seventy-seven against the service's side**: the list's rules, the
+three requests, how a scan uses the list, the guard on the size of a
+file of the state, the check of a folder's path, Linux's answers about
+folders, the caller's half of the protocol, and what the command line
+prints and ends with. The first run had seventy-two. Sixty-eight made
+a test fail as the tests were. One did not compile as it was written,
+and made a test fail once it did. Three were seen by no test:
+
+- A folder below that could not be listed was passed over in silence.
+  No test had such a folder, and one has now.
+- A service that keeps nothing opened the folder before it said so.
+  The answer was the same either way, so the test now asks with a
+  path that is not there, which gets another answer if anything is
+  opened.
+- An entry without its number was read with an empty one. That one
+  changes nothing by itself: the check of the list refuses an empty
+  number as well. It is still in the list, next to two that were
+  added: the check taken away, and both taken away together. Each of
+  those makes a test fail.
+
+The code changed after that run, in what counts as looked at below a
+folder and in what bounds that look. Four mutations were written for
+what had changed, one of the old ones was the same as one of them and
+went, and the list of seventy-seven was run once more against the
+code as it was committed. Seventy-five made a test fail. One did not
+apply, because its text had moved, and made a test fail once it
+matched. And the one that changes nothing by itself made none fail.
+
+**Eight more** for what came after that, when the list began to keep
+who owns a folder: a folder with the number and another owner taken
+for the one that was named; a folder whose owner the system does not
+say, counted before a scan, and named; an entry with an empty owner,
+or with none, read from the file; a folder that changed hands that
+cannot be named again; a list that has one folder as what it was and
+as what it is, not read; and on Linux, every folder said to belong to
+one user. Each made a test fail.
+
+The whole list, of eighty-five by then, was run against the code as
+it was committed with the owner. Eighty-one made a test fail. Three
+did not apply, because the owner had changed the lines that they
+change, and made a test fail once they matched. And the one that
+changes nothing by itself made none fail.
+
+**Sixty-four more** for what the review of the step as it was built
+led to: the mark; what an entry says and in which order; the counts
+that a scan, the history and the status give; the second look when a
+scan has ended; a drive that is away; and the rule that an entry ends
+with its folder, with when the service takes one out, what it compares
+under the lock, what it writes and prints, and when it leaves an entry
+alone. Fourteen of the eighty-five were written anew, because the code
+that they change had changed. Two went, and new ones stand in their
+places.
+
+The list of 147 was run against the code as it was committed with
+that rule, `e4a92aa`. A hundred and forty-three made a test fail. Four
+did not:
+
+- The one that changes nothing by itself, as before.
+- A folder that has no mark after the system was asked to give it
+  one, and no error either, was taken into the list all the same. No
+  test had a system that answers so. The stand-in can say that of a
+  folder now, and the test of what cannot be left out has such a
+  folder.
+- What the service took out, recorded as a user's change. That one
+  was judged wrongly: its text had matched a line in the data of a
+  unit test and not the code. Put where it belongs, it makes two tests
+  fail.
+- Taking a folder back without comparing the entry under the lock
+  with the one that was looked up a moment before. Nothing reaches
+  that comparison as the service is written, because the list gives a
+  number out once, so no test can fail without it. Its comment had
+  said that the two can differ, and now says what the comparison is
+  kept for.
+
+The list was run once more against the code as it was committed after
+that, `9e5655c`. A hundred and forty-five made a test fail, and the
+two that did not are the two that change nothing: the first and the
+last of the four.
+
+**Ten more** for what a third reading of the step led to: an answer
+that would end an entry and is not held against the volume; a volume
+of which the system does not tell, taken for the folder's own; another
+volume that ends an entry, in two ways; the look at the list put back
+into the start of the service; Linux's answer about the volume of a
+number; the rule that "nothing is there" has to be said twice, broken
+in two ways; a number taken whole for its volume's part; and the one
+line that puts Linux's look through that rule. The list of 157 was run
+against the code as it was committed with these, `3e24d48`. A hundred
+and fifty made a test fail. Four did not apply, because the code that
+they change had moved or had a case more, and made a test fail once
+their text matched. Three made none fail: the two that change nothing,
+and the line that puts the look through the rule of the second look.
+That one is [not tested](#what-of-the-service-is-not-tested), and
+cannot be without a way to make a drive arrive between two looks.
+
+One more was written after that run, for the look that follows the
+volume's answer: an answer that the volume confirmed, taken without
+that look. It makes the test fail that has a medium changed for the
+moment of a look. The list of 158 was run against the code as it was
+committed with that look, `0b051c9`. A hundred and fifty-four made a
+test fail. One did not apply, because a name in the code had changed,
+and made two tests fail once it matched. The three that made none fail
+are the three of the run before.
+
+**Six more** for the way to a place on Linux, which goes name by name
+since `33b35c6`: a link on the way that reads as nothing at the place;
+a link on the way that is not looked for; a file where a folder of the
+way was, as no answer; a folder on the way that is opened through a
+link; the name of the link counted from nought; and a look below a
+folder that lists whatever its path leads to. Nothing of Windows' way
+is among them, for the reason below. The list of 164 was run against
+that code. A hundred and fifty-nine made a test fail. One did not
+apply, because the code next to it had changed, and made a test fail
+once its text matched. One made none fail that had made one fail in
+every run before: a folder that is left out where its entry has it,
+and not where the system says that it is now. The test that it failed
+was the one of a folder that was moved and still reached by its old
+name through a link, and since the mend such a folder is not looked at
+through the link. On Linux nothing else could tell the two apart: a
+folder that is found name by name at its entry's place is at that
+place, letter for letter. So a test was written with a system that
+takes two spellings of a name for the same, which the stand-in is for
+it, and the mutation makes that test fail. On Windows the test of a
+real folder whose name is written in other letters asks for the same,
+and passes on CI. The three that made none fail are the three of the
+runs before.
+
+Nothing of Windows' answers is in any of these lists. A mutation there
+cannot be run where the lists are run, which is Linux. What tests
+that code is CI's Windows: its own unit tests, the tests in memory
+and of the programs, which ask Windows itself there, and the
+installed service with two real users.
+
+#### The history, with two real users
+
+Part of the [installed service's test](#the-installed-service), on
+CI's Windows, in the run of commit `1a84e47` on 2026-12-22. It passed
+as it stood, in the test job and once more in the rehearsal of the
+kit, which runs the same test from a release build. The user ending
+in `-500` is the test itself, an administrator; the one ending in
+`-1004` is the second user, made for the run and removed after it.
+What follows is what the test printed about the history, line for
+line and in its order. Four lines about the settings stood between
+and are with [the settings](#the-settings-with-two-real-users).
+
+Ten scans had got a number by then, four of the test's and six of the
+second user's. The administrator is told of all of them in the order
+of their jobs, which is across the two files, and all within two
+seconds: the times alone would not have said which came first.
+
+```
+the history of scans, as an administrator is told of it: 10 scans, 0 left out; the service says about it: []
+  2026-12-22T21:05:10Z  Finished  S-1-5-21-1326781838-1725453237-3268527573-500, with administrator rights  20261222T210510.202Z-1
+  2026-12-22T21:05:10Z  Finished  S-1-5-21-1326781838-1725453237-3268527573-1004  20261222T210510.202Z-2
+  2026-12-22T21:05:10Z  Failed  S-1-5-21-1326781838-1725453237-3268527573-1004  20261222T210510.202Z-3
+  2026-12-22T21:05:10Z  Stopped  S-1-5-21-1326781838-1725453237-3268527573-500, with administrator rights  20261222T210510.202Z-4
+  2026-12-22T21:05:11Z  Stopped  S-1-5-21-1326781838-1725453237-3268527573-1004  20261222T210510.202Z-5
+  2026-12-22T21:05:11Z  Finished  S-1-5-21-1326781838-1725453237-3268527573-1004  20261222T210510.202Z-6
+  2026-12-22T21:05:11Z  Failed  S-1-5-21-1326781838-1725453237-3268527573-1004  20261222T210510.202Z-7
+  2026-12-22T21:05:11Z  Finished  S-1-5-21-1326781838-1725453237-3268527573-500, with administrator rights  20261222T210510.202Z-8
+  2026-12-22T21:05:11Z  Finished  S-1-5-21-1326781838-1725453237-3268527573-500, with administrator rights  20261222T210510.202Z-9
+  2026-12-22T21:05:11Z  Finished  S-1-5-21-1326781838-1725453237-3268527573-1004  20261222T210510.202Z-10
+C:\ProgramData\Warden\scans-administrators.jsonl has 8 lines
+the second user is told of 6 scans, 0 left out; the service says about it: []; and of scans that have ended, the user is told 6
+```
+
+The test asks that the ten are as many as the service counts as ended
+since it started, and that the user's six are, to the letter, the six
+that the administrator is told of as that user's, without their
+names. Then the command line as it was installed, started by Windows
+for the second user. Nobody is named in what it prints, and its last
+line says whose scans these are. The scan of the file in the closed
+folder is the user's own request, so the path that the user typed is
+there; the scans of the folder name nothing in the closed folder.
+
+```
+`warden service history --limit 0`, started by the second user (exit code 0):
+2026-12-22T21:05:10Z  finished  7 files, 1 detected, 2.0 ms
+    C:\Users\RUNNER~1\AppData\Local\Temp\.tmpDoQjke
+    malicious  C:\Users\RUNNER~1\AppData\Local\Temp\.tmpDoQjke\open\found\00000.bin  (Test.Service)
+2026-12-22T21:05:10Z  failed: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\.tmpDoQjke\closed\kept-from-users.bin: Access is denied. (os error 5)
+    C:\Users\RUNNER~1\AppData\Local\Temp\.tmpDoQjke\closed\kept-from-users.bin
+2026-12-22T21:05:11Z  stopped  48 files, 0 detected, 111 ms
+    C:\Windows\System32
+2026-12-22T21:05:11Z  finished  7 files, 1 detected, 1.0 ms
+    C:\Users\RUNNER~1\AppData\Local\Temp\.tmpDoQjke
+    malicious  C:\Users\RUNNER~1\AppData\Local\Temp\.tmpDoQjke\open\found\00000.bin  (Test.Service)
+2026-12-22T21:05:11Z  failed: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\.tmpDoQjke\closed\kept-from-users.bin: Access is denied. (os error 5)
+    C:\Users\RUNNER~1\AppData\Local\Temp\.tmpDoQjke\closed\kept-from-users.bin
+2026-12-22T21:05:11Z  finished  3 files, 0 detected, 1.0 ms
+    C:\Users\RUNNER~1\AppData\Local\Temp\.tmpjWBw6y
+    archives were not unpacked
+These are the scans that this user asked for without administrator rights. Others are shown to administrators.
+
+C:\ProgramData\Warden\scans-users.jsonl has 12 lines
+the second user tried to read C:\ProgramData\Warden\scans-users.jsonl: Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." })
+the second user tried to read C:\ProgramData\Warden\scans-administrators.jsonl: Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." })
+```
+
+Windows stops the service and starts it, and the history is what it
+was: the test compares the two answers as wholes.
+
+```
+stopped through the service manager: Registered { state: Stopped, stopped_with: None, windows_error: 0, process: 0 }
+a caller while it is stopped: The system cannot find the file specified. (os error 2)
+started again through the service manager: Registered { state: Running, stopped_with: None, windows_error: 0, process: 7896 }
+after the stop and the start, the history has 10 scans, and the service has counted 0 since it started
+```
+
+**A scan that the end of the service cut off.** The test asks for a
+scan of the folder in which Windows keeps its own programs, which
+lasts, and ends the service's process from outside while it runs,
+with Windows' own tool for that and the number of the process as the
+service manager gave it. Nothing is asked of the service, and it
+writes nothing. The service manager finds its service gone, with
+Windows' error 1067, which is its number for a process that ended
+unexpectedly. The next start has the scan as one that did not
+finish.
+
+```
+the newest scan of this run is called 20261222T210511.963Z-2
+the service's process 7896 was ended from outside while scan 3 ran: SUCCESS: The process with PID 7896 has been terminated.
+the caller of that scan was told: the connection was closed
+what the service manager says of it then: Registered { state: Stopped, stopped_with: None, windows_error: 1067, process: 0 }
+the history has it as: PastScan { scan: "20261222T210511.963Z-3", started: "2026-12-22T21:05:12Z", ended: "", who: "S-1-5-21-1326781838-1725453237-3268527573-500", administrator: true, ending: Unfinished, start: Some(ScanStart { asked: User, read_as: Caller, archives: true, roots: ["C:\\Windows\\System32"], roots_more: 0 }), end: None }
+`warden service history --limit 1`, started by the test:
+12 older scans are in the history and not shown (--limit)
+2026-12-22T21:05:12Z  not finished: the service ended while it ran
+    by S-1-5-21-1326781838-1725453237-3268527573-500, with administrator rights; scan 20261222T210511.963Z-3
+    C:\Windows\System32
+```
+
+**A scan that ran when Windows stopped the service in good order.**
+The same scan once more, and this time the service manager is asked
+to stop the service. The service tells its scans to end, waits for
+them, and writes how each one ended before its program ends. The
+caller still got its report, and after the next start the scan is
+there as stopped, with an end, and not as one that was cut off.
+
+```
+the service was stopped while scan 1 ran, and the caller of that scan was told: a report, cancelled: true
+the history has it as: PastScan { scan: "20261222T210512.919Z-1", started: "2026-12-22T21:05:12Z", ended: "2026-12-22T21:05:13Z", who: "S-1-5-21-1326781838-1725453237-3268527573-500", administrator: true, ending: Stopped, start: Some(ScanStart { asked: User, read_as: Caller, archives: true, roots: ["C:\\Windows\\System32"], roots_more: 0 }), end: Some(ScanEnd { files: 0, detected: 0, milliseconds: 6, found: [], found_more: 0, why: None }) }
+```
+
+At the end of the test the uninstaller removes the folder of the
+state, with the two files of the history in it: the test asks that
+one of them is there before, and that nothing is left after.
+
+What this does not show: the computer being switched off while a scan
+runs, a file of the history that is full, and a file of the history
+that is in the way or marked read-only. The first has not been
+tried anywhere. The other two are tried in memory, on CI's Windows
+too, and not with the installed service.
+
+#### The settings, with two real users
+
+Part of the [installed service's test](#the-installed-service), on
+CI's Windows, in the run of commit `972286a` on 2026-12-22. The user
+ending in `-500` is the test itself, an administrator. What follows is
+what the test printed, with the lines of its other parts left out
+where `...` stands.
+
+As installed, and what `status` has for a caller since this step:
+
+```text
+what the service says it scans with: {"detectors":[{"id":"hash","details":{"builtin_signatures":1,"database_created_unix_secs":1700000000,"database_digest":"81a8fbdcd93020e81e8aa35dc12c1d26861160ed0f39cbc087e5305eb8a3f119","database_signatures":4000}},{"id":"yara","details":{"bundle_created_unix_secs":1797961878,"bundle_digest":"a29ae1a467716b6780f794fef7b2efcd7410a57e0dfcd1e5ce01b5d581b73877","engine":"yara-x 1.23.0","origin":"built-in rules","rule_files":1,"rules":1,"rules_generated":0}},{"id":"heuristic","details":{"indicators":43,"indicators_scored":13,"second_sign_from":14,"suspicious_from":32}}],"trust_check":{"available":true,"trust_list":"08de07104482a62b0f4e32028fc11c05515fa433915b4444ce70711d81a897c4","publishers":2}}
+what it is set to as installed: Some(Settings { archives: true }); what it has to say about its state: []
+a scan of a folder whose one threat is inside an archive: 3 files, 1 detected; archives unpacked: true
+```
+
+The second user reads and is refused, as a thread of the test and as
+the installed command line:
+
+```text
+the second user reads the settings: (Settings { archives: true }, []); asked to switch archives off: changing a setting takes an administrator's rights, and this caller has none; nothing was changed; asked who changed what: who changed the service's settings is told to callers with an administrator's rights, and this caller has none
+`warden service settings`, started by the second user (exit code 0):
+Archives        on: scans look inside zip archives
+
+`warden service set archives off`, started by the second user: exit code 2; error: changing a setting takes administrator rights at the service that is installed on this computer, and this terminal has none. Open a terminal as administrator and run the command there. (The service: changing a setting takes an administrator's rights, and this caller has none; nothing was changed)
+`warden service changes`, started by the second user: exit code 2; error: reading who changed the settings takes administrator rights at the service that is installed on this computer, and this terminal has none. Open a terminal as administrator and run the command there. (The service: who changed the service's settings is told to callers with an administrator's rights, and this caller has none)
+```
+
+The test switches archives off:
+
+```text
+the test switched archives off, and the service answers: (Settings { archives: false }, [])
+C:\ProgramData\Warden\settings.json now holds:
+[1m[92m     Running[0m tests\kit.rs (target\debug\deps\kit-250c62fc48231dbe.exe)
+{
+  "archives": false,
+  "layout": 1
+}
+
+the record of who changed what: [Change { at: "2026-12-22T17:51:19Z", by: User, who: "S-1-5-21-1326781838-1725453237-3268527573-500", what: "settings.archives", from: Bool(true), to: Bool(false), reason: None }]
+the same scan with archives switched off: 3 files, 0 detected; archives unpacked: false
+the second user tried to read the file of the settings: Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." }); and to write it: Err(Os { code: 5, kind: PermissionDenied, message: "Access is denied." })
+`warden service settings`, started by the second user (exit code 0):
+Archives        off: scans do not look inside zip archives, and their reports say so
+
+`warden service scan` of the folder with the archive, started by the second user: exit code 0; 
+Warden 0.1.0
+
+Scanned     3 files, 315 B in 1.0 ms
+Speed       2,432 files/s, 0.3 MB/s on 4 threads
+Signatures  1 built-in, 4,000 from database (built 2023-11-14T22:13:20Z)
+Rules       1 built-in YARA rule
+Heuristics  13 scored indicators of a Windows executable's structure, suspicious from a score of 32, a second sign from 14
+Trust       2 publishers on the trust list; the match of a bundle's rule yields to a valid signature of one
+Archives    not unpacked: that was switched off for this scan
+
+No threats found.
+```
+
+Windows stops the service and starts it again, which is another
+process, and the test switches archives back on:
+
+```text
+stopped through the service manager: Registered { state: Stopped, stopped_with: None, windows_error: 0, process: 0 }
+...
+started again through the service manager: Registered { state: Running, stopped_with: None, windows_error: 0, process: 3196 }
+after the stop and the start, the service says its settings are: (Settings { archives: false }, [])
+the record of who changed what, after that:
+  2026-12-22T17:51:19Z  S-1-5-21-1326781838-1725453237-3268527573-500  settings.archives: true -> false
+  2026-12-22T17:51:20Z  S-1-5-21-1326781838-1725453237-3268527573-500  settings.archives: false -> true
+```
+
+A file of settings that users may change, in the closed folder, saying
+"do not look inside archives" and written by the second user; what the
+record has when the test has set the settings again; and then a log
+that users may change:
+
+```text
+the second user wrote the file of the settings, in the folder that is closed to users, once the file itself let users change it: Ok(())
+started with a file of settings that users may change: the settings are Settings { archives: true }, and the service says: ["a file of the settings that could not be used was put aside as settings.json.broken-1: what it held is not in use, and this is said until an administrator has set the settings again"]
+its log: 2026-12-22T17:51:20Z the settings that were found could not be used: it is not closed to the users of this computer: its access rights give S-1-5-32-545 the rights 0x1301bf
+the last line of the record: {"at":"2026-12-22T17:51:20Z","by":"service","what":"settings","to":{"archives":true},"reason":"the file could not be used (it is not closed to the users of this computer: its access rights give S-1-5-32-545 the rights 0x1301bf); it was put aside as settings.json.broken-1"}
+and after the test set the settings again: {"at":"2026-12-22T17:51:20Z","by":"user","who":"S-1-5-21-1326781838-1725453237-3268527573-500","what":"settings.seen_to","from":["settings.json.broken-1"]}
+started with a log that users may change; the new log begins: 2026-12-22T17:51:21Z a log that was here was put aside as service.log.broken-1 and is not added to: it is not closed to the users of this computer: its access rights give S-1-5-32-545 the rights 0x1301bf
+```
+
+And at the end, after the uninstall that keeps the state and before the
+one that removes it:
+
+```text
+uninstalled: Removed { was_registered: true, layout: Layout { programs: "C:\\Program Files\\Warden", state: "C:\\ProgramData\\Warden" }, left: [], state_kept: true }
+what the service kept, and what is removed with it when that is asked for: ["changes.jsonl", "service.log", "service.log.broken-1", "service.log.broken-2", "settings.json", "settings.json.broken-1.seen", "settings.json.broken-2.seen"]
+and with what it kept: Removed { was_registered: false, layout: Layout { programs: "C:\\Program Files\\Warden", state: "C:\\ProgramData\\Warden" }, left: [], state_kept: false }
+```
+
+**What that shows.**
+
+- The clause of the second criterion that the second piece could not
+  show has its first two requests: a caller without administrator
+  rights is refused the change of a setting and the record of changes,
+  by the service, as a thread and as a program, and nothing was
+  changed. The clause is not met by that. It asks for every request of
+  the kind, and exclusions, schedules and the quarantine are to come.
+- The setting was on the disk when the caller was answered, and the
+  service that Windows started afterwards had it. That is a stop and a
+  start by the service manager, and not a restart of the computer,
+  which is for the virtual machine.
+- The second user could neither read nor write the service's file.
+  That is the folder's doing and the file's: the file was made by the
+  service and has what the folder gives a new file.
+- Settings that users could have changed were not the settings,
+  although the file was well formed and said what a user who wanted
+  the service weaker would write. And it was the second user who
+  wrote it: the folder is closed to that user, who can neither list
+  it nor read the service's own file in it, and the write went
+  through all the same, `Ok(())`, once the file itself let users
+  change it. So the look at the file closes a way in that is there,
+  and is not only a rule. What it takes for the way to be there is an
+  administrator who puts such a file into the folder. By the folder's
+  access rights no user can; that a user's attempt to make a file
+  there fails was not tried.
+- The run had 793 tests on Linux and 863 on Windows. The first run
+  that had any of this on a Windows was that of `6e318ea`, and
+  everything in it passed as it stood; there the test itself had
+  written the file of settings that users may change. The second user
+  wrote it from `c09ffe2` on.
+- The kit for the virtual machine, which runs this test and then asks
+  its own questions of a service that it installs with the command
+  line, was [rehearsed](#the-kit-for-the-virtual-machine-rehearsed) in
+  the same CI run with the same result as before: 31 checks, of which
+  the three that need a restart did not hold. Its last check, that no
+  folder is left after `warden service uninstall --remove-state`, now
+  also says that the command removes the record of changes, which
+  every start of the service makes.
+
+#### The folders that scans leave out, with two real users
+
+Part of the [installed service's test](#the-installed-service), on
+CI's Windows, in the run of commit `e4a92aa` on 2026-12-23. The user
+ending in `-500` is the test itself, an administrator. The second user
+has no administrator's rights. What follows is what the test printed.
+`Games`, `vault` and `scanned` are folders in a folder that the users
+of the computer may write into, as a second drive often is, each with
+one of the harmless files that the test's database calls a threat.
+
+The second user is refused the list and every change of it, as a
+thread of the test and as a program that Windows starts for that user:
+
+```text
+the second user asked which folders scans leave out: which folders scans leave out is told to callers with an administrator's rights, and this caller has none; `status` says how many there are; asked to have one left out: naming a folder that scans leave out takes an administrator's rights, and this caller has none; nothing was changed; asked to take one back: taking back a folder that scans leave out takes an administrator's rights, and this caller has none; nothing was changed
+`warden service exclusions add`, started by the second user (exit code 2): error: naming a folder that scans leave out takes administrator rights at the service that is installed on this computer, and this terminal has none. Open a terminal as administrator and run the command there. (The service: naming a folder that scans leave out takes an administrator's rights, and this caller has none; nothing was changed)
+```
+
+The test names `Games`. Its temporary folder is reached by a short
+name of Windows, `RUNNER~1`, and the answer shows where the folder
+really is next to what was written. It says who else can write there:
+every user, because the folder above gives them that, and the account
+in whose folder for temporary files all of this lies. The file has the
+place by the volume's own name, with no drive letter in it, and the
+three things by which the folder is known again: its number, its
+owner, which is the administrators' group here, and the mark that the
+service had it given. Windows' own tool shows the same mark on the
+folder, as its "object ID", and the status tells the administrator
+that the list's one folder is left out and that somebody else can
+write into it.
+
+```text
+the test asked to have a folder left out, and the service answered: {
+  "folders": [
+    {
+      "id": 1,
+      "as": "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\.tmpfpDJns\\Games",
+      "place": "C:\\Users\\runneradmin\\AppData\\Local\\Temp\\.tmpfpDJns\\Games",
+      "at": "2026-12-23T03:29:02Z",
+      "by": "S-1-5-21-1326781838-1725453237-3268527573-500",
+      "stands": "left_out",
+      "notes": [
+        "every user of this computer can put files into it",
+        "runnervm8z2it\\runneradmin (S-1-5-21-1326781838-1725453237-3268527573-500) can put files into it",
+        "when it was named, there was no folder below it"
+      ]
+    }
+  ],
+  "added": 1
+}
+the file of the list: {"next":2,"folders":[{"id":1,"volume":"\\\\?\\Volume{6dac14b4-03cf-40bc-a178-4e89b2c5c4a0}\\","names":["Users","runneradmin","AppData","Local","Temp",".tmpfpDJns","Games"],"number":"7e7092377091f5dd-d7b0150000000e000000000000000000","owner":"S-1-5-32-544","mark":"f3c3b1f37ffef1118ac57c1e52471235","as":"C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\.tmpfpDJns\\Games","at":"2026-12-23T03:29:02Z","by":"S-1-5-21-1326781838-1725453237-3268527573-500","below":{"looked_at":0,"all":true}}],"layout":1}
+the mark in the list: f3c3b1f37ffef1118ac57c1e52471235; `fsutil objectid query` of the folder (exit code Some(0)):
+Object ID :        f3c3b1f37ffef1118ac57c1e52471235
+BirthVolume ID :   14a2578d45976f448e2a668e9a85ec6a
+BirthObjectId ID : f3c3b1f37ffef1118ac57c1e52471235
+Domain ID :        00000000000000000000000000000000
+
+the status says of the list, to an administrator: Some(1) folders, Some(0) resting, Some(1) that others can write into
+`warden service exclusions`, started by the test (exit code Some(0)):
+Scans through the service leave out what is in this folder:
+
+  1  C:\Users\RUNNER~1\AppData\Local\Temp\.tmpfpDJns\Games
+     really at C:\Users\runneradmin\AppData\Local\Temp\.tmpfpDJns\Games
+     named 2026-12-23T03:29:02Z by S-1-5-21-1326781838-1725453237-3268527573-500
+     scans leave it out
+     Note: every user of this computer can put files into it
+     Note: runnervm8z2it\runneradmin (S-1-5-21-1326781838-1725453237-3268527573-500) can put files into it
+     Note: when it was named, there was no folder below it
+```
+
+The second user's scan of the folder above leaves `Games` out, as a
+folder: the thread that lists, which acts as the second user there,
+was told by Windows where the folder is. Asked for by its name, the
+scan reads nothing, says so, and ends with the exit code 3. (Archives
+were switched off at that point of the test, by its part about the
+settings.)
+
+```text
+the second user's scan of the folder above: 2 files, 2 detected; left out: 1 folders and 0 files: [LeftOut { path: "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\.tmpfpDJns\\Games", folder: true, root: false }]; the system did not say where 0 files or folders are
+`warden service scan` of the folder that is left out, started by the second user: exit code 3; 
+Warden 0.1.0
+
+Left out    C:\Users\RUNNER~1\AppData\Local\Temp\.tmpfpDJns\Games
+            Asked for, and not scanned: an administrator has set that scans through the service leave it out.
+
+Scanned     0 files, 0 B in 1.0 ms
+Speed       0 files/s, 0.0 MB/s on 4 threads
+Signatures  1 built-in, 4,000 from database (built 2023-11-14T22:13:20Z)
+Rules       1 built-in YARA rule
+Heuristics  13 scored indicators of a Windows executable's structure, suspicious from a score of 32, a second sign from 14
+Trust       2 publishers on the trust list; the match of a bundle's rule yields to a valid signature of one
+Archives    not unpacked: that was switched off for this scan
+Left out    1 folder, for where it is: an administrator has set that scans leave that out
+            What is in a folder that was left out was not scanned, and not counted.
+
+Nothing was scanned: all that this scan came to is left out. That is not a clean result.
+```
+
+A drive letter that the second user makes up for the folder above
+changes nothing. And a file in `Games` to which the same user gives a
+second name outside of it is read by that name, and by its name in
+the folder as well:
+
+```text
+the same through a drive letter of the second user's own, Z: 2 files, 2 detected; left out: [LeftOut { path: "Z:\\Games", folder: true, root: false }]
+with a second name for the file in it, outside it: a scan of the folder above detects 3; a scan of the file by its name in the folder: 1 files, 1 detected, 1 scanned for their second name
+```
+
+Then the folder goes, and the second user makes a folder under its
+name. The list calls it another folder, to the administrator who
+reads it. In its place the user then puts a link, of the kind that
+every user may make, to a folder of that user's own with a threat in
+it, and the list says that. Reading the list takes nothing out. The
+user's own scan does: it reads what the link leads to where that
+lies, says on standard error that a folder of the list was not left
+out and that the service took it out of the list, and the record of
+changes has the service's line about it, with the path as the folder
+was named, who named it and when:
+
+```text
+with a folder of the user's under its name: AnotherFolder: ["there is another folder at its place now, which is scanned. The next scan takes this entry out of the list: name the folder that is to be left out, if one is"]
+the second user puts a link where the folder was (exit code 0): Junction created for C:\Users\RUNNER~1\AppData\Local\Temp\.tmpfpDJns\Games <<===>> C:\Users\RUNNER~1\AppData\Local\Temp\.tmpfpDJns\users-own
+the entry then: AnotherFolder: ["there is a link at its place now, which is scanned. The next scan takes this entry out of the list: name the folder that is to be left out, if one is"]
+`warden service scan` of the folder above, started by the second user, with a link where the folder of the list was: exit code 1; note: 1 folder of the list of what scans leave out was not left out by this scan: it was not there, was not the folder that was named, or could not be looked at. The service has taken 1 folder out of that list: the folder that was named is gone, or something else is at its place. Name the folder again if it is to be left out. `warden service exclusions` shows the list, and `warden service changes` what was taken out of it, to an administrator.
+the record of changes, about the folder that was taken out: exclusions.ended by Service "": {"id":1,"as":"C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\.tmpfpDJns\\Games","place":"C:\\Users\\runneradmin\\AppData\\Local\\Temp\\.tmpfpDJns\\Games","named_by":"S-1-5-21-1326781838-1725453237-3268527573-500","named_at":"2026-12-23T03:29:02Z"} -> null: Some("when scan 18 started, there was a link at its place. An entry is for the folder that was named and for no other, so the service took it out of the list; nobody asked for that. What is at that place is scanned. To leave a folder there out, name it")
+a scan of the folder above: 3 detected, 1 links not followed, left out: []; a scan by the name that the folder had: 1 files, 1 detected, left out: []
+```
+
+A second folder, `vault`, is named, and then its name is written
+`VAULT`. It is the same folder and is left out where it is now. The
+record has what was named and what the service took out, and after
+Windows had stopped the service and started it again, the list was as
+before:
+
+```text
+a folder whose name was written in other letters after it was named: LeftOut, at C:\Users\runneradmin\AppData\Local\Temp\.tmpfpDJns\VAULT
+the record of changes has, about the list: ["exclusions.added null -> {\"id\":1,\"as\":\"C:\\\\Users\\\\RUNNER~1\\\\AppData\\\\Local\\\\Temp\\\\.tmpfpDJns\\\\Games\",\"place\":\"C:\\\\Users\\\\runneradmin\\\\AppData\\\\Local\\\\Temp\\\\.tmpfpDJns\\\\Games\"}", "exclusions.ended {\"id\":1,\"as\":\"C:\\\\Users\\\\RUNNER~1\\\\AppData\\\\Local\\\\Temp\\\\.tmpfpDJns\\\\Games\",\"place\":\"C:\\\\Users\\\\runneradmin\\\\AppData\\\\Local\\\\Temp\\\\.tmpfpDJns\\\\Games\",\"named_by\":\"S-1-5-21-1326781838-1725453237-3268527573-500\",\"named_at\":\"2026-12-23T03:29:02Z\"} -> null", "exclusions.added null -> {\"id\":2,\"as\":\"C:\\\\Users\\\\RUNNER~1\\\\AppData\\\\Local\\\\Temp\\\\.tmpfpDJns\\\\vault\",\"place\":\"C:\\\\Users\\\\runneradmin\\\\AppData\\\\Local\\\\Temp\\\\.tmpfpDJns\\\\vault\"}"]
+after the stop and the start, the list of folders that scans leave out: [(2, LeftOut, "C:\\Users\\runneradmin\\AppData\\Local\\Temp\\.tmpfpDJns\\VAULT")]
+```
+
+#### What Windows answered about folders
+
+The unit tests of the one module that asks Windows about a folder
+print what they were told, on CI and nowhere else: on a developer's
+computer the same lines would name that computer's user. From the same
+run, of `9016b68`:
+
+```text
+a folder for temporary files is at Place { volume: "\\\\?\\Volume{6dac14b4-03cf-40bc-a178-4e89b2c5c4a0}\\", names: ["Users", "runneradmin", "AppData", "Local", "Temp", ".tmp7tkX98", "Games"] }
+which is written C:\Users\runneradmin\AppData\Local\Temp\.tmp7tkX98\Games
+a file with two names is at Some("file.bin") and at Some("second-name.bin")
+a folder's number is written 7e7092377091f5dd-b3b0150000009b000000000000000000, on a volume whose file system calls itself NTFS and says that a file on it can be opened by its number: true
+the folders that have a name here: [(System, Place { volume: "\\\\?\\Volume{6dac14b4-03cf-40bc-a178-4e89b2c5c4a0}\\", names: ["Windows"] }), (Users, Place { volume: "\\\\?\\Volume{6dac14b4-03cf-40bc-a178-4e89b2c5c4a0}\\", names: ["Users"] })]
+who else can write into the folder of Windows: []
+asked where \\localhost\C$\Windows is: Err(Custom { kind: Other, error: "it is on another computer, and only this computer is asked where its files are" })
+```
+
+An entry of the list keeps who owns its folder since `47fa07e`, and
+the run of that commit, with `f193b00`, printed that as well:
+
+```text
+and it belongs to S-1-5-32-544
+who else can write into the folder of Windows: []; it belongs to Ok("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")
+```
+
+The first is the folder that the test had just made: on this Windows
+it belongs to the administrators' group and not to the account that
+made it. The second is the installer of Windows itself. The run had
+912 tests on Linux and 977 on Windows.
+
+The last line of the block before this one is the only test of a file
+that is not asked where it is. No second computer is at hand in a test, so the folder is
+the one of Windows itself, reached through the share that Windows
+keeps of each drive for its administrators, by the computer's name: it
+comes the way a file on another computer comes. A file that really is
+on another computer has not been tried.
+
+**Since the review of the step as it was built**, the module asks
+more, and its tests print more. From the run of `e4a92aa`, in which
+997 tests ran on Windows and 927 on Linux:
+
+Whether a file is on another computer is asked in two ways, and each
+says so by itself of the folder that is reached through the share.
+The device of a file on the computer's own disk says nothing of the
+kind, and that disk is not one that can be taken out:
+
+```text
+asked where \\localhost\C$\Windows is: Err(Custom { kind: Other, error: "it is on another computer, and only this computer is asked where its files are" })
+its device: kind 0x7, says of itself 0x10; reached by a protocol for another computer's files: Ok(true)
+the device of a file in the folder for the tests' files: kind 0x7, says of itself 0x20020
+the disk of that folder: Ok((10, false)) (how it is connected, and whether what is in it comes out); a drive that can be taken out: false
+```
+
+The `0x10` is what Windows calls a remote device. The `10` is the way
+the disk is connected, which is neither USB nor FireWire nor a card.
+The second line is shown without a row of spaces that the test
+printed in the middle of it in that run, and prints no more.
+
+A new folder has no mark, is given one when the service asks for one
+and at no other time, and keeps it under another name. A new folder
+of its name is given another, and the two that this run gave differ
+in their first byte by one: this Windows counts them up. A mark of
+the test's own choosing was refused. The test had opened the folder
+with everything that its owner may do to it, as a program with an
+administrator's token that had not switched on the right to restore
+files:
+
+```text
+a new folder on NTFS has no mark; it was given adc3b1f37ffef1118ac57c1e52471235, and a new folder of its name aec3b1f37ffef1118ac57c1e52471235
+setting a mark of our own choosing on a folder of our own: refused, Access is denied. (os error 5)
+```
+
+And a mark can be carried. A program that has moved a file by copying
+it tells Windows so, and Windows gives the copy the mark of the
+original. The test said that of two things that it could write to,
+with the same token, six times, and each time the mark went from the
+one to the other: within a volume and from the volume with the
+checked-out code to the one with the folder for temporary files, from
+a file to a file, from a file to a folder, and from a folder to a
+folder. The answer `0x00000000` is Windows' word for "done". The first
+three runs of CI that asked had the same eighteen answers.
+
+```text
+a file to a file, on one volume: Windows answered 0x00000000; the source had the mark b1c3b1f37ffef1118ac57c1e52471235, and after it the source has none and the target has b1c3b1f37ffef1118ac57c1e52471235: the mark went to the target
+a file to a folder, on one volume: Windows answered 0x00000000; the source had the mark b2c3b1f37ffef1118ac57c1e52471235, and after it the source has none and the target has b2c3b1f37ffef1118ac57c1e52471235: the mark went to the target
+a folder to a folder, on one volume: Windows answered 0x00000000; the source had the mark b3c3b1f37ffef1118ac57c1e52471235, and after it the source has none and the target has b3c3b1f37ffef1118ac57c1e52471235: the mark went to the target
+between two volumes: from \\?\Volume{e6632f3d-0000-0000-0000-100000000000}\ to \\?\Volume{6dac14b4-03cf-40bc-a178-4e89b2c5c4a0}\
+a file to a file, from another volume: Windows answered 0x00000000; the source had the mark b4c3b1f37ffef1118ac57c1e52471235, and after it the source has none and the target has b4c3b1f37ffef1118ac57c1e52471235: the mark went to the target
+a file to a folder, from another volume: Windows answered 0x00000000; the source had the mark b5c3b1f37ffef1118ac57c1e52471235, and after it the source has none and the target has b5c3b1f37ffef1118ac57c1e52471235: the mark went to the target
+a folder to a folder, from another volume: Windows answered 0x00000000; the source had the mark b6c3b1f37ffef1118ac57c1e52471235, and after it the source has none and the target has b6c3b1f37ffef1118ac57c1e52471235: the mark went to the target
+```
+
+The fourth run that asked, of `2566ca3`, had a machine whose second
+volume is named in another way than the three before it, and that
+machine answered otherwise between the two volumes: `0xc0000034`,
+which is Windows' word for a name that is not found, three times of
+three, and the mark stayed with its source. Within a volume the mark
+went over as in every run before it.
+
+Every run since has had a machine of one kind or the other, and each
+answered as its kind had before. Run by run, up to the run of
+`d5c13fb`: how the machine's disk says that it is connected, what
+became of the mark between the two volumes, and what the two questions
+about a file cost on that machine, in millionths of a second for a
+file ([BENCHMARKS.md](BENCHMARKS.md#what-leaving-a-folder-out-costs-a-scan)
+says what is timed):
+
+| Run of | Disk | A mark, between two volumes | Where a file is | How many names it has |
+|---|---|---|---|---|
+| `5cb23c2` | 10 | went over, three times of three | 33.1 | 5.2 |
+| `f46dd40` | 10 | went over, three times of three | 41.4 | 6.1 |
+| `e4a92aa` | 10 | went over, three times of three | 27.0 | 5.2 |
+| `2566ca3` | 17 | stayed, three times of three | 22.1 | 5.2 |
+| `7a6138f` | 17 | stayed, three times of three | 27.4 | 6.4 |
+| `6ec06fa` | 10 | went over, three times of three | 39.7 | 6.0 |
+| `33ed8f1` | 17 | stayed, three times of three | 25.7 | 5.1 |
+| `b62dac8` | 10 | went over, three times of three | 39.1 | 6.0 |
+| `33b35c6` | 10 | went over, three times of three | 32.7 | 5.6 |
+| `e13e80a` | 17 | stayed, three times of three | 20.9 | 4.7 |
+| `2ce2a1e` | 10 | went over, three times of three | 29.5 | 5.5 |
+| `ae6959b` | 17 | stayed, three times of three | 19.8 | 4.7 |
+| `7bf8868` | 17 | stayed, three times of three | 23.1 | 4.7 |
+| `db1049a` | 17 | stayed, three times of three | 20.5 | 4.6 |
+| `3260c66` | 10 | went over, three times of three | 33.7 | 6.2 |
+| `2d9026d` | 17 | stayed, three times of three | 18.4 | 3.9 |
+| `5f38706` | 10 | went over, three times of three | 44.1 | 5.9 |
+| `1c5a096` | 10 | went over, three times of three | 46.6 | 6.2 |
+| `217e52b` | 17 | stayed, three times of three | 21.3 | 5.1 |
+| `d8f05a2` | 10 | went over, three times of three | 39.9 | 6.2 |
+| `cf04d7c` | 10 | went over, three times of three | 39.0 | 6.4 |
+| `45b7960` | 10 | went over, three times of three | 29.0 | 5.9 |
+| `eb1d93b` | 10 | went over, three times of three | 38.6 | 6.2 |
+| `88a151a` | 17 | stayed, three times of three | 25.7 | 5.1 |
+| `e3ac143` | 17 | stayed, three times of three | 23.3 | 4.8 |
+| `7787530` | 10 | went over, three times of three | 38.0 | 6.2 |
+| `0769913` | 17 | stayed, three times of three | 27.0 | 5.5 |
+| `bd6c2bf` | 17 | stayed, three times of three | 19.3 | 3.5 |
+| `10552fa` | 17 | stayed, three times of three | 19.2 | 4.2 |
+| `49d9ff2` | 10 | went over, three times of three | 38.5 | 6.3 |
+| `2229543` | 17 | stayed, three times of three | 24.8 | 5.4 |
+| `114c87e` | 10 | went over, three times of three | 35.4 | 6.0 |
+| `1138c35` | 17 | stayed, three times of three | 23.8 | 5.5 |
+| `eca7a53` | 10 | went over, three times of three | 42.2 | 6.8 |
+| `920089b` | 17 | stayed, three times of three | 27.2 | 5.9 |
+| `8a61d38` | 10 | went over, three times of three | 36.4 | 5.9 |
+| `b4d34ac` | 10 | went over, three times of three | 26.0 | 5.4 |
+| `64f065d` | 17 | stayed, three times of three | 26.6 | 5.5 |
+| `9b5c9fc` | 17 | stayed, three times of three | 25.0 | 6.5 |
+| `dd570dd` | 10 | went over, three times of three | 42.2 | 6.1 |
+| `89cc6dc` | 17 | stayed, three times of three | 24.5 | 5.5 |
+| `aef75a0` | 10 | went over, three times of three | 36.2 | 6.0 |
+| `6f33ee1` | 10 | went over, three times of three | 38.3 | 6.6 |
+| `463f5f7` | 17 | stayed, three times of three | 17.1 | 3.3 |
+| `d5c13fb` | 10 | went over, three times of three | 36.0 | 5.5 |
+| `d4be23b` | 10 | went over, three times of three | 36.5 | 5.7 |
+| `ad1a4df` | 10 | went over, three times of three | 38.8 | 5.9 |
+| `83cf9b7` | 10 | went over, three times of three | 26.4 | 5.7 |
+
+Within a volume the mark went over in every one of the forty-eight
+runs, three times of three: a hundred and forty-four of a hundred and
+forty-four. Between two volumes it went over on each of the
+twenty-seven machines whose disk says 10, and on none of the
+twenty-one whose disk says 17. What one of those printed, in the fourth run:
+
+```text
+between two volumes: from \\?\Volume{607550d6-f801-4d96-a16f-d6775f0213da}\ to \\?\Volume{6dac14b4-03cf-40bc-a178-4e89b2c5c4a0}\
+a file to a file, from another volume: Windows answered 0xc0000034; the source had the mark dddf9f9e84fef1118ac50022484923c4, and after it the source has dddf9f9e84fef1118ac50022484923c4 and the target has none: the mark did not go to the target
+a file to a folder, from another volume: Windows answered 0xc0000034; the source had the mark dedf9f9e84fef1118ac50022484923c4, and after it the source has dedf9f9e84fef1118ac50022484923c4 and the target has none: the mark did not go to the target
+a folder to a folder, from another volume: Windows answered 0xc0000034; the source had the mark dfdf9f9e84fef1118ac50022484923c4, and after it the source has dfdf9f9e84fef1118ac50022484923c4 and the target has none: the mark did not go to the target
+```
+
+Why those machines answered otherwise is not known. Since the fifth
+run the test prints what each of the two volumes says of itself: its
+file system, its flags and how its disk is connected. On that machine
+the two said the same:
+
+```text
+between two volumes: from \\?\Volume{bc28eaac-f941-4ea2-95d7-fe8112221fa7}\ to \\?\Volume{6dac14b4-03cf-40bc-a178-4e89b2c5c4a0}\
+the volume that it comes from says of itself: NTFS, with the flags 0x3e72eff, and its disk says Ok((17, false)); the one that it goes to: NTFS, with the flags 0x3e72eff, and its disk says Ok((17, false))
+```
+
+So both are NTFS with the same abilities, and both disks are connected
+in the way that Windows numbers 17, which its headers call NVMe. On
+the machine of the sixth run, which carried the mark between its two
+volumes, both said NTFS with the same flags as well, and both disks
+the way numbered 10, which is what the first disk of the three
+machines before had said. So the way the disks are connected and the
+kind of name of the second volume go together in all forty-eight runs: these
+runs cannot tell which of the two matters, or whether something else
+does that was not printed. One machine with the two mixed would. An entry of the list and a folder that is made to fit it are on
+one volume, so the answer within a volume is the one that matters
+here.
+
+This is asked on CI only, and nothing is asserted of the answers: the
+service does the same whatever they are. It is why [an entry of the
+list ends with its folder](ARCHITECTURE.md#the-folders-that-scans-leave-out).
+Not tried on CI: the same as a user without an administrator's token.
+The review of the step tried that on a Windows 11, on one volume, with
+a program of its own: the mark went over in three tries of three where
+both were opened to read and to write, and in none of three where both
+were opened to write their attributes only, or to read them only. The
+smallest right that is enough was not looked for.
+
+**A link further up, and what it leads to.** The service opened an
+entry's place as one path until `33b35c6`, and Windows goes through a
+link in the middle of a path while it opens it. The test puts a
+symbolic link at a name further up, which leads to a pipe that the
+test holds, and asks the pipe whether anybody came. It opens the old
+way first, with a pipe of its own, to know that a caller would be
+seen, and fails if that reaches no pipe by either link. From the run
+of `33b35c6`, and the run after it printed the same:
+
+```text
+a link further up that leads to this computer's own pipes, opened as one path, which is how it was done before: Ok("opened"); somebody came to the pipe: true
+a link further up that leads to this computer's own pipes, opened name by name: no answer: there is a link on the way to it, at name 7 of 8 from the top, and the service does not go through a link to see what is behind it; somebody came to the pipe: false
+a link further up that leads to the pipes of a computer by its name, opened as one path, which is how it was done before: Ok("opened"); somebody came to the pipe: true
+a link further up that leads to the pipes of a computer by its name, opened name by name: no answer: there is a link on the way to it, at name 7 of 8 from the top, and the service does not go through a link to see what is behind it; somebody came to the pipe: false
+```
+
+So the old way brought a caller to the pipe both times, by the
+computer's own pipes and by the computer's name on the network, which
+is the way to another computer, and opened name by name the service
+reaches nobody. It takes the right to make a symbolic link, which CI's
+runner has, so this runs on CI only. A junction takes no right, and
+the test of the stops has one at each name of a place, on every
+Windows; it leads to a folder there, and the way from a junction to a
+pipe that the review knows of was not tried. A folder that is closed
+to whoever asks is no answer either:
+
+```text
+a folder that is closed to whoever asks: Err(Failed(Os { code: 5, kind: PermissionDenied, message: "Access is denied." }))
+```
+
+A folder on the way is another matter. Until `ae6959b` each was asked
+for the right to pass through it, which a whole path asks of no
+folder: Windows lets a program pass through folders without it, unless
+somebody took that privilege away. Since then a folder on the way is
+opened to be asked what it is, and for nothing more. The test has one
+whose owner may read it and set its rights, and that nobody may pass
+through. From the run of `ae6959b`, the first without that right:
+
+```text
+a folder on the way that gives nobody the right to pass through: name by name, opened; as one path, Ok("opened")
+```
+
+**One call that goes through no link.** Windows can be told to refuse
+every link on a path in one call. Nothing in the service opens so. A
+test asks what that call does, for the part of the engine that is to
+open with the service's own rights, and asserts nothing. From the run
+of `e13e80a`, which also asks the two that could carry a mark what
+they are marked with:
+
+```text
+`compact /c /exe:xpress4k` on a file ended with Ok(Some(0))
+the top of a volume by its whole name, with no link to be gone through: not opened, 0xc000050b
+the file that is kept compressed has the attributes and the mark Ok(Ok((20, 0))); a link by its mark: Some(false)
+the file that is kept compressed, opened as what it is and with no link to be gone through: opened, 0x00000000
+the link has the attributes and the mark Ok(Ok((410, a0000003))); a link by its mark: Some(true)
+the link, opened as what it is and with no link to be gone through: opened, 0x00000000
+a file behind plain folders, from the top of the volume in one call: with no link to be gone through, opened, 0x00000000; and without that, opened, 0x00000000
+a file that is kept compressed, from the top of the volume in one call: with no link to be gone through, opened, 0x00000000; and without that, opened, 0x00000000
+a folder behind plain folders, from the top of the volume in one call: with no link to be gone through, opened, 0x00000000; and without that, opened, 0x00000000
+a file behind a link, from the top of the volume in one call: with no link to be gone through, not opened, 0xc000050b; and without that, opened, 0x00000000
+the link itself, from the top of the volume in one call: with no link to be gone through, not opened, 0xc000050b; and without that, opened, 0x00000000
+```
+
+`0xc000050b` is Windows' word for a link that was met. So the call
+refuses a volume's own name, which is itself a name that stands for
+another, and has to start from the top of the volume, held open. From
+there it opens what is behind plain folders, and refuses what is
+behind a junction, and the junction itself unless it is also told to
+open that as what it is. The junction says `410` for its attributes
+and `a0000003` for its mark, which is what the service reads as a
+link.
+
+The file that `compact` was told to keep compressed opens either way,
+and shows no mark at all: `20` for its attributes and `0` for the
+mark. That run could not tell why: either Windows keeps that mark from
+a program that asks, or the file was not kept compressed, and the test
+had printed that `compact` ended well and not what it said. It prints
+that since. From the run of `2ce2a1e`, and the run after it had the
+same numbers:
+
+```text
+  it said: Compressing files in C:\Users\RUNNER~1\AppData\Local\Temp\.tmp3o1PSf\plain\games\
+  it said: kept small.bin          65536 :      8192 = 8.0 to 1 [OK]
+  it said: 1 files within 1 directories were compressed.
+  it said: 65,536 total bytes of data are stored in 8,192 bytes.
+  it said: The compression ratio is 8.0 to 1.
+```
+
+So the file was kept compressed, in an eighth of its size, and Windows
+keeps the mark of that from a program that asks. A folder that a cloud
+service fills in was not at hand.
+
+A place on a volume that is not there is told apart from a folder
+that is gone. Windows answers the same for both, "path not found", so
+the module then asks whether the volume is there, and "nothing is
+there" is an answer only if the top of the volume opens:
+
+```text
+opening a folder on a volume that is not there: Err(Os { code: 3, kind: NotFound, message: "The system cannot find the path specified." })
+```
+
+Who else can write into a folder, next to what `icacls` says of the
+same folder. The first folder is as it was made. The lists of access
+rights of the six after it were each written as a whole by the test,
+through Windows' own function. The last two lines are a new folder
+before and after `icacls` was run on it:
+
+```text
+an ordinary folder of a user: ["runnervm8z2it\\runneradmin (S-1-5-21-1326781838-1725453237-3268527573-500) can put files into it"]; icacls: C:\Users\RUNNER~1\AppData\Local\Temp\.tmp3xOS03\own NT AUTHORITY\SYSTEM:(OI)(CI)(F) | BUILTIN\Administrators:(OI)(CI)(F) | runnervm8z2it\runneradmin:(OI)(CI)(F)
+closed to all but the system and the administrators: []; icacls: C:\Users\RUNNER~1\AppData\Local\Temp\.tmp3xOS03\closed NT AUTHORITY\SYSTEM:(OI)(CI)(F) | BUILTIN\Administrators:(OI)(CI)(F) | OWNER RIGHTS:(OI)(CI)(F)
+open to the users: ["every user of this computer can put files into it"]; icacls: C:\Users\RUNNER~1\AppData\Local\Temp\.tmp3xOS03\open NT AUTHORITY\SYSTEM:(OI)(CI)(F) | BUILTIN\Administrators:(OI)(CI)(F) | OWNER RIGHTS:(OI)(CI)(F) | BUILTIN\Users:(OI)(CI)(M)
+open to the users only in what is made in it: ["every user of this computer can write to what is made in it"]; icacls: C:\Users\RUNNER~1\AppData\Local\Temp\.tmp3xOS03\later NT AUTHORITY\SYSTEM:(OI)(CI)(F) | BUILTIN\Administrators:(OI)(CI)(F) | OWNER RIGHTS:(OI)(CI)(F) | BUILTIN\Users:(OI)(CI)(IO)(M)
+refused to the users and then allowed: ["every user of this computer can put files into it"]; icacls: C:\Users\RUNNER~1\AppData\Local\Temp\.tmp3xOS03\refused BUILTIN\Users:(OI)(CI)(DENY)(WD,AD) | NT AUTHORITY\SYSTEM:(OI)(CI)(F) | BUILTIN\Administrators:(OI)(CI)(F) | OWNER RIGHTS:(OI)(CI)(F) | BUILTIN\Users:(OI)(CI)(M)
+open to one account: ["NT AUTHORITY\\LOCAL SERVICE (S-1-5-19) can put files into it"]
+open to six accounts and groups: ["NT AUTHORITY\\LOCAL SERVICE (S-1-5-19) can put files into it", "NT AUTHORITY\\NETWORK SERVICE (S-1-5-20) can put files into it", "BUILTIN\\Guests (S-1-5-32-546) can put files into it", "BUILTIN\\Power Users (S-1-5-32-547) can put files into it", "2 more users or groups can write there"]
+a new folder, as icacls has it: C:\Users\RUNNER~1\AppData\Local\Temp\.tmp3xOS03\apart NT AUTHORITY\SYSTEM:(OI)(CI)(F) | BUILTIN\Administrators:(OI)(CI)(F) | runnervm8z2it\runneradmin:(OI)(CI)(F); after `icacls /inheritance:r` (which ended with Some(0)): C:\Users\RUNNER~1\AppData\Local\Temp\.tmp3xOS03\apart NT AUTHORITY\SYSTEM:(OI)(CI)(F) | BUILTIN\Administrators:(OI)(CI)(F) | runnervm8z2it\runneradmin:(OI)(CI)(F)
+and after `icacls /reset` (which ended with Some(0)): C:\Users\RUNNER~1\AppData\Local\Temp\.tmp3xOS03\apart NT AUTHORITY\SYSTEM:(I)(OI)(CI)(F) | BUILTIN\Administrators:(I)(OI)(CI)(F) | runnervm8z2it\runneradmin:(I)(OI)(CI)(F)
+```
+
+An entry for whoever owns the folder is not somebody who is named: who
+owns it is said apart from the list. And an entry that refuses is not
+worked out, so the fifth of these folders names the users although
+they are refused just what it is about.
+
+**Two things were learned from runs that failed.**
+
+- *Windows refused the first question, and the place of the answer in
+  memory is what made the difference.* The run of `d5adbcc`, the first
+  of this code on any Windows, failed in every test that asks where a
+  file is: "invalid access to memory location", error 998, to the
+  question whether the file is on another computer. In that same run
+  the release build, which the rehearsal of the kit uses, was
+  answered: the same code, with the structure that Windows fills in
+  at another place. The structure's own fields need four bytes of
+  alignment and no more. Given memory that begins on an eight-byte
+  boundary, in `3e5b683`, both builds were answered: a file on a disk
+  of the computer gets the error that the module takes for "not on
+  another computer", and a place. That eight bytes are what Windows
+  asks for is what these runs suggest. It was not found written down
+  anywhere.
+- *`icacls /inheritance:r` took nothing off the test's folders.* The
+  test of who else can write first closed a folder with `icacls`, and
+  the folder still named a user. The last two lines above say why. On
+  this machine a new folder in the user's folder for temporary files
+  has its three entries as its own, and not as entries that come from
+  the folder above, so there is nothing for that switch to take off.
+  The reading was right and the test was not. It now writes each
+  list as a whole. Why a new folder has its entries like that there
+  was not looked into. An earlier test of the installed service had
+  met the same with a file and had gone around it in its own way.
+
+The run of `9016b68` timed the two questions about a file. The first
+is asked of every file that a scan opens once a folder is in the list,
+the second only of a file that lies in such a folder:
+
+```text
+2000 open files of C:\Windows\System32: where each is, 20.7 microseconds a file (2000 answered); how many names each has, 4.5 microseconds a file (2000 answered)
+```
+
+The first question has been three questions since the review: what
+kind of device the file is on, by which protocol it is reached, and
+what Windows calls it. The run of `e4a92aa` timed each by itself:
+
+```text
+2000 open files of C:\Windows\System32: where each is, 27.0 microseconds a file (2000 answered); how many names each has, 5.2 microseconds a file (2000 answered)
+of that: the device, 0.3 microseconds a file (2000 answered); the protocol, 2.5 (2000 answered); the name, 24.7 (2000 answered)
+```
+
+The look at the device, which is the one that was added, is a third
+of a millionth of a second, and nearly all of the time is the name.
+Each run of CI has a virtual machine of its own, and the numbers move
+from run to run: the five runs since the look was added, with the
+same code for this question, had it at 33.1, 41.4, 27.0, 22.1 and 27.4
+millionths of a second for a file, with the second question, in which
+nothing changed, at 5.2, 6.1, 5.2, 5.2 and 6.4.
+
+[BENCHMARKS.md](BENCHMARKS.md#what-leaving-a-folder-out-costs-a-scan)
+has it with a whole scan on Linux.
+
+#### A file that the service itself is refused
+
+The first review of this step asked what the service does with a file
+in its folder that the system may not open, and expected that it could
+put such a file aside with its rights on the folder. Three runs on
+CI's Windows went looking, with a test that printed what happened
+before it asked for anything, because the first attempts to make such
+a file did not make one: `icacls` left the entries that a file has
+from its folder, so the system could read every file that the test
+thought it had closed. The test now writes the owner and the list of
+access rights as one, in Windows' own notation. Those runs showed
+that the service can neither look at such a file nor move it away,
+and at `972286a` the matter ended there: settings like that stayed
+the defaults with changes refused, and a log like that kept the
+service from starting.
+
+The second review proposed to put a new file in the place of one that
+cannot be moved, where that destroys nothing that somebody may want,
+and went through the service's files one by one. Whether Windows lets
+the service do that was asked of CI's Windows in the run of commit
+`d15aa11`, and it does. The review then found the case in which it
+does not: a file that is marked read-only besides. What follows is
+what the test printed in the run of commit `944d1b2` on 2026-12-22,
+which has both, in the order of how likely the case is.
+
+**A file that belongs to one account, and that the system can read.**
+The kind of file that is there when an administrator has moved one in
+from a place of that administrator's own: a move on the same disk
+keeps what the file had. Here it was made by giving a file in the
+folder such an owner, not by moving one. The look at the file finds
+whose it is, and it is put aside for that, the settings and the log:
+
+```text
+the test's own account owns it now, and icacls says: C:\ProgramData\Warden\settings.json NT AUTHORITY\SYSTEM:(F) | BUILTIN\Administrators:(F)
+the test's own account owns it now, and icacls says: C:\ProgramData\Warden\service.log NT AUTHORITY\SYSTEM:(F) | BUILTIN\Administrators:(F)
+started with settings and a log that belong to one account: Registered { state: Running, stopped_with: None, windows_error: 0, process: 5208 }
+the settings are Settings { archives: true }, and the service says: ["a file of the settings that could not be used was put aside as settings.json.broken-2: what it held is not in use, and this is said until an administrator has set the settings again"]
+its new log begins: 2026-12-22T19:16:48Z a log that was here was put aside as service.log.broken-2 and is not added to: it is not closed to the users of this computer: it belongs to S-1-5-21-1326781838-1725453237-3268527573-500, and not to the system or the administrators
+```
+
+**A file whose access rights give the system nothing.** The look is
+refused, and so is the move out of the way: the file is
+[in the way](ARCHITECTURE.md#a-file-that-is-in-the-way). First the
+settings. The defaults hold, every caller is told, and the service
+leaves the file as it is. Then the test, with an administrator's
+rights, changes a setting, and the new file takes the place of the old
+one:
+
+```text
+the test's own account owns it now, and icacls says: C:\ProgramData\Warden\settings.json runnervm8z2it\runneradmin:(F)
+started with a file of settings that leaves the system out: Registered { state: Running, stopped_with: None, windows_error: 0, process: 3136 }
+the settings are Settings { archives: true }, and the service says: ["the file of the settings could not be used (the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)): the defaults are in use. The next change that an administrator makes to the settings tries to put a new file in the place of settings.json, and what that file holds is then gone"]
+the test, with an administrator's rights, switches archives off: Ok((Settings { archives: false }, []))
+which adds to the record:
+  {"at":"2026-12-22T19:16:49Z","by":"user","who":"S-1-5-21-1326781838-1725453237-3268527573-500","what":"settings.replaced","to":{"archives":false},"reason":"the file of the settings was one that the service could not use (the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)), and the defaults were in use while it was there; a new file was put in its place, and what the old one held is gone"}
+  {"at":"2026-12-22T19:16:49Z","by":"user","who":"S-1-5-21-1326781838-1725453237-3268527573-500","what":"settings.archives","from":true,"to":false}
+```
+
+The record of changes, which is not replaced, and the record before
+the current one, which is left where it is and not read:
+
+```text
+the test's own account owns it now, and icacls says: C:\ProgramData\Warden\changes.jsonl runnervm8z2it\runneradmin:(F)
+started with a record of changes that leaves the system out: Registered { state: Running, stopped_with: None, windows_error: 0, process: 1904 }
+an administrator is told: ["the record of who changed what could not be opened (the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)): changes are made all the same, and are written to the service's log only. The service does not replace a record that it cannot read: once an administrator has removed changes.jsonl, the next start of the service begins a new one"]
+the test's own account owns it now, and icacls says: C:\ProgramData\Warden\changes.jsonl.1 runnervm8z2it\runneradmin:(F)
+started with a record before the current one that leaves the system out: Registered { state: Running, stopped_with: None, windows_error: 0, process: 2484 }
+the record has 1 change(s), and the service says: ["a file of the record could not be read (changes.jsonl.1: the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)): the changes in it are missing here"]
+its log says: 2026-12-22T19:16:51Z changes.jsonl.1, the record of changes before the current one, is left as it is: the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)
+```
+
+The log, which is replaced, and the log before the current one, which
+is left where it is:
+
+```text
+the test's own account owns it now, and icacls says: C:\ProgramData\Warden\service.log runnervm8z2it\runneradmin:(F)
+started with a log that leaves the system out: Registered { state: Running, stopped_with: None, windows_error: 0, process: 8040 }
+its new log begins: 2026-12-22T19:16:52Z a log that was here could be neither used nor put aside, and this one was put in its place. What it held is gone: the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)
+the test's own account owns it now, and icacls says: C:\ProgramData\Warden\service.log.1 runnervm8z2it\runneradmin:(F)
+started with a log before the current one that leaves the system out: Registered { state: Running, stopped_with: None, windows_error: 0, process: 1408 }
+its log says: 2026-12-22T19:16:54Z service.log.1, the log before this one, is left as it is until this one is full and takes its place: the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)
+```
+
+**Such a file, marked read-only besides.** The settings are in the way
+as before, and now the administrator's change is refused too, with
+what is to be done. A log like that keeps the service from starting:
+
+```text
+the test's own account owns it now, and icacls says: C:\ProgramData\Warden\settings.json runnervm8z2it\runneradmin:(F)
+started with a file of settings that leaves the system out and is marked read-only: Registered { state: Running, stopped_with: None, windows_error: 0, process: 956 }
+the test, with an administrator's rights, switches archives off: Err(Service { code: Unavailable, message: "the settings were not changed: the file settings.json is one that the service can neither use nor replace (the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5); and a new file could not be put in its place: Access is denied. (os error 5)). An administrator has to remove that file, which may be marked read-only, and the defaults are in use until then" })
+the test's own account owns it now, and icacls says: C:\ProgramData\Warden\service.log runnervm8z2it\runneradmin:(F)
+started with a log that leaves the system out and is marked read-only: Registered { state: Stopped, stopped_with: Some(1), windows_error: 0, process: 0 }
+which means: the folder for its state is not closed to the users of this computer, or its log cannot be written: a file may be in its place that the service can neither use nor replace
+```
+
+**The same with an entry that refuses the system by name**, all of it:
+
+```text
+the test's own account owns it now, and icacls says: C:\ProgramData\Warden\settings.json NT AUTHORITY\SYSTEM:(N) | runnervm8z2it\runneradmin:(F)
+started with a file of settings that refuses the system by name: Registered { state: Running, stopped_with: None, windows_error: 0, process: 1820 }
+the settings are Settings { archives: true }, and the service says: ["the file of the settings could not be used (the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)): the defaults are in use. The next change that an administrator makes to the settings tries to put a new file in the place of settings.json, and what that file holds is then gone"]
+the test, with an administrator's rights, switches archives off: Ok((Settings { archives: false }, []))
+which adds to the record:
+  {"at":"2026-12-22T19:16:58Z","by":"user","who":"S-1-5-21-1326781838-1725453237-3268527573-500","what":"settings.replaced","to":{"archives":false},"reason":"the file of the settings was one that the service could not use (the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)), and the defaults were in use while it was there; a new file was put in its place, and what the old one held is gone"}
+  {"at":"2026-12-22T19:16:58Z","by":"user","who":"S-1-5-21-1326781838-1725453237-3268527573-500","what":"settings.archives","from":true,"to":false}
+the test's own account owns it now, and icacls says: C:\ProgramData\Warden\changes.jsonl NT AUTHORITY\SYSTEM:(N) | runnervm8z2it\runneradmin:(F)
+started with a record of changes that refuses the system by name: Registered { state: Running, stopped_with: None, windows_error: 0, process: 7664 }
+an administrator is told: ["the record of who changed what could not be opened (the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)): changes are made all the same, and are written to the service's log only. The service does not replace a record that it cannot read: once an administrator has removed changes.jsonl, the next start of the service begins a new one"]
+the test's own account owns it now, and icacls says: C:\ProgramData\Warden\changes.jsonl.1 NT AUTHORITY\SYSTEM:(N) | runnervm8z2it\runneradmin:(F)
+started with a record before the current one that refuses the system by name: Registered { state: Running, stopped_with: None, windows_error: 0, process: 5144 }
+the record has 1 change(s), and the service says: ["a file of the record could not be read (changes.jsonl.1: the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)): the changes in it are missing here"]
+its log says: 2026-12-22T19:17:00Z changes.jsonl.1, the record of changes before the current one, is left as it is: the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)
+the test's own account owns it now, and icacls says: C:\ProgramData\Warden\service.log NT AUTHORITY\SYSTEM:(N) | runnervm8z2it\runneradmin:(F)
+started with a log that refuses the system by name: Registered { state: Running, stopped_with: None, windows_error: 0, process: 9964 }
+its new log begins: 2026-12-22T19:17:01Z a log that was here could be neither used nor put aside, and this one was put in its place. What it held is gone: the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)
+the test's own account owns it now, and icacls says: C:\ProgramData\Warden\service.log.1 NT AUTHORITY\SYSTEM:(N) | runnervm8z2it\runneradmin:(F)
+started with a log before the current one that refuses the system by name: Registered { state: Running, stopped_with: None, windows_error: 0, process: 1880 }
+its log says: 2026-12-22T19:17:03Z service.log.1, the log before this one, is left as it is until this one is full and takes its place: the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5)
+the test's own account owns it now, and icacls says: C:\ProgramData\Warden\settings.json NT AUTHORITY\SYSTEM:(N) | runnervm8z2it\runneradmin:(F)
+started with a file of settings that refuses the system by name and is marked read-only: Registered { state: Running, stopped_with: None, windows_error: 0, process: 8536 }
+the test, with an administrator's rights, switches archives off: Err(Service { code: Unavailable, message: "the settings were not changed: the file settings.json is one that the service can neither use nor replace (the service itself may not open it (Access is denied. (os error 5)), so it is not a file that the service made, and the file could not be put aside: Access is denied. (os error 5); and a new file could not be put in its place: Access is denied. (os error 5)). An administrator has to remove that file, which may be marked read-only, and the defaults are in use until then" })
+the test's own account owns it now, and icacls says: C:\ProgramData\Warden\service.log NT AUTHORITY\SYSTEM:(N) | runnervm8z2it\runneradmin:(F)
+started with a log that refuses the system by name and is marked read-only: Registered { state: Stopped, stopped_with: Some(1), windows_error: 0, process: 0 }
+which means: the folder for its state is not closed to the users of this computer, or its log cannot be written: a file may be in its place that the service can neither use nor replace
+```
+
+**Files of the service's own that somebody marked read-only.** The
+mark is not what says who may change the service's files, and the
+service takes it off: from the settings when they are changed, and
+from the log when it is opened. The test then looks that the log was
+added to and not begun anew, and that neither file has the mark:
+
+```text
+started with its own settings and its own log marked read-only: Registered { state: Running, stopped_with: None, windows_error: 0, process: 7928 }
+the test switches archives on: Ok((Settings { archives: true }, []))
+both were written, and neither is marked read-only any more
+```
+
+**What that shows.**
+
+- A file that somebody else owns is dealt with, and the service runs.
+- A file that the system has no right to at all can be neither looked
+  at nor moved away by the service, although it has every right on the
+  folder. The move was refused with the same words as the look,
+  "Access is denied".
+- A new file could be put in the place of such a file, in both ways of
+  leaving the system out: the settings when an administrator changed
+  one, and the log when the service started. So the service starts
+  with such a log, where at `972286a` it ended with its number 1, and
+  settings like that can be set again without anybody removing a file
+  by hand.
+- Not if the file is marked read-only besides. Then the new file was
+  refused as well, with the same words. The settings stayed the
+  defaults, the change was refused with a sentence that says what an
+  administrator has to do, and the service did not start with a log
+  like that. This is where its reach ends: such a file in the place of
+  its log keeps it down until an administrator removes it.
+- The mark alone, on a file of the service's own, changes nothing: the
+  service took it off and wrote.
+- Why a new file can be put over one that cannot be moved away, and
+  not over one that is marked read-only, is not something that a run
+  shows. The first fits what Windows documents, a right on a folder to
+  delete what is in it, which the service has on its own folder. The
+  test did not take that right off the folder to see the other side.
+  The review did, on another Windows and as an administrator's
+  program, where the new file was then refused; it is also where the
+  four cases of a file with and without rights, with and without the
+  mark, were first tried.
+- The service replaced nothing that it is not to replace by itself.
+  The file of settings was as the test had written it until the
+  administrator's change. The record of changes was not written: the
+  answer had no changes in it, the note said why, and the test
+  compares the file before and after. The record and the log before
+  the current ones were where they were when the service had stopped,
+  with what the test had written into them.
+- Each of these files took an administrator to make, here the test
+  with its own account, and the test removed those that the service
+  left.
+- The run had 808 tests on Linux and 881 on Windows.
+
+### A file opened by its name, from an open folder
+
+The first step of [the second part of the schedules'
+step](ROADMAP.md#the-second-part-of-it-as-laid-out): the opening that
+a scan with the service's own rights is to read its files through. No
+scan uses it yet. So what is tested is the opening by itself, and the
+scan of one file that is handed over open.
+
+| Where | Against what | What it shows |
+|---|---|---|
+| The engine: 2 tests in `tests/scan.rs`, 1 of them on Windows only | A file that is handed over open | It is scanned as the file at its path is: the same result for a file with a finding, for one above the limit for content and for a clean one. Shown under a path at which nothing is, what is read is what is open. A folder that is handed over is no file, and is not read. On Windows: a file that is marked as not on this disk when it is open is not read, with the reason that the walk gives for such a file. The mark is one that a program may set, and it is all that the test makes |
+| Linux: 1 unit test in `src/places/unix.rs` | The opening by name, as Linux answers | The file is opened and read. Nothing of that name; a link to a file, to a folder and to nothing; a folder; a pipe and a socket: each is told apart, none is opened, and nothing waits at the pipe. What is not one name is not looked up, so nothing that leads out of the folder or further down in it. A folder is moved away after it was opened, and another is put where it was, with a file of the same name: what is opened by the name is the file in the folder that was opened, and not the one that the path leads to now. A link where that file was is a link. A folder that is held is removed, and another is made at its path: a name in the new one is not found through the one that is held. A file that its owner may not read is refused, for whoever the system refuses |
+| Windows: 3 unit tests in `src/places/windows.rs`, 2 of them on CI only | The same, as Windows answers | The same stops, with a junction under the name, with a file that is being removed while another program has it open and a folder that is removed while it is held, which are gone and not refused, with names that have a second stream of a file in them, and with a file that another program keeps to itself, which is refused with Windows' word for a file in use. While a file is open so, another program writes to it, renames it and removes it. On CI only: a link where a file was listed, and a file that Windows keeps compressed, both below |
+
+**A link where a file was listed.** The third way of
+[the test of the contact](#what-windows-answered-about-folders). A file
+is in a folder that is open, and by the time it is opened a symbolic
+link has its name, which leads to a pipe that the test holds. The
+control is this opening's own, because the one that was there goes by
+a whole path and shows nothing about this call: the same call without
+the word to go through no link. The test fails if that reaches no pipe
+by either link. From the run of `3260c66`, the first of this code on
+any Windows:
+
+```text
+a link where a file was listed, which leads to this computer's own pipes, opened by its name without that word: opened; somebody came to the pipe: true
+a link where a file was listed, which leads to this computer's own pipes, opened by its name and told to go through no link: a link; somebody came to the pipe: false
+a link where a file was listed, which leads to the pipes of a computer by its name, opened by its name without that word: opened; somebody came to the pipe: true
+a link where a file was listed, which leads to the pipes of a computer by its name, opened by its name and told to go through no link: a link; somebody came to the pipe: false
+```
+
+So the word is what keeps the opening from the pipe: without it the
+call went through the link and somebody came, both times, and with it
+Windows said that there is a link, and nobody came.
+
+**A junction under the name** is refused in another word. Windows was
+told to open nothing that is a folder and to go through no link, and a
+junction is both. From the same run:
+
+```text
+a junction where a file is to be opened by its name: there is a folder
+```
+
+**A file that is being removed.** Windows keeps the name of a file
+that is being removed for as long as another program has the file
+open, and tells whoever asks for it that its removal is pending. The
+usual layer reads that as "access is denied", and so did the opening
+by name as it was first built: a report would have said of a file that
+is simply gone that it is closed to the scan. The reviewer found it by
+trying the call, and the same answer for every name in a folder that
+was removed while it is held. Both are "not there" since `5f38706`.
+From its run, where `Some(5)` is the usual layer's number for "access
+is denied":
+
+```text
+a file that is being removed while another program has it open: by its name, not there; by its path, Err(Some(5))
+a name in a folder that was removed while it is held: not there
+```
+
+On Linux a folder that is held is removed and made anew, and a name in
+the new one is not found through the one that is held.
+
+**A file that Windows keeps compressed.** `compact` compresses a file
+in the way that leaves a mark on it, which Windows keeps from a program
+that asks. An opening "as what it is" tells the part of Windows that
+unpacks such a file to stay out of the way, which is why a file is not
+opened so. The test writes 65,536 harmless bytes into two files, has
+`compact` compress one, and makes a throwaway signature database that
+names the content. Each is opened by its name, what was opened is
+asked whether Windows keeps it in another form, and it is scanned
+through that opening. From the same run:
+
+```text
+"kept small.bin", opened by its name: kept in another form by the provider and with the algorithm Ok(Some((2, 0)))
+"kept small.bin", scanned through that opening: 65536 bytes, 1 finding
+"as it is.bin", opened by its name: kept in another form by the provider and with the algorithm Ok(None)
+"as it is.bin", scanned through that opening: 65536 bytes, 1 finding
+```
+
+The first of the two numbers is whose form it is, and `2` is Windows'
+own for single files. The second is the algorithm, and `0` is the one
+that `compact` was asked for. So the file that was opened by its name
+is the one that is kept compressed, and the scan read its content: all
+of its bytes, with the hash that the database names. The bytes are
+tested, and not only the opening.
+
+**Changes to the code.** Seven were made on Linux to see whether a
+test fails: a link under the name that is gone through, one that is
+not told apart, a folder that is not told apart, what is no file
+opened to be read, what is not one name looked up in the folder, a
+pipe called a device, and an open file read whatever it is. Each made
+a test fail. The list is at 171 with them, and was run as a whole
+against the code of `3260c66`: 168 made a test fail, and the three
+that made none are
+[the three of the runs before](#the-folders-that-scans-leave-out-and-their-tests).
+
+**Not tested.** A file that another program holds back: the opening
+has an answer of its own for it on both systems, and no test holds a
+file back yet, which is the third step's. On Linux, that the file
+which is read is the very one that was looked at, if its name is given
+to another between the two: the opening goes through the system's own
+link to what was looked at, and no test changes the name in that
+moment. A file that a server keeps in pieces, and a file whose content
+a cloud service would really have to fetch: the mark that the test
+sets is one that a program can set. And nothing of Windows' side is
+among the changes to the code, which are run on Linux.
+
+### The walk on what is open
+
+The second step of [the second part of the schedules'
+step](ROADMAP.md#the-second-step-of-it-as-built): a scan that is
+handed open folders to start at and no path, lists each folder through
+what is open, and opens every folder and every file by its one name
+from the folder that it was listed in. No scan of the service walked
+so when this step was built, so what is tested here is the walk by
+itself, held against the walk by paths. Since [the second half of the
+third step](#where-a-scan-through-the-service-starts) every scan
+through the service walks so. And since `b4d34ac`, after the fourth
+step, the walk by paths is the command line's scan and nothing else:
+it reads with the program's own rights and leaves no folder out by
+where it is. [One scan by paths](#one-scan-by-paths) has what that
+changed in these tests.
+
+| Where | Against what | What it shows |
+|---|---|---|
+| The service's tests: 10 of those in `tests/walks.rs` | Both walks over the same trees on the file system of each of the two systems, with the real answers about folders and with a stand-in for some of them | The same report from both walks where both do the same, below. What is put in the way between a listing and an opening is not read. A tree deeper than the walk goes is walked to the bound and says so. Every answer that an opening by name has becomes a reason in the report, and a listing that breaks off is said. A scan with nothing to start at is refused, and so is one whose scanner has paths to leave out, which this scan has no paths to compare with; a scan that was cancelled before it began reads nothing |
+| The service's tests: 1 in `tests/open_at_once.rs`, on Linux only | The process's own count of what it has open | How many files such a scan has open at a time, below |
+| The engine: 2 unit tests in `src/scanner.rs` | The names that lead to a folder | They make the path that a report shows. A name is put behind them as it is written, so one that looks like a path of its own does not take the place of what is before it. A chain of 200,000 names comes down on a thread whose stack would not hold a call for each |
+| Linux: 1 unit test in `src/places/unix.rs` | The folder by its name and the listing, as Linux answers | A folder is opened by its name and listed through what was opened: every name once, with what it is, a link as a link whatever it leads to, and a pipe as neither file nor folder. Nothing of that name; a file; a pipe; a link to a file, to a folder and to nothing, under a folder's name: each is told apart and none is opened. What is not one name is not looked up. 3,000 names in one folder are each given once, while another folder is listed in between. A folder is moved away after it was opened and another put where it was: what is listed, and what is opened by a name, is in the folder that was opened, and a link where a folder was listed is a link |
+| Windows: 2 unit tests in `src/places/windows.rs` | The same, as Windows answers | The same, with a junction for the link, a name that is half of a pair of units and so no text, which is listed as it is written and opened by it, a file that is marked as not on this disk, which the listing says, and 3,000 names in one folder, which is more than Windows hands over at a time, each given once while another folder is listed in between. A folder that is removed while it is held: nothing in it is found by a name, and what its listing said is below. And a file with a mark that nobody handles, below |
+| The command line: 1 unit test in `src/render.rs` | Reports that the test writes | With a folder that lay too deep, the line before the result says how many such folders there are, a scan that found nothing ends with "No threats found in what was scanned.", and such folders are listed under a heading of their own and not among those that could not be opened. A report without one reads as it did |
+
+**The same tree by both walks.** The tree has a link to a folder, which
+is a junction on Windows, and a link to a file, both to things outside
+the tree; a folder with nothing in it; a folder that may not be listed,
+with a file below it; a file whose name is no text and that the tests'
+signature database names; a path longer than the 260 characters that
+Windows takes without being told, with such a file at its end; a
+folder that the scan is to leave out, with such files in it and below
+it; twelve clean files and five that the database names; and one thing
+that has a name and is not read, which is a socket on Linux and on
+Windows a file that is marked as one whose content is not on this
+disk. Both walks scan it with nothing left out. The two reports have
+to be the same as JSON once five fields are taken out of each: when
+the scan began and ended, how long it took, and the two speeds that
+follow from that. The engine sorts every list of a report by path, so
+nothing is sorted for the comparison. Then the walk on what is open
+scans it once more with the folder left out, with the real answers
+about where a folder is, and that report is held against the tree:
+one folder left out and named, no file left out one by one, two files
+fewer than the scan of all of it read, and one file that was not asked
+where it is, because the system has no place for a name that is no
+text. The counts are asserted too: two reports with nothing in them
+would be the same.
+
+Three more configurations were compared in the same way for as long
+as the walk by paths left folders out. They stand on the numbers that
+they expect of the walk on what is open, which they asserted before as
+well. A start that is itself the folder to leave out, and one that
+lies in it: it is named as asked for and not scanned, and nothing is
+read. A stand-in that does not say where the folder to leave out is:
+the walk goes into it and leaves its two files out one by one. And a
+stand-in that does not say where the start is: the same, with the
+folder not known for what it is from above.
+
+The folder that may not be listed is closed with the rights of the
+system, which do not hold whoever runs the tests everywhere: an
+administrator of Linux lists it all the same. The test expects one
+count or the other and prints which case it ran.
+
+**What is put in the way.** What this walk is for. A folder with one
+file is listed, and before the file is opened the test moves the
+folder away and puts a link where it was, to a folder with a file of
+the same name that the database names. The control is the walk by
+paths: it reads what the path leads to by then, and reports the
+finding. If it did not, the test would show nothing, and fails. The
+walk on what is open reads the file that it listed: one file, no
+finding, no link. The same with a folder that is a link by the time
+the walk goes into it: it is counted as a link and not gone through.
+On Windows the link is a junction. [One scan by
+paths](#one-scan-by-paths) has how the control hits its moment now
+that a scan by paths is handed no rights whose taking a test could
+count.
+
+**As deep as it goes.** Eight folders one in the other, with a file
+that the database names in each and in the start. With a bound of 5
+the walk reads six of the nine and names the folder at the sixth level
+as too deep, once, with nothing below it counted; with a bound of 8 it
+reads all nine and gives the report of the walk by paths; with a bound
+of nought it reads the one file in the start. And at the bound that
+the service's scans have, which is 1,024 on Windows and 256 on Linux:
+a tree one level deeper than that is walked to its last level, with
+every level open at once, and the folder below is named. That ran on
+both systems.
+
+**A file with a mark that nobody handles.** The alias of an app in a
+user's folder is a file that stands for something else, with a mark
+that only the part of Windows which starts apps knows. Every user has
+some, and to a scan they are files that cannot be read. The two walks
+come to such a file by different openings, so the test asks whether
+they say the same of it. It makes a file with a mark of its own, of
+the kind that anybody may set on a file of theirs and that leads
+nowhere. From the run of `217e52b`, the first of this code on any
+Windows, where 1920 is Windows' number for a file that the system
+cannot access:
+
+```text
+a file with a mark that nobody handles: listed as Some((File, false)); opened by its path, Err(Os { code: 1920, kind: Uncategorized, message: "The file cannot be accessed by the system." }); by its name from its open folder, failed: The file cannot be accessed by the system. (os error 1920)
+```
+
+Both walks named it as no regular file, with that sentence of Windows
+as the detail, and read the plain file next to it. So the word to go
+through no link does not turn such a file into a link: it is refused
+as the usual opening refuses it. That is one mark, made by the test,
+and not an alias that Windows made.
+
+**A folder that is removed while it is held.** From the same run:
+
+```text
+a listing of a folder that was removed while it is held begins with: None
+```
+
+So its listing is empty, and no error: a folder that goes while the
+walk is in it ends there quietly, and what was not listed yet is not
+named.
+
+**How many files are open at a time.** Every level that the walk is in
+is an open folder, and every name that waits to be read keeps its
+folder open. So there are two bounds, on the depth and on how many
+names wait, which is 128 whatever the number of readers. On Linux a
+process can count what it has open, and a level costs two open files
+there, the folder and its listing. The test scans with four readers
+and looks at the count whenever something is opened by a name. Wide:
+1,200 folders with one file each, and readers that take a thousandth
+of a second over each file, so that the walk is ahead of them at once.
+Deep: 256 folders one in the other with a file in each. From the run
+of `217e52b` on CI's Linux:
+
+```text
+1200 folders with one file each, 4 readers: at the most 137 more open files than before the scan
+256 folders one in the other with a file in each, 4 readers: at the most 512 more open files than before the scan
+```
+
+The test fails above 128 and four and a few that are open for a
+moment, and above two for each of 257 levels and those few. It also
+fails below 128 and below 512, where it would have counted nothing.
+After each scan the count is what it was before. A third part has one
+file and a reader that looks at the count while it has the file, a
+fifth of a second after it was handed it: one file is open then, the
+file, and no folder. This counts on Linux. The walk and its queue are
+the same code on Windows, where a level is one handle, and nothing was
+counted there.
+
+**Changes to the code.** Thirty-six were made on Linux to see whether
+a test fails: to the walk, to what it says of each answer, to its
+bounds, to the rules about what a scan leaves out, to the names and
+their path, to Linux's folder by name and listing, and to the last
+lines of a report. Thirty-four made a test fail at once. Two did not,
+and the tests were changed until they did: a walk that asks every
+folder where it is and not only one that should lie in a folder to
+leave out, which gave the same report because the stand-in said where
+every folder is that it was asked about; and a second stroke behind a
+start that ends with one, which a comparison of paths does not see.
+
+The list of 171 from the steps before was run again as a whole against
+the code of `d8f05a2`. 165 made a test fail in that run. Three could
+not be made, because the lines that they change had been moved when
+Linux's opening of a file was given a part in common with the opening
+of a folder; with their text brought up to the code, each made a test
+fail. And the three that made none are
+[the three of the runs before](#the-folders-that-scans-leave-out-and-their-tests).
+The list is at 207 with this step's, of which 204 make a test fail.
+
+**Not tested.** A file or a folder that another program holds back
+was not tested in this step:
+[the third step](#files-and-folders-that-another-program-holds) holds
+them. A file or a folder whose content a cloud service
+would really have to fetch, and what a listing through an open folder
+says of a folder that such a service fills in when it is listed: the
+mark that the tests set is one that a program can set. An alias that
+Windows made for an app, where the test's file carries a mark of its
+own. How many handles such a scan has open on Windows. And nothing of
+Windows' side is among the changes to the code, which are run on
+Linux.
+
+### Files and folders that another program holds
+
+The third step of [the second part of the schedules'
+step](ROADMAP.md#the-third-step-of-it-so-far), as far as it is built:
+what a scan that walks on what is open does with a file and with a
+folder that another program holds, and what both walks say of a folder
+that is held. A caller's scan still waited for a held file then:
+[where a scan through the service
+starts](#where-a-scan-through-the-service-starts) has what changed
+that.
+
+| Where | Against what | What it shows |
+|---|---|---|
+| The service's tests: 6 more in `tests/walks.rs`, and 2 on Windows only | A stand-in that says "held" for the files that a test names; on Windows a folder that the test has open without sharing it | A file that is held at its first try and not at its second is read, one that is held at both is named as `held_back`, and neither is tried a third time; the second try comes no sooner than half a second after the first. Of 70 files that are held for good, 64 are tried twice and six are named at once, all with the same reason, and the scan lasts at least half a second and under ten, where one wait after the other would come to half a minute. A scan that is cancelled at the first hold does not try again. A folder of which the listing says that it is not on this disk is named and never opened. A folder that is held at its first try is walked at the second, half a second later, with everything in it, and a folder three levels below the start is still too deep at a bound of two; one that is held again is named; one that is held inside a folder which was let go of is tried once. Of 50 files and 30 folders that are held for good, 64 are tried twice. On Windows: both walks give the same report of a tree with a folder that a program holds, and a folder that is let go of is walked, both below |
+| Linux: 1 unit test in `src/places/unix.rs` | A real lease on a file | Below |
+| Windows: 1 unit test in `src/places/windows.rs` | Three programs that each hold a file by an oplock, as threads of the test | Below |
+| The command line: the test of the last lines in `src/render.rs` | Reports that the test writes | Files that were held back and folders that were held are said before the result, each with its number, and the folders apart. "No threats found." stands alone only when no folder was passed over, no file was held back and no part of the scan broke down; a file that is in use for an everyday reason changes nothing |
+
+**A lease, on Linux.** A program that wants to be told before another
+opens its file takes a lease on it, and then has time to let go: 45
+seconds by the system's default, during which an opening that waits is
+held up. The test takes one on a file of its own. The opening by name
+comes back at once and says that the file is held, twice; with the
+lease given up the file is opened and read. Then a scan: with a holder
+that never lets go the file is named as held back after two tries,
+half a second apart and well under ten seconds; with a holder that
+lets go when the first try found the file held, the file is read at
+the second try and nothing is named. With the opening changed so that
+it waits, the same test took 48 seconds.
+
+**Three holders, on Windows.** A program holds a file by asking Windows
+to tell it before anybody else opens the file, which Windows calls a
+batch oplock; whoever opens the file then waits until the holder has
+let go, unless the opening says that it does not wait. The test has
+four files and three holders. One lets go when it is told, which is
+what a program does that held its file for an honest reason. One does
+nothing, ever. One lets go and takes hold of the file again at once.
+From the run of `45b7960`, the first of this code on any Windows:
+
+```text
+a file that a program holds and never lets go of, opened by its name twice: held, then held, in 71.3µs
+a scan of four files, of which three are held by a program each: 2 read, and not read [("kept.bin", HeldBack), ("taken again.bin", HeldBack)], in 501.8021ms
+Windows told the holders to let go: the one that lets go 1 times, the one that never does 1 times, the one that takes the file again 2 times
+```
+
+So the opening came back at once both times, the scan read the file
+that nobody held and the one that was let go of, named the other two,
+and took the half second that the second tries wait and no more. The
+holder that takes its file again was told twice, once by each try.
+
+**A folder that a program holds, on Windows.** A folder that is opened
+without a word about sharing it cannot be listed by anybody else, and
+that takes no right but to open it. The reviewer tried it, and by the code both
+walks gave such a folder the reason of a walk that failed. From the same
+run, where both now say that it is in use, in the same words, and
+count it as a folder that was held:
+
+```text
+a folder that a program holds without sharing it: the walk by paths says [Skipped { path: "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\.tmphZkMvO\\tree\\held", folder: true, reason: InUse, detail: "IO error for operation on C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\.tmphZkMvO\\tree\\held: The process cannot access the file because it is being used by another process. (os error 32)" }]; the walk on what is open, [Skipped { path: "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\.tmphZkMvO\\tree\\held", folder: true, reason: InUse, detail: "IO error for operation on C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\.tmphZkMvO\\tree\\held: The process cannot access the file because it is being used by another process. (os error 32)" }]
+```
+
+**A folder that is let go of, on Windows.** The same hold, on a
+folder with a file in it and one below it, and a holder that lets go
+when the scan first finds the folder held. From the run of `88a151a`,
+the first of this code on any Windows:
+
+```text
+a folder that a program holds without sharing it, and lets go of when the scan found it held: found held 1 times, 3 files read, not read [], in 581.7899ms
+```
+
+**How many folders the names that are put aside keep open.** On Linux,
+in [the count of what a scan has open](#the-walk-on-what-is-open): 70
+folders with one file each that is held for good. A name that is put
+aside keeps its folder open until its second try, and a scan puts
+aside 64. The test looks at what is open whenever a file is tried a
+second time, and fails below 64 and above that and a few: in the
+development container it was 64 or 65 more than before the scan, and
+at the most 71 at any moment of the scan, with 70 folders.
+
+**Changes to the code.** Twenty were made on Linux to see whether a
+test fails: a held file named without a second try, a second try at
+once, a cancelled scan that waits and tries again, any number of names
+put aside, a file that is held twice called in use, the lines before
+the result left out, the bare sentence over a folder that was passed
+over and over a part of the scan that broke down, a held folder not
+counted apart, a folder that is not on this disk gone into, on Linux
+an opening that waits and one that calls a held file a failure, and
+for a folder that is held: no second try, a second try at once, its
+tree not walked, its tree walked as if it were a start, a folder
+inside it put aside too, and folders put aside without being counted.
+Each made a test fail. The list is at 227 with them, of which 224 make
+a test fail.
+
+One fault was found by running the tests together and not by a change
+to the code: the bound on what is put aside counted the names that were
+put aside at that moment, so a reader that had taken a name to try it
+again made room for one more, and of 70 held files five were named at
+once in one run and six in the others. It counts over the whole scan
+now.
+
+**Not tested** in this half. A folder that a program holds by an
+oplock: the reviewer tried it with a program of his own, and such a
+hold keeps others out only together with an opening that shares
+nothing; the usual listing then waits for as long as the holder likes,
+and the opening that does not wait says "in use" at once. [The second
+half](#where-a-scan-through-the-service-starts) has a test with that
+hold. A path on a share, where by
+the reviewer's trial the word not to wait does nothing. A folder that a
+cloud service has not filled in: the listing's word is made up in the
+test, and the reviewer's real folder had none. What a resident
+antivirus does to these tests on a computer that has one: on CI no
+file was found held. And nothing of Windows' side is among the changes to
+the code, which are run on Linux.
+
+### Where a scan through the service starts
+
+[The second half of the third
+step](ROADMAP.md#the-second-half-of-the-third-step-as-built): every
+scan through the service walks on what is open, a caller's with the
+caller's rights on, and what a scan starts at is opened by its path,
+once.
+
+| Where | Against what | What it shows |
+|---|---|---|
+| The service's tests of a scan through it, as they were | The service in memory, and on CI's Windows the installed service with the second user | None was changed for this, and all pass: a scan through the service gives the report that it gave. On CI's Windows that includes the scan that the second user asks for by a drive letter of that user's own making |
+| The service's tests: 7 in `tests/starts.rs`, one of them not on Windows | The service in memory; a stand-in for the system that notes each question about a start; on Linux a pipe | A scan starts at a folder, at a file, at a link to either and at a path that goes through a link, and names what it finds by the path that was asked for. A path that cannot be opened is an error with the code `not_found`, alone and together with a path that can be opened and has findings in it, of which the caller is told none. A pipe: "there is a pipe, and a scan starts at a folder or a file". A start that is held: the words of the error, and the system is asked once and not again. Each start is asked for once, in the exact form, with the caller's rights on in a service that scans as its callers and without them in one that scans as itself. A tree that is one folder deeper than the service's bound is scanned down to the bound, and the folder below is named. And a scan of three paths that is told to stop while its first start is being opened asks for no further start, and ends as a scan that was cut short, with nothing read |
+| 1 more in `tests/walks.rs` | A check of who signed a file that notes what it is handed, and a detector that fails at one file | Below |
+| Linux: 3 unit tests in `src/places/unix.rs` | Real files, links, a pipe, a socket, a device, and a lease | Below |
+| Windows: 4 unit tests in `src/places/windows.rs` | Real files and folders, a junction, programs that hold a file and a folder, as threads of the test, and a link that leads to a whole volume | Below |
+| Windows: 1 in `tests/other_file_systems.rs`, on CI | Two disks in files, one with FAT32 and one with exFAT, and two images of a disc, one with UDF and one with the file system of a CD, all four made by tools of Windows; the service in memory | Below |
+| 2 unit tests in `src/server.rs` | Errors that the test makes, and a scan that is told to stop before it begins | Which code the error of a start has: `not_found` when nothing is there, when what is there is closed, held, in use or neither a folder nor a file, and when the system calls a question wrong that was asked of what is there; `bad_request` for a path that is written wrongly. And a scan that was told to stop before it began opens its first start and no other, reads nothing, and is a scan that was cut short |
+
+**The rights reach the check of who signed a file.** That check opens
+the file by its path, so in a scan for a caller it has to open with
+the caller's rights. The test has four files and one reader, so that
+the order is known: a file with a finding that gives way to a
+signature, a file at which the detector fails, another with such a
+finding, and one that is held at its first try. A reader starts anew
+after a fault in a detector, and a held file is read at its second
+try, so the three findings are checked in the three ways that a file
+can come to be read. In a scan with rights the check was handed them
+all three times, and in a scan without, never.
+
+**A start, on Linux.** A folder is opened to be listed and a file to
+be read, and a link is gone through at the end of the path and on the
+way. Nothing under the name, behind a link and below a file: not
+found, or no folder. A socket and a device are neither a folder nor a
+file, also behind a link. A pipe is not opened to be asked what it is:
+the test has a program that waits to write to the pipe, which it can
+from the moment that anybody opens the pipe to read, and the program
+is still waiting after the pipe was named as a start. A folder that is
+closed is refused for whoever the system refuses, which the run as a
+user without rights shows. And what was opened says what a start is,
+not the look before: the test puts something else at the path between
+the two. A file at the look and a folder at the opening is a folder; a
+folder and then a file is a file; a file and then a pipe is opened,
+since the look did not see it, and refused for what it is; a file and
+then nothing is not found. A file under a lease is held, at once and
+twice, and is opened when the lease is given up.
+
+**A start, on Windows.** From the run of `10552fa`, the first of this
+code on any Windows:
+
+```text
+a start at nothing of that name: failed: The system cannot find the file specified. (os error 2)
+a start at a folder on the way that is not there: failed: The system cannot find the path specified. (os error 3)
+a start at a name below a file: failed: The system cannot find the path specified. (os error 3)
+a start that a program has open and shares with nobody: a file, failed: The process cannot access the file because it is being used by another process. (os error 32); a folder, failed: The process cannot access the file because it is being used by another process. (os error 32); both in 86.7µs
+```
+
+The same test asserts, without printing it: a folder is listed through
+what was opened and a file is read; the names of a path in other
+letters, upper for lower, lead to the same folder, with the drive's
+letter too; the top of a drive is a folder; a junction is gone through
+at the end of the path and on the way; and eleven paths are refused
+before Windows is asked anything. Those are the usual form of a path
+and the form for devices, a share, a name of the layer below, a
+drive's letter and colon alone, which would be the whole volume, the
+same with a name right behind the colon, a path with the other stroke,
+three ways to name a stream of a file or of a folder, and a path with
+an end in the middle of it.
+
+**A file that a program holds back, in a scan with rights.** The
+holder of [the three holders](#files-and-folders-that-another-program-holds)
+that never lets go. The scan is made by the function that every scan
+of the service goes through, and is handed rights that change nothing
+about what the thread may open: what it shows is the way of a scan for
+a caller, which takes rights on for every listing and every opening.
+A real second user's rights are in the tests of the installed service,
+where nothing is held. From the same run:
+
+```text
+a scan with rights that it was handed, of a folder with a file that a program holds and never lets go of: 1 read, not read [("kept.bin", HeldBack)], in 501.3677ms; Windows told the holder 1 times
+the same file as the start of a scan: held; and the scan says: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\.tmpmwVxzH\tree\kept.bin: another program holds it back, and the service does not wait for that; both in 117.2µs
+```
+
+**A folder that a program holds, with a word to be told first.** The
+hold that the reviewer had described: a program opens a folder, shares
+it with nobody, and asks Windows to tell it before anybody else gets
+the folder, which Windows calls an oplock for reading and for the
+handle. The control is the usual listing of that folder, in a thread
+of the test. The program lets go when the test says so, and by itself
+after a minute, so that a test which went wrong ends. From the same
+run:
+
+```text
+a folder that a program holds, shares with nobody and has asked to be told about: a scan with rights that it was handed read 1 file, named [("held", true, InUse, "IO error for operation on C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\.tmppXiYTL\\tree\\held: The process cannot access the file because it is being used by another process. (os error 32)")], and ended in 501.3947ms; Windows had told the holder by then: false
+that folder as the start of a scan: failed: The process cannot access the file because it is being used by another process. (os error 32); and the scan says: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\.tmppXiYTL\tree\held: The process cannot access the file because it is being used by another process. (os error 32); both in 89.1µs
+the usual listing of that folder: still waiting after five seconds: true; Windows had told the holder by then: true; when the holder let go, the listing came back after 5.5156736s with Ok(1)
+the scan again, while the listing waited at the folder: read 1 file, named [("held", true, InUse, "IO error for operation on C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\.tmppXiYTL\\tree\\held: The process cannot access the file because it is being used by another process. (os error 32)")], and ended in 501.7229ms
+```
+
+So the usual listing waited for as long as the program held the
+folder: the test let it wait five seconds, scanned once more, and had
+the program let go, and the listing came back then, with the one name
+that is in the folder. A scan by paths lists in that way. The scan on
+what is open read the file beside the folder, named the folder as in
+use and was through in half a second, which is the time that it gives
+a holder before its second try, both before anything waited at the
+folder and while the listing did. Windows had not told the holder when
+the first scan had come and gone, and had told it when the listing
+waited. The reviewer had seen the same on a Windows 11.
+
+**A link that leads to a whole volume.** A link can lead to a volume
+or a disk, and what is opened then is of a disk and is neither a
+folder nor a file. The reviewer had tried it on a Windows 11. The test
+makes a link to the volume that its own folder is on and names it as a
+start. It runs where a test may open a whole volume: on CI and in the
+virtual machine. From the run of `2229543`, the first with this test:
+
+```text
+a link that leads to the whole volume C:, as the start of a scan: failed: what was opened does not say whether it is a folder or a file: The parameter is incorrect. (os error 87); and the scan says: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\.tmpOwAkbM\to a volume: what was opened does not say whether it is a folder or a file: The parameter is incorrect. (os error 87)
+```
+
+Windows' words for it are of the kind that a path has which is
+written wrongly, which this path is not. So the words before them say
+which question failed, and the caller is told `not_found`, the code of
+a path that cannot be scanned. Nothing is read through such an
+opening.
+
+**A stick and a disc.** The question that asks what was opened is the
+one that also says whether it stands for another place. The file
+system of a Windows disk answers it. Four others say that it is put
+wrongly, in the words that a whole volume has for it: FAT32 and exFAT,
+which sticks and cards have, and UDF and the file system of a CD,
+which a disc has and the image of one that somebody opens with a
+double click. So the service refused every scan on such a medium, at
+its start, while `warden scan`, which goes by paths, read the same
+files. No test had such a medium, and no review had tried one. A trial
+for the phase's fourth piece, on that piece's branch, made a disk with
+each of the first two for another question and asked for a scan on the
+way. From its run of `4261aaa`:
+
+```text
+TRIAL [administrator, fat32] a scan through the service of a folder with 5 clean files and 2 that the signatures name: refused: cannot scan Z:\trial\scanned: what was opened does not say whether it is a folder or a file: The parameter is incorrect. (os error 87)
+TRIAL [administrator, exfat] a scan through the service of a folder with 5 clean files and 2 that the signatures name: refused: cannot scan Z:\trial\scanned: what was opened does not say whether it is a folder or a file: The parameter is incorrect. (os error 87)
+```
+
+It then asked the question itself, of an open file and an open folder
+on six kinds of medium that it had Windows make on CI's runner. From
+its run of `ff243b5`:
+
+```text
+TRIAL [administrator, the disk of Windows] the service's first question, what it is, asked of an open file: answered: attributes 0x20, mark 0x0
+TRIAL [administrator, the disk of Windows] the service's first question, what it is, asked of an open folder: answered: attributes 0x10, mark 0x0
+TRIAL [administrator, fat32] the service's first question, what it is, asked of an open file: not answered, error 87
+TRIAL [administrator, fat32] the service's first question, what it is, asked of an open folder: not answered, error 87
+TRIAL [administrator, exfat] the service's first question, what it is, asked of an open file: not answered, error 87
+TRIAL [administrator, exfat] the service's first question, what it is, asked of an open folder: not answered, error 87
+TRIAL [administrator, refs] the service's first question, what it is, asked of an open file: answered: attributes 0x20, mark 0x0
+TRIAL [administrator, refs] the service's first question, what it is, asked of an open folder: answered: attributes 0x10, mark 0x0
+TRIAL [administrator, a disc with udf] the service's first question, what it is, asked of an open file: not answered, error 87
+TRIAL [administrator, a disc with udf] the service's first question, what it is, asked of an open folder: not answered, error 87
+TRIAL [administrator, a disc with iso9660-and-joliet] the service's first question, what it is, asked of an open file: not answered, error 87
+TRIAL [administrator, a disc with iso9660-and-joliet] the service's first question, what it is, asked of an open folder: not answered, error 87
+```
+
+The service now asks a second question where the first has no answer:
+whether the file system of that volume has anything at all that stands
+for another place, which Windows says of every volume. Where it has
+not, what was opened is asked for its attributes the plain way, and is
+a folder or a file by them. Where it has, nothing changed: what does
+not answer there is no start. And a plain answer which says that the
+thing does stand for another place, on a file system that has just
+said it has no such things, is no answer either: the review asked for
+that, for file systems of other makers, and a unit test holds it with
+answers of its own, since no file system of Windows gives one.
+
+The test has Windows make the four media. The disks are files of 300
+megabytes that `diskpart` attaches and formats. The images are laid
+out from a folder by the part of Windows that writes discs, and shown
+in a drive by `Mount-DiskImage`; the test holds Windows to calling
+their file systems `UDF` and `CDFS`, so that it is two readers of
+Windows that are tried and not one. On each medium there is a folder
+with 30 harmless files and 4 that the signature database of the tests
+names, and the service in memory is asked for four scans: of that
+folder, from the top of the medium, of one file, and by a link that
+leads to the medium as a whole. Then a service with a folder for its
+state is asked, by an administrator, to leave the folder with the four
+out of its scans. From the run of `0f0e3c6`:
+
+```text
+on a disk with fat32, a folder as the start: 34 files scanned, 4 detected, 0 files and 0 folders skipped
+on a disk with fat32, the top as the start: 35 files scanned, 4 detected, 0 files and 0 folders skipped
+on a disk with fat32, one file as the start: 1 scanned, 1 detected
+on a disk with fat32, a link that leads to it as a whole, as the start: refused: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\.tmpUmgz2N\to-the-whole-of-a-disk-with-fat32: what was opened does not say whether it is a folder or a file: The parameter is incorrect. (os error 87)
+on a disk with fat32, a folder named to the list of what scans leave out: refused: "Z:\scanned\found" cannot be left out: its file system (FAT32) gives a folder no number that stays with it, so another folder that is put in its place could not be told from it
+on a disk with exfat, a folder as the start: 34 files scanned, 4 detected, 0 files and 0 folders skipped
+on a disk with exfat, the top as the start: 35 files scanned, 4 detected, 0 files and 0 folders skipped
+on a disk with exfat, one file as the start: 1 scanned, 1 detected
+on a disk with exfat, a link that leads to it as a whole, as the start: refused: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\.tmpUmgz2N\to-the-whole-of-a-disk-with-exfat: what was opened does not say whether it is a folder or a file: The parameter is incorrect. (os error 87)
+on a disk with exfat, a folder named to the list of what scans leave out: refused: "Y:\scanned\found" cannot be left out: its file system (exFAT) gives a folder no number that stays with it, so another folder that is put in its place could not be told from it
+the image of a disc, laid out as udf: Windows shows it as E:\ and calls its file system UDF
+on a disc with UDF, a folder as the start: 34 files scanned, 4 detected, 0 files and 0 folders skipped
+on a disc with UDF, the top as the start: 34 files scanned, 4 detected, 0 files and 0 folders skipped
+on a disc with UDF, one file as the start: 1 scanned, 1 detected
+on a disc with UDF, a link that leads to it as a whole, as the start: refused: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\.tmpUmgz2N\to-the-whole-of-a-disc-with-UDF: what was opened does not say whether it is a folder or a file: The parameter is incorrect. (os error 87)
+on a disc with UDF, a folder named to the list of what scans leave out: refused: "E:\scanned\found" cannot be left out: its file system (UDF) does not say which number a folder has, so another folder that is put in its place could not be told from it
+the image of a disc, laid out as cdfs: Windows shows it as E:\ and calls its file system CDFS
+on a disc with CDFS, a folder as the start: 34 files scanned, 4 detected, 0 files and 0 folders skipped
+on a disc with CDFS, the top as the start: 34 files scanned, 4 detected, 0 files and 0 folders skipped
+on a disc with CDFS, one file as the start: 1 scanned, 1 detected
+on a disc with CDFS, a link that leads to it as a whole, as the start: refused: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\.tmpUmgz2N\to-the-whole-of-a-disc-with-CDFS: what was opened does not say whether it is a folder or a file: The parameter is incorrect. (os error 87)
+on a disc with CDFS, a folder named to the list of what scans leave out: refused: "E:\scanned\found" cannot be left out: its file system (CDFS) does not say which number a folder has, so another folder that is put in its place could not be told from it
+```
+
+A disk has one file more than the test put there, in the folder that
+Windows keeps at the top of a disk, and a disc has what was put on it.
+The link is refused on all four in the words that it has on the disk
+of Windows: the second question is not answered for a whole volume
+either, so nothing is read through that opening. And on each medium
+the walk by paths found the same 34 files and the same 4.
+
+The list of what scans leave out takes none of the four folders: an
+entry means one folder, by a number that stays with it. The two file
+systems of a disk say of themselves that they have no such number.
+The two of a disc say that their files are found by a number, and
+then call the question for a folder's number put wrongly. Until now
+the refusal was tried with a stand-in that says so. The test holds
+the service to a sentence for each of the two cases, with the file
+system's name as Windows has it, and after the refusal to an empty
+list and a scan that reads the folder as before. The review asked for
+this on a real disk: before the mend the service refused such a
+folder too, but for not being able to open it, so the sentence that
+is meant for it had been reached on no real disk. And the first run
+on the discs, of `4b20d78`, showed why the real thing is worth
+asking: the refusal read "cannot be left out: The parameter is
+incorrect. (os error 87), so another folder that is put in its place
+could not be told from it". That was right as a refusal and read
+like a fault, and it has its own words since.
+
+A disk that appears under a letter of its own changes the machine for
+as long as the test runs, and making one takes an administrator. So
+the test runs only where the environment says so:
+
+```
+WARDEN_DISK_TESTS=this-machine-may-be-changed
+```
+
+CI sets that on its Windows runner. `scripts\win\check.cmd` takes the
+variable away before it runs the tests, like the three others of its
+kind, and a test holds it to that now: `tests/switches.rs` reads the
+workflows for every variable that is given those words, and fails if
+the script does not take one of them away. It runs on every system,
+since it only reads the two.
+
+The test takes each medium away when it is done with it, and holds
+itself to that now: it looks whether the disk or the disc is gone, and
+fails if it is not. Its first runs did not look, and a disk stayed.
+The tool that makes the disks was handed the folder for temporary
+files by the path that the environment has for it, which on CI's
+runner has a short name in it. By such a path the tool makes a disk,
+and does not know the disk again when it is to take it away: "The
+virtual disk is already detached", it says, and the disk is still
+there. It can be read off the lines above, where the second disk is
+`Y:`, because the first was still `Z:`; nobody read it so until a
+test on the branch of the scheduled scans took a disk away on purpose,
+to see what a schedule says then, and the scan of the next night read
+the disk. The trial found the cause in two runs, by making a disk
+under each form of the path and printing what the tool said. The
+folder is handed over with every name written out now. A runner is
+deleted with its job, so nothing was left anywhere; on a machine that
+stays, a test like that would have left a disk attached.
+
+**The second user's own drive letter.** In the test of the installed
+service the second user gives a folder a drive letter in a session of
+its own and asks for a scan of that letter. With the new opening, from
+the same run:
+
+```text
+the same through a drive letter of the second user's own, Z: 2 files, 2 detected; left out: [LeftOut { path: "Z:\\Games", folder: true, root: false }]
+```
+
+That is what it printed before. The service runs as the system and
+has no such letter, so the path was found among the caller's own names
+for drives, by the one call of the layer below, with the caller's
+rights on.
+
+**Changes to the code.** Eighteen were made on Linux to see whether a
+test fails: the check of who signed a file made to open with the
+program's own rights; a start opened with the service's own rights; a
+path that cannot be opened passed over and the others scanned; a file
+that a caller named walked as a folder; the walk not handed the
+rights; nothing left out; a scan that stops four folders down, and one
+that goes a folder below the bound; a start that is held given the
+code of a request that is wrong, and a path that is written wrongly
+the code of one at which nothing is; a held start told in the words
+for what is neither a folder nor a file; and on Linux: a pipe opened
+to be asked what it is, a link at the end of a path not gone through,
+an opening that waits for a holder, one that calls a start which it
+would have to wait for a failure, a folder that was opened handed on
+as a file, the look before the opening deciding what a start is, and
+the opening without the word that keeps a terminal from becoming the
+service's own.
+
+Seventeen made a test fail. The eighteenth is that last word: it
+matters only if a terminal is put at the path between the look and
+the opening, and no test here has a terminal to put there. One of the
+seventeen made no test fail at first. With the look deciding what a
+start is, and not what was opened, everything passed, because nothing
+in the tests put something else at the path between the two. The
+opening got a place where a test can do that, and the test above.
+
+Four more were made for what [the review of this
+half](ROADMAP.md#the-second-half-of-the-third-step-as-built) asked
+for, and each made a test fail: a scan that was told to stop opening
+every start all the same, and one that opens nothing when it was told
+before it began; what the system calls a wrong question given the code
+of a wrong request; and a question that what was opened does not
+answer told in the system's words alone.
+
+The list is at 253 with these and with four for the two pieces of the
+engine before them, which each made a test fail: three for the rights
+in the walk, and one for a start that is a file. 249 of the 253 make a
+test fail. One more change could be made on Windows only, and was not:
+that the service asks for a start by the path as its caller wrote it
+and not in the exact form. On Linux the two are the same path.
+
+One run of these changes showed a fault in a test, and not in the
+code. The lease test of the first half failed once, and not again in
+seventy runs of the same tests. Linux gives a lease for writing only
+while nobody else has
+the file open. A test that starts a program makes a copy of the test
+process first, and until the program has taken the copy's place, the
+copy holds everything that was open in the process at that moment,
+also a file that another test has just closed on another thread. A
+small program showed it: a lease asked for while such a copy lives is
+refused, and given once the copy is gone. The helper of the tests now
+asks again for up to two seconds.
+
+**Not tested.** A path on another computer, by a letter of the
+caller's. The reviewer tried the opening of a start, the listing
+through it and an opening by name from it over a share of the same
+computer, and all three worked; no test here has a share, and a second
+computer was not tried by anybody. A hold in a scan with a real second user's rights: the tests of
+the installed service hold nothing, and the tests that hold something
+hand the scan rights that change nothing. A file that is slow to read
+once it is open. What a resident antivirus does to these tests on a
+computer that has one: on CI no file was found held, and the test of a
+start on Windows asks again for a while if a new file is. And nothing
+of Windows' side is among the changes to the code, which are run on
+Linux.
+
+Of the stick and the disc: a stick, a card or a disc itself. The disks
+of the test are files that Windows attaches, and its discs are images.
+Such a medium on a Windows 11: CI's Windows is a Server. A scan there
+with a second user's rights taken on, and one by the installed
+service: the service of the test is in memory and scans as the test,
+which is an administrator. And ReFS, the file system that Windows 11
+has for a developer's drive: the trial made a disk with it on CI's
+runner, it answered the first question as the disk of Windows does,
+and a scan went through from a folder, from one file and from the top
+of the disk, where the folder that Windows keeps for itself was closed
+to it; but no test of this branch has such a disk. A share of a disk
+with one of the four file systems, and a file system of another
+maker's that contradicts itself: nobody had either.
+
+### Who signed a file, in a scan on what is open
+
+[The fourth step](ROADMAP.md#the-fourth-step-of-it-as-built): the check
+of who signed a file is handed the file that the scan read, still
+open, and goes by that. What is tested is what each scan hands to the
+check, what the check does with an open file, and on Windows what the
+second opening of a file is.
+
+**What a scan hands to the check.** A stand-in for the check notes
+what it is handed, reads the file through the opening that it got, and
+holds the digest of what it read against the one that came with it.
+
+- The engine, `tests/trust.rs`: a file that a session opened by its
+  path comes with that path; a file that was handed to the session
+  open comes with no path; and nobody is asked about bytes in memory.
+  A whole scan by paths hands over each file's path.
+- The walk on what is open, `tests/walks.rs` of the service, in each
+  of the three kinds of scan: handed rights, it hands them on with the
+  path; with the program's own rights that are its user's, the path
+  and no rights; with the program's own and nobody to say that, no
+  path. Each for a file that is read at the first try, for one that
+  is held and read at the second, and after a worker began anew
+  because a detector had a fault.
+- Through the service, `tests/starts.rs`: a service that scans with
+  its callers' rights hands the check those rights and the path, and
+  one that scans as itself hands it the path. No scan that a caller
+  asks for goes by no name.
+- Where the service says whose a scan is, in its own tests: with the
+  settings of the installed service a caller's scan reads with that
+  caller's rights or there is no scan, whatever the connection hands
+  over, and it is never said to read with the service's own; with the
+  settings of the service in a terminal it reads with the service's
+  own, which are its user's.
+
+**The check, with a stand-in for Windows.** In the trust crate, on
+every system. The stand-in opens a file once more through the link
+that Linux keeps to an open file, which gives an opening with a place
+of its own, and elsewhere as a second handle to the same opening.
+
+- *The file that was read, whatever its path leads to.* A signed
+  program is read, then given another name, and a program that nobody
+  signed is put under the first name. The check through what is open
+  finds the signature. The check by the path, which is how a scan
+  checked before, finds that the file changed.
+- *Nothing is opened at the path.* On Linux and the like: after the
+  file was read, its path is given to a pipe, and a program waits to
+  write to that pipe, which it can from the moment that anybody opens
+  it to read. The check answers, by the path and by no name, with a
+  signature and without, and the program is still waiting.
+- *By no name, no package.* A script and a library in a package's
+  folder, of which the package's signature holds. By their paths the
+  package vouches for both. By no name it is not asked, the route
+  says that no package was looked for, and so does the reason for
+  which nobody vouches. The same through a scan of the engine: a file
+  that the engine opened by its path is clean, with its finding on
+  record, and the same file handed over open is reported, with those
+  words.
+- *The rights.* For a scan that was handed rights, the second opening
+  is made with them on, Windows is asked with the program's own, and
+  rights that cannot be taken on are not replaced: the file is not
+  opened once more, and the answer says why. A file's package is found
+  and read with them, and not kept for the next check, as before.
+- *A file that cannot be opened once more.* The stand-in refuses as
+  Windows does for a file that is held. The answer is that the check
+  could not be made, in those words, no route was tried, and Windows
+  was not asked. The check by the path of the same file is another
+  matter, and goes through.
+
+**Windows itself.** Four tests in the one module that calls Windows,
+two beside the other tests against Windows, and one in the service.
+They were written without a Windows to run them on. From their first
+run on CI, in the run of `eca7a53`:
+
+```text
+9 signatures, each asked about under three names with the same answer: cmd.exe in a catalogue, whoami.exe in a catalogue, notepad.exe in a catalogue, ntdll.dll in the file, ntdll.dll in a catalogue, explorer.exe in the file, explorer.exe in a catalogue, pwsh.exe in the file, dotnet.exe in the file
+the signature in ntdll.dll, asked about under names with other endings: checked.exe: holds; checked.dll: holds; checked: holds; checked.txt: holds; checked.msi: holds; checked.ps1: holds; checked.js: Invalid { why: "the file was changed after it was signed (Windows error 0x80096010)" }; checked.vbs: Invalid { why: "the file was changed after it was signed (Windows error 0x80096010)" }
+```
+
+That is the test of the names: files of Windows whose signature holds
+under the check's own name are asked about under a path that is not
+there and under the path of a file that nobody signed, and the answers
+have to be the same; and a file that nobody signed is asked about
+under the paths of all of those, and must be valid under none. The
+line about the endings is printed and not judged. It is why the check
+tells Windows a name of its own choosing.
+
+```text
+a file that a program has mapped to write to, with no handle to it: not opened: The process cannot access the file because it is being used by another process. (os error 32); with the mapping taken away: opened after 69µs
+a file that was removed while a scan has it open: opened
+```
+
+Those two are printed by the test of what the second opening is. What
+it asserts is in the list of the fourth step: the same file, a place
+of its own, readers beside it and nobody else, refused where somebody
+could already change the file, the file that was read and not the one
+that has its name, and refused once reading was taken from everybody.
+The file that was removed while a scan has it open is not judged:
+opened, it has to be the file that was read, which it was.
+
+```text
+a file that a scan has open, and that a program then holds open to remove it, shared with readers, to be told before anybody else gets it: opened once more: not opened: The process cannot access the file because it is being used by another process. (os error 32) in 48.5µs; Windows had told the holder by then: false; the usual opening: still waiting after three seconds: true; Windows had told the holder by then: true; opened once more while the usual opening waited: not opened: The process cannot access the file because it is being used by another process. (os error 32) in 111.5µs; when the holder let go, the usual opening: opened after 3.1045124s
+a file that a scan has open, and that a program then opens for what is known of it only, to be told before anybody reads or writes: opened once more: not opened: another program holds the file back, and the check does not wait for that in 76.4µs; Windows had told the holder by then: true
+a file that a program holds, having been alone with it, opened beside the holder for what is known of it only: Windows had told the holder by then: false; opened once more from there: not opened: another program holds the file back, and the check does not wait for that in 129µs; Windows had told the holder by then: true
+```
+
+Three ways in which a program holds a file. The first two are taken
+after the scan opened the file, as a program would that wants the
+check to wait, and for the first the test fails if Windows does not
+give the hold. The usual opening by the path is the control, on a
+thread of its own that nobody waits for without a bound. The second is
+tried and may be given or not, since it was known from one Windows 11
+only; CI's Windows gave it. The third is one that Windows gives for
+certain, taken while nobody else has the file open, and it is where
+the test asserts what the second opening does with the one answer of
+Windows that comes with an open file and means "not yet": the opening
+is closed unread, and the file is said to be held.
+
+```text
+a copy of C:\Windows\System32\ntdll.dll that was read and then given another name, with a file that a program holds put under its first name: checked through what is open, by its path: Trusted { publisher: "Microsoft Windows", route: Embedded }; by no name: Trusted { publisher: "Microsoft Windows", route: Embedded }; Windows had told the holder by then: false; the file at the path, opened by the path: opened after 1.104652s; Windows had told the holder by then: true
+```
+
+The whole check, with the list of publishers that is built in. What
+is asserted is that Windows finds the signature in the file by both
+ways, that a package was looked for by the path and not by no name,
+that Windows did not tell the holder of the file at the path, that the
+control did reach it, and that with another digest than the file's the
+answer is that the file changed.
+
+The two tests beside the others ask about files of Windows through
+what is open and by no name, and hold each route's answer against the
+check by the path: the same, but for the package, which was not looked
+for. And for a text file and a program of the signed test package: by
+their paths the package's signature is found for them, and by no name
+the reason for the program is "no signature was found in the file or
+in a catalogue of Windows; a package was not looked for, because this
+scan goes by no name", and for the text file "the file is no Windows
+executable, and a package was not looked for, because this scan goes
+by no name; signatures of other files are not looked for".
+
+And in the service, a scan as the service makes them with the real
+check, in each of the three kinds, from the run of `920089b`:
+
+```text
+a scan as the service makes them, with the program's own rights and by no name: a copy of a library of Windows: Trusted { publisher: "Microsoft Windows", route: "embedded", detail: "signed for Microsoft Windows, found in the file itself" }; a text file: NotTrusted { reason: "no_signature", detail: "the file is no Windows executable, and a package was not looked for, because this scan goes by no name; signatures of other files are not looked for" }
+a scan as the service makes them, with the program's own rights, which are its user's: a copy of a library of Windows: Trusted { publisher: "Microsoft Windows", route: "embedded", detail: "signed for Microsoft Windows, found in the file itself" }; a text file: NotTrusted { reason: "no_signature", detail: "the file is no Windows executable and no package vouches for it; signatures of other files are not looked for" }
+a scan as the service makes them, with rights that it was handed: a copy of a library of Windows: Trusted { publisher: "Microsoft Windows", route: "embedded", detail: "signed for Microsoft Windows, found in the file itself" }; a text file: NotTrusted { reason: "no_signature", detail: "the file is no Windows executable and no package vouches for it; signatures of other files are not looked for" }
+```
+
+The scan opens each file by its one name from an open folder, in the
+layer below, and the check has Windows open that file once more from
+there. Both files have a finding that gives way: the detector is a
+stand-in that finds something in every file. That the copy is trusted
+in the end is asserted on a machine for tests only, since it takes an
+answer about revocation; everywhere, the check has to have got as far
+as an answer of Windows'.
+
+
+**Changes to the code.** Sixteen were made on Linux to see whether a
+test fails, and each did: a file that was handed over open gone to by
+its path whatever the scan is; a file that the scan opened by its path
+checked by no name; a scan with rights handing its check the path and
+no rights; a scan for its user going by no name, and one that nobody
+vouches for going by names; a session that forgets which of the two it
+is; the service in a terminal scanning as one that nobody vouches for,
+and a caller's scan said to be the program's own; the second opening
+made with the program's own rights; the file opened by its path where
+the check has one; a file that cannot be opened once more checked
+through the scan's own opening, and such a file counted as one that
+nobody signed; by no name, the answer saying that no package vouches,
+and the route saying that it found nothing; a package looked for with
+the program's own rights; and what was scanned not compared with what
+is checked. Two of the earlier list changed their text with this step
+and were made again in the new one, and each still makes a test fail:
+the walk telling its sessions nothing of whose scan it is, and the
+service not handing the walk the rights of the scan.
+
+One more had been made for the report of a scan that is cut short
+while its starts are opened, which names every path that was asked
+for: with only the opened starts named, two tests fail. With that one
+and these sixteen the list is at 270, and 266 of them make a test
+fail.
+
+**Not tested.** A second user's rights at the second opening: the
+test takes the right to read from everybody and shows that Windows
+asks anew. A share. A program of a real second user that holds a file
+in a scan for a caller. Windows' side of the changes to the code,
+which are run on Linux: that the second opening shares the file with
+readers only, that it is told not to wait, and that an opening which
+comes with "not yet" is closed, are each asserted by a test on Windows
+and were not taken out to see it fail. And what a resident antivirus
+does to these tests on a computer that has one: where a test's own
+file has to be opened once more, it asks again for up to two seconds.
+
+### One scan by paths
+
+The step after the fourth, in
+[ROADMAP.md](ROADMAP.md#after-the-fourth-step-one-scan-by-paths). The
+engine's scan by paths could still read with rights that it was handed
+and leave folders out by where they are. Only tests used that, and it
+was taken out. No test was dropped for it: each tests a rule of the
+engine, and went to the walk that carries the rule out from then on.
+
+| Tests | Before | Now |
+|---|---|---|
+| The engine's `tests/rights.rs`: 5 before, 4 now | A scan by paths that was handed the stand-in for the rights | The same scans on what is open. How often the rights are on changed with the walk, and each count was worked out anew: "the engine's seam", under [the service](#the-service). The fifth test, that a scan ends before it starts if the rights cannot be taken on, is the service's now, because the service opens what a scan starts at: its `rights_that_cannot_be_taken_on_end_the_scan_before_it_looks_at_anything` had the first half and got the second, a path at which nothing is |
+| The engine's `tests/places.rs`: 20 | A scan by paths that left folders out | A scan on what is open, through one helper and two calls. Not one expectation changed: which folders are asked where they are and in which state of the rights, what is left out, and what is counted |
+| The service's `tests/walks.rs`: 8 of its 21 | Seven held the walk on what is open against a walk by paths that was handed the same folders to leave out; in the eighth a walk by paths with rights was the control | Four compare with `Scanner::scan` where nothing is left out, and assert what is left out by its numbers. Three stand on the numbers that they asserted before as well, and were renamed, since no second walk is in them. The control is below |
+| The engine's `tests/scan.rs`: 1 more | | A scan on what is open that is stopped while it reads a file, below |
+
+**A tree for the engine's tests.** A scan on what is open asks a tree
+for the folder or the file of one name in a folder that is open. The
+service's tree asks the system for exactly that, and is tested where
+it is. The engine's tests of its own rules need no more than a tree
+that gives the right file for a name, so `tests/common/mod.rs` has the
+plainest one that runs on every system: it remembers the path of every
+folder that it opened, by which folder that is, and opens by that path
+and the name. It says of itself that it is no tree to scan with. What
+it opens is what a path leads to at that moment, which is what a real
+tree is there to get away from.
+
+**How the control hits its moment.** What is put in the way between a
+listing and an opening is read by a scan by paths and not by a scan on
+what is open, and the first half of that sentence is the control:
+without it the test could not tell a walk that is not led away from a
+link that leads nowhere. The control used to be a walk by paths with
+rights, which a test could count the takings of, and the third taking
+was the moment. A scan by paths takes none now. Two things of every
+scan are a test's to hang something on, and together they are that
+moment:
+
+- *After the listing.* The folder has a thing in it that is not read:
+  a socket, or on Windows a file that is marked as one whose content
+  is not on this disk. The thread that lists says so itself, and the
+  scan's observer hears it. So the listing has come to the folder.
+- *Before the opening.* The scan has one reader, and a detector of
+  the test's is asked to set itself up before that reader takes its
+  first file. No file is open yet.
+
+There the test waits for the first, moves the folder away and puts a
+link where it was. Then the reader opens its first file: by its path,
+which now leads to the file behind the link, with a finding; or by its
+name from the folder that was listed, which is the file that was
+listed. The scan by paths reported one file and one finding, the scan
+on what is open one file and none, each with the one thing that is
+not read.
+
+A first version of the control stepped in when the first of two files
+in the folder had been read. A detector is shown a file while that
+file is open, and the control was changed before it ran on Windows, on
+the belief that Windows moves no folder with an open file below it.
+The reviewer then tried that on a Windows 11, on NTFS:
+
+| What was open | Whether the folder was given another name |
+|---|---|
+| A file in the folder: for reading and shared for reading, writing and removing; for its attributes only; for reading and shared for reading only. A file one folder deeper. A folder below | No, "access denied", in each of four ways to ask for the new name, two of them by the newer rules that Windows calls POSIX semantics, and on two disks. Yes as soon as the file was closed |
+| Nothing; or a file that was opened and closed again | Yes |
+| The folder itself, shared for all three | Yes. Without sharing for removing, no: "in use" |
+| A listing of the folder by its path that is under way | Yes |
+| A file in it that is only mapped, with no opening left | Yes |
+| A file in it that was opened by a second name outside the folder | Yes: what counts is the name that it was opened by. The same file, opened by its name in the folder: no, "access denied" |
+
+The last three rows, and what is said of the folder itself without
+sharing for removing, were tried on one disk and in three of the four
+ways. So the first version would have failed. The control as built
+moves a folder with nothing open below it, and the tries that it makes
+for the new name are there for another program that has a file of the
+test's open for a moment, as a resident antivirus can. He tried as an
+administrator. Not tried by him: ReFS, FAT, a share, a user who is no
+administrator, and a Windows Server. CI's Windows is a Server, and it
+ran the control as built.
+
+On Linux the control held in 80 runs of 80, and the file's tests in 15
+of 15. The Windows half was written where it cannot run, and
+type-checked there: the engine's own test files for the first time,
+in a package beside the repository that has the same files without a
+crate that the engine's benchmarks need, which builds a piece of C for
+the system that it is built for. Its first run on Windows was the run
+of `b4d34ac` on CI: the control, the engine's tests that moved and run
+there, fifteen of what is left out and four of the rights, and the
+test of a scan that is stopped, below. All passed, with 981 tests on
+Linux and 1063 on Windows, as many as before on each: one test moved
+out of the engine, and one is new.
+
+**A scan on what is open that is stopped while it reads.** A reader of
+the walk on what is open was set up through the set-up of a reader of
+the walk by paths, and the flag that stops a scan came with it. The
+test of the walk by paths covered that for both: a gigabyte that was
+never written, one reader, and a scan that is stopped a tenth of a
+second in leaves the file, neither scanned nor skipped. Set up apart,
+the reader on what is open had no test of it, which a change to the
+code showed. It has the same test now, over the stand-in tree.
+
+**The changes to the code** that were made to see whether a test
+fails, twenty-one for this step. Each fails a test:
+
+| How many | Of what | What fails |
+|---|---|---|
+| 6 | The fourth step's changes of what a check is told about names, written anew: a reader kept two things for that, and keeps one | The tests that hold what a check is handed, in the engine's `tests/trust.rs` and `tests/rights.rs` and the service's `tests/walks.rs`. Not counted again |
+| 2 | The set-up of a reader on what is open, which this step wrote: it is not told the folders to leave out; it does not hear that the scan was stopped | Sixteen of the engine's `tests/places.rs` and four of the service's `tests/walks.rs`; and the new test in `tests/scan.rs`. The second went through every test before that one was added. New to the list |
+| 3 | The scan by paths where its code stands now: it does not ask whether a path is there; it runs with nothing to scan; its reader does not hear that the scan was stopped | Tests of the first phase, in the engine's `tests/scan.rs` and `tests/archives.rs`. Not counted |
+| 10 | The walk on what is open, a reader and the rights, run against the engine's own `tests/places.rs` and `tests/rights.rs` alone. A start in a folder to leave out is walked; every folder is asked where it is; a start, or a folder, whose place is not told is not counted; a file in a folder to leave out is read; a file with a second name is not counted; folders are listed, or a file is opened, with the program's own rights; rights that cannot be taken on are done without, at an opening and at the listing | Between one and nine of the tests that were moved, for each. Run to see that those tests have teeth by themselves, and not counted |
+
+And every earlier change of the walk on what is open and of where a
+scan of the service starts that still applies was run again, against
+the tests as they are now: 66 of them. 65 fail a test. The one that
+does not is the word that matters only if a terminal is put at a path
+at the right moment, [above](#where-a-scan-through-the-service-starts),
+which no test failed for before either. With the two that are new the
+list is at 272, and 268 of them make a test fail.
+
+**Not tested.** Windows' side of every change to the code above: they
+are run on Linux. What the stand-in tree of the engine's tests does on
+a file system other than those of the two systems of CI. And the
+control's link is made after the listing has named the thing that is
+not read, which says that the listing has come to the folder and not
+that it has left it: the test asserts what the scan read and what it
+found, and not how many links the scan counted, because a listing of
+the folder above can come upon the new link or not, by how its system
+lists a folder that changes.
+
+### The way to a file's package, tried
+
+A trial, and no test of anything that is built. The layout of the
+scheduled scans has a way for a scan that goes by no name to a file's
+package all the same
+([ROADMAP.md](ROADMAP.md#the-third-pieces-fourth-step-as-laid-out)):
+the open file is asked where it is, the folders on that way are opened
+from the top of the volume one name at a time, and the two files of a
+package are asked for from the file's own folder upwards. Two things
+about it were CI's to show before any of it is built, and the trial is
+what was written to show them. It has two halves, because one of the
+two things is whether the installed service may open those folders,
+and an administrator in a terminal has not tried that for it.
+
+| Half | What it does | What it asserts |
+|---|---|---|
+| As whoever runs the tests: one test in the service's code for places | The way is written down once, with every opening told by the right that was asked for and by what Windows said in its own number. It is held against folders of the test's own on every Windows, and on a machine for tests against the packages that Windows itself names | For the folders of its own: a file in no package, and a file in a folder that is named like a package's and has neither of the two files, end in "no package" and not in an error; a folder with one of the two files is no package, also when a folder there carries the other name; a folder with both is found from the folder itself and from two folders below it; and of two such folders the nearer one is the package. For the real packages, nothing: what Windows answers is what the trial is run to learn |
+| With the rights of the installed service: `tests/way_to_a_package.rs` | The service looks at a folder of a caller's choosing with its own rights in one place, its list of what scans leave out, and it goes to such a folder as the way goes: from the top of the volume, one name at a time, with the right that is asked on the way. The trial installs the service, names a folder below a package to the list, prints what the service says of it next to what the test sees by the folder's path, and takes it back | That the service says of a folder of the test's own that it is left out, which is what the reading of its answers stands on. Of the packages, nothing |
+
+That this Windows has no package, or none in the folder of the Store's
+apps, is an answer of its own in both halves and is printed as one, so
+that an image without packages does not read as a way that works.
+
+**What CI's Windows said**, in the run of `6f33ee1`. It is a Windows
+Server, and the first run on any Windows of both halves was the run
+before it, of `aef75a0`, which took the first three packages that
+Windows named: all three apps of Windows itself, in its own folder.
+The trial was changed to take packages in the folder of the Store's
+apps first, since that is the folder that is closed in a way of its
+own. The two runs after it, of `463f5f7` and of `d5c13fb`, were one on
+a machine of each kind of disk, and the trial printed the same in
+both, line for line but for the name of the test's own folder. Between
+`6f33ee1` and those two the trial was changed to ask 32 folders and to
+go on past a folder that carries one of the two names, and none of its
+lines about the real packages changed with that.
+
+- Windows names 50 folders of packages, and each has both files as the
+  test sees them by their paths. 13 are in the folder of the Store's
+  apps, which the test could list by its path: 26 names. 37 are
+  elsewhere.
+- As whoever runs the tests, an administrator of the runner: 8 files
+  in 4 packages, 3 of them in the folder of the Store's apps, of each
+  a file in the package's own folder and one a folder below. For all 8
+  the way came to a package, and to the folder that the path says. Every folder on
+  the way was opened for `0x00100080`, which is to be told about it
+  and to wait for the answer, and Windows said `0x00000000` to each.
+  The file's own name, opened from its folder, was the open file by
+  its number. The two files were asked for `0x00100081`, which adds
+  reading: `0xc0000034`, no such name, in a folder that has none, and
+  `0x00000000` in the package's own.
+- With the rights of the installed service, which runs as the system
+  and keeps two of its privileges, to pass through folders and to act
+  for a caller: of a folder below two packages in the folder of the
+  Store's apps, and below one elsewhere, the service said "left out"
+  each time. So it came to each one name at a time from the top of the
+  volume, through the folder of the Store's apps and the package's
+  own. It listed each as well: it said of each that no folder was
+  below it, which it says only of a folder that it has listed itself.
+
+**What the second half changes on the machine.** It installs the
+service, as the test of the installed service does. And a folder that
+is named to the list is given a mark by its file system if it has
+none, by which the service knows it again, and the mark stays when the
+folder is taken back. So one folder below each of at most three
+packages keeps a mark. It runs only where a machine says that it may
+be changed, which is CI's runner; the kit for the virtual machine does
+not carry it, and on a person's computer neither half asks Windows
+which packages it has, because that list says what is installed there.
+
+**Not shown by it.** The two files of a package opened with the
+service's own rights: the list looks at folders. The review of the
+trial read the access lists on a Windows 11 for that, as an
+administrator: the system's account has every right to the folder of
+the Store's apps, to the 255 folders in it and to the 492 files of the
+two names in them, with no entry that takes one away. That is read,
+and not opened as the service. What Windows said to
+the service folder by folder: the service's answer is that it came to
+the folder, and a refusal would have come with the error that Windows
+gave and not with its number. A signature or a list of a package's
+files checked on this way. A file with more names than one, and a
+package whose folder is a link: CI's Windows was not looked through
+for either, and the review of the layout tried both on a Windows 11.
+And an app of the kind that a person installs: the three packages that
+were tried in the folder of the Store's apps are libraries that apps
+share.
+
+### What of the service is not tested
+
+- **Ctrl-C on Windows.** Where a test can send Ctrl-C it does, as a
+  signal, to the service and to `warden service scan`. Windows has no
+  signals, and a console's Ctrl-C cannot be sent to one program from a
+  test without reaching the test as well. It is the same handler on both
+  systems, and on Windows it is tried by hand.
+- **The installed service anywhere but on CI.** It has run on the
+  hosted Windows runner. It has not been through a restart: that
+  Windows starts it by itself with the computer is in its registration
+  and has not been seen. The kit for the virtual machine is written
+  for that and [rehearsed on CI](#the-kit-for-the-virtual-machine-rehearsed);
+  the run itself has not been made.
+- **An ordinary program of an administrator's.** The second user of
+  the tests has no administrator's rights at all. The kit's caller
+  without them is an administrator's program with the group switched
+  off, at the high level. What Windows starts for an administrator who
+  has not asked for the rights, at the medium level, has not called in
+  any test. For the service it is a caller without the rights like the
+  other two.
+- **Most of what only an administrator may ask.** The criterion asks
+  that a caller without administrator rights is refused every request
+  that takes them. Two such requests exist, to change a setting and to
+  read who changed one, and [both are shown](#the-settings-with-two-real-users).
+  The others come with the exclusions, the schedules and the
+  quarantine. So that clause is shown in part, and is not counted as
+  met.
+- **The power going in the middle of a change.** That a setting is the
+  old one or the new one rests on the file system replacing a name in
+  one step. What is tried is what such a moment leaves: a new file
+  beside the old one that is half written changes nothing, a last line
+  of the record that was cut off does not take the next one with it,
+  and a service that was ended right after it answered has the setting
+  when it is started again. A computer was not switched off for it.
+- **A file of the state that is only busy.** That the service tries
+  again, then goes on with the defaults and refuses changes, is tried
+  with a folder where the file should be and with a look at the file
+  that fails. A backup program that holds the file on a real Windows
+  is not.
+- **A disk that is full.** A change whose file cannot be written is
+  refused, which is tried with a folder in the way of the new file. A
+  change that was made and cannot be written to the record is counted
+  and said to be missing there, which is tried with a change whose
+  line is too long for the record: a caller with a name of three
+  thousand characters, which no system gives a user. A write that the
+  disk refuses takes the same way through the code from there on, and
+  is not tried. Neither is a disk that has no room.
+- **A line that is written and cannot be written through, and a file
+  of data whose last line cannot be closed.** The first is logged and
+  not counted as missing, the second is an error where a log goes on.
+  Both need a disk that fails at that moment, and neither is tried.
+  The same goes for the lines of the history.
+- **The power going while a scan runs.** The line about a scan's
+  start is written through before the scan begins, and the test sees
+  it in the file at that moment. What is tried from there is a
+  program that is ended from outside in the middle of a scan. A
+  computer was not switched off for it.
+- **A fault that takes a scan down.** A scan that leaves without an
+  end is given one that says so. That is tried by leaving in that
+  way, in a unit test. No scan was made to fail like that.
+- **Many callers that ask for the history at once.** That only four
+  are answered at a time is tried with the count set by the test.
+- **A file of the history that is in the way, or marked read-only, on
+  a real Windows.** What the service does with a file that it can
+  neither look at nor move is tried in memory, with a look that
+  refuses. The files of the settings, the record and the log were
+  put in the way on CI's Windows; those of the history were not, and
+  neither was one of them marked read-only. The code that deals with
+  both is the one that the record uses.
+- **A clock that was set back between two runs of the service.** The
+  order of scans across the two files goes by their names, which
+  begin with the moment at which the service started. That each
+  file keeps its own order then is tried with names that the test
+  makes up.
+- **A record that is full while the one before it is in the way, on a
+  real Windows.** That it grows on and says so is tried in memory, with
+  a stand-in for the file that cannot be moved. On CI's Windows the
+  record before the current one was left and named, and the current
+  one was not filled.
+- **A folder that does not let the service delete what is in it.**
+  That a new file can take the place of one that refuses the system
+  was seen in the service's own folder, where the system has every
+  right. The review tried the other side on another Windows, and the
+  new file was refused there. CI has not, and the service's folder is
+  made with that right and looked at each time the service starts.
+- **A file that cannot be looked at when the service starts, for a
+  reason of the moment.** The look is tried five times in a second.
+  After that the settings are the defaults with changes refused, and
+  the record of changes is not kept, each for that run and with a
+  note. Only the opening of the record is tried again later. Another
+  program that holds a file on a real Windows for longer than that
+  second, in a way that keeps the look out too, has not been tried.
+- **A settings file of an older layout.** There is one layout so far.
+  That a newer one is left alone is tried; reading an older one comes
+  with the first change of the layout.
+- **The folder of a service in a terminal on Windows.** The folder
+  that `--state` names is taken as it is found. Who else can write to
+  it is the user's to see to, and the program does not look.
+- **A user who is not logged on at the computer.** The installed
+  service's pipe lets in the users who are logged on at this computer,
+  and administrators. A program that runs for a user who is not, a
+  scheduled task for one, is to be turned away by Windows at the
+  opening. The second user of the tests is logged on the way a person
+  at the keyboard is.
+- **A folder for the state that a user made first.** That such a
+  folder is not used is tried with a folder in the test's temporary
+  folder. In the place itself, with a second user making the folder
+  before the installer runs, it is not.
+- **An installed rule bundle.** The service reads a signature database
+  from its folder in the test. A rule bundle takes the same way, and a
+  bundle that is no bundle is to stop the service with its number 2.
+  Neither has run.
+- **The service in a terminal and another user.** Its pipe is for its
+  owner only. That another user is turned away there is not shown, and
+  neither are two cases between a user's programs with an
+  administrator's rights and without: a service that was started with
+  them is to turn away the same user's programs without them, and what
+  a service without them makes of a caller with them is not known.
+  Windows keeps what describes a program closed to others, and the
+  machines of the tests run everything with those rights switched on.
+  Both are for the virtual machine.
+- **A drive on another computer.** A scan as the caller of a letter
+  that the caller gave to a share is not tried.
+- **A service that Windows does not let act for others.** Windows then
+  hands it less than it asked for and reports success, by Microsoft's
+  own account. The service asks what a thread was really given the
+  first time, and takes less than was asked for as a failure. The
+  installed service keeps the privilege that this takes, and no
+  machine of the tests has a service without it, so that check has
+  only ever said yes.
+- **A file whose opening is held up** by its owner, which stalls the
+  thread that opens it.
+- **A caller on another computer**, which the pipe is created to turn
+  away.
+- **A file that really is on another computer.** That such a file is
+  not asked where it is, and so is never left out, is tried with a
+  folder of the computer's own that is reached through its own share.
+  A second computer was not there, and neither was a drive letter
+  that a user gave to a share.
+- **A number that comes round again.** An entry is known by its
+  folder's number, by who owns the folder and by its mark, because a
+  file system may give the number of a folder that is gone to a new
+  one. No test of Warden's makes that happen, and the design does not
+  rest on it being hard. The review of the step steered which number a
+  new folder gets, on a Windows 11 of its own, and did not run the
+  whole round. What is tried here is what the service does with a
+  folder that has the number and another owner, or the number and the
+  owner and another mark or none, with a stand-in that says so; and on
+  CI's Windows, that the owner and the mark of a folder are read, and
+  that a folder which the second user makes where another was is not
+  the one that was named. That one has another number as well.
+- **A folder that was made to have the number, the owner and the mark
+  of one that is gone**, on a real system. What the service does with
+  such a folder is tried with the stand-in: within the time between a
+  folder going and the next look it counts as the one that was named,
+  and after that look no entry is left for it. Nobody made one on a
+  Windows.
+- **A mark that is carried by a user without an administrator's
+  token**, on CI. The review tried that on a Windows 11. CI tried it
+  with an administrator's token and without the right to restore
+  files.
+- **A file system that gives its folders no lasting number, or keeps
+  no mark for them, on a real Windows.** That a folder on one is
+  refused is tried with a stand-in that says so, and for the number
+  with the real thing since [the test of a stick and a
+  disc](#where-a-scan-through-the-service-starts): a folder on a disk
+  with FAT32, on one with exFAT and on two images of a disc. A file
+  system that gives the number and keeps no mark was attached to no
+  machine of this branch's tests. ReFS is one: the trial on the
+  branch of the fourth piece made a disk with it on CI's runner, and
+  in its run of `62096e1` the service refused a folder there with "its
+  file system (ReFS) keeps no mark for a folder". That is the file
+  system of a developer's drive on Windows 11, and what the roadmap
+  has said of it since the mark, by Microsoft's description: nothing
+  on such a drive can be left out. A drive that can be taken
+  out: the sentence about one is tried with a stand-in, and CI's
+  Windows said of its own disk how it is connected.
+- **A drive that is away, on a real system.** That its entry rests and
+  stays is tried with the stand-in, and on CI's Windows with a volume
+  that Windows has no name for. No drive was taken out of a machine of
+  the tests.
+- **A whole drive, the folder of Windows and the users' folders, named
+  for real.** What is said about each is tried with places that the
+  test gives those names. That Windows says where its own folder and
+  the users' folders are was seen on CI. Nobody named `C:\` or
+  `C:\Windows` at the installed service.
+- **Two volumes.** A place is compared by its volume first. Every
+  folder of the tests is on one volume, and the same names on another
+  are tried with places that the test makes up.
+- **A list of folders that is in the way.** The code is the one that
+  the settings use, with the list's words, and no test has such a
+  list. A list that cannot be written is tried for the one change that
+  the service makes by itself: the entry that could not be taken out
+  stays and rests.
+- **A link further up, made without any right.** A junction at each
+  name of a place is tried on every Windows, and takes no right. The
+  link that leads to a pipe is a symbolic link, and making one takes a
+  right that CI's runner has. A way to a pipe that takes no right,
+  through the names that Windows keeps for its own objects, is known
+  to the review and was not tried. The opening does not depend on the
+  kind of link: it stops at any name whose mark says that it stands
+  for another.
+- **A folder that a cloud service fills in, on the way to a place.**
+  Its mark does not say that it stands for another name, so the way
+  goes into it. That is read from Windows' description of such marks.
+  No such folder was at hand.
+- **A program that holds a folder of the way back.** Each opening is
+  told not to wait for such a program, and what Windows then answers
+  is taken as no answer, so that the entry rests. No test has a
+  program that holds a folder back, and what Windows really answers
+  there was not seen.
+- **A folder on the way that refuses the service even the question
+  what it is.** A folder on the way that gives nobody the right to
+  pass through is passed, and tested. One that refuses the service's
+  account to be opened at all, for its attributes, would by how
+  Windows describes its checks leave the entry resting, where a whole
+  path goes through. No test has such a folder on the way: the one
+  that is closed to whoever asks is at the end.
+- **A program that Windows does not let pass through folders.** The
+  way name by name leans on that privilege, as a whole path does.
+  Every program has it unless somebody took it away, and the installed
+  service keeps it by its registration, which its test asks for. A
+  service in a terminal whose user had lost it was not tried.
+- **A drive that arrives between two looks.** That "nothing is there"
+  has to be said twice is tested by itself. The one line on each
+  system that puts its look through that rule is not: a change that
+  takes it away makes no test fail, because no test can make a drive
+  arrive at that moment.
+- **Another medium under a volume's name, on a real system.** What the
+  service does then is tried with a stand-in that says so, and what
+  Windows says of a volume's serial number is asked of a real volume.
+  No card reader was at hand, and that Windows keeps a card reader's
+  name for whatever card is in it was read by the review from how such
+  names are kept on a machine of its own. The same goes for a volume
+  that was made anew, and for a volume without numbers under the name
+  of one with them.
+- **The look at the start, as the programs take it.** The call is
+  tested, and that a service which starts opens no folder before it.
+  That the two programs make the call on a thread of its own once they
+  listen is read and not tested: no test waits for that thread.
+- **Two looks at once.** Two scans that start together both see an
+  entry that is over, and the second finds it gone from the list when
+  it comes to take it out. That is how the code is written, and no
+  test starts two scans at that moment.
+- **How long the look below a folder takes.** Its bound on folders is
+  tried, with small numbers. Its bound of three seconds is not, and
+  neither is a folder that takes long to open.
+- **A folder that is swapped while a scan runs, on a real system.**
+  That a folder which should lie in one to leave out, and does not, is
+  walked is tried with the engine's stand-in. That the look at the end
+  of a scan sees a folder which is no longer the same is tried with
+  the service's stand-in, by a mark that is gone by then. Nobody raced
+  a scan on Windows.
+- **A folder that a cloud service fills in.** It can be left out,
+  because the listing of a scan goes into it. None was there.
+- **A folder in the list that the caller of a scan may not open.** The
+  thread that lists opens a folder with the caller's rights to ask
+  where it is. A folder that it cannot open is not left out. The
+  report counts it among what the system did not say the place of,
+  and as skipped for its access rights, like any folder that the
+  caller may not open; nothing in it is read. No test has that
+  folder.
+- **A caller that keeps asking the installed service.** The shares of
+  the places and of the scans are tried in memory, with the installed
+  service's own limits. Against the service as Windows runs it, with
+  many callers at once, they are not.
 
 ## Signatures
 

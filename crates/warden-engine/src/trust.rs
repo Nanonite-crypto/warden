@@ -14,15 +14,22 @@
 //! only a finding that says of itself that it
 //! [yields](crate::Finding::yields_to_trust) is set aside, and the check
 //! is only asked when such a finding would otherwise be reported.
+//!
+//! The check is about the file that was scanned. So the engine hands it
+//! that file, as it read it and still open, and not a path to it: a
+//! path is gone through anew every time something is opened by it, and
+//! can lead to another file by then. Whether a check may do anything
+//! by a name besides is said with each question, as [`ByName`].
 
+use std::fs::File;
 use std::path::Path;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-use crate::Sha256;
+use crate::{Name, Rights, Sha256};
 
 /// What a [`TrustCheck`] says about one file.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "answer", rename_all = "snake_case")]
 pub enum TrustAnswer {
     /// The file has a valid signature of a publisher the check trusts.
@@ -30,14 +37,14 @@ pub enum TrustAnswer {
         /// The publisher, by the name the check knows it under.
         publisher: String,
         /// Where the signature was found, as a stable identifier.
-        route: &'static str,
+        route: Name,
         /// The same for a person to read, to follow a colon.
         detail: String,
     },
     /// No signature of a trusted publisher speaks for the file.
     NotTrusted {
         /// Why not, as a stable identifier.
-        reason: &'static str,
+        reason: Name,
         /// Why not, for a person to read, to follow a colon.
         detail: String,
     },
@@ -53,7 +60,7 @@ impl TrustAnswer {
 
 /// A trust check's description of itself, recorded in every report so that
 /// a result can be traced back to the list of publishers behind it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrustCheckInfo {
     /// Whether signatures can be checked on this system. Where they
     /// cannot, the check is never asked and nothing yields.
@@ -65,6 +72,64 @@ pub struct TrustCheckInfo {
     pub publishers: u64,
 }
 
+/// What a [`TrustCheck`] may do by a name, beside the file that it is
+/// handed open.
+///
+/// The file itself is never opened by its path for a check: a path is
+/// gone through anew at every opening and can lead elsewhere by then.
+/// But a check can have reasons to look beside a file, as for the
+/// package that a file belongs to, and whether it may is the scan's to
+/// say. The file's path is in here and nowhere else, so a check that is
+/// to go by no name has none.
+#[derive(Clone, Copy)]
+pub enum ByName<'a> {
+    /// By the file's path, with the program's own rights: the scan goes
+    /// by paths itself, for whoever runs the program.
+    AsItself(&'a Path),
+    /// By the file's path, with rights that the scan was handed: those
+    /// of whoever asked for it. Whatever the check opens, it opens
+    /// [with them](crate::rights::with), and it does nothing else while
+    /// it has them on: a check that opened a name with the program's
+    /// own rights would be the program reading, for its caller, what
+    /// the caller may not read.
+    As(&'a Path, &'a dyn Rights),
+    /// By no name at all: the scan was handed what is open and reads
+    /// with the program's own rights, which can be more than those of
+    /// the people who can write where it scans.
+    Never,
+}
+
+impl<'a> ByName<'a> {
+    /// The rights that the scan opens with, if they are not the
+    /// program's own.
+    #[must_use]
+    pub fn rights(self) -> Option<&'a dyn Rights> {
+        match self {
+            Self::As(_, rights) => Some(rights),
+            Self::AsItself(_) | Self::Never => None,
+        }
+    }
+
+    /// The file's path, if the check may go by it.
+    #[must_use]
+    pub fn path(self) -> Option<&'a Path> {
+        match self {
+            Self::AsItself(path) | Self::As(path, _) => Some(path),
+            Self::Never => None,
+        }
+    }
+}
+
+impl std::fmt::Debug for ByName<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::AsItself(path) => formatter.debug_tuple("AsItself").field(path).finish(),
+            Self::As(path, _) => formatter.debug_tuple("As").field(path).finish(),
+            Self::Never => formatter.write_str("Never"),
+        }
+    }
+}
+
 /// Says whether a file comes from a publisher that is trusted.
 ///
 /// The engine asks this about a scanned file, never about a file inside an
@@ -74,10 +139,19 @@ pub trait TrustCheck: Send + Sync {
     /// Describes the check for the report.
     fn describe(&self) -> TrustCheckInfo;
 
-    /// Checks the file at `path`.
+    /// Checks the file that `open` is.
+    ///
+    /// `open` is the file as the scan read it, still open. The check
+    /// reads the file through it, or through another opening that it
+    /// makes from it: never by a path. The scan does not read through
+    /// `open` again.
     ///
     /// `sha256` is the digest of the content that was scanned. The answer
     /// has to be about that content: an implementation that finds other
-    /// content at the path now answers that the file is not trusted.
-    fn check(&self, path: &Path, sha256: &Sha256) -> TrustAnswer;
+    /// content in the file now answers that the file is not trusted.
+    ///
+    /// `by_name` says what the check may do by a name besides, and with
+    /// whose rights it opens. The check is not called with those rights
+    /// on.
+    fn check(&self, open: &File, sha256: &Sha256, by_name: ByName<'_>) -> TrustAnswer;
 }

@@ -19,8 +19,14 @@ path = "src/main.rs"
 [dependencies]
 warden-autostart.workspace = true
 warden-engine.workspace = true
+warden-ipc.workspace = true
+warden-layers = { workspace = true, features = ["clap"] }
+warden-path.workspace = true
 warden-pe.workspace = true
 warden-quarantine.workspace = true
+# Where the installed service is and how it is put on a computer, for
+# `warden service install` and `uninstall`.
+warden-service.workspace = true
 warden-sigdb.workspace = true
 warden-trust.workspace = true
 warden-yara.workspace = true

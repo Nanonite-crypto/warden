@@ -1,0 +1,103 @@
+[package]
+name = "warden-service"
+description = "Warden's service: it keeps the scan engine for the whole machine, and other programs ask it over a local connection."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "warden-service"
+path = "src/main.rs"
+
+[dependencies]
+warden-engine.workspace = true
+warden-path.workspace = true
+warden-ipc.workspace = true
+warden-layers = { workspace = true, features = ["clap"] }
+
+anyhow.workspace = true
+clap = { workspace = true, features = ["env"] }
+ctrlc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+# The time in front of each line of the installed service's log.
+time.workspace = true
+
+# The listening end of a named pipe: creating it, waiting for a caller,
+# and the access rights it is created with. The Rust standard library can
+# open a pipe that is there and cannot make one. And the installed
+# service: Windows' service manager ("Services"), and the two folders
+# that Windows has for programs and for their data ("Shell", and "Com"
+# for giving back the memory that the answer comes in). And what the
+# list of folders that scans leave out asks about a folder: the mark
+# that the file system keeps for one, and what kind of drive a volume
+# is on ("Ioctl"); and whether a file is on another computer, which is
+# asked of the device it is on, by a function of Windows' own layer
+# below the usual one ("Wdk"). The same layer opens a folder of the list
+# from the folder above it, one name at a time, which the usual layer
+# cannot do: it takes a whole path, and goes through a link in the
+# middle of one. Microsoft's own bindings, and already part of the
+# build.
+# The numbers of two options for opening a file, which the standard
+# library takes and does not name: not through a link, and without
+# reading. No function of it is called. Already part of the build.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
+    "Wdk_System_SystemServices",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_Pipes",
+    "Win32_System_Services",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+] }
+
+[dev-dependencies]
+warden-sigdb.workspace = true
+# The tests tell a caller which owner of a pipe to trust: see the
+# feature's own description.
+warden-ipc = { workspace = true, features = ["test-trust"] }
+
+tempfile.workspace = true
+# The tests of the one setting write an archive for a scan to unpack or
+# to leave closed. The engine has the crate already.
+zip.workspace = true
+# One test on Windows scans as the service does with the real check of
+# who signed a file, and a detector of its own. The scanner that the
+# programs put together comes with its detectors, so the test puts its
+# own together. Part of the build already, through `warden-layers`.
+warden-trust.workspace = true
+
+# Two tests need a second user of the computer: they make one, log it on,
+# let it call the service, start a program as that user, and remove it
+# again. That takes Windows' own functions, as does a random password for
+# it. They run only where a variable says in as many words that the
+# machine may be changed.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_NetManagement",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }

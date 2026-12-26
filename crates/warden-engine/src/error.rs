@@ -22,4 +22,24 @@ pub enum ScanError {
         #[source]
         source: io::Error,
     },
+
+    /// A scan that walks on open folders was made with paths to leave
+    /// out. It has no paths to compare them with, and does not pass
+    /// them over in silence.
+    #[error(
+        "a scan that walks on open folders has no paths, so it cannot leave any out by their \
+         paths: {0} were given"
+    )]
+    PathsToLeaveOut(usize),
+
+    /// The scan was to read with rights that are not the program's own,
+    /// and they could not be taken on. Nothing was looked at: not with
+    /// those rights, and not with the program's.
+    ///
+    /// This is the error of whoever opens what such a scan starts at:
+    /// the engine is handed its starts open and does not make it. What
+    /// a scan cannot do later, because the rights cannot be taken on
+    /// then, is in its report.
+    #[error("the rights that the scan was to read with could not be taken on")]
+    Rights(#[source] io::Error),
 }

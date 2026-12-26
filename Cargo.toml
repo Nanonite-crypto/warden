@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/warden-path",
     "crates/warden-sigdb",
     "crates/warden-engine",
     "crates/warden-yara",
@@ -8,6 +9,9 @@ members = [
     "crates/warden-quarantine",
     "crates/warden-trust",
     "crates/warden-autostart",
+    "crates/warden-layers",
+    "crates/warden-ipc",
+    "crates/warden-service",
     "crates/warden-cli",
     "crates/warden-calibrate",
     "crates/warden-dummy",
@@ -23,6 +27,7 @@ repository = "https://github.com/Nanonite-crypto/warden"
 publish = false
 
 [workspace.dependencies]
+warden-path = { path = "crates/warden-path" }
 warden-engine = { path = "crates/warden-engine" }
 warden-pe = { path = "crates/warden-pe" }
 warden-yara = { path = "crates/warden-yara" }
@@ -30,6 +35,9 @@ warden-sigdb = { path = "crates/warden-sigdb" }
 warden-quarantine = { path = "crates/warden-quarantine" }
 warden-trust = { path = "crates/warden-trust" }
 warden-autostart = { path = "crates/warden-autostart" }
+warden-ipc = { path = "crates/warden-ipc" }
+warden-layers = { path = "crates/warden-layers" }
+warden-service = { path = "crates/warden-service" }
 
 anyhow = "1.0.104"
 # Decodes the hashes in the block map of an app package, which are written
@@ -51,10 +59,14 @@ ctrlc = "3.5.2"
 getrandom = "0.4.3"
 memmap2 = "0.9.12"
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+# float_roundtrip: a number with a fraction is read back as the very number
+# that was written. Without it the reader is faster and may be off by the
+# last bit, which is enough for a report that crossed the pipe to differ
+# from the one that was sent. A report holds two such numbers.
+serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
 sha2 = "0.11.1"
 thiserror = "2.0.21"
-time = { version = "0.3.55", features = ["formatting", "serde"] }
+time = { version = "0.3.55", features = ["formatting", "parsing", "serde"] }
 # Reads the rule exclusion list. Parsing only: Warden never writes TOML.
 toml = { version = "1.2.1", default-features = false, features = ["std", "parse", "serde"] }
 walkdir = "2.5.0"
@@ -82,6 +94,11 @@ yara-x = { version = "1.23.0", default-features = false, features = [
 # through yara-x. Warden refuses document types and limits the number of
 # elements.
 roxmltree = "0.21.2"
+# Says whether two open files are the same file, on every system. Only
+# for tests: a stand-in for the system's answer about an open file has
+# to know which file it is asked about. Already part of the build
+# through walkdir.
+same-file = "1.0.6"
 # yara-x 1.23.0 was released against a pre-release of rsa. The final rsa
 # 0.10.0 moved the PKCS#1 v1.5 types behind a feature that yara-x does not
 # ask for, so Warden asks for it. To be removed when yara-x does.

@@ -24,8 +24,10 @@
 // A test that says why it was skipped, or what it found, may print.
 #![allow(clippy::disallowed_macros)]
 
+use std::fs::File;
 use std::path::{Path, PathBuf};
 
+use warden_engine::ByName;
 use warden_trust::{
     Examination, Found, Options, Reason, Revocation, Route, Signer, Trust, TrustList, Verifier,
 };
@@ -255,6 +257,56 @@ fn the_answer_is_about_the_content_that_was_scanned() {
     assert!(changed.routes.is_empty(), "nothing was asked about it");
 }
 
+/// A scan hands the check a file that is open, and the check goes
+/// through that and by no path. For files of Windows that takes no
+/// name at all: one that is signed in the file and one that is listed
+/// in a catalogue get the answers that the check by their path gets,
+/// from the same routes.
+#[test]
+fn a_file_of_windows_is_checked_through_what_is_open_and_by_no_name() {
+    let verifier = verifier();
+    let mut vouched_for = 0;
+    for name in ["ntdll.dll", "cmd.exe", "notepad.exe", "kernel32.dll"] {
+        let path = system32().join(name);
+        let Ok(open) = File::open(&path) else {
+            continue;
+        };
+        let by_its_path = verifier.examine(&path, None, true);
+        let by_no_name = verifier.examine_open(&open, None, true, ByName::Never);
+        println!(
+            "{name}, through what is open and by no name: {}",
+            serde_json::to_string(&by_no_name).unwrap()
+        );
+        assert_eq!(by_no_name.sha256, by_its_path.sha256, "{name}");
+        for route in [Route::Embedded, Route::WindowsCatalog] {
+            assert_eq!(
+                found(&by_no_name, route),
+                found(&by_its_path, route),
+                "{name} by {route:?}"
+            );
+        }
+        // No package was looked for, and the answer says so where it
+        // lists what was tried.
+        let Found::NotApplicable { why } = found(&by_no_name, Route::Package) else {
+            panic!("{name}: {:?}", found(&by_no_name, Route::Package));
+        };
+        assert!(why.starts_with("a package was not looked for"), "{why}");
+        assert_eq!(found(&by_its_path, Route::Package), &Found::Nothing);
+        assert_eq!(
+            by_no_name.trust.is_trusted(),
+            by_its_path.trust.is_trusted(),
+            "{name}"
+        );
+        if by_no_name.trust.is_trusted() {
+            vouched_for += 1;
+        }
+    }
+    assert!(
+        vouched_for >= 2 || !strict(),
+        "only {vouched_for} files of Windows were trusted through what is open"
+    );
+}
+
 #[test]
 fn the_evidence_on_the_trust_list_holds_where_it_can_be_checked() {
     // Every entry of the list names files that were seen with the
@@ -447,6 +499,64 @@ fn a_file_of_a_signed_package_is_vouched_for_by_the_package() {
         panic!("{:?}", found(&signature, Route::Package));
     };
     assert!(why.ends_with("a signature does not cover itself"), "{why}");
+}
+
+/// A file's package is found by the names of the folders above the
+/// file. A check through what is open looks for it where it may go by
+/// the file's path. Where it may go by no name it does not look, and
+/// says so: at the route, and in the reason for which nobody vouches
+/// for the file, which is then another one than "no package does".
+#[test]
+fn a_package_is_looked_for_only_where_the_check_may_go_by_the_path() {
+    let Some(fixtures) = fixtures() else { return };
+    let package = fixtures.join("package");
+    if !package.exists() {
+        assert!(
+            !strict(),
+            "the signed test package was not made: the tools for it were not found"
+        );
+        eprintln!("skipped: no test package among the signed test files");
+        return;
+    }
+    let verifier = verifier();
+    for inside in [
+        package.join("notes.txt"),
+        package.join("tools").join("tool.exe"),
+    ] {
+        let open = File::open(&inside).unwrap();
+
+        let by_its_path = verifier.examine_open(&open, None, true, ByName::AsItself(&inside));
+        assert!(
+            matches!(found(&by_its_path, Route::Package), Found::Valid { .. }),
+            "{}: {:?}",
+            inside.display(),
+            found(&by_its_path, Route::Package)
+        );
+        assert_eq!(
+            found(&by_its_path, Route::Package),
+            found(&verifier.examine(&inside, None, true), Route::Package)
+        );
+        // The test publisher is on no list.
+        assert_eq!(reason(&by_its_path), Reason::NotListed);
+
+        let by_no_name = verifier.examine_open(&open, None, true, ByName::Never);
+        println!(
+            "{}, through what is open and by no name: {}",
+            inside.display(),
+            serde_json::to_string(&by_no_name).unwrap()
+        );
+        let Found::NotApplicable { why } = found(&by_no_name, Route::Package) else {
+            panic!("{:?}", found(&by_no_name, Route::Package));
+        };
+        assert!(why.starts_with("a package was not looked for"), "{why}");
+        assert_eq!(reason(&by_no_name), Reason::NoSignature);
+        assert!(
+            detail(&by_no_name)
+                .contains("a package was not looked for, because this scan goes by no name"),
+            "{}",
+            detail(&by_no_name)
+        );
+    }
 }
 
 #[test]

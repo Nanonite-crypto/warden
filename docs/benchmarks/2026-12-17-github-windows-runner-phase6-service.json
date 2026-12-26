@@ -1,0 +1,63 @@
+{
+    "schema":  1,
+    "path":  "C:\\Windows\\System32\\drivers",
+    "runs_each_way":  3,
+    "direct":  [
+                   {
+                       "run":  1,
+                       "program_ms":  134,
+                       "scan_ms":  112,
+                       "files_scanned":  610,
+                       "files_skipped":  0,
+                       "detections":  0
+                   },
+                   {
+                       "run":  2,
+                       "program_ms":  132,
+                       "scan_ms":  109,
+                       "files_scanned":  610,
+                       "files_skipped":  0,
+                       "detections":  0
+                   },
+                   {
+                       "run":  3,
+                       "program_ms":  133,
+                       "scan_ms":  110,
+                       "files_scanned":  610,
+                       "files_skipped":  0,
+                       "detections":  0
+                   }
+               ],
+    "through_service":  [
+                            {
+                                "run":  1,
+                                "program_ms":  141,
+                                "scan_ms":  122,
+                                "files_scanned":  610,
+                                "files_skipped":  0,
+                                "detections":  0
+                            },
+                            {
+                                "run":  2,
+                                "program_ms":  127,
+                                "scan_ms":  109,
+                                "files_scanned":  610,
+                                "files_skipped":  0,
+                                "detections":  0
+                            },
+                            {
+                                "run":  3,
+                                "program_ms":  139,
+                                "scan_ms":  121,
+                                "files_scanned":  610,
+                                "files_skipped":  0,
+                                "detections":  0
+                            }
+                        ],
+    "middle":  {
+                   "direct_program_ms":  133,
+                   "service_program_ms":  139,
+                   "direct_scan_ms":  110,
+                   "service_scan_ms":  121
+               }
+}

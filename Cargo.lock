@@ -2797,8 +2797,12 @@ dependencies = [
  "walkdir",
  "warden-autostart",
  "warden-engine",
+ "warden-ipc",
+ "warden-layers",
+ "warden-path",
  "warden-pe",
  "warden-quarantine",
+ "warden-service",
  "warden-sigdb",
  "warden-trust",
  "warden-yara",
@@ -2821,6 +2825,7 @@ dependencies = [
  "crossbeam-channel",
  "memchr",
  "proptest",
+ "same-file",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -2828,9 +2833,40 @@ dependencies = [
  "thiserror 2.0.21",
  "time",
  "walkdir",
+ "warden-path",
  "warden-sigdb",
  "zip",
 ]
+
+[[package]]
+name = "warden-ipc"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "windows-sys",
+]
+
+[[package]]
+name = "warden-layers"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "tempfile",
+ "thiserror 2.0.21",
+ "warden-engine",
+ "warden-pe",
+ "warden-sigdb",
+ "warden-trust",
+ "warden-yara",
+]
+
+[[package]]
+name = "warden-path"
+version = "0.1.0"
 
 [[package]]
 name = "warden-pe"
@@ -2856,8 +2892,32 @@ dependencies = [
  "sha2 0.11.1",
  "tempfile",
  "thiserror 2.0.21",
+ "warden-path",
  "warden-sigdb",
  "windows-sys",
+]
+
+[[package]]
+name = "warden-service"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "ctrlc",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "time",
+ "warden-engine",
+ "warden-ipc",
+ "warden-layers",
+ "warden-path",
+ "warden-sigdb",
+ "warden-trust",
+ "windows-sys",
+ "zip",
 ]
 
 [[package]]
@@ -2885,6 +2945,7 @@ dependencies = [
  "thiserror 2.0.21",
  "toml",
  "warden-engine",
+ "warden-path",
  "windows-sys",
 ]
 

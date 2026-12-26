@@ -31,6 +31,22 @@ to run at its end:
         --tests target/debug/deps/on_windows-<what cargo printed>.exe \\
         --out rules/vendor/warden-kit.iso
 
+`--service` adds what the run for the installed service needs:
+`warden-service.exe` and the script `service-kit`, which installs the
+service, restarts once, and sees that Windows has started it.
+`--service-tests` adds the automated test of the installed service as a
+program, for `service-kit` to run first. Build the two programs before the
+test, and into the image from where the build put them: the build of the
+test puts a `warden-service.exe` of its own in the same place.
+
+    cargo build --release -p warden-cli -p warden-service
+    (copy target/release/warden.exe and warden-service.exe somewhere)
+    cargo test -p warden-service --test installed --no-run
+    python3 scripts/make-scan-kit.py --warden <copy>/warden.exe \\
+        --rules rules/vendor/rules.wrb --service <copy>/warden-service.exe \\
+        --service-tests target/debug/deps/installed-<what cargo printed>.exe \\
+        --out rules/vendor/warden-kit.iso
+
 Keep the image where the bundle is. It holds the bundle, and an antivirus
 that takes a bundle for malware may take the image for it too: see
 docs/RULES.md, "Rule files and your antivirus".
@@ -88,10 +104,22 @@ def main() -> None:
         type=Path,
         help="the tests of warden-autostart built as a program, for autostart-remedy to run",
     )
+    parser.add_argument(
+        "--service",
+        type=Path,
+        help="warden-service.exe, built for Windows: adds it and the service-kit script",
+    )
+    parser.add_argument(
+        "--service-tests",
+        type=Path,
+        help="the test of the installed service built as a program, for service-kit to run",
+    )
     parser.add_argument("--out", required=True, type=Path, help="the CD image to write")
     args = parser.parse_args()
     if args.tests is not None and args.dummy is None:
         sys.exit("--tests: only the autostart-remedy script runs them, and --dummy adds that")
+    if args.service_tests is not None and args.service is None:
+        sys.exit("--service-tests: only the service-kit script runs them, and --service adds that")
 
     files = {
         "warden.exe": args.warden,
@@ -113,6 +141,12 @@ def main() -> None:
             files[script] = SCRIPTS / script
     if args.tests is not None:
         files["autostart-tests.exe"] = args.tests
+    if args.service is not None:
+        files["warden-service.exe"] = args.service
+        for script in ("service-kit.cmd", "service-kit.ps1"):
+            files[script] = SCRIPTS / script
+    if args.service_tests is not None:
+        files["service-tests.exe"] = args.service_tests
     for name, path in files.items():
         if not path.is_file():
             sys.exit(f"{name}: {path} is not a file")

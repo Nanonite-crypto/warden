@@ -36,6 +36,24 @@ jobs:
         run: cargo doc --workspace --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
+      # The tests of the service may tell a caller in code whose pipe to
+      # trust: the feature `test-trust` of warden-ipc, which only the
+      # tests' own dependencies switch on. A program that is handed out
+      # must not have that function. Asked here with the dependencies that
+      # an ordinary build follows, on every system: nothing may switch the
+      # feature on. The acceptance job is the other half: it builds the
+      # programs in that ordinary way, so a program that called the
+      # function would not build there.
+      - name: No program is built with the tests' own switch
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo tree --workspace --locked --target all --edges normal,build --format '{p} [{f}]' > "$RUNNER_TEMP/features.txt"
+          if grep -F 'test-trust' "$RUNNER_TEMP/features.txt"; then
+            echo '::error::an ordinary build of the programs would switch on the feature test-trust of warden-ipc'
+            exit 1
+          fi
+          grep -c -F 'warden-ipc' "$RUNNER_TEMP/features.txt"
       # Checks that the pinned rule package still exists and still has the
       # recorded checksum, and that the fetch script works.
       - name: Fetch the pinned rule package
@@ -105,6 +123,37 @@ jobs:
           # of a hosted runner, which is deleted when the job ends, and of
           # no developer's machine. They only exist on Windows.
           WARDEN_AUTOSTART_TESTS: this-machine-may-be-changed
+          # And the test that needs a second user of the computer, one
+          # with fewer rights than the service: it makes an account, logs
+          # it on, lets it ask the service for a scan, and removes it
+          # again. The account's password is made up by the test at that
+          # moment and is shown nowhere. Like the tests above, it runs
+          # only where this variable says that the machine may be
+          # changed, and it only exists on Windows.
+          WARDEN_SECOND_USER_TESTS: this-machine-may-be-changed
+          # And the test that installs the service: it copies the program
+          # into the folder that Windows has for programs, registers the
+          # service, has Windows start and stop it, lets the second user
+          # of the test above call it, and takes everything off again.
+          # Under the same condition, and it only exists on Windows.
+          # A trial runs under it as well, for the layout of the
+          # scheduled scans: it installs the service once more, names a
+          # folder below a package of the Store to the service's list
+          # of what scans leave out, prints what the service says of
+          # it, and takes it back. A folder that is named to the list
+          # is given a mark by its file system if it has none, and that
+          # mark stays.
+          WARDEN_SERVICE_INSTALL_TESTS: this-machine-may-be-changed
+          # And the test that scans on the file systems of a stick and
+          # of a disc: it has tools of Windows make two small disks in
+          # files, one with FAT32 and one with exFAT, and two images of
+          # a disc, which Windows shows in a drive. Each is there under
+          # a letter of its own for as long as it is scanned through
+          # the service, and is taken away again. To lay out an image,
+          # a script of the test compiles a few lines for the part of
+          # Windows that writes discs. Under the same condition, and
+          # it only exists on Windows.
+          WARDEN_DISK_TESTS: this-machine-may-be-changed
       # What the tests assert, for a person to read: what Warden says about
       # each of the files made above and about a few files of Windows, route
       # by route, next to what Windows itself said when they were made.
@@ -195,8 +244,9 @@ jobs:
       # through the same launcher and Windows PowerShell. It builds the
       # release binary, checks EICAR detection in all three forms, times a
       # look at what Windows starts on the machine, measures scan
-      # throughput, builds the rule bundle from the pinned YARA Forge
-      # package and counts false positives. The tests already ran in the job
+      # throughput, scans the same folder through the service and by
+      # `warden scan` in turns, builds the rule bundle from the pinned YARA
+      # Forge package and counts false positives. The tests already ran in the job
       # above. Everything is pointed at a small folder: a hosted runner's
       # disk is slow on first read, and numbers from shared CI hardware are
       # indicative only. The false-positive run over all of System32 has a
@@ -232,6 +282,60 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             Write-Host '::endgroup::'
           }
+      # The installed service, by the commands a person would type, with
+      # the programs as they are built for handing out: `warden service
+      # install`, a look at what Windows has on record and at how the
+      # service is, a scan of a folder of Windows' own and one of the
+      # EICAR test files in their three forms, the service's log, and
+      # `warden service uninstall`. The test job has gone through the
+      # same in detail, with a second user and with its own build of the
+      # programs. This is here and not in the script above because that
+      # script is also what a developer runs on their own machine, where
+      # nothing is ever installed. The machine here is deleted when the
+      # job ends. The EICAR files are written where the script above
+      # wrote them, by the same command.
+      - name: Install the service, ask it, and take it off again
+        shell: pwsh
+        run: |
+          $warden = 'target\release\warden.exe'
+          $zone = 'testdata\eicar-zone'
+          $name = 'WardenService'
+          & $warden service install
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host '::group::What Windows has on record'
+          sc.exe qc $name
+          sc.exe qprivs $name
+          sc.exe query $name
+          Write-Host '::endgroup::'
+          & $warden service status
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # A variable in the environment must not send the command to
+          # another service while one is installed: any program of a
+          # user's can set one for that user for good.
+          $env:WARDEN_ENDPOINT = 'somebody-elses-pipe'
+          $said = (cmd /c "$warden service status 2>&1") -join "`n"
+          Remove-Item Env:WARDEN_ENDPOINT
+          Write-Host $said
+          if ($said -notmatch 'WARDEN_ENDPOINT is set and is not used' -or $said -notmatch 'ProtectedPrefix') { Write-Host '::error::With WARDEN_ENDPOINT set, the command did not say that it goes to the installed service all the same.'; exit 1 }
+          & $warden service scan "$env:SystemRoot\System32\drivers\etc" --no-progress
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::The scan of a folder of Windows' own ended with exit code $LASTEXITCODE."; exit 1 }
+          & $warden eicar write $zone --kind all | Out-Null
+          & $warden service scan $zone --no-progress --report 'target\check\service-eicar.json'
+          if ($LASTEXITCODE -ne 1) { Write-Host "::error::The scan of the EICAR test files ended with exit code $LASTEXITCODE. 1 is the one that says something was found."; exit 1 }
+          $report = Get-Content -LiteralPath 'target\check\service-eicar.json' -Raw | ConvertFrom-Json
+          if ($report.stats.detections -ne 3) { Write-Host "::error::$($report.stats.detections) of the 3 EICAR test files were detected through the installed service."; exit 1 }
+          Write-Host '::group::The log of the service'
+          Get-Content -LiteralPath (Join-Path $env:ProgramData 'Warden\service.log')
+          Write-Host '::endgroup::'
+          & $warden service uninstall --remove-state
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          sc.exe query $name | Out-Null
+          if ($LASTEXITCODE -eq 0) { Write-Host '::error::Windows still has the service on its list.'; exit 1 }
+          foreach ($folder in (Join-Path $env:ProgramFiles 'Warden'), (Join-Path $env:ProgramData 'Warden')) {
+            if (Test-Path -LiteralPath $folder) { Write-Host "::error::$folder is still there."; exit 1 }
+          }
+          Write-Host 'Installed, asked, and taken off again.'
+          exit 0
       # The run in the virtual machine is done by hand: three runs of a
       # script, with a restart of Windows after the first and the second.
       # A slip in that script costs a person an afternoon, so the script is
@@ -352,6 +456,58 @@ jobs:
           Copy-Item -LiteralPath (Join-Path $early 'restart-study.json') -Destination 'target\check\restart-study-rehearsal-early-end.json'
           Write-Host 'Ending a study early went as it should: four rounds, their results and every file passed on, and nothing left.'
           exit 0
+      # The run for the installed service in the virtual machine is two
+      # runs of a script with a restart of Windows between them. It is
+      # rehearsed here like the other kit: the same two runs with the same
+      # programs, and the automated test of the installed service as a
+      # program, without the restart. Everything has to hold except what
+      # only a restart can make true: that Windows was started in between
+      # and has started the service by itself. The programs go into the
+      # kit before the test is built, because the build of the test puts
+      # a warden-service.exe of its own where they were.
+      - name: Rehearse the service kit
+        shell: pwsh
+        run: |
+          $kit = Join-Path $env:RUNNER_TEMP 'service-kit'
+          New-Item -ItemType Directory -Force -Path $kit | Out-Null
+          Copy-Item -Path 'target\release\warden.exe', 'target\release\warden-service.exe', 'scripts\win\service-kit.ps1', 'scripts\win\service-kit.cmd' -Destination $kit
+          $built = cargo test --release --locked -p warden-service --test installed --no-run --message-format=json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $tests = $built | ForEach-Object { try { $_ | ConvertFrom-Json } catch { } } |
+            Where-Object { $_.reason -eq 'compiler-artifact' -and $_.executable -and $_.target.name -eq 'installed' } |
+            Select-Object -Last 1 -ExpandProperty executable
+          if (-not $tests) { Write-Host '::error::cargo did not say where it put the test program.'; exit 1 }
+          Copy-Item -LiteralPath $tests -Destination (Join-Path $kit 'service-tests.exe')
+          $out = Join-Path "$env:SystemDrive\" 'warden-out'
+          foreach ($run in 1..2) {
+            Write-Host "::group::Run $run"
+            powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $kit 'service-kit.ps1') -SerialPort none
+            Write-Host "Run $run ended with exit code $LASTEXITCODE."
+            Write-Host '::endgroup::'
+          }
+          Write-Host '::group::What the automated test printed'
+          Get-Content -LiteralPath (Join-Path $out 'service-kit-tests.txt') -ErrorAction SilentlyContinue
+          Write-Host '::endgroup::'
+          Write-Host '::group::What Windows shows of the registration, and what the programs without administrator rights printed'
+          Get-ChildItem -LiteralPath $out -Filter 'service-kit-*.txt' | Where-Object { $_.Name -ne 'service-kit-tests.txt' } | ForEach-Object {
+            Write-Host "--- $($_.Name)"
+            Get-Content -LiteralPath $_.FullName
+          }
+          Write-Host '::endgroup::'
+          $result = Get-Content -LiteralPath (Join-Path $out 'service-kit.json') -Raw | ConvertFrom-Json
+          foreach ($check in @($result.checks)) {
+            if ($check.held) { Write-Host "ok     $($check.check)" } else { Write-Host "WRONG  $($check.check): $($check.detail)" }
+          }
+          $wrong = @($result.checks | Where-Object { -not $_.held } | ForEach-Object { $_.check })
+          $needRestart = @($wrong | Where-Object { $_ -like 'after the restart: *' })
+          $other = @($wrong | Where-Object { $_ -notlike 'after the restart: *' })
+          Write-Host "$(@($result.checks).Count) checks, of which $($wrong.Count) did not hold."
+          Copy-Item -LiteralPath (Join-Path $out 'service-kit.json') -Destination 'target\check\service-kit-rehearsal.json'
+          if (-not $result.finished) { Write-Host '::error::The second run did not finish.'; exit 1 }
+          if ($other.Count -gt 0) { $other | ForEach-Object { Write-Host "::error::Did not hold: $_" }; exit 1 }
+          if ($needRestart.Count -ne 3) { Write-Host "::error::$($needRestart.Count) of the 3 checks that need a restart did not hold. Without a restart all 3 should fail."; exit 1 }
+          Write-Host 'The rehearsal went as it should: everything held but the three checks that need a restart.'
+          exit 0
       # The list of a machine's own events once came back without any of
       # Defender's. Its query named 25 event numbers, Windows takes 22 in
       # one query, and the answer read as if there were no such events. The
@@ -360,9 +516,22 @@ jobs:
       # everybody, and its count of the starts and shutdowns is made again
       # with a query for each number. The step also shows what a query for
       # many numbers at once says on this Windows.
+      #
+      # Before that, the script tries on made-up places what decides how
+      # much of a place it shows. Of what Defender found that is not the
+      # test file it says whether that was inside the repository, yes or
+      # no, and a folder whose name only begins like the repository's
+      # must not count as inside. In both PowerShells.
       - name: List what the machine's logs say, and count again
         shell: powershell
         run: |
+          foreach ($shell in 'powershell', 'pwsh') {
+            Write-Host "::group::What is shown of a place, in $shell"
+            & $shell -NoProfile -ExecutionPolicy Bypass -File scripts\win\machine-events.ps1 -SelfTest
+            $code = $LASTEXITCODE
+            Write-Host '::endgroup::'
+            if ($code -ne 0) { Write-Host "::error::In $shell, the list shows more or less of a place than it should."; exit 1 }
+          }
           $out = Join-Path $env:RUNNER_TEMP 'machine-events.txt'
           Write-Host '::group::The list'
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts\win\machine-events.ps1 -Days 400 -Out $out
@@ -397,7 +566,7 @@ jobs:
         if: always()
         shell: bash
         run: |
-          for file in summary.json system.json bench.json fp.json trust-drivers.json trust-powershell.json trust-windowsapps.json autostart.json autostart-kit-rehearsal.json restart-study-rehearsal.json; do
+          for file in summary.json system.json bench.json service.json fp.json trust-drivers.json trust-powershell.json trust-windowsapps.json autostart.json autostart-kit-rehearsal.json restart-study-rehearsal.json; do
             echo "::group::$file"
             cat "target/check/$file" 2>/dev/null || echo "(not written)"
             echo
@@ -409,5 +578,6 @@ jobs:
           name: warden-windows-x64
           path: |
             target/release/warden.exe
+            target/release/warden-service.exe
             target/check/
           if-no-files-found: warn

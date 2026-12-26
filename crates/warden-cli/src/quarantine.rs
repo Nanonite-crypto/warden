@@ -369,7 +369,9 @@ fn add(
     let mut left = Past::default();
     for file in files {
         let reason = reason.map_or_else(Reason::default, Reason::note);
-        let absolute = std::path::absolute(file).ok();
+        // The file that has exactly this name, as the quarantine takes
+        // it, written the way its record will write it.
+        let absolute = warden_path::exact(file).ok().map(warden_path::into_shown);
         // What a guard would have said that the file was waved past.
         let of_windows = absolute
             .as_deref()
@@ -387,7 +389,10 @@ fn add(
             .unwrap_or_default();
         match quarantine.add_with(file, reason, &options) {
             Ok(entry) => {
-                outln!("Quarantined  {}", shown(&entry.info.original_path))?;
+                outln!(
+                    "Quarantined  {}",
+                    shown_path(Path::new(&entry.info.original_path))
+                )?;
                 outln!("  entry      {}", entry.info.id)?;
                 outln!(
                     "  sha256     {} ({} bytes)",
@@ -517,7 +522,7 @@ fn list(json: bool, place: &Place) -> anyhow::Result<ExitCode> {
             when(info.quarantined_unix_ms),
             group_digits(info.size)
         )?;
-        outln!("    {}", shown(&info.original_path))?;
+        outln!("    {}", shown_path(Path::new(&info.original_path)))?;
         if !info.reason.detections.is_empty() {
             outln!(
                 "    detected as {}",
@@ -595,7 +600,10 @@ fn info(id: &str, json: bool, place: &Place) -> anyhow::Result<ExitCode> {
     }
     outln!("Entry        {}", info.id)?;
     outln!("Quarantined  {}", when(info.quarantined_unix_ms))?;
-    outln!("Was at       {}", shown(&info.original_path))?;
+    outln!(
+        "Was at       {}",
+        shown_path(Path::new(&info.original_path))
+    )?;
     outln!("Size         {} bytes", group_digits(info.size))?;
     outln!("SHA-256      {}", info.sha256)?;
     outln!("Modified     {}", stamp(info.times.modified))?;
@@ -762,7 +770,11 @@ fn delete(ids: &[String], place: &Place) -> anyhow::Result<ExitCode> {
             Err(_) => {}
         }
         match quarantine.delete(id) {
-            Ok(Some(info)) => outln!("Deleted  {}  {}", info.id, shown(&info.original_path))?,
+            Ok(Some(info)) => outln!(
+                "Deleted  {}  {}",
+                info.id,
+                shown_path(Path::new(&info.original_path))
+            )?,
             Ok(None) => outln!("Deleted  {}  (its record could not be read)", shown(id))?,
             Err(error) => {
                 failed = true;

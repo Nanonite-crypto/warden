@@ -1,0 +1,54 @@
+What a scan through the service costs, against the same scan by `warden scan`.
+
+Measured on 2026-12-17 in the development container: Intel Xeon @ 2.10 GHz,
+2 virtual CPUs, 7 GB RAM, Linux 6.18. Release build of commit a2f0ba4, both
+programs. A shared cloud machine: the numbers are indicative.
+
+The service ran in a second shell for all of it:
+  warden-service run --console --endpoint /tmp/demo/s
+Each scan was started as a program and timed from its start to its end
+("program_ms"). "scan_ms" is the duration that the scan's own report states.
+The two ways took turns, so that neither had the files fresher in memory.
+
+== 1. /usr: 140,430 files, 7.16 GB, every layer on, nothing found ==
+
+  direct:   warden scan /usr --no-progress --report r.json
+  service:  warden service scan /usr --endpoint /tmp/demo/s --no-progress --report r.json
+
+direct run 1 exit 0 program_ms 65481 scan_ms 65440 files 140430 bytes 7158556801 skipped 0 partial 8 detections 0 threads 2
+service run 1 exit 0 program_ms 16052 scan_ms 16045 files 140430 bytes 7158556801 skipped 0 partial 8 detections 0 threads 2
+direct run 2 exit 0 program_ms 16595 scan_ms 16572 files 140430 bytes 7158556801 skipped 0 partial 8 detections 0 threads 2
+service run 2 exit 0 program_ms 17520 scan_ms 17512 files 140430 bytes 7158556801 skipped 0 partial 8 detections 0 threads 2
+direct run 3 exit 0 program_ms 15624 scan_ms 15603 files 140430 bytes 7158556801 skipped 0 partial 8 detections 0 threads 2
+service run 3 exit 0 program_ms 15089 scan_ms 15082 files 140430 bytes 7158556801 skipped 0 partial 8 detections 0 threads 2
+direct run 4 exit 0 program_ms 15421 scan_ms 15404 files 140430 bytes 7158556801 skipped 0 partial 8 detections 0 threads 2
+service run 4 exit 0 program_ms 15426 scan_ms 15418 files 140430 bytes 7158556801 skipped 0 partial 8 detections 0 threads 2
+direct run 5 exit 0 program_ms 16884 scan_ms 16863 files 140430 bytes 7158556801 skipped 0 partial 8 detections 0 threads 2
+service run 5 exit 0 program_ms 17257 scan_ms 17249 files 140430 bytes 7158556801 skipped 0 partial 8 detections 0 threads 2
+
+The first run read the files from the disk; the nine after it found them
+in memory. The report of this scan is 3,592 bytes of JSON.
+
+What the service wrote in its own shell for the last of these:
+  scan 5: finished, 140430 files, 0 detected, 15.42 s
+  scan 6: started, 1 path
+  scan 6: finished, 140430 files, 0 detected, 17.25 s
+
+== 2. 20,000 copies of the EICAR test file: every file a detection ==
+
+Twenty folders of a thousand files each, 68 bytes a file, made for the
+measurement and deleted after it. The report is 21 MB of JSON, which the
+service sends as its list of detections in parts.
+
+  direct:   warden scan many --no-progress --report r.json
+  service:  warden service scan many --endpoint /tmp/demo/s --no-progress --report r.json
+
+direct run 1 exit 1 program_ms 316 scan_ms 145 files 20000 detections 20000 report_bytes 21381775
+service run 1 exit 1 program_ms 667 scan_ms 287 files 20000 detections 20000 report_bytes 21381773
+direct run 2 exit 1 program_ms 296 scan_ms 121 files 20000 detections 20000 report_bytes 21381777
+service run 2 exit 1 program_ms 930 scan_ms 477 files 20000 detections 20000 report_bytes 21381774
+direct run 3 exit 1 program_ms 277 scan_ms 106 files 20000 detections 20000 report_bytes 21381777
+service run 3 exit 1 program_ms 657 scan_ms 293 files 20000 detections 20000 report_bytes 21381775
+
+The reports differ by a few bytes in length because a duration and two
+rates are written with as many digits as they have.

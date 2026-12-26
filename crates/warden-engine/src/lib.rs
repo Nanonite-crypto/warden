@@ -25,6 +25,22 @@
 //!    that could not be read are listed with a reason, never silently
 //!    dropped.
 //!
+//! There are two scans. [`Scanner::scan`] is for a program that its user
+//! runs: it finds its files by their paths, with the program's own
+//! rights, and where another program holds a folder or a file it waits,
+//! as any program does. A scan that must not be led elsewhere between a
+//! listing and an opening, or that must not be kept waiting by another
+//! program, walks on what is open: [`Scanner::scan_open_folders_as`],
+//! and see [`tree`]. That is the scan of a service, and two things are
+//! its alone:
+//!
+//! - A program that scans for somebody with fewer rights than its own
+//!   hands the scan that somebody's [`Rights`], and every folder is then
+//!   listed and every file opened with those: see [`rights`].
+//! - It can be told to leave folders out by where they really are, which
+//!   a path does not say: see [`places`] for what it asks the system and
+//!   when.
+//!
 //! # Example
 //!
 //! ```
@@ -60,10 +76,13 @@ mod hash_detector;
 mod observer;
 mod options;
 mod paths;
+pub mod places;
 mod report;
+pub mod rights;
 mod scanner;
 mod session;
 pub mod text;
+pub mod tree;
 mod trust;
 mod verdict;
 
@@ -74,17 +93,28 @@ pub use finding::{Confidence, Counts, Finding, Member, ThreatCategory, Verdict};
 pub use hash_detector::HashDetector;
 pub use observer::{NoObserver, Progress, ScanObserver};
 pub use options::{ArchiveOptions, ScanOptions};
+pub use places::{LeaveOut, Place, Places};
 pub use report::{
-    Detection, Partial, PartialReason, PartialScan, Recorded, ScanReport, ScanStats, SkipReason,
-    Skipped,
+    Detection, LeftOut, Partial, PartialReason, PartialScan, Recorded, ScanReport, ScanStats,
+    SkipReason, Skipped,
 };
-pub use scanner::{Scanner, ScannerBuilder};
+pub use rights::{Rights, Whose};
+pub use scanner::{Scanner, ScannerBuilder, Start};
 pub use session::{FileResult, ScanSession};
-pub use trust::{TrustAnswer, TrustCheck, TrustCheckInfo};
+pub use tree::{Entry, Kind, Listing, Tree, Unopened};
+pub use trust::{ByName, TrustAnswer, TrustCheck, TrustCheckInfo};
 pub use verdict::VerdictPolicy;
 
 /// A SHA-256 digest.
 pub type Sha256 = [u8; 32];
+
+/// A short fixed name in a report: a detector's, a reason's, a route's.
+///
+/// In a report that the engine writes it is a name from the program
+/// itself and costs nothing. In a report that was read back, from the
+/// service or from a file, it is text that the report owns. Either way it
+/// compares with a plain `&str`.
+pub type Name = std::borrow::Cow<'static, str>;
 
 /// Version of the engine crate, as recorded in every report.
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -111,7 +141,23 @@ pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// (`trust_checks`, `files_trusted`), and `trust_check` names the list of
 /// publishers. A file that an older report lists as a detection can be
 /// among the recorded files of a newer one for that reason.
-pub const REPORT_SCHEMA: u32 = 5;
+///
+/// Version 6 says whether archives were unpacked at all (`archives`). A
+/// scan that was told not to look inside them used to say nothing about
+/// it, and its report read like that of a scan that had looked.
+///
+/// Version 7 adds what a scan left out because of where it really is:
+/// the list `left_out`, with `left_out_truncated`, the counters
+/// `folders_left_out`, `files_left_out`, `scanned_with_more_names` and
+/// `places_not_told`, and `place_not_told_because`. A report of a
+/// version before it has none of them and is read as one of a scan that
+/// left nothing out, which is what every scan before it was.
+///
+/// Version 8 has two more reasons for what was not scanned, both of a
+/// scan that walks on what is open. `too_deep` is a folder that lies
+/// deeper below where the scan started than such a scan goes.
+/// `held_back` is a file that another program held back at two tries.
+pub const REPORT_SCHEMA: u32 = 8;
 
 /// Computes the SHA-256 of a byte slice.
 #[must_use]
@@ -132,6 +178,7 @@ pub fn sha256_reader(reader: &mut impl std::io::Read) -> std::io::Result<Sha256>
     use sha2::Digest;
     let mut hasher = sha2::Sha256::new();
     let mut chunk = vec![0u8; session::STREAM_CHUNK_BYTES];
-    session::hash_stream(reader, &mut hasher, &mut chunk)?;
+    // Nothing stops it, so it gets to the end.
+    session::hash_stream(reader, &mut hasher, &mut chunk, &|| false)?;
     Ok(hasher.finalize().into())
 }

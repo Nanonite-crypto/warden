@@ -14,6 +14,7 @@ workspace = true
 
 [dependencies]
 warden-engine.workspace = true
+warden-path.workspace = true
 
 base64.workspace = true
 roxmltree.workspace = true
@@ -23,18 +24,36 @@ thiserror.workspace = true
 toml.workspace = true
 
 # The functions of Windows that check a signature: WinVerifyTrust and its
-# helpers, the catalogue database, and the certificate chain. The Rust
-# standard library has nothing for them. Microsoft's own bindings, and
-# already part of the build. All calls are in `src/windows.rs`.
+# helpers, the catalogue database, and the certificate chain. And the one
+# call of Windows' layer below that opens a file once more from the open
+# file itself, by no name, for which the usual functions have no way.
+# The Rust standard library has nothing for either. Microsoft's own
+# bindings, and already part of the build. All calls are in
+# `src/windows.rs`.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
     "Win32_Foundation",
+    "Win32_Security",
     "Win32_Security_Cryptography",
     "Win32_Security_Cryptography_Catalog",
     "Win32_Security_Cryptography_Sip",
     "Win32_Security_WinTrust",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
 ] }
 
 [dev-dependencies]
 serde_json.workspace = true
 tempfile.workspace = true
+
+# For the tests of `src/windows.rs`, which ask Windows itself what the
+# second opening of a file is and does: a program that holds a file, a
+# file that is mapped into memory, and a list of access rights.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_System_Ioctl",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+] }

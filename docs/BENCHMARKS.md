@@ -70,7 +70,10 @@ See [TESTING.md](TESTING.md).
   lists from Windows' own logs when Microsoft Defender updated itself or
   ran a scan of its own, when Windows Update worked, and when the machine
   was started, put to sleep or woken. It prints times and the numbers of
-  the events, and nothing that names a file or a program. It was written
+  the events, and nothing that names a file or a program. Of what
+  Defender found on the machine it says when, and whether that was
+  inside this repository; more than that only of the EICAR test file,
+  which Warden's own tests write. It was written
   after one scan of the desktop took four times as long as the scans
   before it, with nothing on record that could say why. The list showed
   that Defender was running a full scan of its own at the time: see
@@ -84,7 +87,8 @@ See [TESTING.md](TESTING.md).
   `Get-WinEvent` as "no matching events found", which reads like an
   answer. The script asks about each number by itself since, and CI
   counts the runner's starts and shutdowns a second way to see that the
-  list has them all.
+  list has them all. Run again on the desktop on 2026-12-17, the list has
+  141 events of Defender for its fourteen days.
 
 ## Results: phase 1
 
@@ -1128,6 +1132,226 @@ Raw results:
 [what the machine sent on 2026-12-16](benchmarks/2026-12-16-windows11-fresh-vm-phase5-restart-study-serial-capture.txt),
 [when the host saw that arrive](benchmarks/2026-12-16-windows11-fresh-vm-phase5-restart-study-watch-log.txt),
 [the record of the study](benchmarks/2026-12-16-windows11-fresh-vm-phase5-restart-study-record.txt).
+
+## Results: phase 6
+
+Phase 6 puts a service between a scan and whoever asks for it. Its first
+piece is the service as a program in a terminal and the command line as
+its caller ([ARCHITECTURE.md](ARCHITECTURE.md#the-service-and-its-callers)).
+Two questions have a number so far: what does the way through the service
+cost, and what does it cost a scan that the service leaves folders out?
+
+### A scan through the service
+
+The same folder was scanned both ways in turns: by `warden scan`, which
+has the engine in its own process, and by `warden service scan`, which
+asks a service that was started once. Each scan was timed as a program,
+from its start to its end.
+
+**In the development container** (Linux, 2 virtual CPUs, 7 GB RAM, a shared
+machine, so indicative), release build of 2026-12-17:
+
+| What was scanned | By `warden scan` | Through the service |
+|---|---|---|
+| `/usr`: 140,430 files, 7.16 GB, nothing found. The nine runs that found the files in memory: four by `warden scan`, five through the service | 15.4 s to 16.9 s | 15.1 s to 17.5 s |
+| 20,000 copies of the EICAR test file: every file a detection, and a report of 21 MB | 0.28 s to 0.32 s | 0.66 s to 0.93 s |
+
+- **For a scan that finds little, the way through the service costs
+  nothing that these runs can show.** The two ways lie inside each
+  other's spread, which is a second and a half one way and two and a
+  half the other on this machine. The very first run, by `warden scan`,
+  took 65.5 s because it read the files from the disk; it is left out
+  of the table.
+- **What a caller saves is the start.** `warden scan` puts its scanner
+  together each time it is started: between 17 ms and 41 ms passed from
+  the start of the program to the end that the scan's own duration does
+  not account for. Through the service it was 7 ms or 8 ms, for
+  connecting, asking and reading the report. The service has its
+  scanner already.
+- **What costs is a report with very many entries.** With 20,000
+  detections the service took two to four times as long over the scan
+  itself (0.29 s to 0.48 s against 0.11 s to 0.15 s). From the end of the
+  scan to the end of the program it was 0.36 s to 0.45 s, against 0.17 s
+  for `warden scan`, which writes the 21 MB as well. Every detection is
+  written as JSON when it is made, to be measured and to tell the caller
+  at once, and again for the report; the caller reads it and writes it
+  out again. In all that is 20 to 30 millionths of a second for each
+  detection. A scan of a real folder has a handful.
+
+Raw results:
+[2026-12-17-dev-container-phase6-service.txt](benchmarks/2026-12-17-dev-container-phase6-service.txt).
+
+**Since the service walks on what is open.** The table above is of a
+service that found its files by their paths, as `warden scan` does.
+Since 2026-12-23 a scan through the service opens the path that it is
+asked for once and walks on what is open, which costs an opening by
+name for every folder and every file. In the development container (as
+above, but an Intel Xeon @ 2.30 GHz: the container is not the same
+machine), release build of commit `10552fa`, `/usr` with 128,474 files
+and 7.06 GB, every layer on, nothing found, five times each way in
+turns after one scan that read the files from the disk:
+
+| Run | By `warden scan` | Through the service |
+|---|---|---|
+| 1 | 13.47 s | 13.71 s |
+| 2 | 13.14 s | 13.41 s |
+| 3 | 12.98 s | 13.30 s |
+| 4 | 12.68 s | 13.03 s |
+| 5 | 12.70 s | 13.44 s |
+
+- **A quarter to three quarters of a second in thirteen.** In each of
+  the five pairs the scan through the service took longer, by 0.24 s
+  to 0.74 s, which is 1.8 to 5.9 percent, or 2 to 6 millionths of a
+  second of the scan's duration for each file, on two threads. The
+  runs in the middle are 12.98 s and 13.41 s. On 2026-12-17, with a
+  service that went by paths, the two ways could not be told apart.
+- **Both read the same.** 128,474 files and 7,063,185,309 bytes each
+  way in every run. A service that still went by paths read the same
+  numbers of `/usr` earlier that day:
+  [below](#what-leaving-a-folder-out-costs-a-scan).
+- **This is Linux.** By the code, an opening by name is there a look
+  at the name and then the opening, where an opening by a path is one
+  call. On CI's Windows, in the acceptance check of the same commit,
+  over the 611 files of `C:\Windows\System32\drivers`, three times
+  each way in turns: 88 ms, 103 ms and 87 ms from the start of
+  `warden scan` to its end, and 86 ms, 81 ms and 91 ms through the
+  service. A folder that small shows no difference, and a large one
+  has not been timed on Windows.
+
+Raw results:
+[2026-12-23-dev-container-phase6-walk-on-what-is-open.txt](benchmarks/2026-12-23-dev-container-phase6-walk-on-what-is-open.txt).
+
+**On Windows** the acceptance script has a step for this since the piece
+was built: `scripts\win\check.cmd` starts the service in its terminal,
+scans the benchmark folder three times each way in turns, and ends the
+service again. It writes the times to `target\check\service.json`.
+
+On a GitHub-hosted Windows runner (Windows Server 2025, 10.0.26100, 4
+logical processors, 16 GB RAM, no resident antivirus) on 2026-12-17, over
+`C:\Windows\System32\drivers`, 610 files, as an administrator:
+
+| Run | By `warden scan`: the scan, the program | Through the service: the scan, the program |
+|---|---|---|
+| 1 | 112 ms, 134 ms | 122 ms, 141 ms |
+| 2 | 109 ms, 132 ms | 109 ms, 127 ms |
+| 3 | 110 ms, 133 ms | 121 ms, 139 ms |
+
+It was the first time the two programs met on a real Windows, over a
+real named pipe. The folder is small, as everything is that CI is pointed
+at, so what the table shows is that the way through the service is not
+slower by anything a tenth of a second would hide: the runs in the middle
+are 133 ms and 139 ms. Raw result:
+[2026-12-17-github-windows-runner-phase6-service.json](benchmarks/2026-12-17-github-windows-runner-phase6-service.json).
+It has not been run on the desktop yet, where the benchmark folder is all
+of System32.
+
+### What leaving a folder out costs a scan
+
+A scan through the service that leaves nothing out asks nothing about
+where a file is. Once a folder is in [the list](ARCHITECTURE.md#the-folders-that-scans-leave-out),
+every file that a scan opens is asked where it really is, before it is
+read. That is the price of going by where a file is and not by its
+path, and every scan through the service pays it, whoever asked and
+for whatever folder. A second question, how many names a file has, is
+asked only of a file that lies in a folder of the list, and a scan
+meets few of those: it passes such a folder over as a whole.
+
+**The questions by themselves, on Windows.** A unit test on CI opens
+2,000 files of `C:\Windows\System32` as a scan opens them, asks each
+of them both questions once before the clock runs, and then times
+each question over all of them.
+On a GitHub-hosted Windows runner (Windows Server 2025, the image
+`windows-2025-vs2026`, a scan there runs on 4 threads, the disk is
+NTFS), in the run of commit `9016b68` on 2026-12-23:
+
+| Question | Asked of | For each file |
+|---|---|---|
+| Where it is: whether it is on this computer, and its name by the volume's own name | Every file that the scan opens | 20.7 millionths of a second |
+| How many names it has | A file that lies in a folder of the list | 4.5 millionths of a second |
+
+So the price was about 21 millionths of a second for a file in that
+run, on one thread, with the files' entries fresh in memory. For a
+scan of 300,000 files that is six seconds of work, shared among the
+scan's threads. It is one run on a shared machine, so indicative, and
+it has not been measured on the desktop. The review of the layout had
+measured the same calls on another Windows before any of this was
+built, and found 60 to 130 millionths of a second for the place and
+about 10 for the names.
+
+**The first question in its parts.** Since the review of the step as
+it was built, whether a file is on this computer is asked in two ways:
+by the kind of device that the file is on, which was added, and by
+the protocol that it is reached by. With the name, that makes three
+questions of Windows for one of Warden's. The same test times each by
+itself over the same files. In the run of commit `e4a92aa`:
+
+| Part of the question | For each file |
+|---|---|
+| What kind of device it is on | 0.3 millionths of a second |
+| By which protocol it is reached | 2.5 millionths of a second |
+| What Windows calls it, by the volume's own name | 24.7 millionths of a second |
+| All three, as a scan asks them | 27.0 millionths of a second |
+| How many names it has, as before | 5.2 millionths of a second |
+
+So the look that was added costs a third of a millionth of a second,
+and the name is nearly all of the price. Every run has a virtual
+machine of its own, and the numbers move from run to run more than
+with the code: the forty-five runs since the look was added, up to the
+run of `d5c13fb` and with the same code for this question, had it
+between 17.1 and 46.6 millionths of a second, and the count of a
+file's names, in which nothing changed, between 3.3 and 6.8 against
+4.5 in the run above.
+[TESTING.md](TESTING.md#what-windows-answered-about-folders) has them
+run by run. Two runs between the run above and those forty-five had
+37.5 and 40.0 for the whole question. Between 17 and 47 millionths of
+a second for a file is what all forty-eight runs say.
+
+Much of that is which machine a run was given. Those forty-five runs
+printed how the machine's disk is connected. The twenty-one whose disk
+says the way that Windows numbers 17, which its headers call NVMe, had
+between 17.1 and 27.4 millionths of a second, and the twenty-four
+whose disk says the way numbered 10 between 26.0 and 46.6.
+
+**What the list itself costs a scan** is not in these numbers and is
+small by its bound: before a scan, and again when it has ended, each
+of at most 64 folders is opened once and asked five things. That was
+not timed.
+
+**A whole scan, on Linux.** In the development container (2 virtual
+CPUs, 7 GB RAM, a shared machine, so indicative), release build of
+commit `293e978`, the service in a terminal and `warden service scan
+/usr`: 128,474 files, 7.06 GB, every layer on, nothing found. The list
+was empty for one scan and had one folder for the next, in turns. That
+folder is an empty one outside of `/usr`, so the scan asks where every
+file is and leaves none out.
+
+| Run | List empty | One folder in the list, elsewhere |
+|---|---|---|
+| 1 | 15.44 s | 15.99 s |
+| 2 | 15.88 s | 16.46 s |
+| 3 | 15.79 s | 16.43 s |
+| 4 | 15.68 s | 16.41 s |
+| 5 | 16.97 s | 16.54 s |
+
+- **About half a second in sixteen.** In four of the five pairs the
+  scan that asks took 0.55 s to 0.73 s longer, which is 3.6 to 4.7
+  percent, or 4 to 6 millionths of a second of the scan's duration
+  for each file, on two threads. In the fifth pair it was the scan
+  with the empty list that took longer, by 0.43 s: that is the spread
+  of this machine, and it is as large as what is being measured. The
+  runs in the middle are 15.79 s and 16.43 s.
+- **On Linux the question is cheaper than on Windows.** It is one read
+  of the program's own link to the open file and one look at what
+  that link leads to. So this table is not a number for Windows. A
+  whole scan with and without a folder in the list has not been timed
+  there.
+- **What is left out is not paid for.** With `/usr/share` in the list
+  the scan passed that folder over as a folder, read 82,826 files and
+  5.90 GB, and took 12.18 s and 12.96 s in two runs.
+
+Raw results:
+[2026-12-23-dev-container-phase6-exclusions.txt](benchmarks/2026-12-23-dev-container-phase6-exclusions.txt).
+The lines from CI are in [TESTING.md](TESTING.md#what-windows-answered-about-folders).
 
 ## False positives
 

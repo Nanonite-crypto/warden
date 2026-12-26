@@ -1,0 +1,55 @@
+The walk on what is open, as the service scans since 2026-12-23, against the
+walk by paths of `warden scan`.
+
+Measured on 2026-12-23 in the development container: Intel Xeon @ 2.30 GHz,
+2 virtual CPUs, 7 GB RAM, Linux 6.18. Release build of commit 10552fa, both
+programs. A shared cloud machine: the numbers are indicative.
+
+The service ran in a second shell for all of it, with a folder for its state
+and an empty list of folders to leave out:
+  warden-service run --console --endpoint /tmp/bench4/s --state /tmp/bench4/state
+Each scan was started as a program and timed from its start to its end
+("program_ms"). "scan_ms" is the duration that the scan's own report states.
+The two ways took turns, so that neither had the files fresher in memory.
+
+  by warden scan:        warden scan /usr --no-progress --report r.json
+  through the service:   warden service scan /usr --endpoint /tmp/bench4/s --no-progress --report r.json
+
+`warden scan` has the engine in its own process and finds its files by their
+paths. A scan through the service opens /usr once and walks on what is open:
+it lists each folder through what is open and opens every folder and every
+file by its one name from the folder that it was listed in.
+
+/usr here: 128,474 files, 7.06 GB, every layer on, nothing found. The first
+scan read the files from the disk and is not part of the comparison.
+
+warm-up, through the service exit 0 program_ms 41764 scan_ms 41756 files 128474 bytes 7063185309 skipped 0 folders_skipped 0 detections 0 threads 2
+by warden scan, run 1 exit 0 program_ms 13470 scan_ms 13438 files 128474 bytes 7063185309 skipped 0 folders_skipped 0 detections 0 threads 2
+through the service, run 1 exit 0 program_ms 13707 scan_ms 13701 files 128474 bytes 7063185309 skipped 0 folders_skipped 0 detections 0 threads 2
+by warden scan, run 2 exit 0 program_ms 13135 scan_ms 13123 files 128474 bytes 7063185309 skipped 0 folders_skipped 0 detections 0 threads 2
+through the service, run 2 exit 0 program_ms 13411 scan_ms 13405 files 128474 bytes 7063185309 skipped 0 folders_skipped 0 detections 0 threads 2
+by warden scan, run 3 exit 0 program_ms 12981 scan_ms 12968 files 128474 bytes 7063185309 skipped 0 folders_skipped 0 detections 0 threads 2
+through the service, run 3 exit 0 program_ms 13301 scan_ms 13295 files 128474 bytes 7063185309 skipped 0 folders_skipped 0 detections 0 threads 2
+by warden scan, run 4 exit 0 program_ms 12684 scan_ms 12672 files 128474 bytes 7063185309 skipped 0 folders_skipped 0 detections 0 threads 2
+through the service, run 4 exit 0 program_ms 13033 scan_ms 13027 files 128474 bytes 7063185309 skipped 0 folders_skipped 0 detections 0 threads 2
+by warden scan, run 5 exit 0 program_ms 12700 scan_ms 12687 files 128474 bytes 7063185309 skipped 0 folders_skipped 0 detections 0 threads 2
+through the service, run 5 exit 0 program_ms 13443 scan_ms 13437 files 128474 bytes 7063185309 skipped 0 folders_skipped 0 detections 0 threads 2
+
+Both ways read the same number of files and the same number of bytes in
+every run, which are also the numbers of the scans of 2026-12-23 through a
+service that still went by paths (commit 293e978, in the file on what leaving
+a folder out costs).
+
+What the service wrote in its own shell:
+  scan 1: started, 1 path
+  scan 1: finished, 128474 files, 0 detected, 41.76 s
+  scan 2: started, 1 path
+  scan 2: finished, 128474 files, 0 detected, 13.70 s
+  scan 3: started, 1 path
+  scan 3: finished, 128474 files, 0 detected, 13.41 s
+  scan 4: started, 1 path
+  scan 4: finished, 128474 files, 0 detected, 13.30 s
+  scan 5: started, 1 path
+  scan 5: finished, 128474 files, 0 detected, 13.03 s
+  scan 6: started, 1 path
+  scan 6: finished, 128474 files, 0 detected, 13.44 s

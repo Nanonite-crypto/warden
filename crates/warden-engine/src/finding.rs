@@ -1,7 +1,9 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+use crate::Name;
 
 /// What kind of thing a finding identifies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThreatCategory {
     /// Malicious software.
@@ -26,7 +28,7 @@ impl From<warden_sigdb::Category> for ThreatCategory {
 ///
 /// The order matters: later variants are stronger, and the verdict policy
 /// compares against thresholds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Confidence {
     /// Worth recording, not worth acting on alone.
@@ -50,7 +52,7 @@ pub enum Confidence {
 /// sign, another layer can offer one, and
 /// [`VerdictPolicy::settle`](crate::VerdictPolicy::settle) brings the two
 /// together.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Counts {
     /// By itself, with the confidence it states.
@@ -73,7 +75,7 @@ impl Counts {
 }
 
 /// A file inside an archive.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Member {
     /// The names leading from the scanned file to the member, outermost
     /// first: `["inner.zip", "tool.exe"]` is `tool.exe` inside `inner.zip`
@@ -91,10 +93,10 @@ pub struct Member {
 /// A finding always says why: `reasons` is the evidence, written for a
 /// person, and is what the user interface shows under "why was this
 /// flagged?".
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Finding {
     /// Identifier of the detector that produced the finding.
-    pub detector: &'static str,
+    pub detector: Name,
     /// Detection name, for example `EICAR-Test-File`.
     pub name: String,
     /// What kind of thing was found.
@@ -104,20 +106,20 @@ pub struct Finding {
     pub confidence: Confidence,
     /// When the finding counts towards the verdict. Left out of a report
     /// when it counts by itself.
-    #[serde(skip_serializing_if = "Counts::is_alone")]
+    #[serde(default, skip_serializing_if = "Counts::is_alone")]
     pub counts: Counts,
     /// Whether the finding yields to a trusted signature: it is recorded
     /// and does not count when the file has a valid signature of a
     /// publisher on the trust list, see [`TrustCheck`](crate::TrustCheck).
     /// Left out of a report when it does not yield.
-    #[serde(skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub yields_to_trust: bool,
     /// The evidence, one human-readable sentence per item.
     pub reasons: Vec<String>,
     /// The archive member the finding is about. Absent when it is about the
     /// scanned file itself. Detectors leave this empty; the pipeline fills
     /// it in.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub member: Option<Member>,
 }
 
@@ -132,7 +134,7 @@ impl Finding {
         reasons: Vec<String>,
     ) -> Self {
         Self {
-            detector,
+            detector: Name::Borrowed(detector),
             name: name.into(),
             category,
             confidence,
@@ -178,7 +180,7 @@ fn is_false(flag: &bool) -> bool {
 
 /// The decision about one file, derived from its findings by a
 /// [`VerdictPolicy`](crate::VerdictPolicy).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Verdict {
     /// Nothing worth reporting.
