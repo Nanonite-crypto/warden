@@ -1913,12 +1913,20 @@ fn tool(program: &str, arguments: &[&str]) -> (bool, String) {
 }
 
 /// A task and a service of an administrator, asked to go by the code of
-/// phase 5 with the second user's rights on the thread.
-fn an_administrators_task_and_service(logged_on: &second::LoggedOn) {
+/// phase 5 with the second user's rights on the thread. And the
+/// control of that: a task that the second user made, and so may
+/// delete, asked to go the same way. If that one stayed too, the
+/// refusals would only say that nothing goes that way.
+fn an_administrators_task_and_service(
+    user: &second::User,
+    logged_on: &second::LoggedOn,
+    folder: &Path,
+) {
     use warden_autostart::Entry;
 
     const TASK: &str = "WardenTrialTask";
     const SERVICE: &str = "WardenTrialService";
+    const THEIRS: &str = "WardenTrialUsersTask";
     // Neither starts anything: the task's time is one that does not
     // come while the trial runs, and its command ends at once; the
     // service is started on demand, and nobody demands it.
@@ -2019,6 +2027,73 @@ fn an_administrators_task_and_service(logged_on: &second::LoggedOn) {
     }
     let _ = tool("schtasks", &["/delete", "/tn", TASK, "/f"]);
     let _ = tool("sc", &["delete", SERVICE]);
+
+    // The control. The task is made by a program that the second user
+    // runs, with Windows' own tool, so that it is the user's own as
+    // Windows has it and not as this trial thinks it should be.
+    let schtasks = Path::new(&std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()))
+        .join("System32")
+        .join("schtasks.exe");
+    let made = user.run(
+        &schtasks,
+        &[
+            "/create", "/tn", THEIRS, "/tr", harmless, "/sc", "once", "/st", "23:59", "/f",
+        ],
+        folder,
+    );
+    say(
+        "second user",
+        "a task of the user's own, made with Windows' own tool by a program that the user runs",
+        &match &made {
+            Ok(ran) if ran.code == 0 => "made".to_owned(),
+            Ok(ran) => format!(
+                "not made: the tool ended with {}: {} {}",
+                ran.code,
+                ran.stdout.trim(),
+                ran.stderr.trim()
+            ),
+            Err(error) => format!("the tool did not run: {error}"),
+        },
+    );
+    let theirs = system
+        .survey()
+        .seen
+        .into_iter()
+        .find_map(|seen| match &seen.entry {
+            Entry::Task(task) if task.path.ends_with(THEIRS) => Some(seen.entry),
+            _ => None,
+        });
+    match theirs {
+        None => say(
+            "administrator",
+            "the user's task among what starts programs",
+            "not seen",
+        ),
+        Some(entry) => {
+            let removed = logged_on.act(|| system.remove(&entry));
+            say(
+                "second user's rights on the thread",
+                "the user's own task, asked to go by the code of phase 5",
+                &match &removed {
+                    Ok(()) => "goes".to_owned(),
+                    Err(failure) => format!(
+                        "REFUSED (for want of rights: {}): {}",
+                        failure.needs_rights, failure.reason
+                    ),
+                },
+            );
+            say(
+                "administrator",
+                "the user's task after that",
+                &match system.current(&entry) {
+                    Ok(Some(_)) => "STILL THERE".to_owned(),
+                    Ok(None) => "gone".to_owned(),
+                    Err(failure) => format!("not said: {}", failure.reason),
+                },
+            );
+        }
+    }
+    let _ = tool("schtasks", &["/delete", "/tn", THEIRS, "/f"]);
 }
 
 /// A file put back by the quarantine as it is, where the folder that it
@@ -3189,7 +3264,7 @@ fn what_windows_does_where_the_layout_of_the_quarantine_says_windows_lets() {
             );
             who_could_delete(folder, user, logged_on);
             made_with_the_users_rights(folder, user, logged_on);
-            an_administrators_task_and_service(logged_on);
+            an_administrators_task_and_service(user, logged_on, folder);
         }
         _ => say(
             "trial",
