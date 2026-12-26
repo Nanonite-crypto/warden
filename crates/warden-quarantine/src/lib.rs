@@ -95,7 +95,8 @@ mod windows;
 pub use format::Problem;
 pub use guard::{AddOptions, Guard, Verdict};
 pub use info::{CIPHER, Cipher, EntryInfo, ExactPath, Reason, Stamp, Times, UnixMeta, WindowsMeta};
+pub use meta::KeptWith;
 pub use store::{
-    Damaged, Entry, Listing, Operation, Outcome, Quarantine, QuarantineError, Recovered,
-    RestoreOptions, Restored, Step, default_dir,
+    CUT_OFF, CutOff, Damaged, Entry, Handed, Listing, Operation, Outcome, Quarantine,
+    QuarantineError, Recovered, RestoreOptions, Restored, Step, default_dir,
 };

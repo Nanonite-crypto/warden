@@ -49,6 +49,71 @@ pub(crate) struct Captured {
     pub windows: Option<WindowsMeta>,
 }
 
+/// What a file has besides its content, as an entry keeps it: for
+/// whoever hands the quarantine a file that is open, see
+/// [`Quarantine::add_handed`](crate::Quarantine::add_handed).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeptWith {
+    /// The file's timestamps.
+    pub times: Times,
+    /// Owner and permission bits, on a Unix system.
+    pub unix: Option<UnixMeta>,
+    /// Attributes, access rights and origin mark, on Windows.
+    pub windows: Option<WindowsMeta>,
+}
+
+impl KeptWith {
+    /// Reads it from the open file. Each thing is asked of what is open,
+    /// and nothing by a name: it belongs to the file whose content is
+    /// read through `file`, whatever its name leads to by now.
+    ///
+    /// `zone` is the content of the stream in which Windows keeps the
+    /// mark of a file from the internet, if the file has one. A stream
+    /// is opened by a name, so the quarantine cannot read it from an
+    /// open file by itself: whoever holds the file opens the stream
+    /// from the file's own handle, and hands over what it holds.
+    /// Nothing is made of it on other systems.
+    ///
+    /// # Errors
+    ///
+    /// If the system does not say what the open file is.
+    pub fn of_open(file: &File, zone: Option<&[u8]>) -> io::Result<Self> {
+        let metadata = file.metadata()?;
+        let captured = capture_open(file, &metadata, zone);
+        Ok(Self {
+            times: captured.times,
+            unix: captured.unix,
+            windows: captured.windows,
+        })
+    }
+}
+
+#[cfg(unix)]
+fn capture_open(file: &File, metadata: &Metadata, _zone: Option<&[u8]>) -> Captured {
+    capture(file, metadata, Path::new(""))
+}
+
+#[cfg(windows)]
+fn capture_open(file: &File, metadata: &Metadata, zone: Option<&[u8]>) -> Captured {
+    use std::os::windows::fs::MetadataExt;
+    Captured {
+        times: times_of(metadata),
+        unix: None,
+        windows: Some(WindowsMeta {
+            attributes: metadata.file_attributes(),
+            security_descriptor: crate::windows::read_security_descriptor(file)
+                .ok()
+                .map(|bytes| crate::hex::encode(&bytes)),
+            zone_identifier: zone.map(crate::hex::encode),
+        }),
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn capture_open(file: &File, metadata: &Metadata, _zone: Option<&[u8]>) -> Captured {
+    capture(file, metadata, Path::new(""))
+}
+
 fn times_of(metadata: &Metadata) -> Times {
     Times {
         modified: metadata.modified().ok().and_then(Stamp::of),

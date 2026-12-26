@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 
 use crate::format::{self, EXTENSION, Problem};
 use crate::guard::{AddOptions, Guard, Verdict};
-use crate::info::{CIPHER, Cipher, EntryInfo, ExactPath, Reason};
+use crate::info::{CIPHER, Cipher, EntryInfo, ExactPath, Reason, Times, UnixMeta, WindowsMeta};
 use crate::journal::{self, Note, NotedPath, create_new_private, sync_dir};
 use crate::{hex, meta};
 
@@ -101,6 +101,34 @@ pub enum QuarantineError {
         /// Size of the record.
         bytes: u64,
         /// The most that is kept.
+        limit: u64,
+    },
+    /// The folder is a quarantine that takes and returns files through
+    /// handles, see [`Quarantine::open_keeping_to_itself`]. It is not
+    /// opened by a program that works by paths.
+    #[error(
+        "the quarantine in {dir} is kept by a program that takes and returns files through handles, and is not used by a path"
+    )]
+    KeptThroughHandles {
+        /// The folder.
+        dir: String,
+    },
+    /// The file that was handed over open could not be removed, so it was
+    /// not quarantined, see [`Quarantine::add_handed`].
+    #[error("{path} could not be removed, so it was not quarantined: {why}")]
+    NotRemoved {
+        /// The file.
+        path: String,
+        /// What whoever was to remove it said.
+        why: String,
+    },
+    /// The file that was handed over open has more content than was to be
+    /// taken, see [`Handed::at_most`].
+    #[error("{path} has more than the {limit} bytes that are taken of one file")]
+    TooLarge {
+        /// The file.
+        path: String,
+        /// The most that is taken.
         limit: u64,
     },
     /// The operation was stopped on purpose, see
@@ -206,6 +234,64 @@ pub enum Outcome {
     /// It could neither be finished nor undone without a risk to a file.
     /// Nothing was removed.
     LeftAlone(String),
+    /// The copy was safe in the quarantine, and whether the file is still
+    /// at its place was not looked at: the quarantine keeps to its own
+    /// folder. The entry is kept, with a record of the kind [`CUT_OFF`]
+    /// that says so and names the place.
+    Marked,
+}
+
+/// The kind of record that a quarantine attaches to an entry itself, when
+/// it settles an operation that was cut off without looking outside its
+/// own folder. The record is a [`CutOff`], as JSON.
+pub const CUT_OFF: &str = "cut-off";
+
+/// What is known of an entry whose taking was cut off after the copy was
+/// safe: the file may still be at its place, or may be gone.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CutOff {
+    /// Where the file was, as the note of the operation had it.
+    pub path: String,
+}
+
+/// A file that is handed to the quarantine open, with what an entry
+/// keeps about a file. Whoever hands it over has asked the open file
+/// for all of it, and the quarantine asks nothing by a name.
+pub struct Handed<'a> {
+    /// The content, from its first byte.
+    pub content: &'a mut dyn Read,
+    /// Where the file lay, as it is to be said and kept.
+    pub path: PathBuf,
+    /// The file's timestamps.
+    pub times: Times,
+    /// Owner and permission bits, for a file from a Unix system.
+    pub unix: Option<UnixMeta>,
+    /// Attributes, access rights and origin mark, for a file from
+    /// Windows.
+    pub windows: Option<WindowsMeta>,
+    /// Why the file is quarantined.
+    pub reason: Reason,
+    /// SHA-256 of the content that a guard looked at, if one read the
+    /// file. The file is then taken only if this is what gets copied.
+    pub looked_at: Option<[u8; 32]>,
+    /// The most bytes that are taken of one file. A content that goes on
+    /// after them is refused, and nothing is left of the copy.
+    pub at_most: Option<u64>,
+    /// Records to keep with the entry, each under its kind as
+    /// [`Quarantine::attach`] would. They are on the disk before the
+    /// entry has its name, so that an entry is never there without
+    /// them.
+    pub records: Vec<(String, Vec<u8>)>,
+}
+
+impl fmt::Debug for Handed<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Handed")
+            .field("path", &self.path)
+            .field("at_most", &self.at_most)
+            .finish_non_exhaustive()
+    }
 }
 
 /// An operation that an earlier run did not finish, and what was done
@@ -250,6 +336,14 @@ impl fmt::Display for Recovered {
                 formatter,
                 "Restoring {path} had been cut off, and nothing more was done: {why}"
             ),
+            (Operation::Quarantine, Outcome::Marked) => write!(
+                formatter,
+                "Quarantining {path} had been cut off after the copy was safe. The file is in quarantine as {id}, and it may also still be at its place: that was not looked at"
+            ),
+            (Operation::Restore, Outcome::Marked) => write!(
+                formatter,
+                "Restoring {path} had been cut off. Entry {id} is still in quarantine, and what may lie at the place was not looked at"
+            ),
         }
     }
 }
@@ -281,7 +375,13 @@ pub struct Quarantine {
     interrupt_after: Option<Step>,
     /// Asked about every file before it is taken, if there is one.
     guard: Option<Box<dyn Guard>>,
+    /// Whether what was cut off is settled inside this folder only, see
+    /// [`Quarantine::open_keeping_to_itself`].
+    keeps_to_itself: bool,
 }
+
+/// The file whose presence says that a quarantine keeps to itself.
+const KEEPS_TO_ITSELF: &str = "through-handles";
 
 impl Quarantine {
     /// Opens the quarantine in `dir`, making the folder if it is not there,
@@ -291,11 +391,49 @@ impl Quarantine {
     ///
     /// Fails if the folder cannot be made, locked or read.
     pub fn open(dir: impl Into<PathBuf>) -> Result<(Self, Vec<Recovered>), QuarantineError> {
-        let dir = dir.into();
+        Self::open_as(dir.into(), false)
+    }
+
+    /// Opens a quarantine that keeps to its own folder: what an earlier
+    /// run left unfinished is settled inside the folder, and nothing
+    /// outside of it is looked at, written or removed.
+    ///
+    /// That is the quarantine of a program which takes files through
+    /// [`add_handed`](Self::add_handed), with rights that are not the
+    /// ones it opens its folder with. Going to where a file was and
+    /// finishing there what was cut off would be done with the wrong
+    /// rights, by a name that may mean something else by now. So a
+    /// copy that had not got its name is removed, and an entry whose
+    /// file may or may not be gone from its place is kept and marked:
+    /// [`Outcome::Marked`].
+    ///
+    /// The folder is marked as such a quarantine, and [`open`](Self::open)
+    /// refuses it from then on, before it waits for the lock: a program
+    /// that works by paths does not settle anything in here.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the folder cannot be made, marked, locked or read.
+    pub fn open_keeping_to_itself(
+        dir: impl Into<PathBuf>,
+    ) -> Result<(Self, Vec<Recovered>), QuarantineError> {
+        Self::open_as(dir.into(), true)
+    }
+
+    fn open_as(
+        dir: PathBuf,
+        keeps_to_itself: bool,
+    ) -> Result<(Self, Vec<Recovered>), QuarantineError> {
         // In full, so that what is printed later says where things are
         // whatever folder the program was started in.
         let dir = std::path::absolute(&dir)
             .map_err(failed(format!("cannot tell where {} is", dir.display())))?;
+        let mark = dir.join(KEEPS_TO_ITSELF);
+        if !keeps_to_itself && mark.exists() {
+            return Err(QuarantineError::KeptThroughHandles {
+                dir: dir.display().to_string(),
+            });
+        }
         let items = dir.join("items");
         let journal = dir.join("journal");
         let tmp = dir.join("tmp");
@@ -323,6 +461,30 @@ impl Quarantine {
                 "cannot lock the quarantine in {}",
                 dir.display()
             )))?;
+        // Once more with the lock held: whoever keeps the folder through
+        // handles may have marked it while this program waited.
+        if !keeps_to_itself && mark.exists() {
+            return Err(QuarantineError::KeptThroughHandles {
+                dir: dir.display().to_string(),
+            });
+        }
+        if keeps_to_itself && !mark.exists() {
+            // With the lock held, and before anything is settled: from
+            // here on no program that works by paths opens this folder.
+            create_new_private(&mark)
+                .and_then(|mut file| {
+                    file.write_all(
+                        b"This quarantine takes and returns files through handles.\n\
+                          It is not to be opened by a program that works by paths.\n",
+                    )?;
+                    file.sync_all()
+                })
+                .map_err(failed(format!(
+                    "cannot mark the quarantine in {}",
+                    dir.display()
+                )))?;
+            sync_dir(&dir);
+        }
 
         let quarantine = Self {
             dir,
@@ -333,6 +495,7 @@ impl Quarantine {
             _lock: lock,
             interrupt_after: None,
             guard: None,
+            keeps_to_itself,
         };
         let recovered = quarantine.recover().map_err(failed(format!(
             "cannot read the journal of the quarantine in {}",
@@ -423,6 +586,7 @@ impl Quarantine {
         reason: Reason,
         options: &AddOptions,
     ) -> Result<Entry, QuarantineError> {
+        self.by_paths()?;
         // The file that has exactly this name. On Windows that takes the
         // form of a path in which a name is not read as something else: a
         // file is not taken in place of another because the two are named
@@ -577,6 +741,192 @@ impl Quarantine {
         })
     }
 
+    /// Moves a file into the quarantine that is handed over open.
+    ///
+    /// The quarantine reads the content and writes the entry, with what
+    /// `handed` says of the file. When the entry, its records and the
+    /// folder that holds them are on the disk, it calls `remove`, once:
+    /// that is to remove the file that was handed over, by whatever the
+    /// caller holds of it. If `remove` says no, the entry is taken out
+    /// again, and nothing is left in the quarantine.
+    ///
+    /// Nothing is asked by the file's name here, and the quarantine's
+    /// [`Guard`] is not asked at all, since it looks at a path: whoever
+    /// hands a file over open has put it to the guards with what the
+    /// handle reads, and says in [`Handed::looked_at`] which content
+    /// they saw.
+    ///
+    /// What is cut off is settled when the quarantine is next opened,
+    /// without a look at where the file was: a copy that had not got its
+    /// name is removed, and an entry that had is kept and marked, see
+    /// [`Outcome::Marked`].
+    ///
+    /// # Errors
+    ///
+    /// Fails if the content cannot be read or is more than was to be
+    /// taken, if it is not the content that a guard looked at, if the
+    /// quarantine cannot be written to, or if `remove` says no.
+    pub fn add_handed(
+        &self,
+        handed: Handed<'_>,
+        remove: &mut dyn FnMut(&EntryInfo) -> Result<(), String>,
+    ) -> Result<Entry, QuarantineError> {
+        let Handed {
+            content,
+            path: named,
+            times,
+            unix,
+            windows,
+            reason,
+            looked_at,
+            at_most,
+            records,
+        } = handed;
+        let shown = named.display().to_string();
+        for (kind, record) in &records {
+            check_record_kind(kind)?;
+            if record.len() as u64 > MAX_RECORD_BYTES {
+                return Err(QuarantineError::RecordTooLarge {
+                    bytes: record.len() as u64,
+                    limit: MAX_RECORD_BYTES,
+                });
+            }
+        }
+
+        let id = self
+            .new_id()
+            .map_err(failed("cannot get random bytes from the system"))?;
+        let (key, nonce) = random::<32>()
+            .and_then(|key| Ok((key, random::<12>()?)))
+            .map_err(failed("cannot get random bytes from the system"))?;
+        journal::write(
+            &self.journal,
+            &Note::AddHanded {
+                id: id.clone(),
+                original: NotedPath::of(&named),
+            },
+        )
+        .map_err(failed("cannot write to the quarantine's journal"))?;
+        self.reached(Step::Noted)?;
+
+        // What was begun is cleared away the same way wherever it stops
+        // before the entry has its name.
+        let partial = self.partial_path(&id);
+        let give_up = |error: QuarantineError| {
+            let _ = fs::remove_file(&partial);
+            self.forget_records_of(&id);
+            let _ = journal::remove(&self.journal, &id);
+            error
+        };
+        let written = (|| -> io::Result<EntryInfo> {
+            let mut out = BufWriter::new(create_new_private(&partial)?);
+            // One byte more than is taken, to tell a content that goes on.
+            let mut taken = Read::take(
+                content,
+                at_most.map_or(u64::MAX, |most| most.saturating_add(1)),
+            );
+            let info = format::write_entry(&mut taken, &mut out, &key, &nonce, |size, sha256| {
+                EntryInfo {
+                    id: id.clone(),
+                    quarantined_unix_ms: now_unix_ms(),
+                    original_path: named.to_string_lossy().into_owned(),
+                    original_exact: ExactPath::needed_for(&named),
+                    size,
+                    sha256: hex::encode(&sha256),
+                    cipher: Cipher {
+                        algorithm: CIPHER.to_owned(),
+                        key: hex::encode(&key),
+                        nonce: hex::encode(&nonce),
+                    },
+                    times,
+                    unix,
+                    windows,
+                    reason,
+                    warden_version: env!("CARGO_PKG_VERSION").to_owned(),
+                }
+            })?;
+            let file = out.into_inner().map_err(io::IntoInnerError::into_error)?;
+            file.sync_all()?;
+            Ok(info)
+        })();
+        let info = match written {
+            Ok(info) => info,
+            Err(source) => {
+                return Err(give_up(QuarantineError::Io {
+                    context: format!("cannot copy {shown} into the quarantine"),
+                    source,
+                }));
+            }
+        };
+        if let Some(limit) = at_most
+            && info.size > limit
+        {
+            return Err(give_up(QuarantineError::TooLarge { path: shown, limit }));
+        }
+        // What a guard let through is a content. If what was copied is
+        // another, the guard was not asked about it.
+        if looked_at.is_some_and(|sha256| hex::encode(&sha256) != info.sha256) {
+            return Err(give_up(QuarantineError::Changed { path: shown }));
+        }
+        self.reached(Step::EntryWritten)?;
+
+        // The records before the name: an entry is never there without
+        // what was to be kept with it.
+        for (kind, record) in &records {
+            if let Err(error) = self.attach(&id, kind, record) {
+                return Err(give_up(error));
+            }
+        }
+        let entry_file = self.entry_path(&id);
+        if let Err(source) = fs::rename(&partial, &entry_file) {
+            return Err(give_up(QuarantineError::Io {
+                context: "cannot give the quarantine entry its name".to_owned(),
+                source,
+            }));
+        }
+        sync_dir(&self.items);
+        self.reached(Step::EntryCommitted)?;
+
+        // The copy is safe on the disk. Now the file goes, by the hand
+        // that holds it, and if it does not go, the copy does.
+        if let Err(why) = remove(&info) {
+            let _ = fs::remove_file(&entry_file);
+            self.forget_records_of(&id);
+            sync_dir(&self.items);
+            let _ = journal::remove(&self.journal, &id);
+            return Err(QuarantineError::NotRemoved { path: shown, why });
+        }
+        self.reached(Step::OriginalRemoved)?;
+
+        journal::remove(&self.journal, &id)
+            .map_err(failed("cannot clear the quarantine's journal"))?;
+        Ok(Entry {
+            info,
+            file: entry_file,
+        })
+    }
+
+    /// Refuses, for a quarantine that keeps to itself: taking a file by
+    /// its path and putting one back to a path are done with the rights
+    /// of the program itself, by a name, which is what such a
+    /// quarantine is there not to do.
+    fn by_paths(&self) -> Result<(), QuarantineError> {
+        if self.keeps_to_itself {
+            return Err(QuarantineError::KeptThroughHandles {
+                dir: self.dir.display().to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Whether this quarantine settles what was cut off inside its own
+    /// folder only, see
+    /// [`open_keeping_to_itself`](Self::open_keeping_to_itself).
+    #[must_use]
+    pub fn keeps_to_itself(&self) -> bool {
+        self.keeps_to_itself
+    }
+
     /// Everything in the quarantine, oldest first.
     ///
     /// # Errors
@@ -692,6 +1042,7 @@ impl Quarantine {
     /// is already at the destination and overwriting was not asked for, or
     /// if the destination cannot be written.
     pub fn restore(&self, id: &str, options: &RestoreOptions) -> Result<Restored, QuarantineError> {
+        self.by_paths()?;
         let Entry {
             info,
             file: entry_file,
@@ -1020,6 +1371,35 @@ impl Quarantine {
         let mut recovered = Vec::new();
         for (note_file, note) in journal::read_all(&self.journal)? {
             match note {
+                Some(Note::AddHanded { id, original }) => {
+                    let (settled, keep_the_note) = self.recover_add_handed(&id, &original);
+                    recovered.push(settled);
+                    if keep_the_note {
+                        continue;
+                    }
+                }
+                // A quarantine that keeps to itself goes to no file's
+                // place. A note of an operation by a path can only be
+                // here if the folder was a quarantine of the other kind
+                // before: it is said, and kept for whoever knows more.
+                Some(Note::Add { id, original }) if self.keeps_to_itself => {
+                    recovered.push(Recovered {
+                        operation: Operation::Quarantine,
+                        id,
+                        path: original.text,
+                        outcome: Outcome::LeftAlone(NOT_BY_A_PATH.to_owned()),
+                    });
+                    continue;
+                }
+                Some(Note::Restore { id, target, .. }) if self.keeps_to_itself => {
+                    recovered.push(Recovered {
+                        operation: Operation::Restore,
+                        id,
+                        path: target.text,
+                        outcome: Outcome::LeftAlone(NOT_BY_A_PATH.to_owned()),
+                    });
+                    continue;
+                }
                 Some(Note::Add { id, original }) => {
                     recovered.push(self.recover_add(&id, &original));
                 }
@@ -1083,6 +1463,50 @@ impl Quarantine {
         }
     }
 
+    /// Settles the taking of a file that was handed over open, inside
+    /// this folder: nothing is looked at where the file was. Says too
+    /// whether the note has to stay, because the entry could not be
+    /// marked and the next opening is to try again.
+    fn recover_add_handed(&self, id: &str, original: &NotedPath) -> (Recovered, bool) {
+        let _ = fs::remove_file(self.partial_path(id));
+        let (outcome, keep_the_note) = if self.entry_path(id).exists() {
+            // The copy has its name, so it is whole and on the disk.
+            // Whether the file is still at its place is not known here,
+            // and is not found out: the entry is kept, and says so.
+            let marked = serde_json::to_vec(&CutOff {
+                path: original.text.clone(),
+            })
+            .map_err(|error| error.to_string())
+            .and_then(|record| {
+                self.attach(id, CUT_OFF, &record)
+                    .map_err(|error| error.to_string())
+            });
+            match marked {
+                Ok(()) => (Outcome::Marked, false),
+                Err(error) => (
+                    Outcome::LeftAlone(format!(
+                        "the file is in quarantine as {id}, and the entry could not be marked as one whose file may still be at its place ({error})"
+                    )),
+                    true,
+                ),
+            }
+        } else {
+            // The copy never got its name. What was written for it
+            // before the name goes with it.
+            self.forget_records_of(id);
+            (Outcome::Undone, false)
+        };
+        (
+            Recovered {
+                operation: Operation::Quarantine,
+                id: id.to_owned(),
+                path: original.text.clone(),
+                outcome,
+            },
+            keep_the_note,
+        )
+    }
+
     fn recover_restore(&self, id: &str, target: &NotedPath, partial: &NotedPath) -> Recovered {
         if let Some(partial) = exact_of(partial) {
             let _ = fs::remove_file(partial);
@@ -1118,6 +1542,10 @@ impl Quarantine {
         }
     }
 }
+
+/// What is said of a note that a quarantine which keeps to itself does
+/// not settle.
+const NOT_BY_A_PATH: &str = "this quarantine settles nothing at a file's place, and the note is of an operation that works by a path; it was kept";
 
 /// Where the quarantine is kept if nobody says otherwise: a folder of the
 /// user who runs Warden, which other users cannot read.
@@ -1286,7 +1714,7 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
-    use crate::info::{Stamp, Times, UnixMeta, WindowsMeta};
+    use crate::info::Stamp;
 
     /// A quarantine folder can be carried from one machine to another, and
     /// then holds entries whose owner and access rights mean nothing where

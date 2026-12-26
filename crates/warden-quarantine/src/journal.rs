@@ -46,6 +46,12 @@ impl NotedPath {
 pub(crate) enum Note {
     /// A file was being moved into the quarantine.
     Add { id: String, original: NotedPath },
+    /// A file that was handed over open was being moved into the
+    /// quarantine. What is cut off here is never settled by going to
+    /// where the file was: whoever handed it over had rights that the
+    /// program which opens the quarantine next may not have, or has
+    /// rights itself that the file's place must not be touched with.
+    AddHanded { id: String, original: NotedPath },
     /// An entry was being put back.
     Restore {
         id: String,
@@ -58,7 +64,7 @@ pub(crate) enum Note {
 impl Note {
     pub(crate) fn id(&self) -> &str {
         match self {
-            Self::Add { id, .. } | Self::Restore { id, .. } => id,
+            Self::Add { id, .. } | Self::AddHanded { id, .. } | Self::Restore { id, .. } => id,
         }
     }
 }
