@@ -331,12 +331,38 @@ fn cut_off_after(scene: &Scene, step: Step, path: &Path) -> (Quarantine, Vec<Rec
 }
 
 #[test]
-fn a_taking_that_is_cut_off_before_the_copy_has_its_name_is_undone_inside_the_store() {
-    for step in [Step::Noted, Step::EntryWritten] {
+fn a_taking_that_is_cut_off_before_its_copy_is_whole_is_undone_inside_the_store() {
+    // Cut off right after the note, and cut off in the middle of the
+    // copy: the note, the records that go with the entry, and a copy
+    // without an end.
+    for half_a_copy in [false, true] {
         let scene = Scene::new();
         let path = scene.file("cut.bin");
         fs::write(&path, content(5, 30_000)).unwrap();
-        let (quarantine, recovered) = cut_off_after(&scene, step, &path);
+        let step = if half_a_copy {
+            Step::EntryWritten
+        } else {
+            Step::Noted
+        };
+        {
+            let (mut quarantine, _) = scene.open();
+            quarantine.interrupt_after(step);
+            let mut open = fs::File::open(&path).unwrap();
+            let taken = quarantine.add_handed(handed(&mut open, &path), &mut removing(&path));
+            assert!(
+                matches!(taken, Err(QuarantineError::Interrupted(at)) if at == step),
+                "{taken:?}"
+            );
+        }
+        if half_a_copy {
+            let copies = scene.in_the_store("tmp");
+            assert_eq!(copies.len(), 1, "{copies:?}");
+            let copy = scene.store().join("tmp").join(&copies[0]);
+            let whole = fs::read(&copy).unwrap();
+            fs::write(&copy, &whole[..whole.len() / 2]).unwrap();
+            assert_eq!(scene.in_the_store("attached").len(), 1);
+        }
+        let (quarantine, recovered) = scene.open();
         assert_eq!(recovered.len(), 1, "{step:?}");
         assert_eq!(recovered[0].operation, Operation::Quarantine);
         assert_eq!(recovered[0].outcome, Outcome::Undone, "{step:?}");
@@ -355,12 +381,50 @@ fn a_taking_that_is_cut_off_before_the_copy_has_its_name_is_undone_inside_the_st
 }
 
 #[test]
+fn a_copy_whose_name_the_disk_does_not_take_is_taken_out_and_the_file_is_not_asked_to_go() {
+    // The file can lie on another disk than the quarantine, and two
+    // disks keep no order between them: the copy's name has to be on
+    // its disk before the file is asked to go from its own.
+    let scene = Scene::new();
+    let path = scene.file("kept.bin");
+    fs::write(&path, content(9, 5_000)).unwrap();
+    let (mut quarantine, _) = scene.open();
+    quarantine.fail_to_write_names_through();
+    let mut open = fs::File::open(&path).unwrap();
+    let mut asked = 0;
+    let taken = quarantine.add_handed(handed(&mut open, &path), &mut |_| {
+        asked += 1;
+        Ok(())
+    });
+    assert!(
+        matches!(
+            &taken,
+            Err(QuarantineError::Io { context, .. })
+                if context.contains("through to the quarantine's disk, so the file was left where it is")
+        ),
+        "{taken:?}"
+    );
+    assert_eq!(asked, 0, "the file was asked to go");
+    scene.holds_nothing();
+    assert_eq!(fs::read(&path).unwrap(), content(9, 5_000));
+}
+
+#[test]
 fn a_taking_that_is_cut_off_after_the_copy_is_safe_is_kept_and_marked_and_nothing_outside_is_touched()
  {
     // After the entry has its name the file is still at its place; after
     // the removal it is gone. The quarantine looks at neither: the entry
     // is kept either way, and says that the file may still be there.
-    for (step, still_there) in [(Step::EntryCommitted, true), (Step::OriginalRemoved, false)] {
+    //
+    // A copy that is whole and had not got its name is given it then,
+    // and is the same case from there on: with the name written through
+    // before the file is asked to go, its file was not touched, but a
+    // whole copy is never removed on that belief.
+    for (step, still_there) in [
+        (Step::EntryWritten, true),
+        (Step::EntryCommitted, true),
+        (Step::OriginalRemoved, false),
+    ] {
         let scene = Scene::new();
         let path = scene.file("safe.bin");
         fs::write(&path, content(6, 12_345)).unwrap();

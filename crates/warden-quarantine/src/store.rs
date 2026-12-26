@@ -380,6 +380,9 @@ pub struct Quarantine {
     /// Held for as long as this value lives.
     _lock: File,
     interrupt_after: Option<Step>,
+    /// Whether writing a name through to the disk fails, as a disk can
+    /// have it fail: see [`Quarantine::fail_to_write_names_through`].
+    names_are_not_written_through: bool,
     /// Asked about every file before it is taken, if there is one.
     guard: Option<Box<dyn Guard>>,
     /// Whether what was cut off is settled inside this folder only, see
@@ -512,6 +515,7 @@ impl Quarantine {
             attached,
             _lock: lock,
             interrupt_after: None,
+            names_are_not_written_through: false,
             guard: None,
             keeps_to_itself,
         };
@@ -553,6 +557,28 @@ impl Quarantine {
         } else {
             Ok(())
         }
+    }
+
+    /// Makes every attempt to write a file's new name through to its
+    /// disk fail from now on, as it fails when a disk does.
+    ///
+    /// This exists for tests: what depends on a name being on the disk
+    /// must not happen when the disk did not take it, and no test can
+    /// have a real disk refuse.
+    #[doc(hidden)]
+    pub fn fail_to_write_names_through(&mut self) {
+        self.names_are_not_written_through = true;
+    }
+
+    /// [`journal::name_written_through`], or the failure that a test
+    /// asked for.
+    fn written_through(&self, named: &Path, open: Option<&File>) -> io::Result<()> {
+        if self.names_are_not_written_through {
+            return Err(io::Error::other(
+                "the disk did not take it (a test has it refuse)",
+            ));
+        }
+        journal::name_written_through(named, open)
     }
 
     fn entry_path(&self, id: &str) -> PathBuf {
@@ -664,7 +690,7 @@ impl Quarantine {
         self.reached(Step::Noted)?;
 
         let partial = self.partial_path(&id);
-        let written = (|| -> io::Result<EntryInfo> {
+        let written = (|| -> io::Result<(EntryInfo, File)> {
             let mut out = BufWriter::new(create_new_private(&partial)?);
             let info = format::write_entry(&mut source, &mut out, &key, &nonce, |size, sha256| {
                 EntryInfo {
@@ -688,11 +714,13 @@ impl Quarantine {
             })?;
             let file = out.into_inner().map_err(io::IntoInnerError::into_error)?;
             file.sync_all()?;
-            Ok(info)
+            Ok((info, file))
         })();
         drop(source);
-        let info = match written {
-            Ok(info) => info,
+        // The copy stays open until its name is on the disk: the name
+        // is written through by a flush of this handle.
+        let (info, copy) = match written {
+            Ok(written) => written,
             Err(source) => {
                 let _ = fs::remove_file(&partial);
                 let _ = journal::remove(&self.journal, &id);
@@ -720,7 +748,27 @@ impl Quarantine {
                 source,
             });
         }
-        sync_dir(&self.items);
+        let undo = |error: QuarantineError| {
+            let _ = fs::remove_file(&entry_file);
+            sync_dir(&self.items);
+            let _ = journal::remove(&self.journal, &id);
+            error
+        };
+        // The copy's name has to be on its disk before the original
+        // goes from its own, which can be another: two disks keep no
+        // order between them. If the disk does not take it, the
+        // original is not touched.
+        let through = self.written_through(&entry_file, Some(&copy));
+        drop(copy);
+        if let Err(source) = through {
+            return Err(undo(QuarantineError::Io {
+                context: format!(
+                    "cannot write the copy of {shown} through to the quarantine's disk, so it \
+                     was not quarantined"
+                ),
+                source,
+            }));
+        }
         self.reached(Step::EntryCommitted)?;
 
         // The copy is safe. Before the original goes, make sure it is still
@@ -731,12 +779,6 @@ impl Quarantine {
                 && now.len() == info.size
                 && now.modified().ok() == opened.modified().ok()
         });
-        let undo = |error: QuarantineError| {
-            let _ = fs::remove_file(&entry_file);
-            sync_dir(&self.items);
-            let _ = journal::remove(&self.journal, &id);
-            error
-        };
         if !unchanged {
             return Err(undo(QuarantineError::Changed { path: shown }));
         }
@@ -774,10 +816,17 @@ impl Quarantine {
     /// handle reads, and says in [`Handed::looked_at`] which content
     /// they saw.
     ///
+    /// The entry's name is written through to the quarantine's disk
+    /// before `remove` is called, and if the disk does not take it,
+    /// `remove` is not called: the file can lie on another disk, and
+    /// two disks keep no order between them.
+    ///
     /// What is cut off is settled when the quarantine is next opened,
-    /// without a look at where the file was: a copy that had not got its
-    /// name is removed, and an entry that had is kept and marked, see
-    /// [`Outcome::Marked`].
+    /// without a look at where the file was: half a copy is removed,
+    /// and a copy that is whole is kept and marked, with its name or
+    /// given it then, see [`Outcome::Marked`]. A whole copy is never
+    /// removed there, because whether the file is still at its place is
+    /// not known.
     ///
     /// # Errors
     ///
@@ -836,7 +885,17 @@ impl Quarantine {
             let _ = journal::remove(&self.journal, &id);
             error
         };
-        let written = (|| -> io::Result<EntryInfo> {
+        // The records first, before the copy: an entry is never there
+        // without what was to be kept with it, and neither is a whole
+        // copy that a power cut leaves without its name. The flush at
+        // the copy's end is behind the records' names on the same
+        // disk, and takes them with it.
+        for (kind, record) in &records {
+            if let Err(error) = self.attach(&id, kind, record) {
+                return Err(give_up(error));
+            }
+        }
+        let written = (|| -> io::Result<(EntryInfo, File)> {
             let mut out = BufWriter::new(create_new_private(&partial)?);
             // One byte more than is taken, to tell a content that goes on.
             let mut taken = Read::take(
@@ -865,10 +924,12 @@ impl Quarantine {
             })?;
             let file = out.into_inner().map_err(io::IntoInnerError::into_error)?;
             file.sync_all()?;
-            Ok(info)
+            Ok((info, file))
         })();
-        let info = match written {
-            Ok(info) => info,
+        // The copy stays open until its name is on the disk: the name
+        // is written through by a flush of this handle.
+        let (info, copy) = match written {
+            Ok(written) => written,
             Err(source) => {
                 return Err(give_up(QuarantineError::Io {
                     context: format!("cannot copy {shown} into the quarantine"),
@@ -888,13 +949,6 @@ impl Quarantine {
         }
         self.reached(Step::EntryWritten)?;
 
-        // The records before the name: an entry is never there without
-        // what was to be kept with it.
-        for (kind, record) in &records {
-            if let Err(error) = self.attach(&id, kind, record) {
-                return Err(give_up(error));
-            }
-        }
         let entry_file = self.entry_path(&id);
         if let Err(source) = fs::rename(&partial, &entry_file) {
             return Err(give_up(QuarantineError::Io {
@@ -902,16 +956,38 @@ impl Quarantine {
                 source,
             }));
         }
-        sync_dir(&self.items);
+        // From here on it is the entry that is taken out again.
+        let take_out = || {
+            let _ = fs::remove_file(&entry_file);
+            self.forget_records_of(&id);
+            sync_dir(&self.items);
+            let _ = journal::remove(&self.journal, &id);
+        };
+        // The copy's name has to be on its disk before the file goes
+        // from its own, which can be another: two disks keep no order
+        // between them, and a file that is gone from the one while its
+        // copy has no name on the other is a file that is lost. This
+        // one call writes the name through, and the records' names
+        // with it, which were given before it on the same disk. If the
+        // disk does not take it, the file is not asked to go.
+        let through = self.written_through(&entry_file, Some(&copy));
+        drop(copy);
+        if let Err(source) = through {
+            take_out();
+            return Err(QuarantineError::Io {
+                context: format!(
+                    "cannot write the copy of {shown} through to the quarantine's disk, so \
+                     the file was left where it is"
+                ),
+                source,
+            });
+        }
         self.reached(Step::EntryCommitted)?;
 
         // The copy is safe on the disk. Now the file goes, by the hand
         // that holds it, and if it does not go, the copy does.
         if let Err(why) = remove(&info) {
-            let _ = fs::remove_file(&entry_file);
-            self.forget_records_of(&id);
-            sync_dir(&self.items);
-            let _ = journal::remove(&self.journal, &id);
+            take_out();
             return Err(QuarantineError::NotRemoved { path: shown, why });
         }
         self.reached(Step::OriginalRemoved)?;
@@ -1223,7 +1299,22 @@ impl Quarantine {
             ));
         }
         notes.extend(meta::apply_after_commit(&file, &info));
+        // The file's name has to be on its disk before the entry goes
+        // from the quarantine's, which can be another: the mirror of a
+        // taking. If the disk does not take it, the entry stays: the
+        // file is back, and nothing is lost by an entry too many.
+        let through = self.written_through(&target, Some(&file));
         drop(file);
+        if let Err(source) = through {
+            let _ = journal::remove(&self.journal, &info.id);
+            return Err(QuarantineError::Io {
+                context: format!(
+                    "{shown} is back, but that could not be written through to its disk, so \
+                     its quarantine entry was kept"
+                ),
+                source,
+            });
+        }
 
         fs::remove_file(&entry_file).map_err(failed(format!(
             "{shown} is back, but its quarantine entry could not be removed"
@@ -1433,12 +1524,16 @@ impl Quarantine {
     /// Deals with every note an earlier run left in the journal.
     fn recover(&self) -> io::Result<Vec<Recovered>> {
         let mut recovered = Vec::new();
+        // Copies without a name that are whole and could not be given
+        // one: they stay where they are, with their notes.
+        let mut kept = Vec::new();
         for (note_file, note) in journal::read_all(&self.journal)? {
             match note {
                 Some(Note::AddHanded { id, original }) => {
                     let (settled, keep_the_note) = self.recover_add_handed(&id, &original);
                     recovered.push(settled);
                     if keep_the_note {
+                        kept.push(self.partial_path(&id));
                         continue;
                     }
                 }
@@ -1465,7 +1560,12 @@ impl Quarantine {
                     continue;
                 }
                 Some(Note::Add { id, original }) => {
-                    recovered.push(self.recover_add(&id, &original));
+                    let (settled, keep_the_note) = self.recover_add(&id, &original);
+                    recovered.push(settled);
+                    if keep_the_note {
+                        kept.push(self.partial_path(&id));
+                        continue;
+                    }
                 }
                 Some(Note::Restore {
                     id,
@@ -1479,11 +1579,61 @@ impl Quarantine {
             fs::remove_file(&note_file)?;
         }
         sync_dir(&self.journal);
-        // Nothing of value is ever only in here.
+        // Nothing of value is ever only in here, but for a whole copy
+        // that could not be given its name.
         for stray in fs::read_dir(&self.tmp)? {
-            let _ = fs::remove_file(stray?.path());
+            let stray = stray?.path();
+            if !kept.contains(&stray) {
+                let _ = fs::remove_file(stray);
+            }
         }
         Ok(recovered)
+    }
+
+    /// The record of the copy of entry `id` that has not got its name,
+    /// if the copy is there and whole: its record reads, is this
+    /// entry's, and the content is what the record says. A copy is
+    /// written to its end and flushed before anything else is done
+    /// with it, so one that a power cut left without its name can be
+    /// whole all the same.
+    fn whole_partial(&self, id: &str) -> Option<EntryInfo> {
+        let mut file = File::open(self.partial_path(id)).ok()?;
+        let info = format::read_info(&mut file).ok()?;
+        if info.id != id {
+            return None;
+        }
+        format::write_content(&mut file, &info, &mut io::sink()).ok()?;
+        Some(info)
+    }
+
+    /// Gives the copy of entry `id` that has not got its name the name,
+    /// and before it the records that were written for the entry and
+    /// had not got theirs.
+    fn name_the_partial(&self, id: &str) -> io::Result<()> {
+        // A record is written under `<id>.<kind>.<something>` and then
+        // given its name. One that is there under its name stays.
+        let prefix = format!("{id}.");
+        for item in fs::read_dir(&self.tmp)?.flatten() {
+            let name = item.file_name();
+            let Some(rest) = name.to_str().and_then(|name| name.strip_prefix(&prefix)) else {
+                continue;
+            };
+            let Some((kind, _)) = rest.split_once('.') else {
+                continue;
+            };
+            if let Ok(target) = self.record_path(id, kind)
+                && !target.exists()
+            {
+                let _ = fs::rename(item.path(), target);
+            }
+        }
+        let entry_file = self.entry_path(id);
+        fs::rename(self.partial_path(id), &entry_file)?;
+        sync_dir(&self.items);
+        // As far as the disk takes it. What depended on it is long
+        // over, one way or the other.
+        let _ = journal::name_written_through(&entry_file, None);
+        Ok(())
     }
 
     fn read_entry(&self, id: &str) -> Option<EntryInfo> {
@@ -1491,9 +1641,42 @@ impl Quarantine {
         format::read_info(&mut file).ok()
     }
 
-    fn recover_add(&self, id: &str, original: &NotedPath) -> Recovered {
+    fn recover_add(&self, id: &str, original: &NotedPath) -> (Recovered, bool) {
+        let settled = |outcome| Recovered {
+            operation: Operation::Quarantine,
+            id: id.to_owned(),
+            path: original.text.clone(),
+            outcome,
+        };
+        let place = exact_of(original);
+        let mut named = self.read_entry(id);
+        // A copy that is whole and has no name. With the copy's name
+        // written through before the file goes, that is a taking which
+        // was cut off before the file was touched. But a whole copy is
+        // not removed on that belief: it goes only if the file is seen
+        // at its place, with this content. Otherwise the copy is what
+        // there is of the file, and gets its name.
+        if named.is_none()
+            && let Some(info) = self.whole_partial(id)
+        {
+            let still_there = place
+                .as_ref()
+                .is_some_and(|path| matches!(compare(path, &info), Compared::Same));
+            if !still_there {
+                if let Err(error) = self.name_the_partial(id) {
+                    return (
+                        settled(Outcome::LeftAlone(format!(
+                            "a whole copy of the file lies in the quarantine without a name, and \
+                             could not be given one ({error}); it was kept, and so was the note"
+                        ))),
+                        true,
+                    );
+                }
+                named = Some(info);
+            }
+        }
         let _ = fs::remove_file(self.partial_path(id));
-        let outcome = match (self.read_entry(id), exact_of(original)) {
+        let outcome = match (named, place) {
             // The copy never got its name: the file is where it was.
             (None, _) => Outcome::Undone,
             (Some(_), None) => Outcome::LeftAlone(
@@ -1519,19 +1702,34 @@ impl Quarantine {
                 )),
             },
         };
-        Recovered {
-            operation: Operation::Quarantine,
-            id: id.to_owned(),
-            path: original.text.clone(),
-            outcome,
-        }
+        (settled(outcome), false)
     }
 
-    /// Settles the taking of a file that was handed over open, inside
-    /// this folder: nothing is looked at where the file was. Says too
-    /// whether the note has to stay, because the entry could not be
-    /// marked and the next opening is to try again.
     fn recover_add_handed(&self, id: &str, original: &NotedPath) -> (Recovered, bool) {
+        // A copy that is whole and has no name is given it. With the
+        // copy's name written through before the file is asked to go,
+        // such a copy is one whose file was not touched; but whether
+        // the file is still at its place is not looked at here, and a
+        // whole copy is never removed without knowing. The worst that
+        // comes of it is an entry too many, whose file is still where
+        // it was, and that is what the mark says.
+        if !self.entry_path(id).exists()
+            && self.whole_partial(id).is_some()
+            && let Err(error) = self.name_the_partial(id)
+        {
+            return (
+                Recovered {
+                    operation: Operation::Quarantine,
+                    id: id.to_owned(),
+                    path: original.text.clone(),
+                    outcome: Outcome::LeftAlone(format!(
+                        "a whole copy of the file lies in the quarantine without a name, and \
+                         could not be given one ({error}); it was kept, and so was the note"
+                    )),
+                },
+                true,
+            );
+        }
         let _ = fs::remove_file(self.partial_path(id));
         let (outcome, keep_the_note) = if self.entry_path(id).exists() {
             // The copy has its name, so it is whole and on the disk.
@@ -1555,8 +1753,8 @@ impl Quarantine {
                 ),
             }
         } else {
-            // The copy never got its name. What was written for it
-            // before the name goes with it.
+            // There is no copy, or half of one. What was written for
+            // it before the name goes with it.
             self.forget_records_of(id);
             (Outcome::Undone, false)
         };
