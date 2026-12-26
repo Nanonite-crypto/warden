@@ -638,6 +638,14 @@ fn the_installed_service_takes_a_file_with_its_callers_rights_and_tells_each_of_
     let takings = count(" took ");
     let put_back = count(" put the file of entry ");
     let removed_for_good = count(" removed entry ");
+    // And the link that the second user put where a folder was, if
+    // there was a second user: once for each time that the
+    // administrator asked.
+    let links = count(" and it was not: a link has the name \"swapped\" on the way to ");
+    say(&format!(
+        "the service's log has {links} lines about a link where a folder was"
+    ));
+    assert_eq!(links, if second::may_be_made() { 2 } else { 0 }, "{log}");
     say(&format!(
         "the service's log has {takings} takings, {put_back} files put back and \
          {removed_for_good} entries removed for good"

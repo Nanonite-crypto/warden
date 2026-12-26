@@ -179,7 +179,7 @@ fn what_windows_kept_with_a_file_comes_back_with_it() {
 #[test]
 fn a_junction_where_a_folder_was_ends_the_way_and_nothing_is_made_behind_it() {
     let scene = Scene::new();
-    let (server, _log) = service(&scene, config(), |server| server);
+    let (server, log) = service(&scene, config(), |server| server);
     let mut root = root(&server);
     let below = scene.root.join("files").join("one").join("two");
     fs::create_dir_all(&below).unwrap();
@@ -246,6 +246,15 @@ fn a_junction_where_a_folder_was_ends_the_way_and_nothing_is_made_behind_it() {
     assert_eq!(names_in(&behind.join("two")), Vec::<String>::new());
     assert_eq!(names_in(&behind), ["two"]);
     scene.the_store_holds_nothing_but(1);
+    // And the service's log has both.
+    let said = log.lock().unwrap().clone();
+    assert_eq!(
+        said.iter()
+            .filter(|line| line.contains(" and it was not: a link has the name "))
+            .count(),
+        2,
+        "{said:?}"
+    );
 
     // By a path that the administrator names, the junction is the
     // administrator's own word: the file goes to where the folder

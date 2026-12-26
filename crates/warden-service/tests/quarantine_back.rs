@@ -591,7 +591,7 @@ fn a_folder_that_is_gone_is_named_and_the_file_goes_elsewhere() {
 #[test]
 fn a_link_where_a_folder_was_is_refused_and_named_and_nothing_is_made_behind_it() {
     let scene = Scene::new();
-    let (server, _log) = service(&scene, config(), |server| server);
+    let (server, log) = service(&scene, config(), |server| server);
     let below = scene.root.join("files").join("one").join("two");
     fs::create_dir_all(&below).unwrap();
     let content = fixture(6, 3_000);
@@ -631,6 +631,23 @@ fn a_link_where_a_folder_was_is_refused_and_named_and_nothing_is_made_behind_it(
     assert_eq!(names_in(&behind.join("two")), Vec::<String>::new());
     assert_eq!(names_in(&behind), ["two"]);
     scene.the_store_holds_nothing_but(1);
+    // The service's log has both, with who asked and for which entry:
+    // a link where a folder was is what somebody does who wants a file
+    // planted.
+    let said = log.lock().unwrap().clone();
+    let about_links: Vec<&String> = said
+        .iter()
+        .filter(|line| line.contains(" and it was not: a link has the name "))
+        .collect();
+    assert_eq!(about_links.len(), 2, "{said:?}");
+    assert!(
+        about_links[0].starts_with(&format!(
+            "quarantine: root asked to have the file of entry {} put back, and it was not: a \
+             link has the name \"two\" on the way to ",
+            entry.entry
+        )),
+        "{said:?}"
+    );
 
     // By a path that the administrator names, the link is the
     // administrator's own word: the file goes to where the folder

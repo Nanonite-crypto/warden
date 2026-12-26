@@ -320,6 +320,20 @@ impl Server {
             Ok(held) => held,
             Err(no_way) => {
                 let (code, why) = why_no_way(no_way, &folder_shown);
+                // A link where a folder was is what somebody does who
+                // wants a file planted: the log has it, with who was
+                // asked for what, whatever the caller makes of the
+                // answer.
+                if code == ErrorCode::ALinkOnTheWay {
+                    (self.log)(&printable(
+                        &format!(
+                            "quarantine: {} asked to have the file of entry {entry} put back, \
+                             and it was not: {why}",
+                            who.user
+                        ),
+                        SAID_CHARS,
+                    ));
+                }
                 return caller.refuse(id, code, &cannot(&why));
             }
         };
