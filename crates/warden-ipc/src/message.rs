@@ -138,10 +138,13 @@
 //! `quarantine_add` has the service take a file into the quarantine
 //! that it keeps for the whole computer, `quarantine_list` asks for
 //! its entries, and `quarantine_info` for one of them.
+//! `quarantine_restore` has it put the file of an entry back, and
+//! `quarantine_delete` remove an entry for good.
 //!
 //! ```text
 //!   quarantine_add 13:          -->
 //!     C:\Users\me\x.exe
+//!                              <--    quarantine_removing 13
 //!                              <--    quarantined 13: the entry; so
 //!                                     many other names lead to the
 //!                                     content still
@@ -149,6 +152,14 @@
 //!                              <--    quarantine_part 14: entries
 //!                              <--    quarantine_list 14: how many
 //!                                     there were; what is to be known
+//!   quarantine_restore 16:      -->
+//!     entry 0123abcd
+//!                              <--    quarantine_restored 16: where
+//!                                     the file is now; what could not
+//!                                     be put back
+//!   quarantine_delete 17:       -->
+//!     entry 4567
+//!                              <--    quarantine_deleted 17
 //! ```
 //!
 //! The file is opened with the caller's own rights, for reading and
@@ -159,6 +170,16 @@
 //! was. Asked about an entry that is not its to know of, the service
 //! answers as for an entry that is not there. A refusal has a code of
 //! its own for each reason: see [`ErrorCode`].
+//!
+//! Putting back and removing are for a caller with an administrator's
+//! rights, whoever asked for the entry: a caller without them is told
+//! that, and nothing else, before any entry is looked up. A file goes
+//! back to where it really was, or to the path that the request
+//! names, into a folder that the service opens from the top of its
+//! volume down, each folder from the one above and no link gone
+//! through, with the caller's rights on. It is never put in the place
+//! of a folder or of a link, and in the place of a file only if the
+//! request says so.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -202,8 +223,10 @@ pub const PART_BYTES: usize = 256 * 1024;
 /// and the schedules. `status` says how many there are.
 ///
 /// Version 6 has the quarantine that the service keeps for the whole
-/// computer: taking a file, the list, and one entry, with the codes of
-/// its refusals.
+/// computer: taking a file, the list, one entry, putting a file back
+/// and removing an entry, with the codes of its refusals. `status`
+/// says how many entries are the caller's to know of, and how many of
+/// them have a mark.
 pub const PROTOCOL: u32 = 6;
 
 /// What a caller sends.
@@ -344,6 +367,33 @@ pub enum ClientMessage {
         id: u64,
         /// The identifier, or as much of it as names one entry among
         /// those that are this caller's to know of.
+        entry: String,
+    },
+    /// Put the file of an entry back, and remove the entry. For a
+    /// caller with an administrator's rights: the folder that the file
+    /// goes into is opened with them, and with no others.
+    QuarantineRestore {
+        /// The caller's number for this request.
+        id: u64,
+        /// The identifier, or as much of it as names one entry.
+        entry: String,
+        /// Where to put the file, as a full path, if not where it
+        /// really was when it was taken.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<String>,
+        /// Whether the file may take the place of a file that is
+        /// there. It never takes the place of a folder or of a link.
+        #[serde(default, skip_serializing_if = "is_false")]
+        overwrite: bool,
+    },
+    /// Remove an entry for good: the file that it holds cannot be
+    /// brought back. For a caller with an administrator's rights.
+    QuarantineDelete {
+        /// The caller's number for this request.
+        id: u64,
+        /// The identifier, or as much of it as names one entry. An
+        /// entry file that cannot be used is named by its identifier
+        /// in full.
         entry: String,
     },
     /// How the service is doing.
@@ -561,6 +611,28 @@ pub enum ServerMessage {
         /// The entry.
         #[serde(flatten)]
         entry: Quarantined,
+    },
+    /// A file was put back, and its entry is gone unless a note says
+    /// that it is not: the answer to `quarantine_restore`.
+    QuarantineRestored {
+        /// The request this answers.
+        id: u64,
+        /// What was put back, and where.
+        #[serde(flatten)]
+        back: Returned,
+    },
+    /// An entry was removed for good: the answer to
+    /// `quarantine_delete`.
+    QuarantineDeleted {
+        /// The request this answers.
+        id: u64,
+        /// The identifier that the entry had, in full.
+        entry: String,
+        /// What else is to be known, a sentence for each thing: what
+        /// became of a file that a putting back had left behind, for
+        /// one.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        notes: Vec<String>,
     },
     /// A request could not be carried out. The last message about it.
     Error {
@@ -1091,6 +1163,17 @@ pub struct Status {
     /// yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scheduled: Vec<ScheduleRuns>,
+    /// How many entries of the quarantine are this caller's to know
+    /// of: its own for a caller without an administrator's rights,
+    /// and everybody's for one with them. A service that keeps no
+    /// quarantine, or is older than this field, says nothing here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quarantine_entries: Option<u64>,
+    /// Of those, how many have a mark: their taking or a putting back
+    /// of theirs was cut off, and the file may be where the entry
+    /// says. `quarantine_info` says what is known of one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quarantine_marked: Option<u64>,
     /// What is to be known about the service's state, a sentence for
     /// each thing: a file that could not be read or was put aside.
     /// Empty if all is as it should be.
@@ -1382,6 +1465,12 @@ pub struct Quarantined {
     /// at its place: the service does not go and look.
     #[serde(default, skip_serializing_if = "is_false")]
     pub cut_off: bool,
+    /// Whether a putting back of the file was cut off. The file may
+    /// then be back, or lie beside its place under another name,
+    /// whole or not; the entry is whole either way. A note says where,
+    /// to a caller with an administrator's rights.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub back_cut_off: bool,
     /// How many other names led to the content when it was taken, and
     /// lead to it still unless somebody removed them: the file was one
     /// with more names than the one that was given.
@@ -1413,6 +1502,25 @@ pub struct Taken {
     /// user is told how many there are, in the entry, and not which.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub names: Vec<String>,
+}
+
+/// A file that was put back from the quarantine just now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Returned {
+    /// The identifier that the file's entry had, in full.
+    pub entry: String,
+    /// Where the file is now, as the system named the folder that it
+    /// was put into.
+    pub path: String,
+    /// Whether it took the place of a file that was there.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub replaced: bool,
+    /// What could not be put back the way it was, and what else is to
+    /// be known, a sentence for each thing. The content is never among
+    /// it: a file whose content is not what its entry says is not put
+    /// back at all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// The kinds of failure a request can end in.
@@ -1452,14 +1560,16 @@ pub enum ErrorCode {
     Internal,
     /// The quarantine: the caller's own rights did not reach. The
     /// system does not let this caller open the file for reading and
-    /// for deleting, and the service opens it with no other rights.
+    /// for deleting, or add a file to the folder that one is to go
+    /// back into, and the service does it with no other rights.
     NotWithTheseRights,
     /// The quarantine: a guard left the file where it is. The message
     /// says which guard, and which word takes a file past it.
     LeftByAGuard,
     /// The quarantine: another program holds the file so that it
     /// cannot be opened to be taken, or a program uses it and the
-    /// system does not let it go. The file is where it was.
+    /// system does not let it go. The file is where it was. Or
+    /// another program holds a folder that a file is to go back into.
     InUse,
     /// The quarantine: the file is on another computer. The service
     /// takes files of this computer.
@@ -1483,6 +1593,23 @@ pub enum ErrorCode {
     /// with something of its own, as for a drive that was taken out.
     /// The file is where it was, and nothing is in the quarantine.
     NotTaken,
+    /// The quarantine: a link is where a folder should be, on the way
+    /// to the place that a file is to go back to. The service goes
+    /// through no link there. The entry is still in the quarantine.
+    ALinkOnTheWay,
+    /// The quarantine: something is at the place that a file is to go
+    /// back to. A file there is replaced only if the request says so,
+    /// and a folder or a link never. The entry is still in the
+    /// quarantine.
+    SomethingThere,
+    /// The quarantine: where the file of this entry was is not known,
+    /// or not to be trusted, so the request has to name a place. The
+    /// entry is still in the quarantine.
+    NeedsAPlace,
+    /// The quarantine: the file was not put back, for a reason that
+    /// the message says and that no other code names. The entry is
+    /// still in the quarantine.
+    NotPutBack,
 }
 
 impl ErrorCode {
@@ -1508,6 +1635,10 @@ impl ErrorCode {
             Self::NoRoom => "no_room",
             Self::OverALimit => "over_a_limit",
             Self::NotTaken => "not_taken",
+            Self::ALinkOnTheWay => "a_link_on_the_way",
+            Self::SomethingThere => "something_there",
+            Self::NeedsAPlace => "needs_a_place",
+            Self::NotPutBack => "not_put_back",
         }
     }
 }
@@ -1666,6 +1797,8 @@ mod tests {
                     exclusions: Some(2),
                     exclusions_resting: Some(1),
                     exclusions_open: None,
+                    quarantine_entries: Some(4),
+                    quarantine_marked: Some(1),
                     schedules: Some(3),
                     scheduled: Vec::new(),
                     notes: vec!["the settings could not be read".to_owned()],
@@ -2554,6 +2687,8 @@ mod tests {
             exclusions: None,
             exclusions_resting: None,
             exclusions_open: None,
+            quarantine_entries: None,
+            quarantine_marked: None,
             schedules,
             scheduled: Vec::new(),
             notes: Vec::new(),
@@ -2782,6 +2917,7 @@ mod tests {
             sha256: "ab".repeat(32),
             note: None,
             cut_off: false,
+            back_cut_off: false,
             other_names: 0,
             asked_by: None,
             place: None,
@@ -2858,9 +2994,143 @@ mod tests {
             (ErrorCode::NoRoom, "no_room"),
             (ErrorCode::OverALimit, "over_a_limit"),
             (ErrorCode::NotTaken, "not_taken"),
+            (ErrorCode::ALinkOnTheWay, "a_link_on_the_way"),
+            (ErrorCode::SomethingThere, "something_there"),
+            (ErrorCode::NeedsAPlace, "needs_a_place"),
+            (ErrorCode::NotPutBack, "not_put_back"),
         ] {
             assert_eq!(code.as_str(), name);
             assert_eq!(serde_json::to_value(code).unwrap(), json!(name));
         }
+
+        // Putting back, with what the request may leave out left out,
+        // and removing.
+        assert_eq!(
+            serde_json::to_value(ClientMessage::QuarantineRestore {
+                id: 16,
+                entry: "0123abcd".to_owned(),
+                to: None,
+                overwrite: false,
+            })
+            .unwrap(),
+            json!({"type": "quarantine_restore", "id": 16, "entry": "0123abcd"})
+        );
+        assert_eq!(
+            serde_json::to_value(ClientMessage::QuarantineRestore {
+                id: 16,
+                entry: "0123abcd".to_owned(),
+                to: Some("D:\\elsewhere\\x.exe".to_owned()),
+                overwrite: true,
+            })
+            .unwrap(),
+            json!({
+                "type": "quarantine_restore", "id": 16, "entry": "0123abcd",
+                "to": "D:\\elsewhere\\x.exe", "overwrite": true
+            })
+        );
+        // A request that says nothing of the two asks for neither.
+        assert_eq!(
+            serde_json::from_value::<ClientMessage>(
+                json!({"type": "quarantine_restore", "id": 1, "entry": "ab"})
+            )
+            .unwrap(),
+            ClientMessage::QuarantineRestore {
+                id: 1,
+                entry: "ab".to_owned(),
+                to: None,
+                overwrite: false,
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(ClientMessage::QuarantineDelete {
+                id: 17,
+                entry: "4567".to_owned(),
+            })
+            .unwrap(),
+            json!({"type": "quarantine_delete", "id": 17, "entry": "4567"})
+        );
+        assert_eq!(
+            serde_json::to_value(ServerMessage::QuarantineRestored {
+                id: 16,
+                back: Returned {
+                    entry: "0123456789abcdef".to_owned(),
+                    path: "D:\\real\\x.exe".to_owned(),
+                    replaced: false,
+                    notes: Vec::new(),
+                },
+            })
+            .unwrap(),
+            json!({
+                "type": "quarantine_restored", "id": 16,
+                "entry": "0123456789abcdef", "path": "D:\\real\\x.exe"
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(ServerMessage::QuarantineRestored {
+                id: 16,
+                back: Returned {
+                    entry: "0123456789abcdef".to_owned(),
+                    path: "D:\\real\\x.exe".to_owned(),
+                    replaced: true,
+                    notes: vec!["its owner could not be set back".to_owned()],
+                },
+            })
+            .unwrap(),
+            json!({
+                "type": "quarantine_restored", "id": 16,
+                "entry": "0123456789abcdef", "path": "D:\\real\\x.exe",
+                "replaced": true, "notes": ["its owner could not be set back"]
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(ServerMessage::QuarantineDeleted {
+                id: 17,
+                entry: "0123456789abcdef".to_owned(),
+                notes: Vec::new(),
+            })
+            .unwrap(),
+            json!({"type": "quarantine_deleted", "id": 17, "entry": "0123456789abcdef"})
+        );
+        // The mark of a putting back that was cut off, in an entry.
+        let marked = Quarantined {
+            back_cut_off: true,
+            ..administrators
+        };
+        assert_eq!(
+            serde_json::to_value(&marked).unwrap()["back_cut_off"],
+            json!(true)
+        );
+        // And how many entries there are and how many have a mark, in
+        // the status.
+        let status = Status {
+            service: String::new(),
+            engine: String::new(),
+            uptime_seconds: 0,
+            jobs: Vec::new(),
+            scans_finished: 0,
+            runs_with: None,
+            settings: None,
+            exclusions: None,
+            exclusions_resting: None,
+            exclusions_open: None,
+            quarantine_entries: Some(5),
+            quarantine_marked: Some(2),
+            schedules: None,
+            scheduled: Vec::new(),
+            notes: Vec::new(),
+            caller: None,
+        };
+        let wire = serde_json::to_value(&status).unwrap();
+        assert_eq!(wire["quarantine_entries"], json!(5));
+        assert_eq!(wire["quarantine_marked"], json!(2));
+        // A service without a quarantine says nothing of either.
+        let without = serde_json::to_value(Status {
+            quarantine_entries: None,
+            quarantine_marked: None,
+            ..status
+        })
+        .unwrap();
+        assert!(without.get("quarantine_entries").is_none(), "{without}");
+        assert!(without.get("quarantine_marked").is_none(), "{without}");
     }
 }

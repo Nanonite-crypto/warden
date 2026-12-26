@@ -158,7 +158,9 @@ use super::{
 use crate::win::{Local, is_well_known, known_folder, sid_text, wide};
 use warden_engine::tree::content_is_elsewhere;
 
+mod returning;
 mod taking;
+pub(super) use returning::Returning;
 pub(super) use taking::{Taking, room_of};
 
 /// What the name of a volume begins with, in the form that has no drive
@@ -1090,6 +1092,33 @@ fn in_the_layer_below_sharing(
     options: u32,
     how_the_name_is_read: u32,
 ) -> Result<(File, NTSTATUS), NTSTATUS> {
+    in_the_layer_below_as(
+        from,
+        name,
+        (access, share),
+        (FILE_OPEN, 0),
+        options,
+        how_the_name_is_read,
+    )
+}
+
+/// [`in_the_layer_below_sharing`], with a say in whether what has the
+/// name is opened or made: `how` is what Windows calls the disposition,
+/// and the attributes that a file gets if the call makes one. For the
+/// way back of a file out of the quarantine, which makes a file in a
+/// folder that is held, and a stream of that file: see [`returning`].
+/// `rights` are the access that is asked for and what other programs
+/// may go on doing.
+fn in_the_layer_below_as(
+    from: HANDLE,
+    name: &[u16],
+    rights: (u32, u32),
+    how: (u32, u32),
+    options: u32,
+    how_the_name_is_read: u32,
+) -> Result<(File, NTSTATUS), NTSTATUS> {
+    let (access, share) = rights;
+    let (disposition, attributes) = how;
     let Ok(bytes) = u16::try_from(name.len() * 2) else {
         // Longer than the layer takes a name: no such name is there.
         return Err(STATUS_OBJECT_NAME_NOT_FOUND);
@@ -1122,9 +1151,9 @@ fn in_the_layer_below_sharing(
     // rights that it points to, live through the call, and the name's
     // buffer is readable for the length that is given with it; the
     // function does not write to it. `from` is null or a handle that
-    // the caller holds open. Nothing is created: the disposition is to
-    // open what is there, so no size and no extended attributes are
-    // given.
+    // the caller holds open. What is made, if the disposition is to
+    // make something, is made empty: no size and no extended
+    // attributes are given.
     let status: NTSTATUS = unsafe {
         NtCreateFile(
             &raw mut handle,
@@ -1132,9 +1161,9 @@ fn in_the_layer_below_sharing(
             &raw const what,
             &raw mut how_it_went,
             ptr::null(),
-            0,
+            attributes,
             share,
-            FILE_OPEN,
+            disposition,
             options,
             ptr::null(),
             0,

@@ -506,6 +506,20 @@ pub(crate) fn takes() -> Arc<dyn crate::quarantine::Takes> {
     }
 }
 
+/// The system that the program runs on, as the service asks it when it
+/// puts a file back from its quarantine: see
+/// [`Returns`](crate::quarantine::Returns).
+pub(crate) fn returns() -> Arc<dyn crate::quarantine::Returns> {
+    #[cfg(windows)]
+    {
+        Arc::new(windows::Returning)
+    }
+    #[cfg(not(windows))]
+    {
+        Arc::new(unix::Unix)
+    }
+}
+
 /// How much room the disk of `folder` has, by the system's own means.
 pub(crate) fn room_of(folder: &Path) -> io::Result<crate::quarantine::Room> {
     #[cfg(windows)]

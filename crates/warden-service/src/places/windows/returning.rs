@@ -1,0 +1,750 @@
+//! Putting a file back, on Windows.
+//!
+//! What the calls here rest on was asked of Windows by a trial, on four
+//! file systems and with two kinds of rights, before anything was
+//! built on it: a file can be made by its one name from a folder that
+//! is held open, with the rights of whoever is on the thread at that
+//! moment deciding whether it may be; such a file takes its final name
+//! through its own handle, in the folder that is held, and without the
+//! word to replace it never takes a name that something has; and a
+//! folder above a folder that is held cannot be given another name.
+//! The service's documents have every line of it.
+//!
+//! # The way
+//!
+//! The top of the volume is opened by the volume's own name, which no
+//! user can move, and every folder below it by its one name from the
+//! folder above: as what it is, so that a link is opened as the link
+//! and nothing behind it is spoken to, and then asked what it is. A
+//! link where a folder should be ends the way, and is named.
+//!
+//! Every folder of the way stays open until the file has its name.
+//! Windows gives no other name to a folder while something below it is
+//! open, so the folders above the last are held by the one below each.
+//! The last has nothing open below it until the file is made, so it is
+//! opened in a way that keeps everybody from removing or renaming it
+//! meanwhile: without the word that shares deleting. The top of a
+//! volume is never opened so. It cannot be removed or renamed, and
+//! what else has it open is not this module's to guess.
+//!
+//! No opening here is made with the word for a program that may back
+//! files up. With it, a caller that holds that privilege switched on
+//! would pass every access right on the way. What an administrator
+//! may open decides, and no privilege.
+//!
+//! # With whose rights
+//!
+//! Every opening by a name is made with the caller's rights on: the
+//! folders of the way, the making of the file, the stream beside its
+//! content, the look at what has a name, and the naming, which is an
+//! opening of the folder by Windows' own hand. So is the putting back
+//! of the access rights, because Windows asks there whether whoever is
+//! on the thread may make somebody the owner: with the service's own
+//! rights on, the answer would be the service's. What is written
+//! through a handle, and what a handle is asked, needs no rights and
+//! is done with the service's own.
+
+use std::ffi::c_void;
+use std::fs::File;
+use std::io::{self, BufWriter, Write};
+use std::os::windows::io::AsRawHandle;
+use std::path::Path;
+use std::ptr;
+use std::sync::Arc;
+
+use warden_engine::Rights;
+use warden_engine::rights;
+use warden_quarantine::EntryInfo;
+use windows_sys::Wdk::Storage::FileSystem::{
+    FILE_COMPLETE_IF_OPLOCKED, FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE,
+    FILE_OPEN_REPARSE_POINT, FILE_OVERWRITE_IF, FILE_SYNCHRONOUS_IO_NONALERT,
+    FileRenameInformation, NtSetInformationFile,
+};
+use windows_sys::Win32::Foundation::{
+    GENERIC_WRITE, HANDLE, NTSTATUS, OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE, STATUS_ACCESS_DENIED,
+    STATUS_FILE_IS_A_DIRECTORY, STATUS_MEDIA_WRITE_PROTECTED, STATUS_NOT_A_DIRECTORY,
+    STATUS_OBJECT_NAME_COLLISION, STATUS_OBJECT_NAME_NOT_FOUND, STATUS_OBJECT_PATH_NOT_FOUND,
+    STATUS_OPLOCK_BREAK_IN_PROGRESS, STATUS_SHARING_VIOLATION,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    DELETE, FILE_ADD_FILE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
+    FILE_ATTRIBUTE_READONLY, FILE_BASIC_INFO, FILE_DISPOSITION_FLAG_DELETE,
+    FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+    FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK, FILE_WRITE_ATTRIBUTES,
+    FILE_WRITE_DATA, FileBasicInfo, FileDispositionInfo, FileDispositionInfoEx, GetFileType,
+    SYNCHRONIZE, WRITE_DAC, WRITE_OWNER,
+};
+use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+
+use super::taking::{FILE_READ_ONLY_VOLUME, attributes_of, set};
+use super::{
+    ON_THE_WAY, Place, as_a_place, for_a_start, for_the_layer_below, in_the_layer_below,
+    in_the_layer_below_as, in_the_layer_below_sharing, in_words, is_a_link, is_one_name, is_there,
+    name_of, on_a_device_of_another_computer, reached_over_a_network, volume_of, what_it_is,
+};
+use crate::quarantine::{At, HeldFolder, Made, NoWay, NotMade, Returns};
+
+/// How a folder of the way is opened: as what it is, a folder and
+/// nothing else, and without waiting for a program that holds it. Not
+/// with the word for a program that may back files up: see the
+/// [module](self).
+const A_FOLDER: u32 = FILE_OPEN_REPARSE_POINT
+    | FILE_SYNCHRONOUS_IO_NONALERT
+    | FILE_COMPLETE_IF_OPLOCKED
+    | FILE_DIRECTORY_FILE;
+
+/// How something is opened to be looked at: as what it is, whatever
+/// it is.
+const AS_IT_IS: u32 =
+    FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT | FILE_COMPLETE_IF_OPLOCKED;
+
+/// What the folder that a file goes into is opened for: to be told
+/// about, and to have a file added. A caller that may not add a file
+/// there is told so before anything is made.
+const TO_ADD: u32 = ON_THE_WAY | FILE_ADD_FILE;
+
+/// Everybody may go on doing everything with what is opened.
+const EVERYBODY: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+
+/// Nobody may open it to remove it or to give it another name.
+const NOBODY_REMOVES_IT: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE;
+
+/// What the file is made for: to be written, to be given its times
+/// and attributes, to be named and, if it comes to that, removed
+/// again. Naming and removing through a handle take the right to
+/// delete.
+const TO_WRITE: u32 = GENERIC_WRITE | FILE_READ_ATTRIBUTES | DELETE | SYNCHRONIZE;
+
+/// The stream beside a file's content in which Windows keeps the mark
+/// of a file from the internet, as it is named from the file itself.
+const ZONE: &str = ":Zone.Identifier";
+
+/// Windows' own side of putting a file back.
+#[derive(Debug, Clone, Copy, Default)]
+pub(in crate::places) struct Returning;
+
+/// How one opening of a folder went, when it did not open one.
+enum Stopped {
+    /// Nothing has the name.
+    NotThere,
+    /// What has it is no folder.
+    NoFolder,
+    /// The way ends here, for this reason.
+    Way(NoWay),
+}
+
+/// Opens the folder `name` in the folder that `from` is open on, or
+/// with a null `from` the top of a volume by its whole name, with
+/// `rights` on: for the access and with the sharing of `how`.
+fn folder(
+    from: HANDLE,
+    name: &[u16],
+    rights: Option<&dyn Rights>,
+    how: (u32, u32),
+) -> Result<File, Stopped> {
+    let opened = rights::with(rights, || {
+        in_the_layer_below_sharing(from, name, how.0, how.1, A_FOLDER, OBJ_CASE_INSENSITIVE)
+    })
+    .map_err(|error| Stopped::Way(NoWay::Rights(error)))?;
+    match opened {
+        // Opened, and another program is still being asked to let go:
+        // it is closed again, and the service does not wait.
+        Ok((_, STATUS_OPLOCK_BREAK_IN_PROGRESS)) | Err(STATUS_SHARING_VIOLATION) => {
+            Err(Stopped::Way(NoWay::Held))
+        }
+        Ok((open, _)) => Ok(open),
+        Err(STATUS_OBJECT_NAME_NOT_FOUND | STATUS_OBJECT_PATH_NOT_FOUND) => Err(Stopped::NotThere),
+        Err(STATUS_NOT_A_DIRECTORY) => Err(Stopped::NoFolder),
+        Err(STATUS_ACCESS_DENIED) => Err(Stopped::Way(NoWay::NotAllowed(in_words(
+            STATUS_ACCESS_DENIED,
+        )))),
+        Err(STATUS_MEDIA_WRITE_PROTECTED) => Err(Stopped::Way(NoWay::ReadOnlyMedium)),
+        Err(status) => Err(Stopped::Way(NoWay::Failed(in_words(status)))),
+    }
+}
+
+/// What has `name` in the folder that `from` is open on, opened as
+/// what it is and to be told about only, with `rights` on: its
+/// attributes, the mark that it carries if it stands for something
+/// else, and the opening. `None` if nothing has the name.
+fn seen(
+    from: HANDLE,
+    name: &[u16],
+    rights: Option<&dyn Rights>,
+) -> io::Result<Option<(u32, u32, File)>> {
+    let opened = rights::with(rights, || {
+        in_the_layer_below(
+            from,
+            name,
+            FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            AS_IT_IS,
+            OBJ_CASE_INSENSITIVE,
+        )
+    })?;
+    let it = match opened {
+        Ok((it, _)) => it,
+        Err(STATUS_OBJECT_NAME_NOT_FOUND | STATUS_OBJECT_PATH_NOT_FOUND) => return Ok(None),
+        Err(status) => return Err(in_words(status)),
+    };
+    let (attributes, mark) = what_it_is(it.as_raw_handle())?;
+    Ok(Some((attributes, mark, it)))
+}
+
+/// One name in a folder, as Windows' layer below takes one: nothing
+/// that leads out of the folder or further down in it, and no stream
+/// of a file.
+fn one(name: &str) -> io::Result<Vec<u16>> {
+    let wide: Vec<u16> = name.encode_utf16().collect();
+    if is_one_name(&wide).is_err() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "what is to be named in a folder is not one name",
+        ));
+    }
+    Ok(wide)
+}
+
+/// The way down to `place`, every folder with `rights` on: the folders
+/// that were passed, the top of the volume first and each still held,
+/// and the folder at the place itself.
+///
+/// With `to_add`, the folder at the place is opened to have a file
+/// added and so that nobody can remove or rename it meanwhile, and the
+/// volume is asked first whether it can be written to at all: a medium
+/// that can only be read answers an opening for more than reading with
+/// the word that it has for missing rights. Without `to_add` it is
+/// opened to be told about, like the folders above it.
+fn down(
+    place: &Place,
+    rights: Option<&dyn Rights>,
+    to_add: bool,
+) -> Result<(Vec<File>, File), NoWay> {
+    let (top, names) = for_the_layer_below(place).map_err(NoWay::Failed)?;
+    let on_the_way = (ON_THE_WAY, EVERYBODY);
+    let at_the_place = |the_top: bool| match (to_add, the_top) {
+        (false, _) => on_the_way,
+        (true, true) => (TO_ADD, EVERYBODY),
+        (true, false) => (TO_ADD, NOBODY_REMOVES_IT),
+    };
+    // A drive that was taken out is another thing than a folder that
+    // is gone, and a volume that Windows does not know of answers the
+    // opening of its top with whatever its driver last said.
+    let no_top = |stopped: Stopped| {
+        if !is_there(&place.volume) {
+            return NoWay::NoVolume;
+        }
+        match stopped {
+            // The volume's own name leads nowhere: it is not there.
+            Stopped::NotThere | Stopped::NoFolder => NoWay::NoVolume,
+            Stopped::Way(no_way) => no_way,
+        }
+    };
+    // The top first, to be told about, whatever comes after: it is
+    // what is asked about the volume.
+    let mut at = folder(ptr::null_mut(), &top, rights, on_the_way).map_err(no_top)?;
+    if to_add {
+        let (flags, _) = volume_of(at.as_raw_handle()).map_err(NoWay::Failed)?;
+        if flags & FILE_READ_ONLY_VOLUME != 0 {
+            return Err(NoWay::ReadOnlyMedium);
+        }
+        if names.is_empty() {
+            // The file goes to the top of the volume: opened once
+            // more, for that.
+            at = folder(ptr::null_mut(), &top, rights, at_the_place(true)).map_err(no_top)?;
+        }
+    }
+    let mut way = Vec::with_capacity(names.len());
+    for (index, name) in names.iter().enumerate() {
+        let last = index + 1 == names.len();
+        let said = || String::from_utf16_lossy(name);
+        let how = if last {
+            at_the_place(false)
+        } else {
+            on_the_way
+        };
+        let next = match folder(at.as_raw_handle(), name, rights, how) {
+            Ok(next) => next,
+            Err(Stopped::NotThere) => return Err(NoWay::NotThere(said())),
+            // No folder. A link to a file is a link all the same: it
+            // is looked at once more, as whatever it is, to say which.
+            Err(Stopped::NoFolder) => {
+                return Err(match seen(at.as_raw_handle(), name, rights) {
+                    Ok(Some((attributes, mark, _))) if is_a_link(attributes, mark) => {
+                        NoWay::Link(said())
+                    }
+                    _ => NoWay::NoFolder(said()),
+                });
+            }
+            Err(Stopped::Way(no_way)) => return Err(no_way),
+        };
+        // Asked of what is open, and not of a look at its name before
+        // or after: a junction and a symbolic link are opened as
+        // themselves, and say here what they are.
+        let (attributes, mark) = what_it_is(next.as_raw_handle()).map_err(NoWay::Failed)?;
+        if is_a_link(attributes, mark) {
+            return Err(NoWay::Link(said()));
+        }
+        if attributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
+            return Err(NoWay::NoFolder(said()));
+        }
+        way.push(std::mem::replace(&mut at, next));
+    }
+    Ok((way, at))
+}
+
+/// What has `name` in the open `folder`, with `rights` on.
+fn at(folder: &File, name: &str, rights: Option<&dyn Rights>) -> io::Result<At> {
+    let wide = one(name)?;
+    let Some((attributes, mark, it)) = seen(folder.as_raw_handle(), &wide, rights)? else {
+        return Ok(At::Nothing);
+    };
+    if is_a_link(attributes, mark) {
+        return Ok(At::Other("a link"));
+    }
+    if attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+        return Ok(At::Other("a folder"));
+    }
+    Ok(At::File(it.metadata()?.len()))
+}
+
+impl Returns for Returning {
+    fn folder_of(&self, path: &Path, rights: Option<Arc<dyn Rights>>) -> Result<Place, NoWay> {
+        let way = for_a_start(path).map_err(NoWay::Failed)?;
+        // By the caller's path and as the caller, links on the way
+        // gone through: it is the caller's path, and the caller's own
+        // names for drives are the ones that count. To be told about,
+        // and for nothing else.
+        let opened = rights::with(rights.as_deref(), || {
+            in_the_layer_below(
+                ptr::null_mut(),
+                &way,
+                ON_THE_WAY,
+                FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_COMPLETE_IF_OPLOCKED,
+                OBJ_CASE_INSENSITIVE,
+            )
+        })
+        .map_err(NoWay::Rights)?;
+        let folder = match opened {
+            Ok((_, STATUS_OPLOCK_BREAK_IN_PROGRESS)) => return Err(NoWay::Held),
+            Ok((folder, _)) => folder,
+            Err(STATUS_OBJECT_NAME_NOT_FOUND | STATUS_OBJECT_PATH_NOT_FOUND) => {
+                return Err(NoWay::NotThere(String::new()));
+            }
+            Err(STATUS_NOT_A_DIRECTORY) => return Err(NoWay::NoFolder(String::new())),
+            Err(STATUS_ACCESS_DENIED) => {
+                return Err(NoWay::NotAllowed(in_words(STATUS_ACCESS_DENIED)));
+            }
+            Err(status) => return Err(NoWay::Failed(in_words(status))),
+        };
+        let asked = folder.as_raw_handle();
+        // What a link on the way led to is asked what it is before
+        // anything is made of the answer.
+        // SAFETY: the handle is open for as long as `folder` lives.
+        if unsafe { GetFileType(asked) } != FILE_TYPE_DISK {
+            return Err(NoWay::Failed(io::Error::other(
+                "what the path leads to is a pipe or a device, and no folder on a disk",
+            )));
+        }
+        if on_a_device_of_another_computer(asked).map_err(NoWay::Failed)?
+            || reached_over_a_network(asked).map_err(NoWay::Failed)?
+        {
+            return Err(NoWay::OnAnotherComputer);
+        }
+        as_a_place(&name_of(asked).map_err(NoWay::Failed)?).map_err(NoWay::Failed)
+    }
+
+    fn open(
+        &self,
+        place: &Place,
+        rights: Option<Arc<dyn Rights>>,
+    ) -> Result<Box<dyn HeldFolder>, NoWay> {
+        let (way, folder) = down(place, rights.as_deref(), true)?;
+        Ok(Box::new(Folder {
+            _way: way,
+            folder,
+            rights,
+        }))
+    }
+
+    fn look(
+        &self,
+        place: &Place,
+        name: &str,
+        rights: Option<Arc<dyn Rights>>,
+    ) -> Result<At, NoWay> {
+        // The same way, with the folder at its end asked for no more
+        // than the ones above it.
+        let (_way, folder) = down(place, rights.as_deref(), false)?;
+        at(&folder, name, rights.as_deref()).map_err(NoWay::Failed)
+    }
+}
+
+/// The folder that a file comes back into, held with every folder
+/// above it.
+struct Folder {
+    /// The folders of the way, from the top of the volume down. Held,
+    /// and not used again.
+    _way: Vec<File>,
+    folder: File,
+    rights: Option<Arc<dyn Rights>>,
+}
+
+/// A status of Windows' layer below as a reason for which a file was
+/// not made, or not named.
+fn not_made(status: NTSTATUS) -> NotMade {
+    match status {
+        STATUS_OBJECT_NAME_COLLISION => NotMade::Taken,
+        STATUS_ACCESS_DENIED => NotMade::NotAllowed(in_words(status)),
+        _ => NotMade::Failed(in_words(status)),
+    }
+}
+
+impl HeldFolder for Folder {
+    fn place(&self) -> io::Result<Place> {
+        as_a_place(&name_of(self.folder.as_raw_handle())?)
+    }
+
+    fn at(&self, name: &str) -> io::Result<At> {
+        at(&self.folder, name, self.rights.as_deref())
+    }
+
+    fn make(&self, name: &str, info: &EntryInfo) -> Result<Box<dyn Made>, NotMade> {
+        let wide = one(name).map_err(NotMade::Failed)?;
+        // With the attribute bits of the original that a file can be
+        // made with. No attribute at all is said with a word of its
+        // own.
+        let attributes = match warden_quarantine::attributes_to_make_with(info) {
+            0 => FILE_ATTRIBUTE_NORMAL,
+            some => some,
+        };
+        // By its one name from the folder that is held, as the caller,
+        // and only if nothing has the name: not through a link, and so
+        // that nobody else can open it while it is written. And with
+        // as many of the rights over its access rights as Windows
+        // hands out, for the end: the access rights of the original
+        // can forbid what the steps before them need, and a handle
+        // keeps what it was opened with.
+        let mut made = Err(STATUS_ACCESS_DENIED);
+        for more in [WRITE_DAC | WRITE_OWNER, WRITE_DAC, 0] {
+            made = rights::with(self.rights.as_deref(), || {
+                in_the_layer_below_as(
+                    self.folder.as_raw_handle(),
+                    &wide,
+                    (TO_WRITE | more, 0),
+                    (FILE_CREATE, attributes),
+                    FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT,
+                    OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE,
+                )
+            })
+            .map_err(NotMade::Rights)?;
+            if !matches!(made, Err(STATUS_ACCESS_DENIED)) {
+                break;
+            }
+        }
+        let (file, _) = made.map_err(not_made)?;
+        let folder = self.folder.try_clone().map_err(NotMade::Failed)?;
+        Ok(Box::new(MadeFile {
+            folder,
+            file: BufWriter::with_capacity(256 * 1024, file),
+            rights: self.rights.clone(),
+        }))
+    }
+
+    fn remove_file(&self, name: &str) -> io::Result<bool> {
+        let wide = one(name)?;
+        // As what it is, and no folder: a link is opened as the link,
+        // and is not what is removed here.
+        let opened = rights::with(self.rights.as_deref(), || {
+            in_the_layer_below(
+                self.folder.as_raw_handle(),
+                &wide,
+                DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE,
+                AS_IT_IS | FILE_NON_DIRECTORY_FILE,
+                OBJ_CASE_INSENSITIVE,
+            )
+        })?;
+        let it = match opened {
+            Ok((it, _)) => it,
+            Err(
+                STATUS_OBJECT_NAME_NOT_FOUND
+                | STATUS_OBJECT_PATH_NOT_FOUND
+                | STATUS_FILE_IS_A_DIRECTORY,
+            ) => return Ok(false),
+            Err(status) => return Err(in_words(status)),
+        };
+        let (attributes, mark) = what_it_is(it.as_raw_handle())?;
+        if is_a_link(attributes, mark) || attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+            return Ok(false);
+        }
+        gone(&it)?;
+        Ok(true)
+    }
+}
+
+/// Removes an open file through its handle, which has the right to
+/// delete and to change attributes. The newer way first, which goes
+/// past a read-only mark and takes the name away at once. Where a file
+/// system does not have it, the mark is taken off and the file is
+/// removed the usual way, when the handle is closed.
+fn gone(file: &File) -> io::Result<()> {
+    let newer = FILE_DISPOSITION_INFO_EX {
+        Flags: FILE_DISPOSITION_FLAG_DELETE
+            | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS
+            | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+    };
+    if set(file, FileDispositionInfoEx, &newer).is_ok() {
+        return Ok(());
+    }
+    let now = attributes_of(file)?;
+    if now & FILE_ATTRIBUTE_READONLY != 0 {
+        read_only(file, now, false)?;
+    }
+    set(
+        file,
+        FileDispositionInfo,
+        &FILE_DISPOSITION_INFO { DeleteFile: true },
+    )
+}
+
+/// Puts the read-only mark on an open file or takes it off, through a
+/// handle that has the right to change attributes. `now` are the
+/// attributes that the file has.
+fn read_only(file: &File, now: u32, on: bool) -> io::Result<()> {
+    let mut wanted = if on {
+        now | FILE_ATTRIBUTE_READONLY
+    } else {
+        now & !FILE_ATTRIBUTE_READONLY
+    };
+    // No attribute at all is said with a word of its own: a nought
+    // would mean "as it is".
+    if wanted == 0 {
+        wanted = FILE_ATTRIBUTE_NORMAL;
+    }
+    // Times of nought are left as they are.
+    let how = FILE_BASIC_INFO {
+        CreationTime: 0,
+        LastAccessTime: 0,
+        LastWriteTime: 0,
+        ChangeTime: 0,
+        FileAttributes: wanted,
+    };
+    set(file, FileBasicInfo, &how)
+}
+
+/// Puts the read-only mark on the file `name` in the folder that
+/// `from` is open on, or takes it off, with `rights` on: opened as
+/// what it is and for that alone. Nothing is done to a link or to a
+/// folder.
+fn mark_read_only(
+    from: HANDLE,
+    name: &[u16],
+    rights: Option<&dyn Rights>,
+    on: bool,
+) -> io::Result<()> {
+    let opened = rights::with(rights, || {
+        in_the_layer_below(
+            from,
+            name,
+            FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE,
+            AS_IT_IS | FILE_NON_DIRECTORY_FILE,
+            OBJ_CASE_INSENSITIVE,
+        )
+    })?;
+    let (it, _) = opened.map_err(in_words)?;
+    let (attributes, mark) = what_it_is(it.as_raw_handle())?;
+    if is_a_link(attributes, mark) || attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+        return Err(io::Error::other("what has the name is no file"));
+    }
+    read_only(&it, attributes, on)
+}
+
+/// Gives the open `file` the name `name` in the folder that `folder`
+/// is open on: in the place of a file that has the name with
+/// `replace`, and otherwise only if nothing has it.
+///
+/// Through Windows' layer below the usual one. The usual one reads a
+/// bare name against the folder that the program was started in, and
+/// a name with an open folder before it not at all: the trial's first
+/// run showed both.
+fn rename(file: &File, folder: HANDLE, name: &[u16], replace: bool) -> Result<(), NTSTATUS> {
+    // The structure of the layer below is laid out as the usual
+    // layer's, field for field.
+    let bytes = size_of::<FILE_RENAME_INFO>() + name.len() * 2;
+    let Ok(length) = u32::try_from(bytes) else {
+        return Err(STATUS_OBJECT_NAME_NOT_FOUND);
+    };
+    // Words of eight bytes, so that the structure at their start is
+    // aligned as it has to be.
+    let mut room = vec![0_u64; bytes.div_ceil(8) + 1];
+    let info = room.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+    // SAFETY: `room` is zeroed, aligned for the structure and long
+    // enough for it and the name behind it. The name is written where
+    // the structure's last field begins, within the room.
+    unsafe {
+        (*info).Anonymous.ReplaceIfExists = replace;
+        (*info).RootDirectory = folder;
+        (*info).FileNameLength = (name.len() * 2) as u32;
+        ptr::copy_nonoverlapping(
+            name.as_ptr(),
+            (&raw mut (*info).FileName).cast::<u16>(),
+            name.len(),
+        );
+    }
+    let mut how_it_went = IO_STATUS_BLOCK::default();
+    // SAFETY: the handle is open for as long as `file` lives, and
+    // `folder` for as long as the caller's folder does. `info` points
+    // to the structure and the name behind it, readable for the length
+    // that is given, and `how_it_went` is a place for what the
+    // function writes.
+    let status = unsafe {
+        NtSetInformationFile(
+            file.as_raw_handle(),
+            &raw mut how_it_went,
+            info.cast_const().cast::<c_void>(),
+            length,
+            FileRenameInformation,
+        )
+    };
+    if status < 0 { Err(status) } else { Ok(()) }
+}
+
+/// A file that was made in a held folder: open, with whatever name it
+/// has there now.
+struct MadeFile {
+    /// The folder that it was made in, held once more for the naming.
+    folder: File,
+    file: BufWriter<File>,
+    rights: Option<Arc<dyn Rights>>,
+}
+
+impl MadeFile {
+    /// Writes the mark of a file from the internet into its stream, as
+    /// the caller: a second opening, from the file itself and by no
+    /// path, which makes the stream.
+    fn mark_from_the_internet(&self, mark: &[u8]) -> io::Result<()> {
+        let name: Vec<u16> = ZONE.encode_utf16().collect();
+        // It has to share deleting, because the file's own opening
+        // holds the right to delete.
+        let opened = rights::with(self.rights.as_deref(), || {
+            in_the_layer_below_as(
+                self.file.get_ref().as_raw_handle(),
+                &name,
+                (FILE_WRITE_DATA | SYNCHRONIZE, FILE_SHARE_DELETE),
+                (FILE_OVERWRITE_IF, FILE_ATTRIBUTE_NORMAL),
+                FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT,
+                OBJ_CASE_INSENSITIVE,
+            )
+        })?;
+        let (mut stream, _) = opened.map_err(in_words)?;
+        stream.write_all(mark)
+    }
+}
+
+impl Made for MadeFile {
+    fn content(&mut self) -> &mut dyn Write {
+        &mut self.file
+    }
+
+    fn dress(&mut self, info: &EntryInfo) -> io::Result<Vec<String>> {
+        self.file.flush()?;
+        let mut notes = Vec::new();
+        // The mark of the internet has to be on the file before it has
+        // its name: Windows asks for it when the file is opened.
+        let marked = warden_quarantine::zone_of(info).and_then(|mark| match mark {
+            Some(mark) => self.mark_from_the_internet(&mark),
+            None => Ok(()),
+        });
+        if let Err(error) = marked {
+            notes.push(format!(
+                "The mark that the file came from the internet could not be put back: {error}"
+            ));
+        }
+        // Last, because the stream beside the content touches the
+        // file's times.
+        notes.extend(warden_quarantine::give_back_before_name(
+            self.file.get_ref(),
+            info,
+        ));
+        Ok(notes)
+    }
+
+    fn name(&mut self, name: &str, replace: bool) -> Result<(), NotMade> {
+        let wide = one(name).map_err(NotMade::Failed)?;
+        let rights = self.rights.as_deref();
+        let folder = self.folder.as_raw_handle();
+        // In the place of a file, and of nothing else: what has the
+        // name is looked at as what it is. A file with the read-only
+        // mark does not let itself be replaced, so the mark is taken
+        // off first, through an opening of that file, and put back if
+        // the file stays after all.
+        let mut was_read_only = false;
+        if replace {
+            match seen(folder, &wide, rights).map_err(NotMade::Failed)? {
+                None => {}
+                Some((attributes, mark, _))
+                    if is_a_link(attributes, mark)
+                        || attributes & FILE_ATTRIBUTE_DIRECTORY != 0 =>
+                {
+                    return Err(NotMade::Taken);
+                }
+                Some((attributes, ..)) => was_read_only = attributes & FILE_ATTRIBUTE_READONLY != 0,
+            }
+            if was_read_only {
+                mark_read_only(folder, &wide, rights, false).map_err(NotMade::NotAllowed)?;
+            }
+        }
+        // As the caller: Windows opens the folder for the name by its
+        // own hand, and asks whether whoever is on the thread may add
+        // a file there, and remove the one that is replaced.
+        let renamed = rights::with(rights, || {
+            rename(self.file.get_ref(), folder, &wide, replace)
+        })
+        .map_err(NotMade::Rights)?;
+        let Err(status) = renamed else {
+            return Ok(());
+        };
+        if was_read_only {
+            let _ = mark_read_only(folder, &wide, rights, true);
+        }
+        Err(match status {
+            // A folder does not let itself be replaced, and Windows
+            // says so with the word that it has for missing rights. A
+            // link that was put there since the look is replaced as
+            // the link and goes through nothing; a folder, or a link
+            // to one, is what is found here.
+            STATUS_ACCESS_DENIED if replace => match seen(folder, &wide, rights) {
+                Ok(Some((attributes, mark, _)))
+                    if is_a_link(attributes, mark)
+                        || attributes & FILE_ATTRIBUTE_DIRECTORY != 0 =>
+                {
+                    NotMade::Taken
+                }
+                _ => NotMade::NotAllowed(in_words(status)),
+            },
+            status => not_made(status),
+        })
+    }
+
+    fn seal(&mut self, info: &EntryInfo) -> (Vec<String>, io::Result<()>) {
+        let file = self.file.get_ref();
+        // As the caller, because of the owner: see the module.
+        let notes = match rights::with(self.rights.as_deref(), || {
+            warden_quarantine::give_back_after_name(file, info)
+        }) {
+            Ok(notes) => notes,
+            Err(error) => vec![format!(
+                "Its read-only mark and its access rights were not put back: the caller's \
+                 rights could not be taken on ({error})"
+            )],
+        };
+        // The file and its name, written through: a flush of the file
+        // itself, which has Windows write its log, and the name is in
+        // the log.
+        (notes, file.sync_all())
+    }
+
+    fn discard(&mut self) -> io::Result<()> {
+        gone(self.file.get_ref())
+    }
+}

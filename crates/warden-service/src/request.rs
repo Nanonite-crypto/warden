@@ -111,6 +111,33 @@ pub fn file(text: &str) -> Result<PathBuf, String> {
     path(text, "cannot be taken through the service")
 }
 
+/// Checks the path that a file is to be put back to from the
+/// quarantine, by the rules for a path to scan, and returns it as a
+/// path. It is the path of the file itself, the folder and the name
+/// that it is to have there.
+///
+/// # Errors
+///
+/// What is wrong with it, as a sentence for the caller.
+pub fn back(text: &str) -> Result<PathBuf, String> {
+    if text.len() > MAX_FILE_BYTES {
+        return Err(format!(
+            "the path is {} bytes long, and the place that a file is put back to is named in \
+             at most {MAX_FILE_BYTES}",
+            text.len()
+        ));
+    }
+    let path = path(text, "cannot be put back to through the service")?;
+    // A folder and a name in it: the top of a drive is no file.
+    if path.parent().is_none() || path.file_name().is_none() {
+        return Err(format!(
+            "{} cannot be put back to through the service: it names no file in a folder",
+            shown(text)
+        ));
+    }
+    Ok(path)
+}
+
 /// Checks one path. `cannot` is what is said of one that is turned
 /// down, before why.
 fn path(text: &str, cannot: &str) -> Result<PathBuf, String> {

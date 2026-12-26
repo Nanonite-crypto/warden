@@ -8,9 +8,10 @@
 //!
 //! # The rule
 //!
-//! A file leaves its place with the rights of whoever asked, through
-//! something that is opened once. And the service's own rights change
-//! nothing outside the service's own folder, and open no file there.
+//! A file leaves its place, and comes back to one, with the rights of
+//! whoever asked, through something that is opened once. And the
+//! service's own rights change nothing outside the service's own
+//! folder, and open no file there.
 //!
 //! - The file is opened *as the caller*, for reading and for deleting
 //!   in the same opening. Whether a caller "could delete" a file is
@@ -19,15 +20,27 @@
 //! - Everything after that is asked of what is open: where the file
 //!   really is, who signed it, its content and what is kept with it,
 //!   its removal. No path is read a second time.
+//! - A file comes back into a folder that is opened *as the caller*
+//!   too, from the top of its volume down, each folder from the one
+//!   above it and no link gone through. The file is made by its one
+//!   name from the folder that is held, and gets its final name in
+//!   that same folder: where a file can be put is then the system's
+//!   answer to the caller as well, and a folder that somebody swapped
+//!   for a link since the taking ends the way.
 //! - That holds for an administrator too. The service's own rights
-//!   open no file for the quarantine.
+//!   open no file for the quarantine, and make none.
 //!
 //! # What is here
 //!
 //! - [`Takes`] and [`Held`] are what the service asks of the system
-//!   for that: the opening, and the file that is held. The system's
-//!   side takes the caller's rights on for every opening that it
-//!   makes, and for nothing else.
+//!   for a taking: the opening, and the file that is held. The
+//!   system's side takes the caller's rights on for every opening
+//!   that it makes, and for nothing else.
+//! - [`Returns`], [`HeldFolder`] and [`Made`] are what it asks for the
+//!   way back: the folder that a file goes into, held open with the
+//!   folders above it, and the file that is made in it. [`back`] is
+//!   what the service hands the quarantine's crate to put a file back
+//!   with, and what it keeps about where.
 //! - [`removal`] is how a held file is removed on Windows, where there
 //!   are two ways and the choice between them is the service's.
 //! - [`guards`] are the looks at a file before it goes: a file that
@@ -38,13 +51,21 @@
 //!   the crate that keeps one, opened so that what was cut off is
 //!   settled inside the folder only.
 //!
-//! # Who sees what
+//! # Who sees what, and who takes what out
 //!
 //! A caller is told of the entries that it asked for itself, without
 //! an administrator's rights. A caller with them is told of every
 //! entry. Asked about an entry by its identifier, the service answers
 //! a caller who may not know of it as it answers for an identifier
 //! that no entry has: in the code, the words and the counts.
+//!
+//! Putting a file back and removing an entry for good are for those
+//! who administer the store, whoever asked for the entry: putting
+//! back is the strongest request there is, a file in a place of the
+//! caller's choosing with what was kept with it. A caller that does
+//! not administer is told so before any entry is looked up, in the
+//! same words whatever it named. An entry that one request takes out
+//! is held for that request: see [`Leaving`].
 //!
 //! # How much it may hold
 //!
@@ -54,10 +75,11 @@
 //! limits hold when two requests come at once, and the store is not
 //! held closed while one of them copies.
 
+pub mod back;
 pub mod guards;
 pub mod removal;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -68,12 +90,17 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use warden_engine::Rights;
 use warden_engine::places::Place;
+use warden_engine::text::printable;
 use warden_ipc::{ErrorCode, Identity, Quarantined};
 use warden_quarantine::{
-    CUT_OFF, Entry, EntryInfo, Handed, KeptWith, Outcome, Quarantine, QuarantineError,
+    BackTo, CUT_OFF, CutOff, Entry, EntryInfo, Handed, KeptWith, Outcome, PUT_BACK_CUT_OFF,
+    PutBack, PutBackCutOff, PutsBack, Quarantine, QuarantineError,
 };
 
 pub use removal::Removed;
+
+/// How much of a path or a name is shown in what a caller is told.
+const SHOWN_CHARS: usize = 300;
 
 /// The folder of the store, in the folder of the service's state.
 pub const FOLDER: &str = "quarantine";
@@ -202,6 +229,213 @@ pub trait Held: Send {
 #[must_use]
 pub fn of_this_computer() -> Arc<dyn Takes> {
     crate::places::takes()
+}
+
+/// Why the folder that a file is to come back to was not opened.
+/// Nothing was changed.
+#[derive(Debug)]
+pub enum NoWay {
+    /// The volume that the place is on is not there.
+    NoVolume,
+    /// A folder of the way is not there: which, by its name. Without
+    /// a name, the folder that was asked for by a path.
+    NotThere(String),
+    /// A link is where a folder of the way should be: which, by its
+    /// name. It was not gone through, and nothing that it leads to was
+    /// spoken to.
+    Link(String),
+    /// Something that is no folder is where a folder of the way
+    /// should be: which, by its name. Without a name, what was asked
+    /// for by a path.
+    NoFolder(String),
+    /// The system does not let this caller into a folder of the way.
+    NotAllowed(io::Error),
+    /// Another program holds a folder of the way back, and that is
+    /// not waited for.
+    Held,
+    /// The folder is on another computer.
+    OnAnotherComputer,
+    /// The folder lies on a medium that can only be read.
+    ReadOnlyMedium,
+    /// The caller's rights could not be taken on for an opening.
+    Rights(io::Error),
+    /// A folder could not be opened, or not asked what it is.
+    Failed(io::Error),
+}
+
+/// What has a name in a folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum At {
+    /// Nothing.
+    Nothing,
+    /// A file, and nothing that stands for something else: of so many
+    /// bytes.
+    File(u64),
+    /// Something else: what, in a word or two that go after "there
+    /// is".
+    Other(&'static str),
+}
+
+/// Why a file was not made in a folder, or did not get its name
+/// there.
+#[derive(Debug)]
+pub enum NotMade {
+    /// Something has the name.
+    Taken,
+    /// The system does not let this caller do it there.
+    NotAllowed(io::Error),
+    /// The caller's rights could not be taken on for it.
+    Rights(io::Error),
+    /// It failed otherwise.
+    Failed(io::Error),
+}
+
+/// What the service asks the system for when it puts a file back.
+///
+/// An implementation is shared between everything that asks.
+pub trait Returns: Send + Sync {
+    /// Where the folder at `path` really is: for a file that is to
+    /// come back to a place that its caller names. `path` is a full
+    /// path, in the form in which every name is taken as it is
+    /// written, and it is the caller's: links on the way are gone
+    /// through, with the caller's `rights` on, and nothing is opened
+    /// from what is found but by [`open`](Self::open), which goes
+    /// through none.
+    ///
+    /// # Errors
+    ///
+    /// Why the folder was not found. A folder that is not there is
+    /// named by the path that was asked for.
+    fn folder_of(&self, path: &Path, rights: Option<Arc<dyn Rights>>) -> Result<Place, NoWay>;
+
+    /// Opens the folder at `place` for a file to be put into it: the
+    /// top of its volume by the volume's own name, and every folder
+    /// below it by its one name from the folder above, as what it is.
+    /// A link where a folder should be is not gone through, and
+    /// nothing that it leads to is spoken to. Every folder of the way
+    /// stays open for as long as what is returned lives, so that none
+    /// of them can be given another name or be replaced meanwhile.
+    ///
+    /// `rights` are the caller's, where the service has more than its
+    /// callers. The system takes them on for every opening by a name
+    /// that it makes on this way, here and through what it returns,
+    /// and lays them down after each: nothing else is done with them
+    /// on.
+    ///
+    /// # Errors
+    ///
+    /// Why no folder is held.
+    fn open(
+        &self,
+        place: &Place,
+        rights: Option<Arc<dyn Rights>>,
+    ) -> Result<Box<dyn HeldFolder>, NoWay>;
+
+    /// What has `name` in the folder at `place` at this moment, found
+    /// by the way that [`open`](Self::open) goes, and with nothing
+    /// asked of the folder but to be told about it: for a look that
+    /// changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Why the folder was not reached, or what is in it not looked
+    /// at.
+    fn look(&self, place: &Place, name: &str, rights: Option<Arc<dyn Rights>>)
+    -> Result<At, NoWay>;
+}
+
+/// A folder that is held open for a file to come back into it.
+pub trait HeldFolder: Send {
+    /// Where the folder really is, as the system says of what is
+    /// open.
+    ///
+    /// # Errors
+    ///
+    /// If the system does not say.
+    fn place(&self) -> io::Result<Place>;
+
+    /// What has `name` in the folder, looked at as what it is: a link
+    /// is a link, and is not gone through.
+    ///
+    /// # Errors
+    ///
+    /// If it could not be looked at.
+    fn at(&self, name: &str) -> io::Result<At>;
+
+    /// Makes a file in the folder under `name`, which nothing may
+    /// have, to be written to. `info` is the record of the file that
+    /// it is going to be: what a file has to be made with comes from
+    /// it.
+    ///
+    /// # Errors
+    ///
+    /// Why no file was made. Nothing is left of one.
+    fn make(&self, name: &str, info: &EntryInfo) -> Result<Box<dyn Made>, NotMade>;
+
+    /// Removes what has `name` in the folder if it is a file, and says
+    /// whether it did: for what an earlier putting back left there
+    /// under its name of the moment. A link is not gone through, and
+    /// nothing but a file is removed.
+    ///
+    /// # Errors
+    ///
+    /// If a file is there and did not go.
+    fn remove_file(&self, name: &str) -> io::Result<bool>;
+}
+
+/// A file that was made in a held folder and has not got its name
+/// yet. Everything that the service does with it, it does through
+/// this.
+pub trait Made: Send {
+    /// Where the content goes.
+    fn content(&mut self) -> &mut dyn io::Write;
+
+    /// The content is all there: has it written out, and gives the
+    /// file what was kept with it and what it can have before it has
+    /// its name: its timestamps, and on Windows the mark of a file
+    /// from the internet. Returns what could not be put back, a
+    /// sentence each.
+    ///
+    /// # Errors
+    ///
+    /// If the content could not be written out in full.
+    fn dress(&mut self, info: &EntryInfo) -> io::Result<Vec<String>>;
+
+    /// Gives the file `name`, in the folder that it was made in.
+    /// With `replace` it takes the place of a file that has the name;
+    /// without, nothing may have it. It never takes the place of
+    /// anything but a file.
+    ///
+    /// # Errors
+    ///
+    /// Why it did not get the name. It still has the one that it was
+    /// made under.
+    fn name(&mut self, name: &str, replace: bool) -> Result<(), NotMade>;
+
+    /// Gives the file what it can only get once it has its name, on
+    /// Windows the read-only mark and its access rights, and has the
+    /// system write the file and its name through to the disk.
+    /// Returns what could not be put back, a sentence each.
+    ///
+    /// # Errors
+    ///
+    /// If the disk did not take the name. The file is there all the
+    /// same; whoever asks decides what follows from that.
+    fn seal(&mut self, info: &EntryInfo) -> (Vec<String>, io::Result<()>);
+
+    /// Removes the file again, under whatever name it has by now.
+    ///
+    /// # Errors
+    ///
+    /// If it did not go.
+    fn discard(&mut self) -> io::Result<()>;
+}
+
+/// The system that the program runs on, as the service asks it when it
+/// puts a file back.
+#[must_use]
+pub fn returns_of_this_computer() -> Arc<dyn Returns> {
+    crate::places::returns()
 }
 
 /// Removes the store in `folder` if it holds nothing: no entry, no
@@ -384,6 +618,10 @@ struct Row {
     size: u64,
     /// When it was taken, in milliseconds since the Unix epoch.
     taken_ms: u64,
+    /// Whether the entry has a mark: its taking or a putting back of
+    /// it was cut off. Marks are made when the store is opened and go
+    /// with their entry, so this is what it was then.
+    marked: bool,
 }
 
 /// Which entries the store has and whose they are, and what the
@@ -392,10 +630,17 @@ struct Row {
 struct Ledger {
     /// The entries that are whole, by their identifiers.
     rows: BTreeMap<String, Row>,
+    /// The entry files that cannot be used, by the identifiers that
+    /// their names give them. Nobody's to see as entries, and an
+    /// administrator's to remove.
+    damaged: BTreeSet<String>,
     /// What each request on its way holds, by its ticket.
     held: BTreeMap<u64, Row>,
     /// The next ticket.
     next: u64,
+    /// The entries that a request is putting back or removing at this
+    /// moment.
+    leaving: BTreeSet<String>,
 }
 
 /// Room in the store that a request holds, from before its copy until
@@ -421,6 +666,59 @@ pub enum NoEntry {
     Ambiguous(usize),
     /// The entry is there and cannot be read: why.
     Unreadable(String),
+    /// Another request is putting the entry back or removing it at
+    /// this moment.
+    Leaving,
+}
+
+/// An entry that a request puts back or removes, from before the
+/// request looks at it until it has ended: no second request begins on
+/// the same entry meanwhile. Dropped, it lets the entry go, on every
+/// way out.
+#[derive(Debug)]
+pub struct Leaving<'a> {
+    store: &'a Store,
+    id: String,
+    damaged: bool,
+}
+
+impl Leaving<'_> {
+    /// The entry's identifier, in full.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Whether it is an entry file that cannot be used: one that can
+    /// be removed, and from which nothing can be put back.
+    #[must_use]
+    pub fn is_damaged(&self) -> bool {
+        self.damaged
+    }
+}
+
+impl Drop for Leaving<'_> {
+    fn drop(&mut self) {
+        self.store.ledger().leaving.remove(&self.id);
+    }
+}
+
+/// What the store has about an entry that is to leave it.
+#[derive(Debug, Clone)]
+pub struct About {
+    /// The entry's own record.
+    pub info: EntryInfo,
+    /// The service's record of who asked and where the file really
+    /// was, or why there is none that can be read.
+    pub asked: Result<Asked, String>,
+    /// The number that the record gives for its layout, if it gives
+    /// one that this program does not write: a later Warden wrote the
+    /// record then, whether the rest of it can be read here or not.
+    pub later_layout: Option<u64>,
+    /// The mark of a taking that was cut off, if the entry has one.
+    pub cut_off: Option<CutOff>,
+    /// The mark of a putting back that was cut off, if it has one.
+    pub back_cut_off: Option<PutBackCutOff>,
 }
 
 /// The quarantine as the service keeps it.
@@ -432,8 +730,10 @@ pub struct Store {
     ledger: Mutex<Ledger>,
     /// What an administrator is told about the store itself, found
     /// when it was opened: entry files that cannot be read, entries
-    /// without the service's record.
-    found: Vec<String>,
+    /// without the service's record. Each with the identifier of the
+    /// entry that it is about, if it is about one: it goes when that
+    /// entry does.
+    found: Mutex<Vec<(Option<String>, String)>>,
 }
 
 impl std::fmt::Debug for Store {
@@ -454,24 +754,53 @@ fn at(ms: u64) -> String {
         .unwrap_or_else(|| format!("{ms} ms after 1970"))
 }
 
+/// The marks that an entry can have: what was cut off, by the end of
+/// the service or of the power.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Marks {
+    /// Its taking, after the copy was safe.
+    pub cut_off: bool,
+    /// A putting back of it: where the file was going, and the name
+    /// that it had there while it was written.
+    pub back_cut_off: Option<PutBackCutOff>,
+}
+
 /// An entry as a caller is told of it: what its own record says, and
 /// what the service's record of who asked says. `administers` is
 /// whether the caller is one who is told who asked and where the file
-/// really was; nobody else is told either.
+/// really was; nobody else is told either, nor where a file was being
+/// put back to.
 #[must_use]
 pub fn as_told(
     info: EntryInfo,
     asked: Option<&Asked>,
-    cut_off: bool,
+    marks: &Marks,
     administers: bool,
 ) -> Quarantined {
     let mut notes = asked.map(|asked| asked.notes.clone()).unwrap_or_default();
+    let cut_off = marks.cut_off;
     if cut_off {
         notes.push(
             "the taking was cut off after the copy was safe: the file may still be at its \
              place, which the service does not go and look at"
                 .to_owned(),
         );
+    }
+    match &marks.back_cut_off {
+        Some(mark) if administers => notes.push(format!(
+            "a putting back was cut off: the file may be back at \"{}\", or lie in that \
+             folder under the name \"{}\", whole or not; the entry is whole",
+            printable(&mark.path, SHOWN_CHARS),
+            printable(&mark.moment, SHOWN_CHARS)
+        )),
+        // Where to is an administrator's word, and can name a folder
+        // that is not this caller's to know of.
+        Some(_) => notes.push(
+            "a putting back by an administrator was cut off: the file may be back where it \
+             was put, and the entry is whole"
+                .to_owned(),
+        ),
+        None => {}
     }
     Quarantined {
         entry: info.id,
@@ -481,6 +810,7 @@ pub fn as_told(
         sha256: info.sha256,
         note: info.reason.note,
         cut_off,
+        back_cut_off: marks.back_cut_off.is_some(),
         other_names: asked.map_or(0, |asked| asked.other_names),
         asked_by: asked.filter(|_| administers).map(|asked| Identity {
             user: asked.user.clone(),
@@ -521,16 +851,38 @@ impl Store {
             .collect();
         let listing = quarantine.list().map_err(|error| error.to_string())?;
         let mut ledger = Ledger::default();
-        let mut found = Vec::new();
+        let mut found: Vec<(Option<String>, String)> = Vec::new();
         for damaged in &listing.damaged {
-            found.push(format!(
-                "the entry file {} cannot be used: {}",
-                damaged
-                    .file
-                    .file_name()
-                    .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
-                damaged.problem
-            ));
+            let name = damaged
+                .file
+                .file_name()
+                .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+            // An administrator can remove it, by the identifier that
+            // its name gives it.
+            let id = damaged
+                .file
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .filter(|stem| is_an_identifier(stem) && stem.len() == 16);
+            let what = match &id {
+                Some(id) => format!(
+                    "the entry file {name} cannot be used: {}; it can be removed as entry {id}",
+                    damaged.problem
+                ),
+                None => format!("the entry file {name} cannot be used: {}", damaged.problem),
+            };
+            found.push((id.clone(), what));
+            ledger.damaged.extend(id);
+        }
+        // The marks of what was cut off: made by the opening above, or
+        // by an earlier one.
+        let mut marked = BTreeSet::new();
+        for kind in [CUT_OFF, PUT_BACK_CUT_OFF] {
+            marked.extend(
+                quarantine
+                    .attached_ids(kind)
+                    .map_err(|error| error.to_string())?,
+            );
         }
         for entry in &listing.entries {
             let id = &entry.info.id;
@@ -546,24 +898,27 @@ impl Store {
                     administers: asked.administers,
                     size: entry.info.size,
                     taken_ms: entry.info.quarantined_unix_ms,
+                    marked: marked.contains(id),
                 },
                 // Nobody's, so the administrators': no user is shown
                 // an entry that is not known to be that user's.
                 Err(why) => {
-                    found.push(format!(
-                        "entry {id}: {why}; it is shown to administrators only"
+                    found.push((
+                        Some(id.clone()),
+                        format!("entry {id}: {why}; it is shown to administrators only"),
                     ));
                     Row {
                         user: String::new(),
                         administers: true,
                         size: entry.info.size,
                         taken_ms: entry.info.quarantined_unix_ms,
+                        marked: marked.contains(id),
                     }
                 }
             };
             ledger.rows.insert(id.clone(), row);
         }
-        said.extend(found.iter().cloned());
+        said.extend(found.iter().map(|(_, what)| what.clone()));
         if !ledger.rows.is_empty() {
             let entries = ledger.rows.len();
             said.push(format!(
@@ -578,7 +933,7 @@ impl Store {
                 limits,
                 measures: Mutex::new(measures),
                 ledger: Mutex::new(ledger),
-                found,
+                found: Mutex::new(found),
             },
             said,
         ))
@@ -599,6 +954,10 @@ impl Store {
 
     fn ledger(&self) -> MutexGuard<'_, Ledger> {
         self.ledger.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn found(&self) -> MutexGuard<'_, Vec<(Option<String>, String)>> {
+        self.found.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// How many entries the store has, of everybody's.
@@ -711,6 +1070,7 @@ impl Store {
                 administers,
                 size,
                 taken_ms: 0,
+                marked: false,
             },
         );
         Ok(Reserved {
@@ -763,12 +1123,28 @@ impl Store {
             .attached(id, ASKED)
             .map_err(|error| error.to_string())?
             .and_then(|record| serde_json::from_slice::<Asked>(&record).ok());
-        let cut_off = self
+        let marks = self.marks_of(id).map_err(|error| error.to_string())?;
+        Ok(as_told(entry.info, asked.as_ref(), &marks, administers))
+    }
+
+    /// The marks of the entry `id`. A mark of a putting back that
+    /// cannot be read is still a mark, of a place that is not known.
+    fn marks_of(&self, id: &str) -> Result<Marks, QuarantineError> {
+        let cut_off = self.quarantine.attached(id, CUT_OFF)?.is_some();
+        let back_cut_off = self
             .quarantine
-            .attached(id, CUT_OFF)
-            .map_err(|error| error.to_string())?
-            .is_some();
-        Ok(as_told(entry.info, asked.as_ref(), cut_off, administers))
+            .attached(id, PUT_BACK_CUT_OFF)?
+            .map(|record| {
+                serde_json::from_slice(&record).unwrap_or_else(|_| PutBackCutOff {
+                    path: "a place that the mark does not say".to_owned(),
+                    moment: "a name that the mark does not say".to_owned(),
+                    place: String::new(),
+                })
+            });
+        Ok(Marks {
+            cut_off,
+            back_cut_off,
+        })
     }
 
     /// The entries that are `who`'s to know of, the oldest first, and
@@ -788,7 +1164,7 @@ impl Store {
         };
         visible.sort();
         let mut notes = if administers {
-            self.found.clone()
+            self.found().iter().map(|(_, what)| what.clone()).collect()
         } else {
             Vec::new()
         };
@@ -816,12 +1192,7 @@ impl Store {
         administers: bool,
         named: &str,
     ) -> Result<Quarantined, NoEntry> {
-        let an_identifier = !named.is_empty()
-            && named.len() <= 16
-            && named
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
-        if !an_identifier {
+        if !is_an_identifier(named) {
             return Err(NoEntry::NotFound);
         }
         let fitting: Vec<String> = {
@@ -840,11 +1211,282 @@ impl Store {
             several => Err(NoEntry::Ambiguous(several.len())),
         }
     }
+
+    /// How many entries are `who`'s to know of, and how many of them
+    /// have a mark: a taking or a putting back of theirs was cut off,
+    /// and the file may be where the mark says.
+    #[must_use]
+    pub fn counts(&self, who: &Identity, administers: bool) -> (u64, u64) {
+        let ledger = self.ledger();
+        let mut entries = 0;
+        let mut marked = 0;
+        for row in ledger
+            .rows
+            .values()
+            .filter(|row| Self::sees(row, who, administers))
+        {
+            entries += 1;
+            marked += u64::from(row.marked);
+        }
+        (entries, marked)
+    }
+
+    /// Holds the one entry whose identifier begins with `named` for a
+    /// request that puts it back or removes it: a request of somebody
+    /// who administers the store, to whom every entry is one to know
+    /// of. An entry file that cannot be used is held by its identifier
+    /// in full, to be removed.
+    ///
+    /// # Errors
+    ///
+    /// If no entry begins so, if more than one does, or if another
+    /// request holds the entry.
+    pub fn leaving(&self, named: &str) -> Result<Leaving<'_>, NoEntry> {
+        if !is_an_identifier(named) {
+            return Err(NoEntry::NotFound);
+        }
+        let mut ledger = self.ledger();
+        let fitting: Vec<String> = ledger
+            .rows
+            .range(named.to_owned()..)
+            .take_while(|(id, _)| id.starts_with(named))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let (id, damaged) = match fitting.as_slice() {
+            [id] => (id.clone(), false),
+            [] if ledger.damaged.contains(named) => (named.to_owned(), true),
+            [] => return Err(NoEntry::NotFound),
+            several => return Err(NoEntry::Ambiguous(several.len())),
+        };
+        if !ledger.leaving.insert(id.clone()) {
+            return Err(NoEntry::Leaving);
+        }
+        Ok(Leaving {
+            store: self,
+            id,
+            damaged,
+        })
+    }
+
+    /// What the store has about the entry `id`, an identifier in
+    /// full. Read from the disk.
+    ///
+    /// # Errors
+    ///
+    /// If the entry cannot be read: an entry file that cannot be used
+    /// says why here.
+    pub fn about(&self, id: &str) -> Result<About, String> {
+        let entry = self
+            .quarantine
+            .entry(id)
+            .map_err(|error| error.to_string())?;
+        let said = |error: QuarantineError| error.to_string();
+        let mut later_layout = None;
+        let asked = match self.quarantine.attached(id, ASKED) {
+            Ok(Some(record)) => {
+                // The number of the layout is read by itself: a record
+                // of a later layout may not be readable as this one.
+                later_layout = serde_json::from_slice::<serde_json::Value>(&record)
+                    .ok()
+                    .and_then(|record| record.get("layout")?.as_u64())
+                    .filter(|layout| *layout != u64::from(ASKED_LAYOUT));
+                serde_json::from_slice::<Asked>(&record)
+                    .map_err(|error| format!("its record of who asked cannot be read ({error})"))
+            }
+            Ok(None) => Err("it has no record of who asked".to_owned()),
+            Err(error) => Err(format!("its record of who asked cannot be read ({error})")),
+        };
+        // A mark that cannot be read is no mark: it says where a file
+        // may lie, and nothing is done because of it.
+        let cut_off = self
+            .quarantine
+            .attached(id, CUT_OFF)
+            .map_err(said)?
+            .and_then(|record| serde_json::from_slice(&record).ok());
+        let back_cut_off = self
+            .quarantine
+            .attached(id, PUT_BACK_CUT_OFF)
+            .map_err(said)?
+            .and_then(|record| serde_json::from_slice(&record).ok());
+        Ok(About {
+            info: entry.info,
+            asked,
+            later_layout,
+            cut_off,
+            back_cut_off,
+        })
+    }
+
+    /// Has the file of the entry that `leaving` holds put back by the
+    /// hand of `put`, and the entry removed: see
+    /// [`Quarantine::restore_handed`]. The store is not held closed
+    /// meanwhile.
+    ///
+    /// # Errors
+    ///
+    /// As that function's. The entry is still in the store then.
+    pub fn put_back(
+        &self,
+        leaving: Leaving<'_>,
+        to: &BackTo<'_>,
+        put: &mut dyn PutsBack,
+    ) -> Result<PutBack, QuarantineError> {
+        let back = self.quarantine.restore_handed(leaving.id(), to, put)?;
+        // The file is back. The entry is gone too, unless a note says
+        // that it could not be removed: asked of the store, and not
+        // read out of the words of a note.
+        if matches!(
+            self.quarantine.entry(leaving.id()),
+            Err(QuarantineError::NotFound(_))
+        ) {
+            self.forget(leaving.id());
+        }
+        Ok(back)
+    }
+
+    /// Removes the entry that `leaving` holds, for good. Returns its
+    /// record, if it had one that could be read.
+    ///
+    /// # Errors
+    ///
+    /// If the entry file could not be removed.
+    pub fn remove(&self, leaving: Leaving<'_>) -> Result<Option<EntryInfo>, QuarantineError> {
+        let info = self.quarantine.delete(leaving.id())?;
+        self.forget(leaving.id());
+        Ok(info)
+    }
+
+    /// Takes an entry that is gone from the disk out of what the store
+    /// remembers: its row, with the room that it had, and what was
+    /// found about it at the opening.
+    fn forget(&self, id: &str) {
+        {
+            let mut ledger = self.ledger();
+            ledger.rows.remove(id);
+            ledger.damaged.remove(id);
+        }
+        self.found()
+            .retain(|(about, _)| about.as_deref() != Some(id));
+    }
+}
+
+/// Whether `named` can be an entry's identifier or the beginning of
+/// one: up to sixteen hexadecimal digits, in lowercase.
+fn is_an_identifier(named: &str) -> bool {
+    !named.is_empty()
+        && named.len() <= 16
+        && named
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
+
+    /// A disk with room for anything.
+    struct Roomy;
+
+    impl Measures for Roomy {
+        fn room_of(&self, _folder: &Path) -> io::Result<Room> {
+            Ok(Room {
+                free: 1 << 39,
+                total: 1 << 40,
+            })
+        }
+    }
+
+    /// A store in `folder`, and the identifier of an entry that
+    /// `user` asked for.
+    fn store_with_an_entry(folder: &Path, user: &str) -> (Store, String) {
+        let (store, _) = Store::open(folder, Limits::default(), Arc::new(Roomy)).unwrap();
+        let who = Identity {
+            user: user.to_owned(),
+            administrator: false,
+        };
+        let asked = Asked {
+            layout: ASKED_LAYOUT,
+            user: user.to_owned(),
+            administrator: false,
+            administers: false,
+            named: "/somewhere/x".to_owned(),
+            place: Place {
+                volume: "a volume".to_owned(),
+                names: vec!["somewhere".to_owned(), "x".to_owned()],
+            },
+            written: "/somewhere/x".to_owned(),
+            other_names: 0,
+            notes: Vec::new(),
+        };
+        let mut content: &[u8] = b"the content of a file";
+        let reserved = store.reserve(&who, false, 21).unwrap();
+        let entry = store
+            .take(
+                reserved,
+                Handed {
+                    content: &mut content,
+                    path: PathBuf::from("/somewhere/x"),
+                    times: warden_quarantine::Times::default(),
+                    unix: None,
+                    windows: None,
+                    reason: warden_quarantine::Reason::default(),
+                    looked_at: None,
+                    at_most: None,
+                    records: vec![(ASKED.to_owned(), serde_json::to_vec(&asked).unwrap())],
+                },
+                &mut |_| Ok(()),
+            )
+            .unwrap();
+        (store, entry.info.id)
+    }
+
+    #[test]
+    fn an_entry_that_leaves_is_held_by_one_request_at_a_time() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (store, id) = store_with_an_entry(scratch.path(), "alice");
+        let alice = Identity {
+            user: "alice".to_owned(),
+            administrator: false,
+        };
+        assert_eq!(store.counts(&alice, false), (1, 0));
+
+        // By the beginning of its identifier, and held once.
+        let held = store.leaving(&id[..5]).unwrap();
+        assert_eq!(held.id(), id);
+        assert!(!held.is_damaged());
+        assert!(matches!(store.leaving(&id), Err(NoEntry::Leaving)));
+        assert!(matches!(store.leaving(&id[..5]), Err(NoEntry::Leaving)));
+        // It is still an entry to be told of meanwhile.
+        assert_eq!(store.entry(&alice, false, &id).unwrap().entry, id);
+        // What is no identifier, and one that no entry has.
+        for named in ["", "xyz", "0123456789abcdef0", "ABCDEF"] {
+            assert!(
+                matches!(store.leaving(named), Err(NoEntry::NotFound)),
+                "{named}"
+            );
+        }
+        let other = if id.starts_with('0') { "1" } else { "0" };
+        assert!(matches!(store.leaving(other), Err(NoEntry::NotFound)));
+
+        // Let go, on any way out, it can be held again.
+        drop(held);
+        let held = store.leaving(&id).unwrap();
+        // What is known of it, read from the disk.
+        let about = store.about(held.id()).unwrap();
+        assert_eq!(about.info.id, id);
+        assert_eq!(about.asked.unwrap().user, "alice");
+        assert_eq!(about.later_layout, None);
+        assert!(about.cut_off.is_none() && about.back_cut_off.is_none());
+        // Removed, it is gone from the disk and from the count, and
+        // its room is given back.
+        let removed = store.remove(held).unwrap().unwrap();
+        assert_eq!(removed.id, id);
+        assert_eq!(store.counts(&alice, false), (0, 0));
+        assert_eq!(store.entries_in_all(), 0);
+        assert!(matches!(store.leaving(&id), Err(NoEntry::NotFound)));
+    }
 
     #[test]
     fn a_time_is_written_in_utc() {

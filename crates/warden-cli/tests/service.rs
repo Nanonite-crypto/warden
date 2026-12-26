@@ -540,11 +540,12 @@ fn a_setting_is_shown_changed_and_kept_through_the_command_line() {
             json!({"settings": {"archives": false}, "notes": []})
         );
         // The status has it too, before what it says about the folders
-        // that scans leave out and about the scans that are set for a
-        // time of day.
+        // that scans leave out, about the scans that are set for a
+        // time of day, and about the quarantine.
         assert!(stdout_of(&mut ask(&["status"])).ends_with(&format!(
             "{off}Left out        nothing: the list of folders that scans leave out is empty\n\
-             Scheduled       nothing: no scan is set for a time of day\n"
+             Scheduled       nothing: no scan is set for a time of day\n\
+             Quarantine      no entry that is yours to see\n"
         )));
 
         // The same scan finds nothing now, and its report says that
@@ -1577,7 +1578,7 @@ fn scans_are_set_for_a_time_of_day_shown_and_taken_back_through_the_command_line
         assert_eq!(stdout_of(&mut ask(&["schedules"])), none);
         assert!(
             stdout_of(&mut ask(&["status"]))
-                .ends_with("Scheduled       nothing: no scan is set for a time of day\n")
+                .contains("\nScheduled       nothing: no scan is set for a time of day\n")
         );
 
         // Set: the answer says which number it got, and shows the
@@ -1626,7 +1627,7 @@ fn scans_are_set_for_a_time_of_day_shown_and_taken_back_through_the_command_line
         // And how the scans of each have gone, which every caller is
         // told.
         assert!(
-            status.ends_with(&format!("                Number 1: {NOT_RUN_YET}\n")),
+            status.contains(&format!("\n                Number 1: {NOT_RUN_YET}\n")),
             "{status}"
         );
 
@@ -2103,13 +2104,14 @@ fn a_file_is_taken_listed_and_shown_through_the_command_line() {
     assert_eq!(err.matches("with less than").count(), 2, "{err}");
     assert!(
         err.ends_with(
-            "An administrator can remove entries from the service's quarantine once that is \
-             built. Until then there is your own: warden quarantine add.\n"
+            "An administrator can make room: warden service quarantine delete removes an entry \
+             for good, and warden service quarantine restore puts its file back. There is also \
+             your own quarantine: warden quarantine add.\n"
         ),
         "{err}"
     );
     assert_eq!(
-        err.matches("An administrator can remove").count(),
+        err.matches("An administrator can make room").count(),
         1,
         "{err}"
     );
@@ -2209,6 +2211,7 @@ fn a_quarantine_from_the_other_end_cannot_rewrite_the_terminal() {
         sha256: format!("{}{ESCAPE}", "ab".repeat(32)),
         note: Some(format!("found by a scan{ESCAPE}{}", "r".repeat(20_000))),
         cut_off: true,
+        back_cut_off: true,
         other_names: u64::MAX,
         asked_by: told_all.then(|| Identity {
             user: format!("S-1-5-21{ESCAPE}"),
@@ -2353,6 +2356,291 @@ fn a_quarantine_from_the_other_end_cannot_rewrite_the_terminal() {
     );
     assert!(!said.contains('\u{1b}'), "{said:?}");
     assert!(said.len() < 10_000, "{} bytes", said.len());
+
+    // A file that was put back, and an entry that was removed.
+    let (at, serving) = stand_in(honest_hello(), move |id| {
+        vec![ServerMessage::QuarantineRestored {
+            id,
+            back: warden_ipc::Returned {
+                entry: format!("0000000000000006{ESCAPE}"),
+                path: format!("D:\\Elsewhere{ESCAPE}\\setup.exe{}", "b".repeat(20_000)),
+                replaced: true,
+                notes: vec![
+                    format!("its owner could not be set back{ESCAPE}"),
+                    "n".repeat(20_000),
+                ],
+            },
+        }]
+    });
+    let said = stdout_of(warden().args([
+        "service",
+        "quarantine",
+        "restore",
+        "0000",
+        "--overwrite",
+        "--endpoint",
+        &at.name,
+    ]));
+    serving.join().unwrap();
+    for expected in [
+        "Restored     D:\\Elsewhere",
+        "  entry      0000000000000006",
+        ", which is gone from the quarantine\n",
+        "  replaced   the file that was there\n",
+        "  note       its owner could not be set back",
+    ] {
+        assert!(said.contains(expected), "{expected:?} is missing in {said}");
+    }
+    assert!(!said.contains('\u{1b}'), "{said:?}");
+    assert!(said.len() < 20_000, "{} bytes", said.len());
+
+    let (at, serving) = stand_in(honest_hello(), move |id| {
+        vec![ServerMessage::QuarantineDeleted {
+            id,
+            entry: format!("0000000000000007{ESCAPE}"),
+            notes: vec![format!("what it had left there was removed{ESCAPE}")],
+        }]
+    });
+    let said = stdout_of(warden().args([
+        "service",
+        "quarantine",
+        "delete",
+        "0000",
+        "--endpoint",
+        &at.name,
+    ]));
+    serving.join().unwrap();
+    assert!(
+        said.starts_with("Removed      entry 0000000000000007"),
+        "{said}"
+    );
+    assert!(
+        said.contains(": its file cannot be brought back\n  note       what it had left there"),
+        "{said}"
+    );
+    assert!(!said.contains('\u{1b}'), "{said:?}");
+
+    // A refusal to put a file back, with its code, and what there is
+    // to do about it.
+    let (at, serving) = stand_in(honest_hello(), move |id| {
+        vec![ServerMessage::Error {
+            id,
+            code: warden_ipc::ErrorCode::ALinkOnTheWay,
+            message: format!("a link has the name{ESCAPE}{}", "l".repeat(20_000)),
+        }]
+    });
+    let output = warden()
+        .args([
+            "service",
+            "quarantine",
+            "restore",
+            "0000",
+            "--endpoint",
+            &at.name,
+        ])
+        .assert()
+        .code(2)
+        .stdout("")
+        .get_output()
+        .clone();
+    serving.join().unwrap();
+    let said = String::from_utf8(output.stderr).unwrap();
+    assert!(said.starts_with("error: "), "{said}");
+    assert!(said.contains("a link has the name"), "{said}");
+    assert!(
+        said.ends_with(
+            "Somebody put a link where a folder of the file's place was. Look at where it \
+             leads before anything else. --to puts the file in a folder of your choosing.\n"
+        ),
+        "{said}"
+    );
+    assert!(!said.contains('\u{1b}'), "{said:?}");
+    assert!(said.len() < 10_000, "{} bytes", said.len());
+
+    // And one for want of an administrator's rights, at a service that
+    // is not the installed one: its own words are all there is to say.
+    let (at, serving) = stand_in(honest_hello(), move |id| {
+        vec![ServerMessage::Error {
+            id,
+            code: warden_ipc::ErrorCode::NeedsAdministrator,
+            message: format!("this caller has none{ESCAPE}"),
+        }]
+    });
+    let output = warden()
+        .args([
+            "service",
+            "quarantine",
+            "delete",
+            "0000",
+            "1111",
+            "--endpoint",
+            &at.name,
+        ])
+        .assert()
+        .failure()
+        .stdout("")
+        .get_output()
+        .clone();
+    serving.join().unwrap();
+    let said = String::from_utf8(output.stderr).unwrap();
+    assert!(said.contains("refuses: "), "{said}");
+    assert!(said.contains("this caller has none"), "{said}");
+    assert!(!said.contains('\u{1b}'), "{said:?}");
+}
+
+#[test]
+fn a_file_is_put_back_and_an_entry_removed_through_the_command_line() {
+    let fixture = fixture();
+    let state = tempfile::tempdir().unwrap();
+    // A service in a terminal: every caller is its owner, and may put
+    // back and remove.
+    let service = serving(
+        Server::new(
+            scanner_with(&fixture.database),
+            Config::default(),
+            Box::new(|_| {}),
+        )
+        .keeping_state_in(state.path())
+        .measuring_room_with(Arc::new(Disk {
+            full: std::sync::atomic::AtomicBool::new(false),
+        })),
+    );
+    let at = &service.at.name;
+    let ask = |words: &[&str]| {
+        let mut command = warden();
+        command
+            .args(["service", "quarantine"])
+            .args(words)
+            .args(["--endpoint", at]);
+        command
+    };
+    let both = |command: &mut Command, code: i32| {
+        let output = command.assert().code(code).get_output().clone();
+        (
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    let taken = |file: &Path| {
+        let said = stdout_of(ask(&["add"]).arg(file));
+        said.lines()
+            .nth(1)
+            .and_then(|line| line.strip_prefix("  entry      "))
+            .unwrap_or_else(|| panic!("no entry in {said}"))
+            .to_owned()
+    };
+    // As the system writes it: the service says where the file really
+    // is.
+    let tree = fixture.tree.canonicalize().unwrap();
+    #[cfg(windows)]
+    let tree = PathBuf::from(tree.to_str().unwrap().strip_prefix(r"\\?\").unwrap());
+    let threat = tree.join("nested").join("fixture.bin");
+
+    // Taken, and put back by the beginning of its identifier: the
+    // command says where the file is, and that the entry is gone.
+    let id = taken(&threat);
+    assert!(!threat.exists());
+    assert!(
+        stdout_of(warden().args(["service", "status", "--endpoint", at]))
+            .contains("\nQuarantine      1 entry that is yours to see\n")
+    );
+    let said = stdout_of(&mut ask(&["restore", &id[..6]]));
+    assert_eq!(
+        said,
+        format!(
+            "Restored     {}\n  entry      {id}, which is gone from the quarantine\n  Its \
+             content is the one that was taken, and what was kept with it is back.\n",
+            threat.display()
+        )
+    );
+    assert_eq!(fs::read(&threat).unwrap(), THREAT);
+    assert_eq!(
+        stdout_of(&mut ask(&["list"])),
+        "The service's quarantine has no entry that is yours to see.\n"
+    );
+    assert!(
+        stdout_of(warden().args(["service", "status", "--endpoint", at]))
+            .contains("\nQuarantine      no entry that is yours to see\n")
+    );
+
+    // Taken again. Something has the name meanwhile: refused, with
+    // what there is to do about it, and the entry stays.
+    let id = taken(&threat);
+    fs::write(&threat, b"another file").unwrap();
+    let (out, err) = both(&mut ask(&["restore", &id]), 2);
+    assert_eq!(out, "");
+    assert!(err.starts_with("error: "), "{err}");
+    assert!(err.contains("a file is at"), "{err}");
+    assert!(
+        err.ends_with(
+            "--overwrite replaces a file that is there. --to puts this one elsewhere. A folder \
+             or a link is never replaced.\n"
+        ),
+        "{err}"
+    );
+    assert_eq!(fs::read(&threat).unwrap(), b"another file");
+
+    // To another place, named from where the command runs, as JSON.
+    let elsewhere = tree.join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    let json = stdout_of(
+        ask(&[
+            "restore",
+            &id,
+            "--json",
+            "--to",
+            "elsewhere/../elsewhere/back.bin",
+        ])
+        .current_dir(&tree),
+    );
+    let back: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(back["entry"], id.as_str());
+    assert_eq!(back["path"], elsewhere.join("back.bin").to_str().unwrap());
+    assert!(back.get("replaced").is_none(), "{json}");
+    assert_eq!(fs::read(elsewhere.join("back.bin")).unwrap(), THREAT);
+
+    // In the place of the file that is there, with the word.
+    fs::remove_file(&threat).unwrap();
+    fs::write(&threat, THREAT).unwrap();
+    let id = taken(&threat);
+    fs::write(&threat, b"another file").unwrap();
+    let said = stdout_of(&mut ask(&["restore", &id, "--overwrite"]));
+    assert!(
+        said.contains("\n  replaced   the file that was there\n"),
+        "{said}"
+    );
+    assert_eq!(fs::read(&threat).unwrap(), THREAT);
+
+    // Removed for good: two entries in one command, and one that is
+    // not there, which is an error and does not keep the others.
+    let first = taken(&threat);
+    let second = taken(&elsewhere.join("back.bin"));
+    let (out, err) = both(
+        &mut ask(&["delete", &first[..8], "0123456789abcdef", &second]),
+        2,
+    );
+    assert_eq!(
+        out,
+        format!(
+            "Removed      entry {first}: its file cannot be brought back\nRemoved      entry \
+             {second}: its file cannot be brought back\n"
+        )
+    );
+    assert_eq!(
+        err,
+        "error: there is no quarantine entry 0123456789abcdef\n"
+    );
+    assert!(!threat.exists() && !elsewhere.join("back.bin").exists());
+    assert_eq!(
+        stdout_of(&mut ask(&["list"])),
+        "The service's quarantine has no entry that is yours to see.\n"
+    );
+    // The same as JSON, for one that is there and gone after.
+    fs::write(&threat, THREAT).unwrap();
+    let id = taken(&threat);
+    let removed: Value =
+        serde_json::from_str(&stdout_of(&mut ask(&["delete", &id, "--json"]))).unwrap();
+    assert_eq!(removed, json!([{ "entry": id, "notes": [] }]));
 }
 
 /// A program that has the endpoint and is not the service: it answers
@@ -2386,7 +2674,9 @@ fn stand_in(
                 | ClientMessage::Unschedule { id, .. }
                 | ClientMessage::QuarantineAdd { id, .. }
                 | ClientMessage::QuarantineList { id }
-                | ClientMessage::QuarantineInfo { id, .. },
+                | ClientMessage::QuarantineInfo { id, .. }
+                | ClientMessage::QuarantineRestore { id, .. }
+                | ClientMessage::QuarantineDelete { id, .. },
             ) => id,
             // The caller did not like the `hello` and has hung up.
             Err(error) if error.is_closed() => return,
@@ -2542,6 +2832,8 @@ fn an_error_from_the_other_end_cannot_rewrite_the_terminal_either() {
                     exclusions: Some(u64::MAX),
                     exclusions_resting: Some(u64::MAX),
                     exclusions_open: Some(u64::MAX),
+                    quarantine_entries: Some(u64::MAX),
+                    quarantine_marked: Some(u64::MAX),
                     schedules: Some(u64::MAX),
                     scheduled: vec![warden_ipc::ScheduleRuns {
                         id: u64::MAX,

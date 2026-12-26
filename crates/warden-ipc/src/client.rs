@@ -18,7 +18,7 @@ use serde_json::Value;
 use crate::connection::{Connection, Error};
 use crate::message::{
     ClientMessage, ErrorCode, Exclusions, History, PROTOCOL, Past, Progress, Quarantined, Record,
-    ReportList, Schedules, ServerMessage, Setting, Settings, Status, Taken, ToScan,
+    ReportList, Returned, Schedules, ServerMessage, Setting, Settings, Status, Taken, ToScan,
 };
 use crate::schedule::{Days, TimeOfDay};
 
@@ -571,6 +571,61 @@ impl<S: Read + Write> Client<S> {
         }
     }
 
+    /// Has the service put the file of an entry back and remove the
+    /// entry: by its identifier or the beginning of it, to where the
+    /// file really was, or to the full path `to`. With `overwrite` the
+    /// file may take the place of a file that is there.
+    ///
+    /// For a caller with an administrator's rights. The folder that
+    /// the file goes into is opened with this caller's rights.
+    ///
+    /// # Errors
+    ///
+    /// If the connection fails, or the service refuses: each reason
+    /// has a code of its own, see [`ErrorCode`]. The entry is still in
+    /// the quarantine then.
+    pub fn quarantine_restore(
+        &mut self,
+        entry: String,
+        to: Option<String>,
+        overwrite: bool,
+    ) -> Result<Returned, ClientError> {
+        let id = self.next_id();
+        self.connection.send(&ClientMessage::QuarantineRestore {
+            id,
+            entry,
+            to,
+            overwrite,
+        })?;
+        match self.answer(id)? {
+            ServerMessage::QuarantineRestored { back, .. } => Ok(back),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    /// Has the service remove an entry for good, by its identifier or
+    /// the beginning of it: the file that it holds cannot be brought
+    /// back. Returns the identifier in full, and what else is to be
+    /// known.
+    ///
+    /// For a caller with an administrator's rights.
+    ///
+    /// # Errors
+    ///
+    /// If the connection fails, or the service refuses.
+    pub fn quarantine_delete(
+        &mut self,
+        entry: String,
+    ) -> Result<(String, Vec<String>), ClientError> {
+        let id = self.next_id();
+        self.connection
+            .send(&ClientMessage::QuarantineDelete { id, entry })?;
+        match self.answer(id)? {
+            ServerMessage::QuarantineDeleted { entry, notes, .. } => Ok((entry, notes)),
+            other => Err(unexpected(&other)),
+        }
+    }
+
     /// The one answer to a request that has one. An `error` becomes an
     /// error, and an answer to another request too.
     fn answer(&mut self, id: u64) -> Result<ServerMessage, ClientError> {
@@ -592,6 +647,8 @@ impl<S: Read + Write> Client<S> {
             | ServerMessage::Exclusions { id: about, .. }
             | ServerMessage::Schedules { id: about, .. }
             | ServerMessage::QuarantineInfo { id: about, .. }
+            | ServerMessage::QuarantineRestored { id: about, .. }
+            | ServerMessage::QuarantineDeleted { id: about, .. }
                 if *about == id =>
             {
                 Ok(message)
@@ -658,6 +715,8 @@ fn unexpected(message: &ServerMessage) -> ClientError {
         ServerMessage::QuarantinePart { .. } => "quarantine_part",
         ServerMessage::QuarantineList { .. } => "quarantine_list",
         ServerMessage::QuarantineInfo { .. } => "quarantine_info",
+        ServerMessage::QuarantineRestored { .. } => "quarantine_restored",
+        ServerMessage::QuarantineDeleted { .. } => "quarantine_deleted",
         ServerMessage::Error { .. } => "error",
     };
     ClientError::Unexpected(format!("a message of the kind {kind:?}"))
@@ -992,6 +1051,8 @@ mod tests {
                         exclusions_resting: None,
                         exclusions_open: None,
                         schedules: None,
+                        quarantine_entries: None,
+                        quarantine_marked: None,
                         scheduled: Vec::new(),
                         notes: Vec::new(),
                         caller: None,
@@ -1276,6 +1337,7 @@ mod tests {
             sha256: "ab".repeat(32),
             note: None,
             cut_off: false,
+            back_cut_off: false,
             other_names: 0,
             asked_by: None,
             place: None,
@@ -1368,6 +1430,74 @@ mod tests {
                     message: "there is no quarantine entry xyz".to_owned(),
                 })
                 .unwrap();
+
+            // A file is put back: what was asked travels as it was
+            // said.
+            let ClientMessage::QuarantineRestore {
+                id,
+                entry,
+                to,
+                overwrite,
+            } = connection.receive::<ClientMessage>().unwrap()
+            else {
+                panic!("not a putting back");
+            };
+            assert_eq!(
+                (entry.as_str(), to.as_deref(), overwrite),
+                ("first", Some("/home/me/elsewhere.bin"), true)
+            );
+            connection
+                .send(&ServerMessage::QuarantineRestored {
+                    id,
+                    back: Returned {
+                        entry: "first".to_owned(),
+                        path: "/home/me/elsewhere.bin".to_owned(),
+                        replaced: true,
+                        notes: vec!["its owner could not be set back".to_owned()],
+                    },
+                })
+                .unwrap();
+            // And one that is refused, with its code.
+            let ClientMessage::QuarantineRestore { id, to, .. } =
+                connection.receive::<ClientMessage>().unwrap()
+            else {
+                panic!("not a putting back");
+            };
+            assert_eq!(to, None);
+            connection
+                .send(&ServerMessage::Error {
+                    id,
+                    code: ErrorCode::SomethingThere,
+                    message: "a file is there already".to_owned(),
+                })
+                .unwrap();
+
+            // An entry is removed.
+            let ClientMessage::QuarantineDelete { id, entry } =
+                connection.receive::<ClientMessage>().unwrap()
+            else {
+                panic!("not a removal");
+            };
+            assert_eq!(entry, "thi");
+            connection
+                .send(&ServerMessage::QuarantineDeleted {
+                    id,
+                    entry: "third".to_owned(),
+                    notes: Vec::new(),
+                })
+                .unwrap();
+            // An answer of another kind is no answer to that.
+            let ClientMessage::QuarantineDelete { id, .. } =
+                connection.receive::<ClientMessage>().unwrap()
+            else {
+                panic!("not a removal");
+            };
+            connection
+                .send(&ServerMessage::QuarantineInfo {
+                    id,
+                    entry: quarantined("second"),
+                })
+                .unwrap();
         });
 
         let taken = client
@@ -1400,6 +1530,31 @@ mod tests {
         );
         let refused = client.quarantine_info("xyz".to_owned()).unwrap_err();
         assert_eq!(refused.code(), Some(ErrorCode::NotFound));
+
+        let back = client
+            .quarantine_restore(
+                "first".to_owned(),
+                Some("/home/me/elsewhere.bin".to_owned()),
+                true,
+            )
+            .unwrap();
+        assert_eq!(back.entry, "first");
+        assert_eq!(back.path, "/home/me/elsewhere.bin");
+        assert!(back.replaced);
+        assert_eq!(back.notes, ["its owner could not be set back"]);
+        let refused = client
+            .quarantine_restore("second".to_owned(), None, false)
+            .unwrap_err();
+        assert_eq!(refused.code(), Some(ErrorCode::SomethingThere));
+
+        assert_eq!(
+            client.quarantine_delete("thi".to_owned()).unwrap(),
+            ("third".to_owned(), Vec::new())
+        );
+        assert!(matches!(
+            client.quarantine_delete("sec".to_owned()),
+            Err(ClientError::Unexpected(_))
+        ));
         service.join().unwrap();
     }
 

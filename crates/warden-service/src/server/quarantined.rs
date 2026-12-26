@@ -61,13 +61,13 @@ impl Server {
     /// service for all users of a computer that takes an
     /// administrator's rights. At a service in a terminal every caller
     /// is its owner.
-    fn administers_the_quarantine(&self, who: &Identity) -> bool {
+    pub(super) fn administers_the_quarantine(&self, who: &Identity) -> bool {
         self.may_change(who)
     }
 
     /// The store, for as long as this request takes, or the refusal of
     /// a service that has none.
-    fn store<S: Read + Write + Timeouts>(
+    pub(super) fn store<S: Read + Write + Timeouts>(
         &self,
         caller: &mut Line<S>,
         id: u64,
@@ -91,7 +91,7 @@ impl Server {
     /// Writes a change to the quarantine into the record that is the
     /// caller's kind's: the record of who changed what for a caller
     /// that administers, and the users' own otherwise.
-    fn record_in_the_quarantine(&self, change: &Change, administers: bool) {
+    pub(super) fn record_in_the_quarantine(&self, change: &Change, administers: bool) {
         if administers {
             self.kept().write(change, &self.log);
             return;
@@ -453,7 +453,12 @@ impl Server {
             reason: None,
         };
         self.record_in_the_quarantine(&change, administers);
-        let mut told = quarantine::as_told(info.clone(), Some(&asked), false, administers);
+        let mut told = quarantine::as_told(
+            info.clone(),
+            Some(&asked),
+            &quarantine::Marks::default(),
+            administers,
+        );
         told.notes = notes;
         caller.say(&ServerMessage::Quarantined {
             id,
@@ -503,19 +508,36 @@ impl Server {
     }
 
     /// Tells a caller of one entry, if it is the caller's to know of.
+    ///
+    /// An entry with a mark gets its answer cheaply here, for a caller
+    /// that administers the quarantine: the service looks at the
+    /// place that the mark names, with that caller's rights and
+    /// changing nothing, and says what is there. Nobody else is told:
+    /// where a file really was, and where one was being put back to,
+    /// are not every caller's to know.
     pub(super) fn quarantine_info<S: Read + Write + Timeouts>(
         &self,
         caller: &mut Line<S>,
         id: u64,
         entry: &str,
         who: &Identity,
+        reading: &Reading,
     ) -> Result<(), Gone> {
         let Some(store) = self.store(caller, id)? else {
             return Ok(());
         };
         let named = printable(entry, 64);
-        match store.entry(who, self.administers_the_quarantine(who), entry) {
-            Ok(entry) => caller.say(&ServerMessage::QuarantineInfo { id, entry }),
+        let administers = self.administers_the_quarantine(who);
+        match store.entry(who, administers, entry) {
+            Ok(mut entry) => {
+                if administers
+                    && (entry.cut_off || entry.back_cut_off)
+                    && let Ok(about) = store.about(&entry.entry)
+                {
+                    entry.notes.extend(self.looked_at(&about, reading));
+                }
+                caller.say(&ServerMessage::QuarantineInfo { id, entry })
+            }
             // An entry that is somebody else's is, for this caller, an
             // entry that is not there: the same words and the same
             // code.
@@ -538,6 +560,13 @@ impl Server {
                     &format!("the quarantine entry {named} cannot be read: {why}"),
                     SAID_CHARS,
                 ),
+            ),
+            // An entry that is leaving is still one to be told of: a
+            // look holds nothing, and is not told this.
+            Err(NoEntry::Leaving) => caller.refuse(
+                id,
+                ErrorCode::Internal,
+                &format!("the quarantine entry {named} could not be looked at"),
             ),
         }
     }

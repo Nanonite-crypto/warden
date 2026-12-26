@@ -83,6 +83,7 @@ use crate::state::{self, Cleared, Done, NotChanged, Part, Standing, Stored, Vett
 use crate::who::{BelowOrdinary, Identity, Known, Withheld};
 
 mod quarantined;
+mod returned;
 mod scheduled;
 
 pub use quarantined::QUARANTINE_USERS_FILE;
@@ -414,6 +415,9 @@ pub struct Server {
     store_closed: Option<String>,
     /// What the system is asked for when a file is taken.
     takes: Arc<dyn quarantine::Takes>,
+    /// What the service asks the system for when it puts a file back
+    /// from its quarantine.
+    returns: Arc<dyn quarantine::Returns>,
     /// The guards that look at a file before it is taken. None unless
     /// the program that runs the service hands it some.
     guards: Vec<Arc<dyn quarantine::guards::Guard>>,
@@ -893,6 +897,7 @@ impl Server {
             store: Mutex::new(None),
             store_closed: None,
             takes: quarantine::of_this_computer(),
+            returns: quarantine::returns_of_this_computer(),
             guards: Vec::new(),
             users_record: None,
             started: Instant::now(),
@@ -906,6 +911,15 @@ impl Server {
     #[must_use]
     pub fn taking_with(mut self, takes: Arc<dyn quarantine::Takes>) -> Self {
         self.takes = takes;
+        self
+    }
+
+    /// The same service, putting files back from its quarantine by
+    /// `returns` in place of the computer's own means: for a test that
+    /// has to say what no real folder says on demand.
+    #[must_use]
+    pub fn returning_with(mut self, returns: Arc<dyn quarantine::Returns>) -> Self {
+        self.returns = returns;
         self
     }
 
@@ -1686,7 +1700,18 @@ impl Server {
             }) => self.quarantine_add(caller, id, &path, past, note, who, reading),
             Ok(ClientMessage::QuarantineList { id }) => self.quarantine_list(caller, id, who),
             Ok(ClientMessage::QuarantineInfo { id, entry }) => {
-                self.quarantine_info(caller, id, &entry, who)
+                self.quarantine_info(caller, id, &entry, who, reading)
+            }
+            Ok(ClientMessage::QuarantineRestore {
+                id,
+                entry,
+                to,
+                overwrite,
+            }) => {
+                self.quarantine_restore(caller, id, &entry, to.as_deref(), overwrite, who, reading)
+            }
+            Ok(ClientMessage::QuarantineDelete { id, entry }) => {
+                self.quarantine_delete(caller, id, &entry, who, reading)
             }
             Ok(ClientMessage::Status { id }) => {
                 let reads_the_list = self.may_read_exclusions(who);
@@ -1731,6 +1756,11 @@ impl Server {
                 // After the lock above is let go: the history has its
                 // own.
                 notes.extend(self.history.notes(who));
+                // How many entries of the quarantine are this caller's
+                // to know of, and how many of them have a mark.
+                let quarantined = self
+                    .the_store()
+                    .map(|store| store.counts(who, self.may_change(who)));
                 caller.say(&ServerMessage::Status {
                     id,
                     status: Status {
@@ -1747,6 +1777,8 @@ impl Server {
                         exclusions: Some(in_the_list),
                         exclusions_resting: stands.as_ref().map(|held| held.resting as u64),
                         exclusions_open: stands.as_ref().map(|held| held.open as u64),
+                        quarantine_entries: quarantined.map(|(entries, _)| entries),
+                        quarantine_marked: quarantined.map(|(_, marked)| marked),
                         schedules: Some(set),
                         scheduled,
                         notes,

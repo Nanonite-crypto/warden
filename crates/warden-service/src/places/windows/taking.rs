@@ -88,7 +88,7 @@ const TO_TAKE: u32 = DELETE | FILE_READ_DATA | FILE_READ_ATTRIBUTES | READ_CONTR
 /// read, that it keeps an owner and access rights for a file, that a
 /// file can have streams beside its content, and that it has the newer
 /// way to remove a file.
-const FILE_READ_ONLY_VOLUME: u32 = 0x0008_0000;
+pub(super) const FILE_READ_ONLY_VOLUME: u32 = 0x0008_0000;
 const FILE_PERSISTENT_ACLS: u32 = 0x0000_0008;
 const FILE_NAMED_STREAMS: u32 = 0x0004_0000;
 const FILE_SUPPORTS_POSIX_UNLINK_RENAME: u32 = 0x0000_0400;
@@ -250,7 +250,7 @@ impl Takes for Taking {
 
 /// The attributes of an open file, asked the way that every file
 /// system answers.
-fn attributes_of(file: &File) -> io::Result<u32> {
+pub(super) fn attributes_of(file: &File) -> io::Result<u32> {
     let mut about = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: the handle is open for as long as `file` lives, and
     // `about` is a place for what the function writes.
@@ -262,7 +262,7 @@ fn attributes_of(file: &File) -> io::Result<u32> {
 
 /// Sets something of an open file through its handle: `what` is the
 /// structure of the class that `class` names.
-fn set<T>(file: &File, class: i32, what: &T) -> io::Result<()> {
+pub(super) fn set<T>(file: &File, class: i32, what: &T) -> io::Result<()> {
     // SAFETY: the handle is open for as long as `file` lives. `what`
     // is a structure of the class that is named, readable for its own
     // size, which is the length that is given.

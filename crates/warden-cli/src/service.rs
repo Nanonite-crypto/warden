@@ -138,16 +138,18 @@ pub enum ServiceCommand {
     Schedules(SchedulesArgs),
 
     /// Have the service take a file into the quarantine that it keeps
-    /// for the whole computer (`add`), or show its entries (`list`,
-    /// `info`)
+    /// for the whole computer (`add`), show its entries (`list`,
+    /// `info`), put a file back (`restore`) or remove an entry for
+    /// good (`delete`)
     ///
     /// The service opens the file with the rights of whoever asks, so
     /// it takes a file that this user could delete, and no other. An
     /// entry is shown to the user who asked for it, and to a terminal
     /// with administrator rights, which is shown every entry. Putting
-    /// a file back is for an administrator and is not built yet. Your
-    /// own quarantine, which `warden quarantine` keeps in a folder of
-    /// yours, is another one and stays as it is.
+    /// a file back and removing an entry take administrator rights,
+    /// whoever asked for the entry. Your own quarantine, which `warden
+    /// quarantine` keeps in a folder of yours, is another one and
+    /// stays as it is.
     Quarantine(QuarantineArgs),
 
     /// Install the service for all users of this computer (Windows,
@@ -408,10 +410,59 @@ enum QuarantineCommand {
     },
 
     /// Show one entry, by its identifier or the beginning of it
+    ///
+    /// For an entry whose taking or putting back was cut off, a
+    /// terminal with administrator rights is also told what is at the
+    /// file's place at this moment: the service looks, and changes
+    /// nothing.
     Info {
         /// The entry
         #[arg(value_name = "ENTRY")]
         entry: String,
+
+        #[command(flatten)]
+        to: ToTheList,
+    },
+
+    /// Put the file of an entry back, with administrator rights
+    ///
+    /// The file returns to where it really was, with the content, the
+    /// times, the attributes and the access rights that it had, and its
+    /// entry is removed. The content is checked against the SHA-256
+    /// that was recorded when it was taken; a file that does not pass
+    /// is not put back.
+    ///
+    /// The service opens the folder with the rights of this terminal,
+    /// from the top of its drive down and through no link: a link
+    /// where a folder was is refused and named. It never puts the
+    /// file in the place of a folder or of a link.
+    Restore {
+        /// The entry, by its identifier or the beginning of it
+        #[arg(value_name = "ENTRY")]
+        entry: String,
+
+        /// Put the file here instead of where it was: the path of the
+        /// file itself, in a folder that is there
+        #[arg(long, value_name = "PATH")]
+        to: Option<PathBuf>,
+
+        /// Replace a file that is already there
+        #[arg(long)]
+        overwrite: bool,
+
+        #[command(flatten)]
+        to_the_list: ToTheList,
+    },
+
+    /// Remove entries for good, with administrator rights
+    ///
+    /// The files that they hold cannot be brought back afterwards.
+    Delete {
+        /// The entries, each by its identifier or the beginning of it.
+        /// An entry file that cannot be used is named by its
+        /// identifier in full
+        #[arg(required = true, value_name = "ENTRY")]
+        entries: Vec<String>,
 
         #[command(flatten)]
         to: ToTheList,
@@ -909,8 +960,34 @@ fn status(args: &StatusArgs) -> anyhow::Result<ExitCode> {
             )?;
         }
     }
+    // What of the quarantine is this caller's to know of. A service
+    // that keeps none, or is older than this, says nothing.
+    if let Some(entries) = status.quarantine_entries {
+        outln!(
+            "Quarantine      {}",
+            quarantine_line(entries, status.quarantine_marked.unwrap_or(0))
+        )?;
+    }
     notes(&status.notes)?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// What the status says about the quarantine: how many entries are the
+/// caller's to see, and how many of them have a mark.
+fn quarantine_line(entries: u64, marked: u64) -> String {
+    let mut line = match entries {
+        0 => "no entry that is yours to see".to_owned(),
+        1 => "1 entry that is yours to see".to_owned(),
+        more => format!("{more} entries that are yours to see"),
+    };
+    if marked > 0 {
+        line.push_str(&format!(
+            "; {marked} of them {} a mark, because a taking or a putting back was cut off: \
+             warden service quarantine list shows which",
+            if marked == 1 { "has" } else { "have" }
+        ));
+    }
+    line
 }
 
 /// What the status says about the scans that are set for a time of
@@ -1462,9 +1539,38 @@ fn what_to_do_about(code: ErrorCode) -> Option<&'static str> {
             Some("Nothing can be removed from such a medium: take the medium out.")
         }
         ErrorCode::NoRoom | ErrorCode::OverALimit => Some(
-            "An administrator can remove entries from the service's quarantine once that is \
-             built. Until then there is your own: warden quarantine add.",
+            "An administrator can make room: warden service quarantine delete removes an \
+             entry for good, and warden service quarantine restore puts its file back. There \
+             is also your own quarantine: warden quarantine add.",
         ),
+        _ => None,
+    }
+}
+
+/// What to do about a refusal to put a file back, by its code, if
+/// there is something to do.
+fn what_to_do_about_the_way_back(code: ErrorCode) -> Option<&'static str> {
+    match code {
+        ErrorCode::ALinkOnTheWay => Some(
+            "Somebody put a link where a folder of the file's place was. Look at where it \
+             leads before anything else. --to puts the file in a folder of your choosing.",
+        ),
+        ErrorCode::SomethingThere => Some(
+            "--overwrite replaces a file that is there. --to puts this one elsewhere. A \
+             folder or a link is never replaced.",
+        ),
+        ErrorCode::NeedsAPlace => Some("Name a place for the file with --to."),
+        ErrorCode::NotFound => {
+            Some("If it is the folder that is gone: --to puts the file in a folder that is there.")
+        }
+        ErrorCode::NotWithTheseRights => Some(
+            "The service puts a file back with the rights of this terminal, and those do not \
+             reach into that folder. --to puts the file in a folder that they reach.",
+        ),
+        ErrorCode::InUse => Some("End the program that holds the folder, and ask again."),
+        ErrorCode::ReadOnlyMedium | ErrorCode::OnAnotherComputer => {
+            Some("--to puts the file in a folder on a disk of this computer.")
+        }
         _ => None,
     }
 }
@@ -1473,7 +1579,11 @@ fn quarantine(args: &QuarantineArgs) -> anyhow::Result<ExitCode> {
     let to = match &args.what {
         QuarantineCommand::Add { to, .. }
         | QuarantineCommand::List { to }
-        | QuarantineCommand::Info { to, .. } => to,
+        | QuarantineCommand::Info { to, .. }
+        | QuarantineCommand::Delete { to, .. }
+        | QuarantineCommand::Restore {
+            to_the_list: to, ..
+        } => to,
     };
     let reached = to.reach.reached()?;
     let mut client = call(&reached)?;
@@ -1596,6 +1706,93 @@ fn quarantine(args: &QuarantineArgs) -> anyhow::Result<ExitCode> {
                 outln!("{line}")?;
             }
             Ok(ExitCode::SUCCESS)
+        }
+        QuarantineCommand::Restore {
+            entry,
+            to: place,
+            overwrite,
+            ..
+        } => {
+            // A path of this terminal's, made a full one here, where
+            // it means what the user meant.
+            let place = place.as_deref().map(for_the_quarantine).transpose()?;
+            let back = match client.quarantine_restore(entry.clone(), place, *overwrite) {
+                Ok(back) => back,
+                Err(error) if error.code() == Some(ErrorCode::NeedsAdministrator) => {
+                    return Err(needs_an_administrator(
+                        &reached,
+                        "putting a file back from the service's quarantine",
+                        &error,
+                    ));
+                }
+                Err(error) => {
+                    errln!("error: {:#}", from_service(&error));
+                    if let Some(what) = error.code().and_then(what_to_do_about_the_way_back) {
+                        errln!("{what}");
+                    }
+                    return Ok(ExitCode::from(EXIT_ERROR));
+                }
+            };
+            if to.json {
+                outln!("{}", serde_json::to_string_pretty(&back)?)?;
+                return Ok(ExitCode::SUCCESS);
+            }
+            outln!("Restored     {}", shown(&back.path))?;
+            outln!(
+                "  entry      {}, which is gone from the quarantine",
+                shown(&back.entry)
+            )?;
+            if back.replaced {
+                outln!("  replaced   the file that was there")?;
+            }
+            if back.notes.is_empty() {
+                outln!(
+                    "  Its content is the one that was taken, and what was kept with it is back."
+                )?;
+            }
+            for note in &back.notes {
+                outln!("  note       {}", shown(note))?;
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        QuarantineCommand::Delete { entries, .. } => {
+            let mut failed = false;
+            let mut removed = Vec::new();
+            for entry in entries {
+                match client.quarantine_delete(entry.clone()) {
+                    Ok((entry, said)) => {
+                        if !to.json {
+                            outln!(
+                                "Removed      entry {}: its file cannot be brought back",
+                                shown(&entry)
+                            )?;
+                            for note in &said {
+                                outln!("  note       {}", shown(note))?;
+                            }
+                        }
+                        removed.push(serde_json::json!({ "entry": entry, "notes": said }));
+                    }
+                    Err(error) if error.code() == Some(ErrorCode::NeedsAdministrator) => {
+                        return Err(needs_an_administrator(
+                            &reached,
+                            "removing an entry of the service's quarantine",
+                            &error,
+                        ));
+                    }
+                    Err(error) => {
+                        failed = true;
+                        errln!("error: {:#}", from_service(&error));
+                    }
+                }
+            }
+            if to.json {
+                outln!("{}", serde_json::to_string_pretty(&removed)?)?;
+            }
+            Ok(if failed {
+                ExitCode::from(EXIT_ERROR)
+            } else {
+                ExitCode::SUCCESS
+            })
         }
     }
 }

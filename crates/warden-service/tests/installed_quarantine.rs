@@ -27,6 +27,15 @@
 //! - The guards, asked by the service itself: a copy of a file of
 //!   Windows stays unless the word for that is given, and so does the
 //!   file of a driver that Windows loads while it starts.
+//! - The way back is an administrator's: the user is refused in the
+//!   same words whatever the user names, and an administrator puts the
+//!   user's file back where it really was.
+//! - A folder that the user swaps for a junction between the taking
+//!   and the putting back, into a folder that only administrators may
+//!   write to, ends the way: the file is not put behind the junction,
+//!   and the answer names the link.
+//! - What becomes of the owner of a file that the user made, when an
+//!   administrator puts it back.
 //! - An uninstall leaves a quarantine that holds entries where it is.
 //!
 //! This test changes the machine that it runs on, as `installed.rs`
@@ -91,6 +100,16 @@ impl Drop for Uninstalls {
             let _ = installed::uninstall(true);
         }
     }
+}
+
+/// The names in a folder, sorted.
+fn names_in(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(folder)
+        .unwrap()
+        .map(|item| item.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
 }
 
 /// The code and the words of a refusal.
@@ -361,6 +380,160 @@ fn the_installed_service_takes_a_file_with_its_callers_rights_and_tells_each_of_
             not_shown.stderr.contains("there is no quarantine entry"),
             "{not_shown:?}"
         );
+
+        // The way back, with the same two users.
+        //
+        // The user asks for it, and for a removal: both are an
+        // administrator's, in the same words whatever the user names,
+        // so the answer says nothing about what is in the store.
+        let answers: Vec<_> = [
+            of_the_user.entry.as_str(),
+            of_the_administrator.entry.as_str(),
+            nobodys,
+        ]
+        .iter()
+        .map(|entry| refused(second_user.quarantine_restore((*entry).to_owned(), None, false)))
+        .collect();
+        say(&format!(
+            "the second user asks to have a file put back, three times: {:?}: {}",
+            answers[0].0, answers[0].1
+        ));
+        assert_eq!(answers[0].0, ErrorCode::NeedsAdministrator);
+        assert!(
+            answers.iter().all(|answer| *answer == answers[0]),
+            "{answers:?}"
+        );
+        let (code, _) = refused(second_user.quarantine_delete(of_the_user.entry.clone()));
+        assert_eq!(code, ErrorCode::NeedsAdministrator);
+        let by_the_command = user
+            .run(
+                &warden,
+                &["service", "quarantine", "restore", &of_the_user.entry],
+                &open,
+            )
+            .unwrap();
+        say(&format!(
+            "`warden service quarantine restore` as the second user ended with {}:\n{}",
+            by_the_command.code, by_the_command.stderr
+        ));
+        assert_ne!(by_the_command.code, 0, "{by_the_command:?}");
+        assert!(
+            by_the_command.stderr.contains(
+                "takes administrator rights at the service that is installed on this computer"
+            ),
+            "{by_the_command:?}"
+        );
+        assert!(!theirs.exists());
+
+        // A folder that the user swaps for a junction between the
+        // taking and the putting back, into the folder where users may
+        // read and nothing else: what a program with more rights than
+        // its caller is made to write through. The administrator's
+        // putting back goes through no link, and says where one is.
+        let swapped = open.join("swapped");
+        fs::create_dir(&swapped).unwrap();
+        let in_it = swapped.join("in-it.bin");
+        fs::write(&in_it, fixture(5, 20_000)).unwrap();
+        let of_the_swap = asked(&mut second_user, &in_it, Past::default())
+            .unwrap()
+            .entry;
+        let swap = open.join("swap.cmd");
+        fs::write(&swap, "@rmdir %1\r\n@mklink /J %1 %2\r\n").unwrap();
+        let swapping = user
+            .run(&swap, &[&text(&swapped), &text(&closed)], &open)
+            .unwrap();
+        assert_eq!(swapping.code, 0, "{swapping:?}");
+        let in_closed = names_in(&closed);
+        for overwrite in [false, true] {
+            let (code, why) = refused(administrator.quarantine_restore(
+                of_the_swap.entry.clone(),
+                None,
+                overwrite,
+            ));
+            if !overwrite {
+                say(&format!(
+                    "the second user swapped the folder of a taken file for a junction into \
+                     a folder that users may only read (rmdir and mklink ended with {}); an \
+                     administrator asks to have the file put back: {code:?}: {}",
+                    swapping.code,
+                    why.replace(&text(&places), "<places>")
+                        .replace(&of_the_swap.entry, "<entry>")
+                ));
+            }
+            assert_eq!(code, ErrorCode::ALinkOnTheWay, "{why}");
+            assert!(
+                why.contains("a link has the name \"swapped\" on the way to"),
+                "{why}"
+            );
+        }
+        assert_eq!(
+            names_in(&closed),
+            in_closed,
+            "nothing is behind the junction"
+        );
+        // The administrator names another place, and the file goes
+        // there.
+        let elsewhere = open.join("put-elsewhere.bin");
+        let back = administrator
+            .quarantine_restore(of_the_swap.entry.clone(), Some(text(&elsewhere)), false)
+            .unwrap();
+        assert_eq!(back.path, text(&elsewhere));
+        assert_eq!(fs::read(&elsewhere).unwrap(), fixture(5, 20_000));
+
+        // The user's first file, put back by the administrator where
+        // it really was.
+        let back = administrator
+            .quarantine_restore(of_the_user.entry.clone(), None, false)
+            .unwrap();
+        say(&format!(
+            "an administrator puts the second user's file back where it really was: at {}; \
+             notes: {:?}",
+            back.path.replace(&text(&places), "<places>"),
+            back.notes
+        ));
+        assert_eq!(back.path, text(&theirs));
+        assert_eq!(fs::read(&theirs).unwrap(), fixture(1, 30_000));
+        let (entries, _) = second_user.quarantine_list().unwrap();
+        assert!(
+            !entries.iter().any(|entry| entry.entry == of_the_user.entry),
+            "{entries:?}"
+        );
+
+        // A file that the user made, and so owns. Whom Windows lets an
+        // administrator make the owner of a file is Windows' to say:
+        // the line says what it did.
+        let copy = open.join("copy.cmd");
+        fs::write(&copy, "@copy /b %1 %2 >nul\r\n").unwrap();
+        let owned = open.join("owned.bin");
+        let copied = user
+            .run(&copy, &[&text(&theirs), &text(&owned)], &open)
+            .unwrap();
+        assert_eq!(copied.code, 0, "{copied:?}");
+        let of_the_owned = asked(&mut second_user, &owned, Past::default())
+            .unwrap()
+            .entry;
+        let back = administrator
+            .quarantine_restore(of_the_owned.entry.clone(), None, false)
+            .unwrap();
+        say(&format!(
+            "an administrator puts back a file that the second user made and owned; notes: {:?}",
+            back.notes
+        ));
+        assert_eq!(fs::read(&owned).unwrap(), fixture(1, 30_000));
+        assert!(
+            back.notes
+                .iter()
+                .all(|note| note.contains("its owner was not")),
+            "{:?}",
+            back.notes
+        );
+
+        // And an entry is removed for good.
+        let (removed, notes) = administrator
+            .quarantine_delete(by_an_administrator.entry.entry.clone())
+            .unwrap();
+        assert_eq!(removed, by_an_administrator.entry.entry);
+        assert_eq!(notes, Vec::<String>::new());
         drop(second_user);
         drop(logged_on);
         drop(user);
@@ -453,15 +626,24 @@ fn the_installed_service_takes_a_file_with_its_callers_rights_and_tells_each_of_
         say("no driver may be registered on this machine: that part did not run");
     }
 
-    // The service's log has each taking, with who asked.
+    // The service's log has each taking, with who asked, each file
+    // that was put back and each entry that was removed: what is in
+    // the store is what is left of them.
     let log = fs::read_to_string(layout.log()).unwrap();
-    let takings = log
-        .lines()
-        .filter(|line| line.contains("quarantine: ") && line.contains(" took "))
-        .count();
-    say(&format!("the service's log has {takings} takings"));
+    let count = |what: &str| {
+        log.lines()
+            .filter(|line| line.contains("quarantine: ") && line.contains(what))
+            .count()
+    };
+    let takings = count(" took ");
+    let put_back = count(" put the file of entry ");
+    let removed_for_good = count(" removed entry ");
+    say(&format!(
+        "the service's log has {takings} takings, {put_back} files put back and \
+         {removed_for_good} entries removed for good"
+    ));
     let in_the_store = fs::read_dir(store.join("items")).unwrap().count();
-    assert_eq!(takings, in_the_store, "{log}");
+    assert_eq!(takings - put_back - removed_for_good, in_the_store, "{log}");
     assert!(in_the_store >= 2 + drivers_taken);
 
     // Uninstalled, with what the service kept: the quarantine holds
