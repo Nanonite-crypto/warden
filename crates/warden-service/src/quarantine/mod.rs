@@ -359,6 +359,12 @@ pub enum NotMade {
     /// rights do not reach that file and for a file that a program
     /// uses, and nothing told the two apart.
     NotAllowedOrInUse(io::Error),
+    /// The caller may not remove the file whose place it was to take:
+    /// the system said so of that file itself, when it was asked for
+    /// it to be removed. With the programs that the system names as
+    /// having that file open, if any: they would stand in the way as
+    /// well, and ending them would not be enough.
+    MayNotReplace(io::Error, Vec<u32>),
     /// It failed otherwise.
     Failed(io::Error),
 }
@@ -485,9 +491,10 @@ pub trait Made: Send {
     /// waited for longer than [`PATIENCE_WITH_A_HOLDER`]. And it
     /// takes the place of no file that a program has open: where the
     /// system refuses that with its word for missing rights, it is
-    /// asked who has the file, and the answer is [`NotMade::InUse`]
-    /// if a program has it open and [`NotMade::NotAllowedOrInUse`] if
-    /// nothing tells the two apart.
+    /// asked who has the file, and whether the caller may remove it.
+    /// The answer is [`NotMade::MayNotReplace`] if the caller may
+    /// not, [`NotMade::InUse`] if a program has the file open, and
+    /// [`NotMade::NotAllowedOrInUse`] if nothing tells the two apart.
     ///
     /// # Errors
     ///

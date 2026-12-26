@@ -75,6 +75,10 @@ struct Said {
     /// The system refuses to put a file in the place of another, with
     /// its one answer for missing rights and for a file in use.
     one_answer_for_two_things: AtomicBool,
+    /// The caller may not remove the file whose place is to be taken,
+    /// and so many programs have it open besides, less one. Nought is
+    /// that the caller may.
+    may_not_remove_the_file_at_the_place: AtomicUsize,
 }
 
 impl Watching {
@@ -227,6 +231,18 @@ impl Made for WatchedFile {
             return Err(NotMade::InUse(
                 (1..has_it_open)
                     .map(|program| 4_000 + u32::try_from(program).unwrap())
+                    .collect(),
+            ));
+        }
+        let may_not = self
+            .watching
+            .may_not_remove_the_file_at_the_place
+            .load(Ordering::SeqCst);
+        if replace && may_not > 0 {
+            return Err(NotMade::MayNotReplace(
+                io::Error::from(io::ErrorKind::PermissionDenied),
+                (1..may_not)
+                    .map(|program| 5_000 + u32::try_from(program).unwrap())
                     .collect(),
             ));
         }
@@ -1437,7 +1453,40 @@ fn a_file_that_is_open_at_the_place_is_a_file_in_use_and_windows_one_answer_says
         ),
         "{why}"
     );
-    // Neither is asked of a file that takes nobody's place.
+    watching
+        .one_answer_for_two_things
+        .store(false, Ordering::SeqCst);
+
+    // The caller may not remove the file that is there. That is said
+    // as missing rights, alone and with a program on the file as
+    // well: ending the program would not be enough, so the answer is
+    // not the one that says to end it.
+    for (with, besides) in [
+        (1, ""),
+        (
+            2,
+            ", and a program has that file open as well; the program that Windows names as \
+             having the file: 5001",
+        ),
+    ] {
+        watching
+            .may_not_remove_the_file_at_the_place
+            .store(with, Ordering::SeqCst);
+        let (code, why) = refused(root.quarantine_restore(entry.clone(), None, true));
+        assert_eq!(code, ErrorCode::NotWithTheseRights);
+        assert!(
+            why.starts_with(&format!(
+                "the quarantine entry {entry} was not put back: the system does not let this \
+                 caller remove the file \"x.bin\" in \"{}\", in whose place it was to go (",
+                text(&folder)
+            )) && why.ends_with(&format!("){besides}")),
+            "{why}"
+        );
+    }
+    watching
+        .may_not_remove_the_file_at_the_place
+        .store(0, Ordering::SeqCst);
+    // None of it is asked of a file that takes nobody's place.
     assert_eq!(fs::read(&path).unwrap(), b"another file");
     assert_eq!(names_in(&folder), ["x.bin"]);
     scene.the_store_holds_nothing_but(1);

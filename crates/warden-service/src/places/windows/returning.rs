@@ -68,25 +68,30 @@
 //! call for different things of whoever asked, so after such a
 //! refusal two things are asked about the file that has the name.
 //!
-//! First, who has it: asked of Windows through the opening that looks
-//! at the file as what it is. That changes nothing and keeps nobody
-//! out, and the programs that Windows names are in the answer.
-//! Microsoft does not write this question down; the trial asked it on
-//! four file systems before the taking was built on it.
+//! Who has it: asked of Windows through the opening that looks at the
+//! file as what it is. That changes nothing and keeps nobody out, and
+//! the programs that Windows names are in the answer. Microsoft does
+//! not write this question down; the trial asked it on four file
+//! systems before the taking was built on it.
 //!
-//! Then, if Windows named nobody or did not answer, the file itself:
-//! by one opening for deleting that shares the file with nobody, with
-//! the caller's rights on, which waits for nobody and is closed again
-//! at once. Windows refuses that opening with its word for a file in
-//! use if anybody has the file open for its content or for deleting.
-//! For that moment nobody else can open the file. This question does
-//! not find an opening for nothing of the content, which takes no
-//! part in sharing; the first names a program that has the file open
-//! so. A test here asks each by itself.
+//! And the file itself: by one opening for deleting that shares the
+//! file with nobody, with the caller's rights on, which waits for
+//! nobody and is closed again at once. For that moment nobody else
+//! can open the file. Windows refuses that opening with its word for
+//! missing rights if the caller may not remove the file, and looks at
+//! that before it looks at who else has the file open. It refuses
+//! with its word for a file in use if anybody has the file open for
+//! its content or for deleting. It does not find an opening for
+//! nothing of the content, which takes no part in sharing; the first
+//! question names a program that has the file open so. A test here
+//! asks each by itself.
 //!
-//! A program that either finds makes the refusal one of a file in
-//! use. Where neither finds one, the refusal is passed on as both
-//! things that it can mean.
+//! Both are asked every time. Where the caller may not remove the
+//! file, that is the answer, whoever has the file open: ending a
+//! program would change nothing. Otherwise a program that either
+//! finds makes the refusal one of a file in use. Where neither finds
+//! anything, the refusal is passed on as both things that it can
+//! mean.
 //!
 //! # Who can read what is being written
 //!
@@ -646,18 +651,34 @@ fn mark_read_only(
     read_only(&it, attributes, on)
 }
 
-/// Whether a program has the file `name` open, in the folder that
-/// `from` is open on: asked by an opening of that file for deleting
-/// which shares it with nobody, with `rights` on, and which is closed
-/// again at once. Windows refuses such an opening with its word for a
-/// file in use when somebody has the file open to read it, to write it
-/// or to delete it; an opening that is still being asked about says
-/// the same. Nothing is changed by the question. A "no" is no proof
-/// that nothing uses the file: an opening for nothing of the content
-/// does not stand in the way of this one, and a program that runs
-/// from the file may not. It is the second question, for where
-/// Windows named nobody as having the file.
-fn is_open_elsewhere(from: HANDLE, name: &[u16], rights: Option<&dyn Rights>) -> bool {
+/// What an opening for deleting that shares nothing said of a file:
+/// see [`asked_to_remove`].
+#[derive(Debug, PartialEq, Eq)]
+enum ToRemove {
+    /// The caller may not remove the file: Windows' word for missing
+    /// rights. It checks the rights before it looks at who else has
+    /// the file open, so this says nothing of other programs.
+    NotAllowed,
+    /// Somebody has the file open to read it, to write it or to
+    /// delete it, or holds it and is still being asked.
+    InUse,
+    /// The opening was made. That is no proof that nothing uses the
+    /// file: an opening for nothing of the content does not stand in
+    /// the way of this one, and neither does a program that has the
+    /// file loaded.
+    Free,
+    /// Windows said something else, or the caller's rights could not
+    /// be taken on for the question.
+    NotSaid,
+}
+
+/// Asks the file `name`, in the folder that `from` is open on, whether
+/// the caller may remove it and whether somebody has it open: by one
+/// opening of that file for deleting which shares it with nobody, with
+/// `rights` on, and which is closed again at once. It waits for
+/// nobody, and nothing is changed by it; for its moment nobody else
+/// can open the file.
+fn asked_to_remove(from: HANDLE, name: &[u16], rights: Option<&dyn Rights>) -> ToRemove {
     let opened = rights::with(rights, || {
         in_the_layer_below_sharing(
             from,
@@ -668,10 +689,14 @@ fn is_open_elsewhere(from: HANDLE, name: &[u16], rights: Option<&dyn Rights>) ->
             OBJ_CASE_INSENSITIVE,
         )
     });
-    matches!(
-        opened,
-        Ok(Err(STATUS_SHARING_VIOLATION) | Ok((_, STATUS_OPLOCK_BREAK_IN_PROGRESS)))
-    )
+    match opened {
+        Ok(Err(STATUS_ACCESS_DENIED)) => ToRemove::NotAllowed,
+        Ok(Err(STATUS_SHARING_VIOLATION) | Ok((_, STATUS_OPLOCK_BREAK_IN_PROGRESS))) => {
+            ToRemove::InUse
+        }
+        Ok(Ok(_)) => ToRemove::Free,
+        Ok(Err(_)) | Err(_) => ToRemove::NotSaid,
+    }
 }
 
 /// Gives the open `file` the name `name` in the folder that `folder`
@@ -913,9 +938,11 @@ impl Made for MadeFile {
             // And Windows has the same word for a file that a program
             // has open, whatever that program shares: the tests have
             // it. So Windows is asked who has the file that is there,
-            // and if it names nobody, the file is asked by an opening
-            // that nobody could share. Where neither finds a program,
-            // both things are said.
+            // and the file is asked by an opening that nobody could
+            // share. Missing rights are said as that, whoever has the
+            // file open; a program that either finds is a file in
+            // use; and where neither finds anything, both things are
+            // said.
             STATUS_ACCESS_DENIED if replace => match seen(folder, &wide, rights) {
                 Ok(Some((attributes, mark, _)))
                     if is_a_link(attributes, mark)
@@ -924,17 +951,25 @@ impl Made for MadeFile {
                     NotMade::Taken
                 }
                 Ok(Some((_, _, there))) => {
-                    // First through the opening of the look, which
-                    // changes nothing and keeps nobody out. No answer
-                    // is not "nobody": then, and where Windows names
-                    // nobody, the second question is asked, with the
-                    // look closed.
+                    // Who has it, through the opening of the look,
+                    // which changes nothing and keeps nobody out. No
+                    // answer is not "nobody", and is taken as nobody
+                    // named.
                     let programs = programs_that_have(&there).unwrap_or_default();
                     drop(there);
-                    if !programs.is_empty() || is_open_elsewhere(folder, &wide, rights) {
-                        NotMade::InUse(programs)
-                    } else {
-                        NotMade::NotAllowedOrInUse(in_words(status))
+                    // And the file itself, with the look closed:
+                    // every time, because a file that the caller may
+                    // not remove can have a program on it as well,
+                    // and ending that program would change nothing.
+                    match asked_to_remove(folder, &wide, rights) {
+                        ToRemove::NotAllowed => NotMade::MayNotReplace(in_words(status), programs),
+                        ToRemove::InUse => NotMade::InUse(programs),
+                        ToRemove::Free | ToRemove::NotSaid if !programs.is_empty() => {
+                            NotMade::InUse(programs)
+                        }
+                        ToRemove::Free | ToRemove::NotSaid => {
+                            NotMade::NotAllowedOrInUse(in_words(status))
+                        }
                     }
                 }
                 _ => NotMade::NotAllowed(in_words(status)),
@@ -994,8 +1029,23 @@ mod tests {
 
     use super::*;
 
+    /// Runs Windows' tool for access rights on `path`.
+    fn icacls(path: &Path, arguments: &[&str]) {
+        let ran = std::process::Command::new("icacls")
+            .arg(path)
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(
+            ran.status.success(),
+            "icacls {arguments:?}: {}{}",
+            String::from_utf8_lossy(&ran.stdout),
+            String::from_utf8_lossy(&ran.stderr)
+        );
+    }
+
     #[test]
-    fn who_has_a_file_finds_a_program_that_the_opening_which_shares_nothing_does_not() {
+    fn the_two_questions_about_a_file_that_is_open_each_by_itself() {
         // The two questions that are asked about a file whose place
         // Windows did not let another file take, each by itself.
         let scratch = tempfile::tempdir().unwrap();
@@ -1015,17 +1065,19 @@ mod tests {
             let (_, _, there) = seen(from, &name, None).unwrap().unwrap();
             programs_that_have(&there).unwrap()
         };
-        // Whether the opening that shares nothing finds nobody, asked
-        // for a while: a program that looks at new files can have this
-        // one open for a moment.
-        let finds_nobody = || {
-            (0..80).any(|_| {
-                let nobody = !is_open_elsewhere(from, &name, None);
-                if !nobody {
-                    thread::sleep(Duration::from_millis(250));
+        // What the opening that shares nothing says, once it does not
+        // say that the file is in use: a program that looks at new
+        // files can have this one open for a moment.
+        let once_let_go = || {
+            let mut said = asked_to_remove(from, &name, None);
+            for _ in 0..80 {
+                if said != ToRemove::InUse {
+                    break;
                 }
-                nobody
-            })
+                thread::sleep(Duration::from_millis(250));
+                said = asked_to_remove(from, &name, None);
+            }
+            said
         };
 
         // Open to read, and shared with everybody for everything: both
@@ -1036,25 +1088,45 @@ mod tests {
             .open(&path)
             .unwrap();
         assert!(named().contains(&this_program), "{:?}", named());
-        assert!(is_open_elsewhere(from, &name, None));
+        assert_eq!(asked_to_remove(from, &name, None), ToRemove::InUse);
         drop(reads);
 
         // Open for nothing of its content. Such an opening takes no
         // part in sharing: Windows names the program all the same, and
-        // the opening that shares nothing is not refused.
+        // the opening that shares nothing is made.
         let looks = File::options()
             .access_mode(FILE_READ_ATTRIBUTES)
             .share_mode(7)
             .open(&path)
             .unwrap();
         assert!(named().contains(&this_program), "{:?}", named());
-        assert!(finds_nobody());
+        assert_eq!(once_let_go(), ToRemove::Free);
         drop(looks);
 
         // Let go: this program is not named, and neither question
         // changed anything.
         assert!(!named().contains(&this_program), "{:?}", named());
-        assert!(finds_nobody());
+        assert_eq!(once_let_go(), ToRemove::Free);
         assert_eq!(std::fs::read(&path).unwrap(), b"content");
+
+        // Nobody may remove the file: not by a right to the file, and
+        // not by one to what its folder holds. The opening says so,
+        // alone and with a reader on the file, whom Windows names: it
+        // looks at the rights first.
+        icacls(&path, &["/deny", "*S-1-1-0:(DE)"]);
+        icacls(scratch.path(), &["/deny", "*S-1-1-0:(DC)"]);
+        assert_eq!(once_let_go(), ToRemove::NotAllowed);
+        let reads = File::options()
+            .read(true)
+            .share_mode(7)
+            .open(&path)
+            .unwrap();
+        assert!(named().contains(&this_program), "{:?}", named());
+        assert_eq!(asked_to_remove(from, &name, None), ToRemove::NotAllowed);
+        drop(reads);
+        // So that what the test made can go again.
+        icacls(scratch.path(), &["/remove:d", "*S-1-1-0"]);
+        icacls(&path, &["/remove:d", "*S-1-1-0"]);
+        assert_eq!(once_let_go(), ToRemove::Free);
     }
 }

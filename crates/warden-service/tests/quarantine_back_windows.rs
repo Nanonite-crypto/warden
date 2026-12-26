@@ -463,6 +463,55 @@ fn a_file_takes_the_place_of_a_file_and_of_nothing_else() {
     scene.the_store_holds_nothing_but(1);
     fs::remove_file(&path).unwrap();
 
+    // A file that nobody may remove: not by a right to the file, and
+    // not by one to what its folder holds. Windows refuses the naming
+    // with the same word as for a file that is open, and the file,
+    // asked whether it may be removed, says that it may not. So the
+    // answer is one of rights, with nobody on the file and with this
+    // program on it as well: ending the program would not be enough.
+    fs::write(&path, b"another file").unwrap();
+    icacls(&path, &["/deny", "*S-1-1-0:(DE)"]);
+    icacls(&folder, &["/deny", "*S-1-1-0:(DC)"]);
+    let may_not = format!(
+        "was not put back: the system does not let this caller remove the file \"x.bin\" in \
+         \"{}\", in whose place it was to go (",
+        text(&folder)
+    );
+    let (code, why) = refused(root.quarantine_restore(entry.entry.clone(), None, true));
+    say(&format!(
+        "in the place of a file that nobody may remove: {code:?}: {}",
+        shown(&why)
+    ));
+    assert_eq!(code, ErrorCode::NotWithTheseRights, "{why}");
+    assert!(why.contains(&may_not) && why.ends_with(')'), "{why}");
+    let holder = File::options()
+        .read(true)
+        .share_mode(7)
+        .open(&path)
+        .unwrap();
+    let (code, why) = refused(root.quarantine_restore(entry.entry.clone(), None, true));
+    say(&format!(
+        "the same, with this program having the file open to read as well: {code:?}: {}",
+        shown(&why)
+    ));
+    assert_eq!(code, ErrorCode::NotWithTheseRights, "{why}");
+    assert!(
+        why.contains(&may_not)
+            && why
+                .split_once("), and a program has that file open as well; the program")
+                .is_some_and(|(_, named)| named
+                    .split(|letter: char| !letter.is_ascii_digit())
+                    .any(|number| number == this_program.to_string())),
+        "{why}"
+    );
+    drop(holder);
+    assert_eq!(fs::read(&path).unwrap(), b"another file");
+    assert_eq!(names_in(&folder), ["x.bin"]);
+    scene.the_store_holds_nothing_but(1);
+    icacls(&folder, &["/remove:d", "*S-1-1-0"]);
+    icacls(&path, &["/remove:d", "*S-1-1-0"]);
+    fs::remove_file(&path).unwrap();
+
     // A symbolic link has the name. It takes a right that not every
     // user has: where this one has not, that part is said and left.
     let target = scene.root.join("the-links-target.bin");

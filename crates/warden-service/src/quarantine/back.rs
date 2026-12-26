@@ -38,10 +38,14 @@
 //!    file at the name that a program simply has open: Windows puts
 //!    nothing in the place of one, and refuses with the word that it
 //!    has for missing rights. The system's side asks who has that
-//!    file, and where it finds a program it says a file in use, with
-//!    the programs that the system names ([`NotMade::InUse`]); where
-//!    it finds none, the refusal is said as both things that it can
-//!    mean ([`NotMade::NotAllowedOrInUse`]).
+//!    file, and whether the caller may remove it. Where the caller
+//!    may not, that is the answer, whoever has the file open
+//!    ([`NotMade::MayNotReplace`]): ending a program would not be
+//!    enough. Where a program is found and the caller's rights are
+//!    not what was missing, it says a file in use, with the programs
+//!    that the system names ([`NotMade::InUse`]). Where neither is
+//!    found, the refusal is said as both things that it can mean
+//!    ([`NotMade::NotAllowedOrInUse`]).
 //! 5. *Sealed*: on Windows the read-only mark, and its access rights
 //!    once more, which is where it is said what of them could not be
 //!    put back; and the file and its name written through to its
@@ -253,7 +257,11 @@ impl PutsBack for IntoTheFolder<'_> {
                     not_let_go()
                 ))
             }
-            Err(NotMade::Failed(error) | NotMade::NotAllowedOrInUse(error)) => Err(format!(
+            Err(
+                NotMade::Failed(error)
+                | NotMade::NotAllowedOrInUse(error)
+                | NotMade::MayNotReplace(error, _),
+            ) => Err(format!(
                 "a file could not be made in \"{}\": {error}",
                 self.shown
             )),
@@ -316,6 +324,26 @@ impl PutsBack for IntoTheFolder<'_> {
                          \"{}\" in \"{}\" ({error}): this caller's rights do not reach that \
                          file, or a program uses it, and the system has one answer for both",
                         self.name, self.shown
+                    )
+                }
+                // Rights first: ending the program that has the file
+                // open would not be enough, so the answer is not one
+                // that says to end it.
+                NotMade::MayNotReplace(error, programs) => {
+                    self.refusal = Some(ErrorCode::NotWithTheseRights);
+                    format!(
+                        "the system does not let this caller remove the file \"{}\" in \"{}\", \
+                         in whose place it was to go ({error}){}",
+                        self.name,
+                        self.shown,
+                        if programs.is_empty() {
+                            String::new()
+                        } else {
+                            format!(
+                                ", and a program has that file open as well{}",
+                                named_as_having_it(&programs)
+                            )
+                        }
                     )
                 }
                 NotMade::InUse(programs) => {
