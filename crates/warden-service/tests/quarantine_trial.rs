@@ -3744,6 +3744,23 @@ fn as_the_stand_in(folder: &Path, said: &Said) {
             said.say(&format!("{what} after that caller"), &there(&entry));
         }
     }
+    drop(caller);
+
+    // At the very end, with nobody's rights on: whether the system
+    // could by itself remove what it was refused with the caller's
+    // rights on. If it can, those rights held back a program that
+    // could otherwise have done it.
+    for (what, name, task) in ASKED_OF_THE_STAND_IN.iter().take(2) {
+        if let Some(entry) = find(name, *task) {
+            said.say(
+                &format!(
+                    "{what}, asked to go by the system itself at the end, with nobody's rights on"
+                ),
+                &asked_to_go(&entry),
+            );
+            said.say(&format!("{what} after that"), &there(&entry));
+        }
+    }
 }
 
 /// Not a test of anything: what a copy of this program does when the
