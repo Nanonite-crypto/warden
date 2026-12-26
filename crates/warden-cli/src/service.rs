@@ -1401,7 +1401,7 @@ fn for_the_quarantine(path: &Path) -> anyhow::Result<String> {
 /// The lines about one entry of the service's quarantine.
 fn quarantined_lines(entry: &Quarantined) -> Vec<String> {
     let mut lines = vec![
-        format!("{}  {}", entry.entry, shown(&entry.path)),
+        format!("{}  {}", shown(&entry.entry), shown(&entry.path)),
         format!("  taken      {}", shown(&entry.taken)),
         format!(
             "  sha256     {} ({} bytes)",

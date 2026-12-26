@@ -369,27 +369,54 @@ fn the_installed_service_takes_a_file_with_its_callers_rights_and_tells_each_of_
     }
 
     // The guards, asked by the installed service, which is the system.
-    // A copy of a file of Windows, outside of Windows' folder: the
-    // content is what a catalog of Windows names.
-    let copy = open.join("copy-of-a-file-of-windows.dll");
-    fs::copy(windows.join("System32").join("kernel32.dll"), &copy).unwrap();
-    let (code, why) = refused(asked(&mut administrator, &copy, Past::default()));
-    say(&format!(
-        "a copy of kernel32.dll: {code:?}: {}",
-        why.replace(&text(&places), "<places>")
-    ));
-    assert_eq!(code, ErrorCode::LeftByAGuard);
-    assert!(
-        why.ends_with("--even-if-signed-by-windows takes it all the same"),
-        "{why}"
-    );
-    assert!(copy.exists());
+    // Copies of files of Windows, outside of Windows' folder. Some
+    // files of Windows carry their signature, and most are named in a
+    // catalogue, which lists a file by its content and so vouches for
+    // a copy of it too. Which of these three is signed how is this
+    // Windows' to say.
+    let mut by_a_catalogue = 0;
+    let mut copies = Vec::new();
+    for name in ["kernel32.dll", "cmd.exe", "notepad.exe"] {
+        let of_windows = windows.join("System32").join(name);
+        if !of_windows.is_file() {
+            say(&format!("this Windows has no {name} in its folder"));
+            continue;
+        }
+        let copy = open.join(format!("copy-of-{name}"));
+        fs::copy(&of_windows, &copy).unwrap();
+        let (code, why) = refused(asked(&mut administrator, &copy, Past::default()));
+        say(&format!(
+            "a copy of {name}: {code:?}: {}",
+            why.replace(&text(&places), "<places>")
+        ));
+        assert_eq!(code, ErrorCode::LeftByAGuard, "{name}");
+        assert!(
+            why.ends_with("--even-if-signed-by-windows takes it all the same"),
+            "{why}"
+        );
+        assert!(copy.exists());
+        if why.contains("found in a catalogue of Windows") {
+            by_a_catalogue += 1;
+        }
+        copies.push(copy);
+    }
+    assert!(!copies.is_empty());
+    say(&if by_a_catalogue > 0 {
+        format!(
+            "{by_a_catalogue} of the {} copies were known by a catalogue, which the guard asks by the content of what it holds, and by no name",
+            copies.len()
+        )
+    } else {
+        "a file that only a catalogue vouches for: NOT SHOWN, every copy carries its signature on this Windows"
+            .to_owned()
+    });
+    // With the word, a file goes.
     let waved = Past {
         system_files: true,
         boot_drivers: false,
     };
-    asked(&mut administrator, &copy, waved).unwrap();
-    assert!(!copy.exists());
+    asked(&mut administrator, &copies[0], waved).unwrap();
+    assert!(!copies[0].exists());
 
     // The file of a driver that Windows would load while it starts,
     // registered for this test and removed again.

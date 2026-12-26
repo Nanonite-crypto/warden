@@ -1864,6 +1864,497 @@ fn schedules_from_the_other_end_cannot_rewrite_the_terminal() {
     assert!(said.len() < 30_000, "{} bytes", said.len());
 }
 
+/// A disk that has room for anything, or none at all: the test says
+/// which. The disk of the machine that the tests run on is not asked.
+struct Disk {
+    full: std::sync::atomic::AtomicBool,
+}
+
+impl warden_service::quarantine::Measures for Disk {
+    fn room_of(&self, _folder: &Path) -> std::io::Result<warden_service::quarantine::Room> {
+        let full = self.full.load(std::sync::atomic::Ordering::SeqCst);
+        Ok(warden_service::quarantine::Room {
+            free: if full { 0 } else { 1 << 39 },
+            total: 1 << 40,
+        })
+    }
+}
+
+/// How a file begins that the guard of the test leaves where it is.
+const LEFT_BY_THE_GUARD: &[u8] = b"a file that the guard of this test leaves";
+
+/// A guard in the place of the one for files of Windows: it leaves
+/// every file that begins with its mark, and reads the others to their
+/// end.
+#[derive(Debug)]
+struct LeavesMarked;
+
+impl warden_service::quarantine::guards::Guard for LeavesMarked {
+    fn which(&self) -> warden_service::quarantine::guards::Which {
+        warden_service::quarantine::guards::Which::SystemFiles
+    }
+
+    fn look_at(
+        &self,
+        mut open: &fs::File,
+        _written: &Path,
+    ) -> warden_service::quarantine::guards::Verdict {
+        use std::io::{Read, Seek, SeekFrom};
+        use warden_service::quarantine::guards::Verdict;
+
+        let mut content = Vec::new();
+        open.seek(SeekFrom::Start(0)).unwrap();
+        open.read_to_end(&mut content).unwrap();
+        if content.starts_with(LEFT_BY_THE_GUARD) {
+            Verdict::Leave("the guard of the test knows it".to_owned())
+        } else {
+            Verdict::Take {
+                sha256: Some(warden_engine::sha256(&content)),
+            }
+        }
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[test]
+fn a_file_is_taken_listed_and_shown_through_the_command_line() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let fixture = fixture();
+    let state = tempfile::tempdir().unwrap();
+    let disk = Arc::new(Disk {
+        full: AtomicBool::new(false),
+    });
+    let nothing = "The service's quarantine has no entry that is yours to see.\n";
+    let service = serving(
+        Server::new(
+            scanner_with(&fixture.database),
+            Config::default(),
+            Box::new(|_| {}),
+        )
+        .keeping_state_in(state.path())
+        .guarded_by(vec![Arc::new(LeavesMarked)])
+        .measuring_room_with(disk.clone()),
+    );
+    let at = &service.at.name;
+    let ask = |words: &[&str]| {
+        let mut command = warden();
+        command
+            .args(["service", "quarantine"])
+            .args(words)
+            .args(["--endpoint", at]);
+        command
+    };
+    let stderr_of = |command: &mut Command, code: i32| {
+        let output = command.assert().code(code).get_output().clone();
+        (
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+
+    assert_eq!(stdout_of(&mut ask(&["list"])), nothing);
+
+    // A file is taken: the command says as which entry, and what the
+    // entry holds. The service is one in a terminal, whose every
+    // caller is its owner, so who asked is said too.
+    let threat = fixture.tree.join("nested").join("fixture.bin");
+    let taken = stdout_of(ask(&["add", "--reason", "found by a scan"]).arg(&threat));
+    let lines: Vec<&str> = taken.lines().collect();
+    assert_eq!(
+        lines[0],
+        format!("Quarantined  {}", threat.display()),
+        "{taken}"
+    );
+    let id = lines[1].strip_prefix("  entry      ").unwrap().to_owned();
+    assert_eq!(id.len(), 16, "{taken}");
+    assert!(id.chars().all(|digit| digit.is_ascii_hexdigit()), "{taken}");
+    assert!(lines[2].starts_with("  taken      20"), "{taken}");
+    assert_eq!(
+        lines[3],
+        format!(
+            "  sha256     {} ({} bytes)",
+            hex(&warden_engine::sha256(THREAT)),
+            THREAT.len()
+        )
+    );
+    assert!(taken.contains("\n  asked by   "), "{taken}");
+    assert!(
+        taken.ends_with("\n  reason     found by a scan\n"),
+        "{taken}"
+    );
+    assert!(!taken.contains("  still      "), "{taken}");
+    assert!(!threat.exists());
+
+    // The list has it, and the one entry is shown by the beginning of
+    // its identifier: the same lines, with the identifier in front of
+    // the name where the taking had "Quarantined".
+    let listed = stdout_of(&mut ask(&["list"]));
+    let entry: Vec<&str> = listed.lines().collect();
+    assert_eq!(entry[0], format!("{id}  {}", threat.display()), "{listed}");
+    assert_eq!(entry[1..], lines[2..], "{listed}\n---\n{taken}");
+    assert_eq!(stdout_of(&mut ask(&["info", &id[..6]])), listed);
+    let json: Value = serde_json::from_str(&stdout_of(&mut ask(&["list", "--json"]))).unwrap();
+    assert_eq!(json["entries"].as_array().unwrap().len(), 1, "{json}");
+    assert_eq!(json["entries"][0]["entry"], id.as_str());
+    assert_eq!(json["entries"][0]["path"], threat.to_str().unwrap());
+    assert_eq!(json["entries"][0]["size"], THREAT.len());
+    assert_eq!(json["entries"][0]["note"], "found by a scan");
+    assert_eq!(json["notes"], json!([]));
+    let one: Value = serde_json::from_str(&stdout_of(&mut ask(&["info", &id, "--json"]))).unwrap();
+    assert_eq!(one, json["entries"][0]);
+
+    // An identifier that no entry has, and nothing where a file should
+    // be: each an error in the service's words, and the exit code 2.
+    let (out, err) = stderr_of(&mut ask(&["info", "xyz"]), 2);
+    assert_eq!(out, "");
+    assert!(err.contains("there is no quarantine entry xyz"), "{err}");
+    let (out, err) = stderr_of(ask(&["add"]).arg(&threat), 2);
+    assert_eq!(out, "");
+    assert!(err.contains("was not taken: nothing is there"), "{err}");
+
+    // A path that goes up and down again is followed here, as far as
+    // the folder: the service takes no `..`.
+    let data = fixture.tree.join("nested").join("data.bin");
+    let detour = fixture
+        .tree
+        .join("nested")
+        .join("..")
+        .join("nested")
+        .join("data.bin");
+    let taken = stdout_of(ask(&["add"]).arg(&detour));
+    assert!(taken.starts_with("Quarantined  "), "{taken}");
+    assert!(taken.contains("data.bin\n"), "{taken}");
+    assert!(!taken.contains(".."), "{taken}");
+    assert!(!taken.contains("  reason     "), "{taken}");
+    assert!(!data.exists());
+
+    // A file that a guard leaves: an error that names the word which
+    // takes it past the guard, and the file stays. With the word it
+    // goes. The other guard's word waves it past nothing here.
+    let kept = fixture.tree.join("kept-by-the-guard.sys");
+    fs::write(&kept, [LEFT_BY_THE_GUARD, b", and more"].concat()).unwrap();
+    for more in [&[][..], &["--even-if-loaded-at-boot"][..]] {
+        let (out, err) = stderr_of(ask(&["add"]).args(more).arg(&kept), 2);
+        assert_eq!(out, "");
+        assert!(
+            err.contains(
+                "was left where it is: the guard of the test knows it; \
+                 --even-if-signed-by-windows takes it all the same"
+            ),
+            "{err}"
+        );
+        assert!(kept.exists());
+    }
+    let taken = stdout_of(ask(&["add", "--even-if-signed-by-windows"]).arg(&kept));
+    assert!(taken.starts_with("Quarantined  "), "{taken}");
+    assert!(!kept.exists());
+
+    // A file with a second name: the name that was given goes, the
+    // command says that the content is still on the disk under the
+    // other, and ends with a code of its own.
+    let first = fixture.tree.join("first-name.bin");
+    let second = fixture.tree.join("second-name.bin");
+    fs::write(&first, b"one content under two names").unwrap();
+    fs::hard_link(&first, &second).unwrap();
+    let (out, err) = stderr_of(ask(&["add"]).arg(&first), 4);
+    assert_eq!(err, "", "{out}");
+    assert!(
+        out.contains(
+            "\n  still      the content is on the disk under 1 other name: only the name that \
+             was given is gone\n"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains("\n  names      1 other name led to its content when it was taken\n"),
+        "{out}"
+    );
+    assert!(!first.exists());
+    assert_eq!(fs::read(&second).unwrap(), b"one content under two names");
+
+    // Two files in one command, one of which is not there: the other
+    // is taken all the same, and the command ends with the error's
+    // code.
+    let readme = fixture.tree.join("readme.txt");
+    let (out, err) = stderr_of(
+        ask(&["add"])
+            .arg(fixture.tree.join("not-there"))
+            .arg(&readme),
+        2,
+    );
+    assert!(err.contains("not-there"), "{err}");
+    assert!(err.contains("nothing is there"), "{err}");
+    assert!(
+        out.starts_with(&format!("Quarantined  {}\n", readme.display())),
+        "{out}"
+    );
+    assert!(!readme.exists());
+
+    // No room: the refusal, and under it what there is to do about it,
+    // once for the two files that were refused for it.
+    disk.full.store(true, Ordering::SeqCst);
+    let notes = fixture.clean.join("notes.txt");
+    let (out, err) = stderr_of(ask(&["add"]).arg(&notes).arg(&second), 2);
+    assert_eq!(out, "");
+    assert_eq!(err.matches("with less than").count(), 2, "{err}");
+    assert!(
+        err.ends_with(
+            "An administrator can remove entries from the service's quarantine once that is \
+             built. Until then there is your own: warden quarantine add.\n"
+        ),
+        "{err}"
+    );
+    assert_eq!(
+        err.matches("An administrator can remove").count(),
+        1,
+        "{err}"
+    );
+    assert!(notes.exists());
+    assert!(second.exists());
+    disk.full.store(false, Ordering::SeqCst);
+
+    // Five entries by now, the oldest first, with an empty line
+    // between two.
+    let listed = stdout_of(&mut ask(&["list"]));
+    let entries: Vec<&str> = listed.split("\n\n").collect();
+    assert_eq!(entries.len(), 5, "{listed}");
+    for (entry, name) in entries.iter().zip([
+        "fixture.bin",
+        "data.bin",
+        "kept-by-the-guard.sys",
+        "first-name.bin",
+        "readme.txt",
+    ]) {
+        assert!(entry.lines().next().unwrap().ends_with(name), "{listed}");
+    }
+    assert!(entries[0].starts_with(&id), "{listed}");
+
+    // And they are there for the next service that is given the
+    // folder.
+    drop(service);
+    let service = serving(
+        Server::new(
+            scanner_with(&fixture.database),
+            Config::default(),
+            Box::new(|_| {}),
+        )
+        .keeping_state_in(state.path())
+        .measuring_room_with(disk),
+    );
+    let again = stdout_of(warden().args([
+        "service",
+        "quarantine",
+        "list",
+        "--endpoint",
+        &service.at.name,
+    ]));
+    assert_eq!(again, listed);
+}
+
+#[test]
+fn a_service_that_keeps_nothing_keeps_no_quarantine_and_the_command_says_so() {
+    let fixture = fixture();
+    let service = service(&fixture.database);
+    let kept = fixture.tree.join("readme.txt");
+    for words in [&["list"][..], &["info", "abc"][..]] {
+        let output = warden()
+            .args(["service", "quarantine"])
+            .args(words)
+            .args(["--endpoint", &service.at.name])
+            .assert()
+            .code(2)
+            .stdout("")
+            .get_output()
+            .clone();
+        let said = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            said.contains("keeps no state, and so no quarantine"),
+            "{said}"
+        );
+    }
+    warden()
+        .args([
+            "service",
+            "quarantine",
+            "add",
+            "--endpoint",
+            &service.at.name,
+        ])
+        .arg(&kept)
+        .assert()
+        .code(2)
+        .stdout("")
+        .stderr(predicates::str::contains(
+            "keeps no state, and so no quarantine",
+        ));
+    assert!(kept.exists());
+}
+
+#[test]
+fn a_quarantine_from_the_other_end_cannot_rewrite_the_terminal() {
+    use warden_ipc::{Identity, Quarantined, Taken};
+
+    let entry = |number: u64, told_all: bool| Quarantined {
+        entry: format!("{number:016x}{ESCAPE}"),
+        path: format!(
+            "C:\\Users\\me\\Downloads\\setup{ESCAPE}.exe{}",
+            "p".repeat(20_000)
+        ),
+        taken: format!("2026-12-26T09:00:00Z{ESCAPE}"),
+        size: u64::MAX,
+        sha256: format!("{}{ESCAPE}", "ab".repeat(32)),
+        note: Some(format!("found by a scan{ESCAPE}{}", "r".repeat(20_000))),
+        cut_off: true,
+        other_names: u64::MAX,
+        asked_by: told_all.then(|| Identity {
+            user: format!("S-1-5-21{ESCAPE}"),
+            administrator: true,
+        }),
+        place: told_all.then(|| format!("D:\\Elsewhere{ESCAPE}{}", "e".repeat(20_000))),
+        notes: vec![
+            format!("its file system keeps no owner{ESCAPE}"),
+            "n".repeat(20_000),
+        ],
+    };
+
+    // The list, in two parts, with a note of the service's about the
+    // quarantine itself.
+    let listed = entry;
+    let (at, serving) = stand_in(honest_hello(), move |id| {
+        vec![
+            ServerMessage::QuarantinePart {
+                id,
+                entries: vec![listed(1, true)],
+            },
+            ServerMessage::QuarantinePart {
+                id,
+                entries: vec![listed(2, false)],
+            },
+            ServerMessage::QuarantineList {
+                id,
+                entries: 2,
+                notes: vec![
+                    format!("entry 3 cannot be shown{ESCAPE}"),
+                    "s".repeat(20_000),
+                ],
+            },
+        ]
+    });
+    let said = stdout_of(warden().args(["service", "quarantine", "list", "--endpoint", &at.name]));
+    serving.join().unwrap();
+    for expected in [
+        "0000000000000001",
+        "  C:\\Users\\me\\Downloads\\setup",
+        "  taken      2026-12-26T09:00:00Z",
+        " (18,446,744,073,709,551,615 bytes)",
+        "  was at     D:\\Elsewhere",
+        "  asked by   S-1-5-21",
+        ", with administrator rights\n",
+        "  reason     found by a scan",
+        "  names      18446744073709551615 other names led to its content when it was taken\n",
+        "  note       its file system keeps no owner",
+        "\n\n0000000000000002",
+        "Note: entry 3 cannot be shown",
+    ] {
+        assert!(said.contains(expected), "{expected:?} is missing in {said}");
+    }
+    assert_eq!(said.matches("  asked by   ").count(), 1, "{said}");
+    assert!(!said.contains('\u{1b}'), "{said:?}");
+    // Two entries with four texts without an end each, one of them
+    // told where the file was, and a note without one: each is cut.
+    assert!(said.len() < 60_000, "{} bytes", said.len());
+
+    // One entry, and a taking with the names that still lead to the
+    // content.
+    let (at, serving) = stand_in(honest_hello(), move |id| {
+        vec![ServerMessage::QuarantineInfo {
+            id,
+            entry: entry(4, true),
+        }]
+    });
+    let said = stdout_of(warden().args([
+        "service",
+        "quarantine",
+        "info",
+        "0000",
+        "--endpoint",
+        &at.name,
+    ]));
+    serving.join().unwrap();
+    assert!(said.starts_with("0000000000000004"), "{said}");
+    assert!(!said.contains('\u{1b}'), "{said:?}");
+    assert!(said.len() < 30_000, "{} bytes", said.len());
+
+    let (at, serving) = stand_in(honest_hello(), move |id| {
+        vec![ServerMessage::Quarantined {
+            id,
+            taken: Taken {
+                entry: entry(5, true),
+                names: vec![
+                    format!("C:\\Users\\me\\another-name{ESCAPE}.exe"),
+                    "o".repeat(20_000),
+                ],
+            },
+        }]
+    });
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let output = warden()
+        .args(["service", "quarantine", "add", "--endpoint", &at.name])
+        .arg(file.path())
+        .assert()
+        .code(4)
+        .get_output()
+        .clone();
+    serving.join().unwrap();
+    let said = String::from_utf8(output.stdout).unwrap();
+    for expected in [
+        "Quarantined  C:\\Users\\me\\Downloads\\setup",
+        "  entry      0000000000000005",
+        "  still      the content is on the disk under 18446744073709551615 other names: only \
+         the name that was given is gone\n",
+        "             C:\\Users\\me\\another-name",
+    ] {
+        assert!(said.contains(expected), "{expected:?} is missing in {said}");
+    }
+    assert!(!said.contains('\u{1b}'), "{said:?}");
+    assert!(said.len() < 40_000, "{} bytes", said.len());
+    // The stand-in took nothing: the file is where it was.
+    assert!(file.path().exists());
+
+    // And a refusal, with its code, in the stand-in's words.
+    let (at, serving) = stand_in(honest_hello(), move |id| {
+        vec![ServerMessage::Error {
+            id,
+            code: warden_ipc::ErrorCode::InUse,
+            message: format!("a program uses it{ESCAPE}{}", "u".repeat(20_000)),
+        }]
+    });
+    let output = warden()
+        .args(["service", "quarantine", "add", "--endpoint", &at.name])
+        .arg(file.path())
+        .assert()
+        .code(2)
+        .stdout("")
+        .get_output()
+        .clone();
+    serving.join().unwrap();
+    let said = String::from_utf8(output.stderr).unwrap();
+    assert!(said.contains("a program uses it"), "{said}");
+    assert!(
+        said.ends_with(
+            "End the program that uses the file, and ask again. The service does not stop \
+             programs yet.\n"
+        ),
+        "{said}"
+    );
+    assert!(!said.contains('\u{1b}'), "{said:?}");
+    assert!(said.len() < 10_000, "{} bytes", said.len());
+}
+
 /// A program that has the endpoint and is not the service: it answers
 /// `hello`, and then sends whatever `answer` makes of the next request.
 fn stand_in(
@@ -1892,7 +2383,10 @@ fn stand_in(
                 | ClientMessage::Include { id, .. }
                 | ClientMessage::Schedules { id }
                 | ClientMessage::Schedule { id, .. }
-                | ClientMessage::Unschedule { id, .. },
+                | ClientMessage::Unschedule { id, .. }
+                | ClientMessage::QuarantineAdd { id, .. }
+                | ClientMessage::QuarantineList { id }
+                | ClientMessage::QuarantineInfo { id, .. },
             ) => id,
             // The caller did not like the `hello` and has hung up.
             Err(error) if error.is_closed() => return,

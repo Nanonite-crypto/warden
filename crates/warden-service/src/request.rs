@@ -153,7 +153,8 @@ fn read_as_something_else(path: &Path) -> Option<&'static str> {
         let name = name.to_string_lossy();
         if name.contains(':') {
             return Some(
-                "a ':' after the drive names a stream of a file, and those are not scanned by name",
+                "a ':' after the drive names a stream of a file, and the service is asked for \
+                 files and folders, not for a stream of one",
             );
         }
         if name.ends_with('.') || name.ends_with(' ') {

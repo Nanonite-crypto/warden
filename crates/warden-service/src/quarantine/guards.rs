@@ -158,23 +158,38 @@ impl Guard for BootDrivers {
 
     fn look_at(&self, _open: &File, written: &Path) -> Verdict {
         let (drivers, problems) = warden_autostart::boot_drivers_here();
-        // A registry that could not be read is no list of drivers: the
-        // file stays, as with the first guard.
-        if let Some(problem) = problems.first() {
-            return Verdict::Leave(format!(
-                "it could not be checked whether Windows loads it while it starts ({problem})"
-            ));
-        }
-        let file = warden_autostart::Spellings::new([written.to_string_lossy().into_owned()]);
-        match drivers.iter().find(|driver| driver.is_file(&file)) {
-            Some(driver) => Verdict::Leave(format!(
-                "Windows loads it as the driver {} while it starts",
-                driver.name
-            )),
-            // Nothing was read, so there is no content to hold the file
-            // to.
-            None => Verdict::Take { sha256: None },
-        }
+        by_what_the_registry_says(&drivers, &problems, written)
+    }
+}
+
+/// What the guard for boot drivers says of the file that really lies
+/// at `written`, by the drivers that the registry names and what of it
+/// could not be read.
+///
+/// One key that could not be read is enough for the file to stay: the
+/// key can be the one of a driver whose file this is, and not knowing
+/// is no reason to take a file, as with the first guard. That is
+/// stricter than `warden quarantine`, which goes by the keys that it
+/// could read.
+fn by_what_the_registry_says(
+    drivers: &[warden_autostart::BootDriver],
+    problems: &[String],
+    written: &Path,
+) -> Verdict {
+    if let Some(problem) = problems.first() {
+        return Verdict::Leave(format!(
+            "it could not be checked whether Windows loads it while it starts ({problem})"
+        ));
+    }
+    let file = warden_autostart::Spellings::new([written.to_string_lossy().into_owned()]);
+    match drivers.iter().find(|driver| driver.is_file(&file)) {
+        Some(driver) => Verdict::Leave(format!(
+            "Windows loads it as the driver {} while it starts",
+            driver.name
+        )),
+        // Nothing was read, so there is no content to hold the file
+        // to.
+        None => Verdict::Take { sha256: None },
     }
 }
 
@@ -188,7 +203,7 @@ impl Guard for BootDrivers {
 /// by a name, or with the service's own rights: neither is done for
 /// the quarantine. So a file that only its package says is part of
 /// the operating system is not known to this guard. A file that
-/// carries its signature, and one that a catalog of Windows names, is.
+/// carries its signature, and one that a catalogue of Windows names, is.
 ///
 /// # Errors
 ///
@@ -263,9 +278,100 @@ mod tests {
         let path = folder.path().join("no-driver.sys");
         std::fs::write(&path, b"content").unwrap();
         let open = File::open(&path).unwrap();
+        match BootDrivers.look_at(&open, &path) {
+            Verdict::Take { sha256: None } => {}
+            // A machine with a service's key that whoever runs the
+            // tests may not read: there the guard cannot tell, and
+            // says so. That is its answer, and no fault of the test's.
+            Verdict::Leave(why)
+                if cfg!(windows)
+                    && why.starts_with(
+                        "it could not be checked whether Windows loads it while it starts",
+                    ) =>
+            {
+                println!("the registry of this machine could not be read in full: {why}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_guard_for_drivers_goes_by_the_full_names_of_where_the_file_is() {
+        let driver = |name: &str, lines: &[&str]| warden_autostart::BootDriver {
+            name: name.to_owned(),
+            lines: lines.iter().map(|&line| line.to_owned()).collect(),
+        };
+        let drivers = [
+            driver(
+                "disk-of-another-maker",
+                &[
+                    r"\SystemRoot\System32\drivers\othermaker.sys",
+                    r"C:\Windows\System32\drivers\othermaker.sys",
+                ],
+            ),
+            driver("written-short", &[r"C:\PROGRA~1\Maker\short.sys"]),
+        ];
+        let said = |written: &str, problems: &[String]| {
+            by_what_the_registry_says(&drivers, problems, Path::new(written))
+        };
+
+        // The file of a driver, in whatever case its place is written.
+        for written in [
+            r"C:\Windows\System32\drivers\othermaker.sys",
+            r"c:\WINDOWS\system32\DRIVERS\OtherMaker.sys",
+        ] {
+            assert_eq!(
+                said(written, &[]),
+                Verdict::Leave(
+                    "Windows loads it as the driver disk-of-another-maker while it starts"
+                        .to_owned()
+                ),
+                "{written}"
+            );
+        }
+        // Another file, a file whose name only begins like the
+        // driver's, and one that has the driver's name in another
+        // folder: none is the driver's.
+        for written in [
+            r"C:\Windows\System32\drivers\another.sys",
+            r"C:\Windows\System32\drivers\othermaker.sys.bak",
+            r"C:\Users\me\Downloads\othermaker.sys",
+        ] {
+            assert_eq!(
+                said(written, &[]),
+                Verdict::Take { sha256: None },
+                "{written}"
+            );
+        }
+        // A key that writes its path in short names is compared with
+        // the full names of where the file is, and is not known: the
+        // gap that the documents name. In the short names it would be.
         assert_eq!(
-            BootDrivers.look_at(&open, &path),
+            said(r"C:\Program Files\Maker\short.sys", &[]),
             Verdict::Take { sha256: None }
         );
+        assert_eq!(
+            said(r"C:\PROGRA~1\Maker\short.sys", &[]),
+            Verdict::Leave(
+                "Windows loads it as the driver written-short while it starts".to_owned()
+            )
+        );
+        // One key that could not be read, and every file stays, a
+        // driver's or not, with what could not be read in the answer.
+        let problems = ["the key of the service X cannot be read".to_owned()];
+        for written in [
+            r"C:\Windows\System32\drivers\othermaker.sys",
+            r"C:\Users\me\Downloads\plain.bin",
+        ] {
+            assert_eq!(
+                said(written, &problems),
+                Verdict::Leave(
+                    "it could not be checked whether Windows loads it while it starts (the key \
+                     of the service X cannot be read)"
+                        .to_owned()
+                ),
+                "{written}"
+            );
+        }
     }
 }
