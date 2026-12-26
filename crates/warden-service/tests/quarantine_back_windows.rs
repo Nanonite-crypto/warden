@@ -1,8 +1,9 @@
 //! The way back out of the service's quarantine, as Windows does it:
 //! what Windows keeps with a file comes back with it, a junction where
 //! a folder was ends the way, a folder that is held for a file cannot
-//! be taken away meanwhile, and a file takes the place of a file and
-//! of nothing else.
+//! be taken away meanwhile, a file takes the place of a file and of
+//! nothing else, and a program that holds a file so that Windows asks
+//! it first is not waited for.
 //!
 //! The service runs in the test's own process, with the rights of
 //! whoever runs the tests, and its callers are stand-ins. What these
@@ -22,14 +23,17 @@ use std::fs::{self, File, FileTimes};
 use std::os::windows::fs::{FileTimesExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use warden_engine::places::Place;
 use warden_ipc::{Client, ErrorCode, Past, memory};
 use warden_quarantine::KeptWith;
 use warden_service::Server;
-use warden_service::quarantine::{self, At, NotMade};
+use warden_service::quarantine::{self, At, NotMade, PATIENCE_WITH_A_HOLDER};
+use windows_sys::Win32::Foundation::GENERIC_READ;
+use windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
 
+use common::holding::{Hold, Holder, settled, under};
 use common::media::{Disk, may_be_changed, tool};
 use common::second::{ADMINISTRATORS, THE_SYSTEM, USERS, icacls};
 use common::taking::{Scene, asked, config, hex, refused, service};
@@ -503,6 +507,365 @@ fn a_file_takes_the_place_of_a_file_and_of_nothing_else() {
     assert!(back.replaced);
     assert_eq!(fs::read(&path).unwrap(), content);
     scene.the_store_holds_nothing();
+}
+
+#[test]
+fn a_program_that_holds_the_file_at_the_place_does_not_hold_up_a_putting_back() {
+    // A file is to take the place of a file, and a program holds the
+    // one that is there so that Windows asks it before the file is
+    // removed or replaced under it. Windows waits for the holder's
+    // answer with no limit of its own, and a naming cannot be told not
+    // to wait.
+    let scene = Scene::new();
+    let (server, _log) = service(&scene, config(), |server| server);
+    let mut root = root(&server);
+    let content = fixture(5, 6_000);
+    let path = scene.file("x.bin", &content);
+    let folder = path.parent().unwrap().to_path_buf();
+    let entry = asked(&mut root, &path, Past::default(), None)
+        .unwrap()
+        .entry;
+
+    // What a naming does that nobody keeps from waiting: a file under
+    // such a hold, and another given its name the way that every
+    // program does it.
+    let aside = scene.root.join("aside");
+    fs::create_dir(&aside).unwrap();
+    fs::write(aside.join("new.bin"), b"new").unwrap();
+    fs::write(aside.join("there.bin"), b"there").unwrap();
+    settled(&aside.join("there.bin"));
+    settled(&aside.join("new.bin"));
+    let hold = Holder::of(&aside.join("there.bin"), GENERIC_READ, Hold::ForTheHandle).unwrap();
+    let plain = {
+        let aside = aside.clone();
+        under(hold, Duration::from_secs(2), move || {
+            fs::rename(aside.join("new.bin"), aside.join("there.bin"))
+                .map_err(|error| error.to_string())
+        })
+    };
+    say(&format!(
+        "a file that a program holds for reading and for the handle, and the program does not \
+         answer: another file given its name, as any program does it: {}; it said: {:?}",
+        plain.in_words(),
+        plain.said
+    ));
+
+    // The service: another file has the name now, and is held so.
+    fs::write(&path, b"another file").unwrap();
+    settled(&path);
+    let hold = Holder::of(&path, GENERIC_READ, Hold::ForTheHandle).unwrap();
+    let asked_at = Instant::now();
+    let answer = root.quarantine_restore(entry.entry.clone(), None, true);
+    let took = asked_at.elapsed();
+    say(&format!(
+        "the service, asked to put a file back in the place of one that is held so: answered \
+         after {} ms: {}; Windows {} the holder",
+        took.as_millis(),
+        match &answer {
+            Ok(back) => format!("put back, replaced: {}", back.replaced),
+            Err(warden_ipc::ClientError::Service { code, message }) => format!(
+                "{code:?}: {}",
+                message
+                    .replace(&text(&scene.root), "<scene>")
+                    .replace(&entry.entry, "<entry>")
+            ),
+            Err(other) => format!("{other:?}"),
+        },
+        if hold.was_told() {
+            "told"
+        } else {
+            "did not tell"
+        }
+    ));
+    // Whatever Windows does with such a hold, the service does not
+    // wait for as long as the holder likes.
+    assert!(
+        took < PATIENCE_WITH_A_HOLDER + Duration::from_secs(5),
+        "the service waited {took:?} for whoever holds the file"
+    );
+    if !plain.waited_for_the_holder {
+        // This Windows did not wait for the holder, so nothing kept
+        // the service either: said above.
+        drop(hold);
+        return;
+    }
+    // Windows waits for such a holder. The service gave the naming up:
+    // the file that was there is there, what was written is gone
+    // again, and the entry is kept.
+    let (code, why) = refused(answer);
+    assert_eq!(code, ErrorCode::InUse, "{why}");
+    assert!(
+        why.contains(
+            "a program holds the file that has the name, or the one that was written to take \
+             its place, and did not let go of it when the system asked it to"
+        ),
+        "{why}"
+    );
+    assert!(took >= PATIENCE_WITH_A_HOLDER, "{took:?}");
+    assert!(hold.was_told(), "Windows asked the holder");
+    assert_eq!(fs::read(&path).unwrap(), b"another file");
+    assert_eq!(names_in(&folder), ["x.bin"]);
+    scene.the_store_holds_nothing_but(1);
+
+    // Let go, the file takes the place.
+    hold.let_go();
+    let back = root
+        .quarantine_restore(entry.entry.clone(), None, true)
+        .unwrap();
+    assert!(back.replaced);
+    assert_eq!(fs::read(&path).unwrap(), content);
+    assert_eq!(names_in(&folder), ["x.bin"]);
+    scene.the_store_holds_nothing();
+}
+
+#[test]
+fn a_program_that_holds_what_was_written_does_not_hold_up_its_naming_or_its_removal() {
+    // Asked of Windows itself, below the service: a file that is made
+    // in a held folder is shared with nobody, but it can be found in
+    // its folder and opened without a right to its content. Whether
+    // Windows gives a hold through such an opening, and what the
+    // naming and the removal do then.
+    let scene = Scene::new();
+    let folder = scene.root.join("files");
+    let place = place_of(&folder);
+    let held = quarantine::returns_of_this_computer()
+        .open(&place, None)
+        .unwrap();
+    let info = an_entry(&scene);
+    let name = ".warden-restore-00112233445566778899aabbccddeeff";
+    let written = folder.join(name);
+    let mut made = held.make(name, &info).unwrap();
+    made.content().write_all(&fixture(6, 70_000)).unwrap();
+    made.dress(&info).unwrap();
+
+    let read = File::open(&written);
+    say(&format!(
+        "a file that is being put back, opened by another program to read it: {}",
+        read.as_ref().map_or_else(
+            |error| format!("refused, {}", number(error)),
+            |_| "goes".to_owned()
+        )
+    ));
+    assert!(read.is_err());
+    drop(read);
+
+    let words = |outcome: &Result<(), NotMade>| match outcome {
+        Ok(()) => "goes".to_owned(),
+        Err(not_made) => format!("{not_made:?}"),
+    };
+    match Holder::of_named(
+        &text(&written),
+        FILE_READ_ATTRIBUTES,
+        Hold::ForTheHandle,
+        Duration::from_secs(5),
+    ) {
+        Err(why) => say(&format!(
+            "the same file, opened without a right to its content, to hold it for reading and \
+             for the handle: {why}"
+        )),
+        Ok(hold) => {
+            let at = Instant::now();
+            let named = made.name("named.bin", false);
+            let took = at.elapsed();
+            say(&format!(
+                "the same file, held for reading and for the handle through an opening without \
+                 a right to its content, by a program that does not answer: given its name: {} \
+                 after {} ms; Windows {} the holder",
+                words(&named),
+                took.as_millis(),
+                if hold.was_told() {
+                    "told"
+                } else {
+                    "did not tell"
+                }
+            ));
+            assert!(
+                took < PATIENCE_WITH_A_HOLDER + Duration::from_secs(5),
+                "the naming waited {took:?} for whoever holds the file"
+            );
+            match named {
+                // Windows asked the holder, and the naming was given
+                // up. Thrown away under the same hold, the file is
+                // emptied, and what is left of it has no content.
+                Err(NotMade::Held) => {
+                    assert!(took >= PATIENCE_WITH_A_HOLDER, "{took:?}");
+                    assert_eq!(names_in(&folder), [name]);
+                    let at = Instant::now();
+                    let thrown = made.discard();
+                    let took = at.elapsed();
+                    let left = fs::metadata(&written).map(|about| about.len());
+                    say(&format!(
+                        "thrown away under the same hold: {} after {} ms; what is left under \
+                         its name has {} bytes",
+                        thrown
+                            .as_ref()
+                            .map_or_else(ToString::to_string, |()| "removed".to_owned()),
+                        took.as_millis(),
+                        left.as_ref()
+                            .map_or_else(|error| format!("({error})"), ToString::to_string)
+                    ));
+                    assert!(
+                        took < PATIENCE_WITH_A_HOLDER * 2 + Duration::from_secs(5),
+                        "{took:?}"
+                    );
+                    if let Err(error) = thrown {
+                        assert!(
+                            error
+                                .to_string()
+                                .starts_with("it was emptied, and it could not be removed ("),
+                            "{error}"
+                        );
+                        assert_eq!(left.unwrap(), 0);
+                        // Let go, it goes.
+                        hold.let_go();
+                        made.discard().unwrap();
+                    }
+                }
+                // This Windows did not wait for such a holder: said
+                // above. The file has its name, and is removed under
+                // it.
+                Ok(()) => {
+                    drop(hold);
+                    made.discard().unwrap();
+                }
+                Err(other) => panic!("{other:?}"),
+            }
+        }
+    }
+    // Whichever of it happened, thrown away once more is thrown away.
+    let _ = made.discard();
+    drop(made);
+    assert_eq!(names_in(&folder), Vec::<String>::new());
+
+    // What a putting back that was cut off left behind is removed by
+    // the next one, by its name in the held folder. Held so, it is not
+    // waited for either.
+    let left = folder.join(name);
+    fs::write(&left, b"left behind").unwrap();
+    settled(&left);
+    let hold = Holder::of(&left, GENERIC_READ, Hold::ForTheHandle).unwrap();
+    let at = Instant::now();
+    let removed = held.remove_file(name);
+    let took = at.elapsed();
+    say(&format!(
+        "what a cut putting back left behind, held for reading and for the handle by a program \
+         that does not answer: removing it: {} after {} ms; Windows {} the holder",
+        match &removed {
+            Ok(true) => "removed".to_owned(),
+            Ok(false) => "nothing there".to_owned(),
+            Err(error) => error.to_string(),
+        },
+        took.as_millis(),
+        if hold.was_told() {
+            "told"
+        } else {
+            "did not tell"
+        }
+    ));
+    assert!(
+        took < PATIENCE_WITH_A_HOLDER + Duration::from_secs(5),
+        "the removal waited {took:?} for whoever holds the file"
+    );
+    match removed {
+        Err(error) => {
+            assert!(
+                error.to_string().contains("did not let go of it"),
+                "{error}"
+            );
+            assert!(took >= PATIENCE_WITH_A_HOLDER, "{took:?}");
+            assert_eq!(fs::read(&left).unwrap(), b"left behind");
+            hold.let_go();
+            assert!(held.remove_file(name).unwrap());
+        }
+        Ok(removed) => {
+            assert!(removed);
+            drop(hold);
+        }
+    }
+    assert_eq!(names_in(&folder), Vec::<String>::new());
+}
+
+#[test]
+fn a_program_that_holds_the_stream_of_the_mark_does_not_hold_up_a_putting_back() {
+    // The mark of a file from the internet lies in a stream beside the
+    // content, and it is put back by an opening of that stream from
+    // the file. The file is shared with nobody, but a stream of it is
+    // another thing to open: a program that finds the file in its
+    // folder can make the stream first, and hold it whole.
+    let scene = Scene::new();
+    let folder = scene.root.join("files");
+    let place = place_of(&folder);
+    let held = quarantine::returns_of_this_computer()
+        .open(&place, None)
+        .unwrap();
+    // The record of a file that has the mark.
+    let from_the_internet = scene.root.join("from-the-internet.bin");
+    fs::write(&from_the_internet, b"x").unwrap();
+    fs::write(
+        format!("{}:Zone.Identifier", text(&from_the_internet)),
+        b"[ZoneTransfer]\r\nZoneId=3\r\n",
+    )
+    .unwrap();
+    let (store, _) = warden_quarantine::Quarantine::open(scene.root.join("q")).unwrap();
+    let info = store
+        .add(&from_the_internet, warden_quarantine::Reason::default())
+        .unwrap()
+        .info;
+    assert!(warden_quarantine::zone_of(&info).unwrap().is_some());
+
+    let name = ".warden-restore-ffeeddccbbaa99887766554433221100";
+    let written = folder.join(name);
+    let mut made = held.make(name, &info).unwrap();
+    made.content().write_all(&fixture(7, 9_000)).unwrap();
+
+    let stream = format!("{}:Zone.Identifier", text(&written));
+    let other = fs::write(&stream, b"[ZoneTransfer]\r\nZoneId=0\r\n");
+    say(&format!(
+        "a file that is being put back: another program making the stream of the mark beside \
+         its content: {}",
+        other.as_ref().map_or_else(
+            |error| format!("refused, {}", number(error)),
+            |()| "goes".to_owned()
+        )
+    ));
+    let hold = other.ok().and_then(|()| {
+        match Holder::of_named(&stream, GENERIC_READ, Hold::Whole, Duration::from_secs(10)) {
+            Ok(hold) => Some(hold),
+            Err(why) => {
+                say(&format!("and holding that stream whole: {why}"));
+                None
+            }
+        }
+    });
+    let was_held = hold.is_some();
+    let at = Instant::now();
+    let notes = made.dress(&info).unwrap();
+    let took = at.elapsed();
+    say(&format!(
+        "the file given what was kept with it, {}: after {} ms; notes: {notes:?}",
+        if was_held {
+            "with the stream of the mark held whole by a program that does not answer"
+        } else {
+            "with nothing held"
+        },
+        took.as_millis()
+    ));
+    assert!(
+        took < Duration::from_secs(3),
+        "the service waited {took:?} for whoever holds the stream"
+    );
+    if was_held {
+        assert!(
+            notes.iter().any(|note| note.starts_with(
+                "The mark that the file came from the internet could not be put back:"
+            )),
+            "{notes:?}"
+        );
+    }
+    drop(hold);
+    made.discard().unwrap();
+    drop(made);
+    assert_eq!(names_in(&folder), Vec::<String>::new());
 }
 
 #[test]

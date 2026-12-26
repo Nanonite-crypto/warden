@@ -31,6 +31,18 @@
 //! the read-only mark, a folder that another name of the file lies in.
 //! Everything else is a question to a handle, and is asked with the
 //! service's own.
+//!
+//! # A program that holds the file
+//!
+//! No opening here waits for a program that holds what is opened, and
+//! each is told so in the call. The removal cannot be told: a program
+//! can hold the file in a way that has Windows ask it before the file
+//! goes, and the opening above does not end such a hold, because that
+//! program may go on reading. Windows then waits in the removal for
+//! the program's answer, with no limit of its own. So the removal is
+//! made with a watch beside it that has it given up after the time
+//! that the service waits: see the module beside this one. The file
+//! is where it was then, and it is a file in use.
 
 use std::ffi::c_void;
 use std::fs::File;
@@ -71,6 +83,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
+use super::waiting::{not_waiting, was_given_up};
 use super::{
     ON_THE_WAY, as_a_place, for_a_start, in_the_layer_below, in_the_layer_below_sharing, in_words,
     is_one_name, name_of, on_a_device_of_another_computer, reached_over_a_network, volume_of,
@@ -130,7 +143,7 @@ fn busy(error: &io::Error) -> io::Error {
 }
 
 /// What is said of something that another program holds back.
-fn held_back() -> io::Error {
+pub(super) fn held_back() -> io::Error {
     io::Error::new(
         io::ErrorKind::WouldBlock,
         "another program holds it back, and the service does not wait for that",
@@ -280,8 +293,20 @@ pub(super) fn set<T>(file: &File, class: i32, what: &T) -> io::Result<()> {
     Ok(())
 }
 
+/// Sets on an open file what Windows first asks a program about that
+/// holds the file in the way for that: its removal, or its length.
+/// Like [`set`], and given up when such a program has not let go after
+/// the time that the service waits. The error is then the one that
+/// [`was_given_up`] knows, and nothing was set.
+pub(super) fn set_and_do_not_wait<T>(file: &File, class: i32, what: &T) -> io::Result<()> {
+    not_waiting(file, || set(file, class, what))?
+}
+
 /// What Windows said to a removal that it did not set.
 fn said(error: io::Error) -> Said {
+    if was_given_up(&error) {
+        return Said::NotLetGo;
+    }
     match error.raw_os_error().map(i32::cast_unsigned) {
         Some(ERROR_ACCESS_DENIED) => Said::Refused,
         Some(ERROR_INVALID_PARAMETER) => Said::NotKnown,
@@ -508,7 +533,7 @@ impl Held for HeldFile {
 
     fn remove(&self) -> Result<Removed, NotGone> {
         removal::remove(&mut OnHandle(self)).map_err(|left| NotGone {
-            in_use: matches!(left.why, Why::InUse(_)),
+            in_use: matches!(left.why, Why::InUse(_) | Why::NotLetGo(_)),
             why: left.to_string(),
         })
     }
@@ -528,7 +553,7 @@ impl Handle for OnHandle<'_> {
 
     fn remove_the_newer_way(&mut self) -> Result<(), Said> {
         let how = FILE_DISPOSITION_INFO_EX { Flags: ALL_THREE };
-        set(&self.0.file, FileDispositionInfoEx, &how).map_err(said)
+        set_and_do_not_wait(&self.0.file, FileDispositionInfoEx, &how).map_err(said)
     }
 
     fn is_read_only(&self) -> io::Result<bool> {
@@ -580,7 +605,7 @@ impl Handle for OnHandle<'_> {
 
     fn set_the_usual_removal(&mut self, remove: bool) -> Result<(), Said> {
         let how = FILE_DISPOSITION_INFO { DeleteFile: remove };
-        set(&self.0.file, FileDispositionInfo, &how).map_err(said)
+        set_and_do_not_wait(&self.0.file, FileDispositionInfo, &how).map_err(said)
     }
 
     fn programs_that_have_it(&self) -> io::Result<Vec<u32>> {

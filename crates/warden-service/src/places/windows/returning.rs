@@ -43,6 +43,27 @@
 //! rights on, the answer would be the service's. What is written
 //! through a handle, and what a handle is asked, needs no rights and
 //! is done with the service's own.
+//!
+//! # A program that holds something
+//!
+//! No opening here waits for a program that holds what is opened: each
+//! is told so in the call, the stream beside the content among them. A
+//! file that is made has a name that nobody could know beforehand and
+//! is shared with nobody, but it can be found in its folder, and
+//! Windows lets a program open it without a right to its content.
+//!
+//! Naming the file, and removing one, cannot be told not to wait. A
+//! program can hold the file that is to be replaced, or the one that
+//! was made, in a way that has Windows ask it first, and Windows waits
+//! for its answer with no limit of its own. Each of those calls is
+//! made with a watch beside it that has it given up after the time
+//! that the service waits: see the module beside this one. Nothing was
+//! done by a call that was given up.
+//!
+//! A file that is thrown away is emptied before it is removed, so that
+//! what is left of one that does not go has none of the content. It
+//! was made with the access rights that its folder hands down, and
+//! those can let more people read it than the original's did.
 
 use std::ffi::c_void;
 use std::fs::File;
@@ -70,20 +91,21 @@ use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ADD_FILE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
     FILE_ATTRIBUTE_READONLY, FILE_BASIC_INFO, FILE_DISPOSITION_FLAG_DELETE,
     FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
-    FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK, FILE_WRITE_ATTRIBUTES,
-    FILE_WRITE_DATA, FileBasicInfo, FileDispositionInfo, FileDispositionInfoEx, GetFileType,
-    SYNCHRONIZE, WRITE_DAC, WRITE_OWNER,
+    FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_END_OF_FILE_INFO, FILE_READ_ATTRIBUTES,
+    FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK,
+    FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FileBasicInfo, FileDispositionInfo,
+    FileDispositionInfoEx, FileEndOfFileInfo, GetFileType, SYNCHRONIZE, WRITE_DAC, WRITE_OWNER,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
-use super::taking::{FILE_READ_ONLY_VOLUME, attributes_of, set};
+use super::taking::{FILE_READ_ONLY_VOLUME, attributes_of, held_back, set, set_and_do_not_wait};
+use super::waiting::{GIVEN_UP, not_waiting, was_given_up};
 use super::{
     ON_THE_WAY, Place, as_a_place, for_a_start, for_the_layer_below, in_the_layer_below,
     in_the_layer_below_as, in_the_layer_below_sharing, in_words, is_a_link, is_one_name, is_there,
     name_of, on_a_device_of_another_computer, reached_over_a_network, volume_of, what_it_is,
 };
-use crate::quarantine::{At, HeldFolder, Made, NoWay, NotMade, Returns};
+use crate::quarantine::{At, HeldFolder, Made, NoWay, NotMade, Returns, not_discarded, not_let_go};
 
 /// How a folder of the way is opened: as what it is, a folder and
 /// nothing else, and without waiting for a program that holds it. Not
@@ -446,7 +468,7 @@ impl HeldFolder for Folder {
         let folder = self.folder.try_clone().map_err(NotMade::Failed)?;
         Ok(Box::new(MadeFile {
             folder,
-            file: BufWriter::with_capacity(256 * 1024, file),
+            file: BufWriter::with_capacity(256 * 1024, Content { file, shut: false }),
             rights: self.rights.clone(),
         }))
     }
@@ -465,6 +487,9 @@ impl HeldFolder for Folder {
             )
         })?;
         let it = match opened {
+            // Opened, and another program is still being asked to let
+            // go: it is closed again, and the service does not wait.
+            Ok((_, STATUS_OPLOCK_BREAK_IN_PROGRESS)) => return Err(held_back()),
             Ok((it, _)) => it,
             Err(
                 STATUS_OBJECT_NAME_NOT_FOUND
@@ -482,29 +507,47 @@ impl HeldFolder for Folder {
     }
 }
 
+/// A call that was given up, as an error that says so in the
+/// service's words; any other error as it is.
+fn or_not_let_go(error: io::Error) -> io::Error {
+    if was_given_up(&error) {
+        io::Error::new(io::ErrorKind::ResourceBusy, not_let_go())
+    } else {
+        error
+    }
+}
+
 /// Removes an open file through its handle, which has the right to
 /// delete and to change attributes. The newer way first, which goes
 /// past a read-only mark and takes the name away at once. Where a file
 /// system does not have it, the mark is taken off and the file is
 /// removed the usual way, when the handle is closed.
+///
+/// A program that holds the file so that Windows asks it first is not
+/// waited for longer than the service waits. The file is where it was
+/// then.
 fn gone(file: &File) -> io::Result<()> {
     let newer = FILE_DISPOSITION_INFO_EX {
         Flags: FILE_DISPOSITION_FLAG_DELETE
             | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS
             | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
     };
-    if set(file, FileDispositionInfoEx, &newer).is_ok() {
-        return Ok(());
+    match set_and_do_not_wait(file, FileDispositionInfoEx, &newer) {
+        Ok(()) => return Ok(()),
+        // The usual way would wait for the same program.
+        Err(error) if was_given_up(&error) => return Err(or_not_let_go(error)),
+        Err(_) => {}
     }
     let now = attributes_of(file)?;
     if now & FILE_ATTRIBUTE_READONLY != 0 {
         read_only(file, now, false)?;
     }
-    set(
+    set_and_do_not_wait(
         file,
         FileDispositionInfo,
         &FILE_DISPOSITION_INFO { DeleteFile: true },
     )
+    .map_err(or_not_let_go)
 }
 
 /// Puts the read-only mark on an open file or takes it off, through a
@@ -609,16 +652,45 @@ fn rename(file: &File, folder: HANDLE, name: &[u16], replace: bool) -> Result<()
     if status < 0 { Err(status) } else { Ok(()) }
 }
 
+/// The made file as its content is written to it. Once the file is to
+/// be thrown away, nothing more goes into it: what a buffer still has
+/// then is taken and dropped.
+struct Content {
+    file: File,
+    shut: bool,
+}
+
+impl Write for Content {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.shut {
+            return Ok(bytes.len());
+        }
+        self.file.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if self.shut {
+            return Ok(());
+        }
+        self.file.flush()
+    }
+}
+
 /// A file that was made in a held folder: open, with whatever name it
 /// has there now.
 struct MadeFile {
     /// The folder that it was made in, held once more for the naming.
     folder: File,
-    file: BufWriter<File>,
+    file: BufWriter<Content>,
     rights: Option<Arc<dyn Rights>>,
 }
 
 impl MadeFile {
+    /// The file, open.
+    fn open(&self) -> &File {
+        &self.file.get_ref().file
+    }
+
     /// Writes the mark of a file from the internet into its stream, as
     /// the caller: a second opening, from the file itself and by no
     /// path, which makes the stream.
@@ -626,17 +698,29 @@ impl MadeFile {
         let name: Vec<u16> = ZONE.encode_utf16().collect();
         // It has to share deleting, because the file's own opening
         // holds the right to delete.
+        //
+        // And it does not wait. The file is shared with nobody, but a
+        // stream beside its content is another thing to open: a
+        // program that finds the file in its folder can make this
+        // stream first and hold it in the way that has Windows ask it
+        // before anybody else gets it.
         let opened = rights::with(self.rights.as_deref(), || {
             in_the_layer_below_as(
-                self.file.get_ref().as_raw_handle(),
+                self.open().as_raw_handle(),
                 &name,
                 (FILE_WRITE_DATA | SYNCHRONIZE, FILE_SHARE_DELETE),
                 (FILE_OVERWRITE_IF, FILE_ATTRIBUTE_NORMAL),
-                FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT,
+                FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_COMPLETE_IF_OPLOCKED,
                 OBJ_CASE_INSENSITIVE,
             )
         })?;
-        let (mut stream, _) = opened.map_err(in_words)?;
+        let mut stream = match opened {
+            // Windows opened it and is still asking whoever holds it:
+            // nothing is written through that, and it is closed again.
+            Ok((_, STATUS_OPLOCK_BREAK_IN_PROGRESS)) => return Err(held_back()),
+            Ok((stream, _)) => stream,
+            Err(status) => return Err(in_words(status)),
+        };
         stream.write_all(mark)
     }
 }
@@ -662,10 +746,7 @@ impl Made for MadeFile {
         }
         // Last, because the stream beside the content touches the
         // file's times.
-        notes.extend(warden_quarantine::give_back_before_name(
-            self.file.get_ref(),
-            info,
-        ));
+        notes.extend(warden_quarantine::give_back_before_name(self.open(), info));
         Ok(notes)
     }
 
@@ -697,17 +778,30 @@ impl Made for MadeFile {
         // As the caller: Windows opens the folder for the name by its
         // own hand, and asks whether whoever is on the thread may add
         // a file there, and remove the one that is replaced.
-        let renamed = rights::with(rights, || {
-            rename(self.file.get_ref(), folder, &wide, replace)
+        //
+        // And with a watch beside it, which is started before the
+        // caller's rights are taken on: a program that holds the file
+        // which is replaced, or this one, so that Windows asks it
+        // first, is waited for no longer than the service waits.
+        let file = self.open();
+        let said = not_waiting(file, || {
+            rights::with(rights, || rename(file, folder, &wide, replace))
         })
-        .map_err(NotMade::Rights)?;
-        let Err(status) = renamed else {
-            return Ok(());
+        .map_err(NotMade::Failed)
+        .and_then(|as_the_caller| as_the_caller.map_err(NotMade::Rights));
+        let status = match said {
+            Ok(Ok(())) => return Ok(()),
+            Ok(Err(status)) => Ok(status),
+            Err(not_asked) => Err(not_asked),
         };
+        // The file that was there stays: its mark goes back on.
         if was_read_only {
             let _ = mark_read_only(folder, &wide, rights, true);
         }
+        let status = status?;
         Err(match status {
+            // Given up, and nothing was changed.
+            GIVEN_UP => NotMade::Held,
             // A folder does not let itself be replaced, and Windows
             // says so with the word that it has for missing rights. A
             // link that was put there since the look is replaced as
@@ -727,7 +821,7 @@ impl Made for MadeFile {
     }
 
     fn seal(&mut self, info: &EntryInfo) -> (Vec<String>, io::Result<()>) {
-        let file = self.file.get_ref();
+        let file = self.open();
         // As the caller, because of the owner: see the module.
         let notes = match rights::with(self.rights.as_deref(), || {
             warden_quarantine::give_back_after_name(file, info)
@@ -745,6 +839,22 @@ impl Made for MadeFile {
     }
 
     fn discard(&mut self) -> io::Result<()> {
-        gone(self.file.get_ref())
+        // Nothing more goes into the file, whatever is still on its
+        // way there.
+        self.file.get_mut().shut = true;
+        let file = self.open();
+        // Emptied first: see the module. A length is something that
+        // Windows asks a holder about too, so this does not wait
+        // either.
+        let emptied = set_and_do_not_wait(
+            file,
+            FileEndOfFileInfo,
+            &FILE_END_OF_FILE_INFO { EndOfFile: 0 },
+        )
+        .map_err(or_not_let_go);
+        match gone(file) {
+            Ok(()) => Ok(()),
+            Err(not_removed) => Err(not_discarded(emptied, &not_removed)),
+        }
     }
 }

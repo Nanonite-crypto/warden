@@ -160,6 +160,7 @@ use warden_engine::tree::content_is_elsewhere;
 
 mod returning;
 mod taking;
+mod waiting;
 pub(super) use returning::Returning;
 pub(super) use taking::{Taking, room_of};
 

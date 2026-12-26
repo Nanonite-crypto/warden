@@ -40,6 +40,14 @@
 //! On both ways, an answer of Windows that is neither "yes" nor the
 //! one refusal is said as what it is: a stick that was pulled out is
 //! not a program that uses the file.
+//!
+//! **A program that holds the file and is asked first.** A program can
+//! hold a file in a way that has Windows ask it before the file is
+//! removed under it, and Windows waits for its answer with no limit of
+//! its own. The removal, on either way, is given up when it has waited
+//! as long as the service does: nothing is set then, the file is where
+//! it was, and it is a file in use. Windows is asked who has it, for
+//! names, as after the one refusal.
 
 use std::fmt;
 use std::io;
@@ -52,6 +60,10 @@ pub enum Said {
     /// The question itself is wrong, to this Windows or to this file
     /// system: it does not know the way that was asked for.
     NotKnown,
+    /// Windows asked a program that holds the file to let go, the
+    /// program did not for as long as the service waits, and the call
+    /// was given up. Nothing was set by it.
+    NotLetGo,
     /// Anything else, as what it is.
     Other(io::Error),
 }
@@ -131,6 +143,12 @@ pub enum Why {
     /// Windows named, and there are none if it named none or did not
     /// answer.
     InUse(Vec<u32>),
+    /// A program holds it in a way that has Windows ask that program
+    /// before the file goes, and the program did not let go for as
+    /// long as the service waits. The numbers are those that Windows
+    /// named as having the file, and there are none if it named none
+    /// or did not answer.
+    NotLetGo(Vec<u32>),
     /// It could not be told who has the file, where the removal waits
     /// for whoever does: Windows did not answer the question.
     NotTold(io::Error),
@@ -159,20 +177,31 @@ impl Left {
 
 impl fmt::Display for Left {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Who has the file, as far as Windows named anybody.
+        let named = |f: &mut fmt::Formatter<'_>, programs: &[u32]| {
+            if programs.is_empty() {
+                return Ok(());
+            }
+            let numbers: Vec<String> = programs.iter().map(u32::to_string).collect();
+            write!(
+                f,
+                "; the {} that Windows names as having the file: {}",
+                if programs.len() == 1 {
+                    "program"
+                } else {
+                    "programs"
+                },
+                numbers.join(", ")
+            )
+        };
         match &self.why {
-            Why::InUse(programs) if programs.is_empty() => f.write_str("a program uses it")?,
             Why::InUse(programs) => {
-                let numbers: Vec<String> = programs.iter().map(u32::to_string).collect();
-                write!(
-                    f,
-                    "a program uses it; the {} that Windows names as having the file: {}",
-                    if programs.len() == 1 {
-                        "program"
-                    } else {
-                        "programs"
-                    },
-                    numbers.join(", ")
-                )?;
+                f.write_str("a program uses it")?;
+                named(f, programs)?;
+            }
+            Why::NotLetGo(programs) => {
+                f.write_str(&super::not_let_go())?;
+                named(f, programs)?;
             }
             Why::NotTold(error) => write!(
                 f,
@@ -214,6 +243,13 @@ pub fn remove(file: &mut dyn Handle) -> Result<Removed, Left> {
                 let programs = file.programs_that_have_it().unwrap_or_default();
                 return Err(Left::as_it_was(Why::InUse(programs)));
             }
+            // Given up, and nothing is set. Who has it is asked for
+            // names here too: the program that did not let go has the
+            // file open, or Windows would not have asked it.
+            Err(Said::NotLetGo) => {
+                let programs = file.programs_that_have_it().unwrap_or_default();
+                return Err(Left::as_it_was(Why::NotLetGo(programs)));
+            }
             // This Windows does not know the flags: the other way. No
             // other answer leads there.
             Err(Said::NotKnown) => {}
@@ -251,6 +287,10 @@ fn the_other_way(file: &mut dyn Handle) -> Result<Removed, Left> {
         Err(Said::Refused) => {
             let programs = file.programs_that_have_it().unwrap_or_default();
             return Err(stays(file, Why::InUse(programs)));
+        }
+        Err(Said::NotLetGo) => {
+            let programs = file.programs_that_have_it().unwrap_or_default();
+            return Err(stays(file, Why::NotLetGo(programs)));
         }
         Err(Said::NotKnown) => {
             return Err(stays(
@@ -292,6 +332,8 @@ fn the_other_way(file: &mut dyn Handle) -> Result<Removed, Left> {
             match said {
                 Said::Refused => "Windows refused".to_owned(),
                 Said::NotKnown => "Windows calls the question wrong".to_owned(),
+                Said::NotLetGo =>
+                    "Windows waited for a program for longer than the service does".to_owned(),
                 Said::Other(error) => error.to_string(),
             }
         ))),
@@ -446,6 +488,56 @@ mod tests {
             assert_eq!(left.to_string(), "a program uses it");
             assert_eq!(file.asked(), ["volume", "newer", "who?"]);
         }
+    }
+
+    #[test]
+    fn a_program_that_does_not_let_go_when_windows_asks_it_is_a_file_in_use_on_either_way() {
+        // The newer way was given up: nothing is set, nothing else is
+        // tried, and Windows is asked for names.
+        let mut file = Stand::on(true).read_only();
+        file.to_the_newer_way = Some(Said::NotLetGo);
+        file.programs = Some(vec![612]);
+        let left = remove(&mut file).unwrap_err();
+        assert!(matches!(&left.why, Why::NotLetGo(programs) if programs == &[612]));
+        assert!(left.mark_not_put_back.is_none());
+        assert_eq!(file.asked(), ["volume", "newer", "who?"]);
+        assert!(!file.removal_set);
+        assert!(file.marked_now);
+        assert_eq!(
+            left.to_string(),
+            "another program holds it and did not let go of it when the system asked it to: \
+             the service waits 3 seconds for that, and no longer; the program that Windows \
+             names as having the file: 612"
+        );
+
+        // The usual way was given up: the mark that was taken off for
+        // it is put back, and the file is as it was.
+        let mut file = Stand::on(false).read_only();
+        file.to_the_usual_way = Some(Said::NotLetGo);
+        file.programs = None;
+        let left = remove(&mut file).unwrap_err();
+        assert!(matches!(&left.why, Why::NotLetGo(programs) if programs.is_empty()));
+        assert!(left.mark_not_put_back.is_none());
+        assert_eq!(
+            file.asked(),
+            ["volume", "marked?", "mark off", "usual", "who?", "mark on"]
+        );
+        assert!(!file.removal_set);
+        assert!(file.marked_now);
+        assert_eq!(left.to_string(), crate::quarantine::not_let_go());
+
+        // And a removal that stands and cannot be taken back says so
+        // of a wait as of anything else.
+        let mut file = Stand::on(false);
+        file.programs = Some(vec![9]);
+        file.to_taking_it_back = Some(Said::NotLetGo);
+        let Removed::WhenLetGo(what) = remove(&mut file).unwrap() else {
+            panic!("the removal stands");
+        };
+        assert!(
+            what.contains("Windows waited for a program for longer than the service does"),
+            "{what}"
+        );
     }
 
     #[test]

@@ -61,6 +61,12 @@ struct Said {
     takes_the_name: Mutex<Option<PathBuf>>,
     /// What was made is not written out in full.
     content_is_not_written_out: AtomicBool,
+    /// A program holds a file of the naming and does not let go: the
+    /// system's side gives the naming up, and says so.
+    a_program_holds_a_file: AtomicBool,
+    /// What was written is emptied, and does not go when it is thrown
+    /// away.
+    what_was_written_does_not_go: AtomicBool,
 }
 
 impl Watching {
@@ -182,6 +188,9 @@ impl Made for WatchedFile {
         if let Some(taken) = self.watching.takes_the_name.lock().unwrap().take() {
             fs::write(taken, b"somebody was quicker").unwrap();
         }
+        if self.watching.a_program_holds_a_file.load(Ordering::SeqCst) {
+            return Err(NotMade::Held);
+        }
         with_no_rights_on(|| self.made.name(name, replace))
     }
 
@@ -198,7 +207,21 @@ impl Made for WatchedFile {
     }
 
     fn discard(&mut self) -> io::Result<()> {
-        with_no_rights_on(|| self.made.discard())
+        let discarded = with_no_rights_on(|| self.made.discard());
+        if self
+            .watching
+            .what_was_written_does_not_go
+            .load(Ordering::SeqCst)
+        {
+            // What the system's side says of a file that it emptied
+            // and could not remove. The file itself is gone here: the
+            // test is about what whoever asked is told.
+            discarded?;
+            return Err(io::Error::other(
+                "it was emptied, and it could not be removed (a program holds it)",
+            ));
+        }
+        discarded
     }
 }
 
@@ -1398,6 +1421,97 @@ fn a_name_that_something_takes_at_the_last_moment_is_not_taken_from_it() {
         crate::root(&server).status().unwrap().quarantine_marked,
         Some(0)
     );
+}
+
+#[test]
+fn a_program_that_holds_a_file_of_the_naming_is_a_file_in_use_and_the_entry_stays() {
+    // The system's side gives a naming up when a program holds the
+    // file that was written, or the one that is to be replaced, and
+    // does not let go when the system asks it. That is a file in use:
+    // what was written is thrown away again, and the entry stays.
+    let scene = Scene::new();
+    let (watches, watching) = Watching::new();
+    let (server, _log) = service(&scene, config(), |server| server.returning_with(watches));
+    let content = fixture(23, 9_000);
+    let path = scene.file("x.bin", &content);
+    let folder = path.parent().unwrap();
+    let mut root = root(&server);
+    let entry = take(&mut alice(&server), &path);
+
+    // Nothing has the name: the file that is held is the one that was
+    // written.
+    watching
+        .a_program_holds_a_file
+        .store(true, Ordering::SeqCst);
+    let (code, why) = refused(root.quarantine_restore(entry.entry.clone(), None, false));
+    assert_eq!(code, ErrorCode::InUse);
+    assert_eq!(
+        why,
+        format!(
+            "the quarantine entry {} was not put back: it could not be given the name \
+             \"x.bin\" in \"{}\": a program holds the file that was written and did not let go \
+             of it when the system asked it to; the service waits 3 seconds for that, and no \
+             longer",
+            entry.entry,
+            text(folder)
+        )
+    );
+    assert_eq!(names_in(folder), Vec::<String>::new());
+    scene.the_store_holds_nothing_but(1);
+
+    // A file has the name and was to be replaced: which of the two is
+    // held the system does not say, and neither do the words.
+    fs::write(&path, b"another file").unwrap();
+    let (code, why) = refused(root.quarantine_restore(entry.entry.clone(), None, true));
+    assert_eq!(code, ErrorCode::InUse);
+    assert!(
+        why.ends_with(
+            ": a program holds the file that has the name, or the one that was written to \
+             take its place, and did not let go of it when the system asked it to; the service \
+             waits 3 seconds for that, and no longer"
+        ),
+        "{why}"
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"another file");
+    assert_eq!(names_in(folder), ["x.bin"]);
+    scene.the_store_holds_nothing_but(1);
+
+    // What was written does not go when it is thrown away: whoever
+    // asked is told its name, and that it was emptied.
+    watching
+        .what_was_written_does_not_go
+        .store(true, Ordering::SeqCst);
+    let (code, why) = refused(root.quarantine_restore(entry.entry.clone(), None, true));
+    assert_eq!(code, ErrorCode::InUse);
+    assert!(
+        why.contains(&format!(
+            "and no longer; a file was left in \"{}\" under the name \".warden-restore-",
+            text(folder)
+        )),
+        "{why}"
+    );
+    assert!(
+        why.ends_with("\": it was emptied, and it could not be removed (a program holds it)"),
+        "{why}"
+    );
+    scene.the_store_holds_nothing_but(1);
+
+    // Let go, the file takes the place, and nothing was marked on the
+    // way.
+    watching
+        .a_program_holds_a_file
+        .store(false, Ordering::SeqCst);
+    watching
+        .what_was_written_does_not_go
+        .store(false, Ordering::SeqCst);
+    let back = root
+        .quarantine_restore(entry.entry.clone(), None, true)
+        .unwrap();
+    assert!(back.replaced);
+    assert_eq!(fs::read(&path).unwrap(), content);
+    assert_eq!(names_in(folder), ["x.bin"]);
+    scene.the_store_holds_nothing();
+    assert_eq!(root.status().unwrap().quarantine_marked, Some(0));
 }
 
 #[test]

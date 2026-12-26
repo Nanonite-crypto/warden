@@ -16,13 +16,17 @@
 //!    if nothing has that name. Refused: nothing is there.
 //! 2. *Written.* The quarantine checks the content while it goes
 //!    through. If it is not what the entry's record says, or the disk
-//!    does not take it, the file is thrown away again.
+//!    does not take it, the file is thrown away again: emptied, and
+//!    then removed. If it does not go, what is left has none of the
+//!    content, and whoever asked is told its name.
 //! 3. *Dressed*, through its handle: its times, and on Windows the
 //!    mark of a file from the internet.
 //! 4. *Named*, within the folder that is held. Without the word to
 //!    replace, only if nothing has the name. With it, in the place of
 //!    a file, and never of a folder or of a link. Refused: the file is
-//!    thrown away again.
+//!    thrown away again. A program that holds one of the two files so
+//!    that the system asks it first is waited for a few seconds and no
+//!    longer: that is a refusal too, of a file in use.
 //! 5. *Sealed*: what it can only get once it has its name, on Windows
 //!    the read-only mark and its access rights, and the file and its
 //!    name written through to its disk. The entry goes from another
@@ -43,7 +47,7 @@ use warden_engine::places::Place;
 use warden_ipc::ErrorCode;
 use warden_quarantine::{EntryInfo, NotFinished, PutsBack};
 
-use super::{HeldFolder, Made, NotMade};
+use super::{HeldFolder, Made, NotMade, PATIENCE_WITH_A_HOLDER, not_let_go};
 
 /// The layout of [`BackAt`] that this program writes.
 pub const BACK_AT_LAYOUT: u32 = 1;
@@ -148,12 +152,13 @@ impl<'a> IntoTheFolder<'a> {
     }
 
     /// Throws away the file that was made, and says in a clause what
-    /// is left if it did not go.
+    /// is left if it did not go. Whether what is left still has the
+    /// content that was written is the system's side's to say: it
+    /// empties the file before it removes it.
     fn thrown_away(&mut self) -> String {
         match self.made.take().map(|mut made| made.discard()) {
             Some(Err(error)) => format!(
-                "; what was written was left in \"{}\" under the name \"{}\", because it could \
-                 not be removed ({error})",
+                "; a file was left in \"{}\" under the name \"{}\": {error}",
                 self.shown, self.moment
             ),
             _ => String::new(),
@@ -199,6 +204,16 @@ impl PutsBack for IntoTheFolder<'_> {
                 Err(format!(
                     "the caller's rights could not be taken on ({error}), and nothing is made \
                      with the service's own instead"
+                ))
+            }
+            // No making waits for a program: nothing has the name
+            // yet. Said as what it would be all the same.
+            Err(NotMade::Held) => {
+                self.refusal = Some(ErrorCode::InUse);
+                Err(format!(
+                    "a file could not be made in \"{}\": {}",
+                    self.shown,
+                    not_let_go()
                 ))
             }
             Err(NotMade::Failed(error)) => Err(format!(
@@ -256,6 +271,26 @@ impl PutsBack for IntoTheFolder<'_> {
                 NotMade::Rights(error) => {
                     self.refusal = Some(ErrorCode::NotAllowed);
                     format!("the caller's rights could not be taken on ({error})")
+                }
+                // A file in use: the one that has the name, where one
+                // was to be replaced, or the one that was written.
+                // Which of the two the system does not say.
+                NotMade::Held => {
+                    self.refusal = Some(ErrorCode::InUse);
+                    format!(
+                        "it could not be given the name \"{}\" in \"{}\": a program holds \
+                         {} and did not let go of it when the system asked it to; the service \
+                         waits {} seconds for that, and no longer",
+                        self.name,
+                        self.shown,
+                        if self.replace {
+                            "the file that has the name, or the one that was written to take \
+                             its place,"
+                        } else {
+                            "the file that was written"
+                        },
+                        PATIENCE_WITH_A_HOLDER.as_secs()
+                    )
                 }
                 NotMade::Failed(error) => format!(
                     "it could not be given the name \"{}\" in \"{}\": {error}",

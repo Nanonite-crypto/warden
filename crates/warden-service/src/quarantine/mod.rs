@@ -84,6 +84,7 @@ use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -118,6 +119,47 @@ pub const ASKED_LAYOUT: u32 = 1;
 /// file from the internet and its access rights in it, written as hex,
 /// and each can be tens of thousands of bytes.
 const BESIDE_THE_CONTENT: u64 = 512 * 1024;
+
+/// How long the service waits where the system has a call wait for
+/// another program.
+///
+/// A program can hold a file in a way that has the system ask it
+/// before the file is removed or given another name under it. An
+/// opening can be told not to wait for such a program, and every
+/// opening that the service makes for a caller is. Removing a file and
+/// naming one through what is held cannot be told so: the system asks
+/// the program, and waits for its answer with no limit of its own. The
+/// service gives such a call up after this long. Nothing was done by
+/// it then, and whoever asked is told that the file is in use.
+pub const PATIENCE_WITH_A_HOLDER: Duration = Duration::from_secs(3);
+
+/// What is said of a call that was given up because a program that
+/// holds the file did not let go: words that go after a colon, or
+/// after "because".
+#[must_use]
+pub fn not_let_go() -> String {
+    format!(
+        "another program holds it and did not let go of it when the system asked it to: the \
+         service waits {} seconds for that, and no longer",
+        PATIENCE_WITH_A_HOLDER.as_secs()
+    )
+}
+
+/// What is said of a file that was made for a putting back and did
+/// not go when it was thrown away: whether it was emptied, and why it
+/// is still there. Words that go after "a file was left there:".
+pub(crate) fn not_discarded(emptied: io::Result<()>, not_removed: &io::Error) -> io::Error {
+    io::Error::new(
+        not_removed.kind(),
+        match emptied {
+            Ok(()) => format!("it was emptied, and it could not be removed ({not_removed})"),
+            Err(not_emptied) => format!(
+                "it has what was written of the content: it could neither be emptied \
+                 ({not_emptied}) nor removed ({not_removed})"
+            ),
+        },
+    )
+}
 
 /// Why a file was not opened to be taken.
 #[derive(Debug)]
@@ -218,6 +260,9 @@ pub trait Held: Send {
     /// is gone at the latest when this is dropped, and it is not gone
     /// from anywhere else: a file with more names keeps the others.
     ///
+    /// A program that holds the file so that the system asks it first
+    /// is waited for no longer than [`PATIENCE_WITH_A_HOLDER`].
+    ///
     /// # Errors
     ///
     /// Why the file did not go. It is where it was.
@@ -286,6 +331,11 @@ pub enum NotMade {
     NotAllowed(io::Error),
     /// The caller's rights could not be taken on for it.
     Rights(io::Error),
+    /// Another program holds the file, or the file whose place it was
+    /// to take, and did not let go when the system asked it to: the
+    /// naming was given up after [`PATIENCE_WITH_A_HOLDER`], and
+    /// nothing was changed by it.
+    Held,
     /// It failed otherwise.
     Failed(io::Error),
 }
@@ -375,7 +425,8 @@ pub trait HeldFolder: Send {
     /// Removes what has `name` in the folder if it is a file, and says
     /// whether it did: for what an earlier putting back left there
     /// under its name of the moment. A link is not gone through, and
-    /// nothing but a file is removed.
+    /// nothing but a file is removed. A program that holds the file is
+    /// not waited for longer than [`PATIENCE_WITH_A_HOLDER`].
     ///
     /// # Errors
     ///
@@ -404,7 +455,8 @@ pub trait Made: Send {
     /// Gives the file `name`, in the folder that it was made in.
     /// With `replace` it takes the place of a file that has the name;
     /// without, nothing may have it. It never takes the place of
-    /// anything but a file.
+    /// anything but a file. A program that holds either file is not
+    /// waited for longer than [`PATIENCE_WITH_A_HOLDER`].
     ///
     /// # Errors
     ///
@@ -423,11 +475,16 @@ pub trait Made: Send {
     /// same; whoever asks decides what follows from that.
     fn seal(&mut self, info: &EntryInfo) -> (Vec<String>, io::Result<()>);
 
-    /// Removes the file again, under whatever name it has by now.
+    /// Removes the file again, under whatever name it has by now,
+    /// and empties it first: a file that does not go is left without
+    /// the content that was written into it. It was made with the
+    /// access rights that its folder hands down, which can let more
+    /// people read it than the original did.
     ///
     /// # Errors
     ///
-    /// If it did not go.
+    /// If it did not go: in words that say whether it was emptied,
+    /// and that go after "a file was left there:".
     fn discard(&mut self) -> io::Result<()>;
 }
 

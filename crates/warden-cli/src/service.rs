@@ -1567,7 +1567,9 @@ fn what_to_do_about_the_way_back(code: ErrorCode) -> Option<&'static str> {
             "The service puts a file back with the rights of this terminal, and those do not \
              reach into that folder. --to puts the file in a folder that they reach.",
         ),
-        ErrorCode::InUse => Some("End the program that holds the folder, and ask again."),
+        ErrorCode::InUse => {
+            Some("End the program that holds the folder or the file, and ask again.")
+        }
         ErrorCode::ReadOnlyMedium | ErrorCode::OnAnotherComputer => {
             Some("--to puts the file in a folder on a disk of this computer.")
         }

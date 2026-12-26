@@ -26,7 +26,7 @@ use warden_engine::rights;
 use warden_quarantine::EntryInfo;
 
 use super::{DEVICE, Unix, in_it, path_of};
-use crate::quarantine::{At, HeldFolder, Made, NoWay, NotMade, Returns};
+use crate::quarantine::{At, HeldFolder, Made, NoWay, NotMade, Returns, not_discarded};
 
 /// Whether `name` is one name in a folder: nothing that leads out of
 /// it, or further down in it.
@@ -294,9 +294,17 @@ impl Made for MadeFile {
     }
 
     fn discard(&mut self) -> io::Result<()> {
-        rights::with(self.rights.as_deref(), || {
+        // Emptied first, through what is open: a file that does not go
+        // is left without the content.
+        let emptied = self.file.set_len(0);
+        let removed = rights::with(self.rights.as_deref(), || {
             fs::remove_file(in_it(&self.folder, &self.name))
-        })?
+        })
+        .and_then(|removed| removed);
+        match removed {
+            Ok(()) => Ok(()),
+            Err(not_removed) => Err(not_discarded(emptied, &not_removed)),
+        }
     }
 }
 
@@ -378,6 +386,37 @@ mod tests {
             names: place_of(&root).names,
         };
         assert!(matches!(Unix.open(&away, None), Err(NoWay::NoVolume)));
+    }
+
+    #[test]
+    fn a_file_that_is_thrown_away_is_emptied_and_what_does_not_go_has_no_content() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(scratch.path()).unwrap();
+        let held = Unix.open(&place_of(&root), None).unwrap();
+        let info = an_entry();
+
+        // Thrown away, a file is gone.
+        let mut made = held.make(".moment", &info).unwrap();
+        made.content().write_all(b"the content").unwrap();
+        made.discard().unwrap();
+        drop(made);
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+
+        // One that does not go, here because something gave it another
+        // name meanwhile: it is emptied all the same, through what is
+        // open, and the error says both.
+        let mut made = held.make(".moment", &info).unwrap();
+        made.content().write_all(b"the content").unwrap();
+        fs::rename(root.join(".moment"), root.join("moved")).unwrap();
+        let error = made.discard().unwrap_err();
+        drop(made);
+        assert!(
+            error
+                .to_string()
+                .starts_with("it was emptied, and it could not be removed ("),
+            "{error}"
+        );
+        assert_eq!(fs::read(root.join("moved")).unwrap(), b"");
     }
 
     #[test]

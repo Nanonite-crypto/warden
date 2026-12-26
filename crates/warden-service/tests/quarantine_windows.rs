@@ -34,7 +34,10 @@ use std::time::{Duration, Instant};
 use warden_ipc::{Client, ClientError, ErrorCode, Past, Taken, memory};
 use warden_quarantine::{EntryInfo, Quarantine};
 use warden_service::Server;
+use warden_service::quarantine::{PATIENCE_WITH_A_HOLDER, not_let_go};
+use windows_sys::Win32::Foundation::GENERIC_READ;
 
+use common::holding::{Hold, Holder, settled, under};
 use common::media::{Disc, Disk, may_be_changed, tool};
 use common::taking::{PATIENCE, Scene, asked, config, hex, refused, service};
 use common::{Counted, Lends, administrator, caller_from, caller_lending, fixture, text, user};
@@ -593,6 +596,97 @@ fn a_program_that_holds_the_stream_beside_the_content_does_not_hold_up_the_servi
         kept.zone_identifier,
         Some(hex(b"[ZoneTransfer]\r\nZoneId=3\r\n"))
     );
+}
+
+#[test]
+fn a_program_that_is_asked_before_the_file_goes_does_not_hold_up_the_service() {
+    // A program can hold a file so that others go on reading it, and
+    // so that Windows asks the holder before the file is removed under
+    // it. Windows waits for the holder's answer with no limit of its
+    // own. The service's opening of the file does not end such a hold,
+    // so the first call that waits is the removal, when the copy is in
+    // the store already. An opening can be told not to wait; a removal
+    // cannot.
+    let scene = Scene::new();
+    let (server, _log) = service(&scene, config(), |server| server);
+    let (mut alice, _a) = caller_from(&server, user("alice"));
+
+    // What a removal does that nobody keeps from waiting: a file under
+    // such a hold, removed the way that every program removes one.
+    let control = scene.file("control.bin", &fixture(2, 2_000));
+    settled(&control);
+    let hold = Holder::of(&control, GENERIC_READ, Hold::ForTheHandle).unwrap();
+    let plain = {
+        let control = control.clone();
+        under(hold, Duration::from_secs(2), move || {
+            fs::remove_file(control).map_err(|error| error.to_string())
+        })
+    };
+    say(&format!(
+        "a file that a program holds for reading and for the handle, and the program does not \
+         answer: a removal as any program makes it: {}; it said: {:?}",
+        plain.in_words(),
+        plain.said
+    ));
+
+    // The service, asked to take a file that is held so.
+    let content = fixture(3, 4_000);
+    let path = scene.file("held.bin", &content);
+    settled(&path);
+    let hold = Holder::of(&path, GENERIC_READ, Hold::ForTheHandle).unwrap();
+    let asked_at = Instant::now();
+    let answer = asked(&mut alice, &path, Past::default(), None);
+    let took = asked_at.elapsed();
+    say(&format!(
+        "the service, asked to take a file that is held so: answered after {} ms: {}; Windows \
+         {} the holder",
+        took.as_millis(),
+        match &answer {
+            Ok(_) => "taken".to_owned(),
+            Err(ClientError::Service { code, message }) =>
+                format!("{code:?}: {}", message.replace(&text(&path), "<the file>")),
+            Err(other) => format!("{other:?}"),
+        },
+        if hold.was_told() {
+            "told"
+        } else {
+            "did not tell"
+        }
+    ));
+    // Whatever Windows does with such a hold, the service does not
+    // wait for as long as the holder likes.
+    assert!(
+        took < PATIENCE_WITH_A_HOLDER + Duration::from_secs(5),
+        "the service waited {took:?} for whoever holds the file"
+    );
+    if !plain.waited_for_the_holder {
+        // This Windows did not wait for the holder, so nothing kept
+        // the service either: said above, and nothing more to hold it
+        // to.
+        drop(hold);
+        return;
+    }
+    // Windows waits for such a holder. The service gave the removal
+    // up, the file is where it was, and nothing of it is in the store.
+    let (code, why) = refused(answer);
+    assert_eq!(code, ErrorCode::InUse, "{why}");
+    assert!(
+        why.contains(&format!(
+            "it could not be removed from its place: {}",
+            not_let_go()
+        )),
+        "{why}"
+    );
+    assert!(took >= PATIENCE_WITH_A_HOLDER, "{took:?}");
+    assert!(hold.was_told(), "Windows asked the holder");
+    assert_eq!(fs::read(&path).unwrap(), content);
+    scene.the_store_holds_nothing();
+
+    // Let go, the file is taken.
+    hold.let_go();
+    asked(&mut alice, &path, Past::default(), None).unwrap();
+    assert!(!path.exists());
+    scene.the_store_holds_nothing_but(1);
 }
 
 #[test]

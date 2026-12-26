@@ -8,6 +8,8 @@
 #![allow(clippy::unwrap_used, dead_code)]
 
 #[cfg(windows)]
+pub mod holding;
+#[cfg(windows)]
 pub mod media;
 #[cfg(windows)]
 pub mod second;
