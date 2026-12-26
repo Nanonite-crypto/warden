@@ -409,7 +409,10 @@ impl Server {
             &mut put,
         );
         let (refusal, replaced) = (put.refusal(), put.replaced());
-        // The folders of the way are let go.
+        // What was made and the folders of the way are let go, before
+        // anybody is answered: a caller that is told of a file opens
+        // it.
+        drop(put);
         drop(held);
         let back = match back {
             Ok(back) => back,

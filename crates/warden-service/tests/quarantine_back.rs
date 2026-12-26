@@ -27,7 +27,7 @@ use warden_engine::Rights;
 use warden_engine::places::Place;
 use warden_ipc::{Client, ErrorCode, Past, Quarantined, memory};
 use warden_quarantine::{
-    BackTo, EntryInfo, Handed, KeptWith, Quarantine, QuarantineError, Reason, Step,
+    BackTo, EntryInfo, Handed, KeptWith, PutsBack, Quarantine, QuarantineError, Reason, Step,
 };
 use warden_service::quarantine::back::{BackAt, IntoTheFolder};
 use warden_service::quarantine::{
@@ -1469,4 +1469,50 @@ fn a_file_that_the_disk_does_not_take_in_full_is_removed_again_and_its_entry_sta
         .unwrap();
     assert_eq!(fs::read(&path).unwrap(), content);
     scene.the_store_holds_nothing();
+}
+
+#[test]
+fn a_file_that_is_back_is_let_go_before_anybody_is_told_of_it() {
+    // The first run of these tests on Windows found the service still
+    // holding a file that it had answered for: the file is made so
+    // that nobody else can open it while it is written, and it was
+    // let go when the request ended, a moment after the answer. Here
+    // the hand that puts a file back has finished and is still there,
+    // with the folder that it holds, and the file can be opened by
+    // somebody who shares it with nobody.
+    let scene = Scene::new();
+    let folder = scene.root.join("files");
+    let info = {
+        let path = scene.root.join("for-a-record.bin");
+        fs::write(&path, b"the content").unwrap();
+        let (by_paths, _) = Quarantine::open(scene.root.join("of-the-test")).unwrap();
+        by_paths.add(&path, Reason::default()).unwrap().info
+    };
+    let held = quarantine::returns_of_this_computer()
+        .open(&place_of(&folder), None)
+        .unwrap();
+    let shown = text(&folder);
+    let moment = warden_quarantine::name_of_the_moment().unwrap();
+    let mut put = IntoTheFolder::new(held.as_ref(), &shown, &moment, "back.bin", false);
+    put.make(&info).unwrap();
+    io::Write::write_all(put.content(), b"the content").unwrap();
+    let notes = put.finish(&info).unwrap();
+    assert_eq!(notes, Vec::<String>::new());
+
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(0);
+    }
+    let open = options.open(folder.join("back.bin")).unwrap();
+    assert_eq!(open.metadata().unwrap().len(), 11);
+    drop(open);
+    assert!(!put.replaced());
+    assert_eq!(put.refusal(), None);
+    drop(put);
+    drop(held);
+    assert_eq!(names_in(&folder), ["back.bin"]);
+    assert_eq!(fs::read(folder.join("back.bin")).unwrap(), b"the content");
 }

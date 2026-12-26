@@ -28,7 +28,8 @@
 //!    name written through to its disk. The entry goes from another
 //!    disk after this, and two disks keep no order between them: if
 //!    the disk does not take the name, the file is there and the entry
-//!    stays.
+//!    stays. Then the file is let go, before the entry is removed and
+//!    before anybody is told that the file is back.
 //!
 //! A cut between two steps leaves the entry whole, with the note of
 //! the putting back in the store. The next start of the service makes
@@ -267,6 +268,11 @@ impl PutsBack for IntoTheFolder<'_> {
         self.replaced = self.replace;
         let (more, through) = made.seal(info);
         notes.extend(more);
+        // The file is let go here, before anybody is told that it is
+        // back: on Windows it was made so that nobody else could open
+        // it while it was written, and whoever is told that it is back
+        // opens it.
+        self.made = None;
         match through {
             Ok(()) => Ok(notes),
             Err(error) => Err(NotFinished::NotThrough(error.to_string())),
