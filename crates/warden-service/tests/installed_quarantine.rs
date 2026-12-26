@@ -253,12 +253,13 @@ fn the_installed_service_takes_a_file_with_its_callers_rights_and_tells_each_of_
         // folder that is the user's to change: where the path leads is
         // opened with the user's rights too.
         let way = open.join("way");
+        // With the one command that every user has for it, which is a
+        // word of the command prompt and no program: from a file of
+        // commands, as the test of the schedules has it.
+        let link = open.join("link.cmd");
+        fs::write(&link, "@mklink /J %1 %2\r\n").unwrap();
         let linked = user
-            .run(
-                &windows.join("System32").join("cmd.exe"),
-                &["/c", "mklink", "/J", &text(&way), &text(&closed)],
-                &open,
-            )
+            .run(&link, &[&text(&way), &text(&closed)], &open)
             .unwrap();
         let through = way.join("not-theirs.bin");
         let (code, why) = refused(asked(&mut second_user, &through, Past::default()));

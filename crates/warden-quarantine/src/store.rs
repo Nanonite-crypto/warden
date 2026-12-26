@@ -916,8 +916,13 @@ impl Quarantine {
         }
         self.reached(Step::OriginalRemoved)?;
 
-        journal::remove(&self.journal, &id)
-            .map_err(failed("cannot clear the quarantine's journal"))?;
+        // The file is taken, whatever becomes of the note: an error
+        // here would tell whoever asked that it was not, with the file
+        // gone from its place. A note that could not be cleared is
+        // settled when the quarantine is next opened, which keeps the
+        // entry and marks it as one whose file may still be there:
+        // more caution than is needed, and nothing lost.
+        let _ = journal::remove(&self.journal, &id);
         Ok(Entry {
             info,
             file: entry_file,

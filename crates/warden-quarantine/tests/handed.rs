@@ -404,6 +404,61 @@ fn a_taking_that_is_cut_off_after_the_copy_is_safe_is_kept_and_marked_and_nothin
 }
 
 #[test]
+fn a_file_that_is_gone_is_taken_whatever_becomes_of_the_note_about_it() {
+    // The last thing that a taking does is to clear its note. If that
+    // fails, the file is gone from its place all the same, so the
+    // answer is the entry and not an error: an error would have whoever
+    // asked believe that the file is where it was.
+    let scene = Scene::new();
+    let path = scene.file("gone.bin");
+    fs::write(&path, content(8, 4_000)).unwrap();
+    let (quarantine, _) = scene.open();
+    let journal = scene.store().join("journal");
+    let mut note = None;
+    let mut open = fs::File::open(&path).unwrap();
+    let taken = quarantine
+        .add_handed(handed(&mut open, &path), &mut |_| {
+            fs::remove_file(&path).map_err(|error| error.to_string())?;
+            // Something that cannot be removed as a file is put where
+            // the note was.
+            let name = journal.join(&scene.in_the_store("journal")[0]);
+            note = Some((name.clone(), fs::read(&name).unwrap()));
+            fs::remove_file(&name).unwrap();
+            fs::create_dir(&name).unwrap();
+            fs::write(name.join("in the way"), b"x").unwrap();
+            Ok(())
+        })
+        .unwrap();
+    drop(open);
+    assert!(!path.exists());
+    let listing = quarantine.list().unwrap();
+    assert_eq!(listing.entries.len(), 1);
+    assert_eq!(listing.entries[0].info.id, taken.info.id);
+    assert_eq!(scene.in_the_store("journal").len(), 1);
+
+    // With the note as it was written, the next opening settles it as
+    // for a taking that was cut off after the copy was safe: the entry
+    // is kept and marked. More caution than was needed, and nothing is
+    // lost by it.
+    let (name, bytes) = note.unwrap();
+    fs::remove_dir_all(&name).unwrap();
+    fs::write(&name, bytes).unwrap();
+    drop(quarantine);
+    let (quarantine, recovered) = scene.open();
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].outcome, Outcome::Marked);
+    assert_eq!(recovered[0].id, taken.info.id);
+    assert_eq!(quarantine.list().unwrap().entries.len(), 1);
+    assert!(
+        quarantine
+            .attached(&taken.info.id, CUT_OFF)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(scene.in_the_store("journal"), Vec::<String>::new());
+}
+
+#[test]
 fn a_program_that_works_by_paths_does_not_get_into_a_quarantine_that_keeps_to_itself() {
     let scene = Scene::new();
     let (quarantine, _) = scene.open();
