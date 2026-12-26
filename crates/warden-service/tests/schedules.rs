@@ -143,6 +143,9 @@ impl Service {
     /// The same service after it was stopped and started: a new one
     /// with the same folder, the same stand-in and the same clock.
     fn started_again(&mut self) {
+        // Stopped first: a service that has ended has let go of what
+        // it held, the folder of its quarantine among it.
+        self.server.stop();
         let (server, log) = server_by_the_clock(
             scanner(),
             Config::installed(),

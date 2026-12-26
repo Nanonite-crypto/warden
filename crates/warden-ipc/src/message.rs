@@ -132,6 +132,33 @@
 //! nobody else: a path that an administrator wrote can name a folder
 //! that a user may not see. A schedule is not changed. It is taken
 //! back, and another is set.
+//!
+//! # The quarantine
+//!
+//! `quarantine_add` has the service take a file into the quarantine
+//! that it keeps for the whole computer, `quarantine_list` asks for
+//! its entries, and `quarantine_info` for one of them.
+//!
+//! ```text
+//!   quarantine_add 13:          -->
+//!     C:\Users\me\x.exe
+//!                              <--    quarantined 13: the entry; so
+//!                                     many other names lead to the
+//!                                     content still
+//!   quarantine_list 14         -->
+//!                              <--    quarantine_part 14: entries
+//!                              <--    quarantine_list 14: how many
+//!                                     there were; what is to be known
+//! ```
+//!
+//! The file is opened with the caller's own rights, for reading and
+//! for deleting, and a file that the caller could not delete is not
+//! taken for that caller. A caller is told of the entries that it
+//! asked for itself without an administrator's rights, and a caller
+//! with them of every entry, with who asked and where the file really
+//! was. Asked about an entry that is not its to know of, the service
+//! answers as for an entry that is not there. A refusal has a code of
+//! its own for each reason: see [`ErrorCode`].
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -173,7 +200,11 @@ pub const PART_BYTES: usize = 256 * 1024;
 ///
 /// Version 5 has the scans on a schedule: setting one, taking one back,
 /// and the schedules. `status` says how many there are.
-pub const PROTOCOL: u32 = 5;
+///
+/// Version 6 has the quarantine that the service keeps for the whole
+/// computer: taking a file, the list, and one entry, with the codes of
+/// its refusals.
+pub const PROTOCOL: u32 = 6;
 
 /// What a caller sends.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -284,6 +315,36 @@ pub enum ClientMessage {
     Schedules {
         /// The caller's number for this request.
         id: u64,
+    },
+    /// Take this file into the quarantine that the service keeps for
+    /// the whole computer. The file is opened with the caller's own
+    /// rights, and has to be one that the caller could delete.
+    QuarantineAdd {
+        /// The caller's number for this request.
+        id: u64,
+        /// The file, as a full path.
+        path: String,
+        /// The guards that the caller waves the file past.
+        #[serde(default, skip_serializing_if = "Past::is_none")]
+        past: Past,
+        /// Anything a person said about why.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
+    /// The entries of the quarantine that are this caller's to know of,
+    /// the oldest first.
+    QuarantineList {
+        /// The caller's number for this request.
+        id: u64,
+    },
+    /// One entry of the quarantine, by its identifier or the beginning
+    /// of it.
+    QuarantineInfo {
+        /// The caller's number for this request.
+        id: u64,
+        /// The identifier, or as much of it as names one entry among
+        /// those that are this caller's to know of.
+        entry: String,
     },
     /// How the service is doing.
     Status {
@@ -447,6 +508,45 @@ pub enum ServerMessage {
         /// The answer.
         #[serde(flatten)]
         status: Status,
+    },
+    /// A file was taken into the quarantine: the answer to
+    /// `quarantine_add`.
+    Quarantined {
+        /// The request this answers.
+        id: u64,
+        /// The entry, and what else there is to say about the taking.
+        #[serde(flatten)]
+        taken: Taken,
+    },
+    /// Entries of the quarantine, the oldest first: sent before
+    /// `quarantine_list`, as many times as the entries need.
+    QuarantinePart {
+        /// The request this is about.
+        id: u64,
+        /// The entries.
+        entries: Vec<Quarantined>,
+    },
+    /// The end of the answer to `quarantine_list`: its entries came
+    /// before it, in `quarantine_part` messages.
+    QuarantineList {
+        /// The request this answers.
+        id: u64,
+        /// How many entries were sent.
+        entries: u64,
+        /// What is to be known about the quarantine, a sentence for
+        /// each thing, as far as it is the caller's to know: an entry
+        /// that cannot be read, for one. Empty if all is as it should
+        /// be.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        notes: Vec<String>,
+    },
+    /// The answer to `quarantine_info`.
+    QuarantineInfo {
+        /// The request this answers.
+        id: u64,
+        /// The entry.
+        #[serde(flatten)]
+        entry: Quarantined,
     },
     /// A request could not be carried out. The last message about it.
     Error {
@@ -1219,6 +1319,88 @@ pub struct Schedules {
     pub notes: Vec<String>,
 }
 
+/// The guards of the quarantine that a caller waves a file past. A
+/// guard leaves a file where it is that the computer may not start
+/// without, and each has a word of its own that takes a file past it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Past {
+    /// Past the guard for files that are part of the operating system.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub system_files: bool,
+    /// Past the guard for drivers that Windows loads while it starts.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub boot_drivers: bool,
+}
+
+impl Past {
+    /// Whether the file is waved past no guard.
+    #[must_use]
+    pub fn is_none(&self) -> bool {
+        !self.system_files && !self.boot_drivers
+    }
+}
+
+/// An entry of the quarantine that the service keeps for the whole
+/// computer, as far as it is the caller's to know.
+///
+/// A caller is told of the entries that it asked for itself, without an
+/// administrator's rights. A caller with an administrator's rights is
+/// told of every entry, and of each who asked for it and where the file
+/// really was.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Quarantined {
+    /// The entry's identifier: sixteen hexadecimal digits.
+    pub entry: String,
+    /// What the file was called: the path by which it was named when
+    /// it was taken.
+    pub path: String,
+    /// When it was taken, in UTC.
+    pub taken: String,
+    /// The size of the file, in bytes.
+    pub size: u64,
+    /// SHA-256 of the file, in lowercase hexadecimal.
+    pub sha256: String,
+    /// What a person said about why, if anything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// Whether the taking was cut off after the copy was safe, by the
+    /// end of the service or of the power. The file may then still be
+    /// at its place: the service does not go and look.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cut_off: bool,
+    /// How many other names led to the content when it was taken, and
+    /// lead to it still unless somebody removed them: the file was one
+    /// with more names than the one that was given.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub other_names: u64,
+    /// Who asked for it. For a caller with an administrator's rights.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_by: Option<Identity>,
+    /// Where the file really was, as the system said of the open file.
+    /// For a caller with an administrator's rights.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
+    /// What else is to be known about the entry, a sentence for each
+    /// thing: what the file's file system did not have to keep, for
+    /// one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+}
+
+/// A file that was taken into the quarantine just now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Taken {
+    /// The entry that it is now.
+    #[serde(flatten)]
+    pub entry: Quarantined,
+    /// The other names that lead to the content still, as far as the
+    /// system named them. For a caller with an administrator's rights:
+    /// such a name can lie in a folder that a user may not read, so a
+    /// user is told how many there are, in the entry, and not which.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<String>,
+}
+
 /// The kinds of failure a request can end in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1254,6 +1436,39 @@ pub enum ErrorCode {
     Unavailable,
     /// A mistake in the service.
     Internal,
+    /// The quarantine: the caller's own rights did not reach. The
+    /// system does not let this caller open the file for reading and
+    /// for deleting, and the service opens it with no other rights.
+    NotWithTheseRights,
+    /// The quarantine: a guard left the file where it is. The message
+    /// says which guard, and which word takes a file past it.
+    LeftByAGuard,
+    /// The quarantine: another program holds the file so that it
+    /// cannot be opened to be taken, or a program uses it and the
+    /// system does not let it go. The file is where it was.
+    InUse,
+    /// The quarantine: the file is on another computer. The service
+    /// takes files of this computer.
+    OnAnotherComputer,
+    /// The quarantine: the file lies on a medium that can only be
+    /// read, a disc or its image, so it cannot be removed from it.
+    ReadOnlyMedium,
+    /// The quarantine: the file is larger than the largest that is
+    /// taken.
+    TooLarge,
+    /// The quarantine: taking the file would leave the disk that the
+    /// quarantine is on with less room than is kept free.
+    NoRoom,
+    /// The quarantine: the caller, or the users of the computer
+    /// together, have as much in the quarantine as they may. An
+    /// administrator can remove entries.
+    OverALimit,
+    /// The quarantine: the file was not taken, for a reason that the
+    /// message says and that no other code names: the system did not
+    /// say where the file is or what it is, or it answered the removal
+    /// with something of its own, as for a drive that was taken out.
+    /// The file is where it was, and nothing is in the quarantine.
+    NotTaken,
 }
 
 impl ErrorCode {
@@ -1270,6 +1485,15 @@ impl ErrorCode {
             Self::NeedsAdministrator => "needs_administrator",
             Self::Unavailable => "unavailable",
             Self::Internal => "internal",
+            Self::NotWithTheseRights => "not_with_these_rights",
+            Self::LeftByAGuard => "left_by_a_guard",
+            Self::InUse => "in_use",
+            Self::OnAnotherComputer => "on_another_computer",
+            Self::ReadOnlyMedium => "read_only_medium",
+            Self::TooLarge => "too_large",
+            Self::NoRoom => "no_room",
+            Self::OverALimit => "over_a_limit",
+            Self::NotTaken => "not_taken",
         }
     }
 }
@@ -2134,7 +2358,6 @@ mod tests {
     /// What the messages of version 5 look like on the wire.
     #[test]
     fn the_schedules_travel_under_the_names_the_document_gives() {
-        assert_eq!(PROTOCOL, 5);
         assert_eq!(
             serde_json::to_value(ClientMessage::Schedule {
                 id: 11,
@@ -2470,6 +2693,154 @@ mod tests {
             ErrorCode::Internal,
         ] {
             assert_eq!(serde_json::to_value(code).unwrap(), json!(code.as_str()));
+        }
+    }
+
+    /// What the messages of version 6 look like on the wire.
+    #[test]
+    fn the_quarantine_travels_under_the_names_the_document_gives() {
+        assert_eq!(PROTOCOL, 6);
+        assert_eq!(
+            serde_json::to_value(ClientMessage::QuarantineAdd {
+                id: 13,
+                path: "C:\\Users\\me\\x.exe".to_owned(),
+                past: Past::default(),
+                note: None,
+            })
+            .unwrap(),
+            json!({"type": "quarantine_add", "id": 13, "path": "C:\\Users\\me\\x.exe"})
+        );
+        assert_eq!(
+            serde_json::to_value(ClientMessage::QuarantineAdd {
+                id: 13,
+                path: "/home/me/x".to_owned(),
+                past: Past {
+                    system_files: false,
+                    boot_drivers: true,
+                },
+                note: Some("a false alarm".to_owned()),
+            })
+            .unwrap(),
+            json!({
+                "type": "quarantine_add", "id": 13, "path": "/home/me/x",
+                "past": {"boot_drivers": true}, "note": "a false alarm"
+            })
+        );
+        // A request without the words that came later is read as one
+        // that waves a file past nothing.
+        assert_eq!(
+            serde_json::from_value::<ClientMessage>(
+                json!({"type": "quarantine_add", "id": 1, "path": "/x"})
+            )
+            .unwrap(),
+            ClientMessage::QuarantineAdd {
+                id: 1,
+                path: "/x".to_owned(),
+                past: Past::default(),
+                note: None,
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(ClientMessage::QuarantineList { id: 14 }).unwrap(),
+            json!({"type": "quarantine_list", "id": 14})
+        );
+        assert_eq!(
+            serde_json::to_value(ClientMessage::QuarantineInfo {
+                id: 15,
+                entry: "0123abcd".to_owned(),
+            })
+            .unwrap(),
+            json!({"type": "quarantine_info", "id": 15, "entry": "0123abcd"})
+        );
+
+        // What a user is told of an entry, and what an administrator is.
+        let users = Quarantined {
+            entry: "0123456789abcdef".to_owned(),
+            path: "C:\\Users\\me\\x.exe".to_owned(),
+            taken: "2026-12-26T09:00:00Z".to_owned(),
+            size: 7,
+            sha256: "ab".repeat(32),
+            note: None,
+            cut_off: false,
+            other_names: 0,
+            asked_by: None,
+            place: None,
+            notes: Vec::new(),
+        };
+        assert_eq!(
+            serde_json::to_value(ServerMessage::QuarantineInfo {
+                id: 15,
+                entry: users.clone(),
+            })
+            .unwrap(),
+            json!({
+                "type": "quarantine_info", "id": 15,
+                "entry": "0123456789abcdef", "path": "C:\\Users\\me\\x.exe",
+                "taken": "2026-12-26T09:00:00Z", "size": 7, "sha256": "ab".repeat(32)
+            })
+        );
+        let administrators = Quarantined {
+            cut_off: true,
+            other_names: 2,
+            asked_by: Some(Identity {
+                user: "S-1-5-21-1-2-3-1001".to_owned(),
+                administrator: false,
+            }),
+            place: Some("D:\\real\\x.exe".to_owned()),
+            notes: vec!["its file system keeps no access rights".to_owned()],
+            ..users.clone()
+        };
+        assert_eq!(
+            serde_json::to_value(ServerMessage::Quarantined {
+                id: 13,
+                taken: Taken {
+                    entry: administrators.clone(),
+                    names: vec!["D:\\other\\y.exe".to_owned()],
+                },
+            })
+            .unwrap(),
+            json!({
+                "type": "quarantined", "id": 13,
+                "entry": "0123456789abcdef", "path": "C:\\Users\\me\\x.exe",
+                "taken": "2026-12-26T09:00:00Z", "size": 7, "sha256": "ab".repeat(32),
+                "cut_off": true, "other_names": 2,
+                "asked_by": {"user": "S-1-5-21-1-2-3-1001", "administrator": false},
+                "place": "D:\\real\\x.exe",
+                "notes": ["its file system keeps no access rights"],
+                "names": ["D:\\other\\y.exe"]
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(ServerMessage::QuarantinePart {
+                id: 14,
+                entries: vec![users],
+            })
+            .unwrap()["type"],
+            json!("quarantine_part")
+        );
+        assert_eq!(
+            serde_json::to_value(ServerMessage::QuarantineList {
+                id: 14,
+                entries: 1,
+                notes: Vec::new(),
+            })
+            .unwrap(),
+            json!({"type": "quarantine_list", "id": 14, "entries": 1})
+        );
+        // And the codes of its refusals.
+        for (code, name) in [
+            (ErrorCode::NotWithTheseRights, "not_with_these_rights"),
+            (ErrorCode::LeftByAGuard, "left_by_a_guard"),
+            (ErrorCode::InUse, "in_use"),
+            (ErrorCode::OnAnotherComputer, "on_another_computer"),
+            (ErrorCode::ReadOnlyMedium, "read_only_medium"),
+            (ErrorCode::TooLarge, "too_large"),
+            (ErrorCode::NoRoom, "no_room"),
+            (ErrorCode::OverALimit, "over_a_limit"),
+            (ErrorCode::NotTaken, "not_taken"),
+        ] {
+            assert_eq!(code.as_str(), name);
+            assert_eq!(serde_json::to_value(code).unwrap(), json!(name));
         }
     }
 }

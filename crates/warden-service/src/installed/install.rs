@@ -425,7 +425,26 @@ pub fn uninstall(state_too: bool) -> Result<Removed, InstallError> {
             continue;
         }
         match folders::examine(folder, kind) {
-            Ok(Ok(())) => clear(folder, &files, &mut left),
+            Ok(Ok(())) => {
+                // The quarantine goes with the state if it holds
+                // nothing. One that holds entries stays, and so does
+                // the folder around it: what is in it are people's
+                // files.
+                if matches!(kind, Kind::State) {
+                    let store = folder.join(crate::quarantine::FOLDER);
+                    match crate::quarantine::remove_if_empty(&store) {
+                        Ok(true) => {}
+                        Ok(false) => left.push((
+                            store,
+                            "the quarantine holds entries, and files that were taken are not \
+                             removed with the service"
+                                .to_owned(),
+                        )),
+                        Err(error) => left.push((store, error.to_string())),
+                    }
+                }
+                clear(folder, &files, &mut left);
+            }
             Ok(Err(why)) => left.push((
                 folder.clone(),
                 format!("it is not Warden's to remove: {why}"),

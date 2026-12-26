@@ -1133,6 +1133,15 @@ fn services(machine: &Variables, survey: &mut Survey) {
     }
 }
 
+/// The drivers that Windows loads while it starts, and what could not be
+/// read of the services: see [`crate::boot_drivers_here`].
+pub(crate) fn boot_drivers() -> (Vec<crate::BootDriver>, Vec<String>) {
+    let mut survey = Survey::default();
+    let machine = process_variables().of_the_machine();
+    services(&machine, &mut survey);
+    (survey.boot_drivers(), survey.problems)
+}
+
 /// Reads a service from its key in the registry. In full, with the whole
 /// key and the access rights, or just enough to tell what it starts.
 /// Nothing if there is no such key, or if the key is not a service's: a

@@ -21,6 +21,9 @@ use std::time::UNIX_EPOCH;
 
 use warden_engine::places::OfTheSystem;
 
+mod taking;
+pub(super) use taking::room_of;
+
 use super::{
     Entry, Kind, Listed, Listing, Named, NotOpened, NotStarted, Place, Places, Started, System,
     Tree, Unopened,

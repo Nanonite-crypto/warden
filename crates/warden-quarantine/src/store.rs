@@ -113,6 +113,13 @@ pub enum QuarantineError {
         /// The folder.
         dir: String,
     },
+    /// Another program has the folder open as its quarantine: said by
+    /// [`Quarantine::open_keeping_to_itself`], which does not wait.
+    #[error("the quarantine in {dir} is held by another program at this moment")]
+    HeldByAnother {
+        /// The folder.
+        dir: String,
+    },
     /// The file that was handed over open could not be removed, so it was
     /// not quarantined, see [`Quarantine::add_handed`].
     #[error("{path} could not be removed, so it was not quarantined: {why}")]
@@ -451,16 +458,27 @@ impl Quarantine {
             use std::os::unix::fs::OpenOptionsExt;
             lock.mode(0o600);
         }
-        let lock = lock
-            .open(dir.join("lock"))
-            .and_then(|file| {
-                file.lock()?;
-                Ok(file)
-            })
-            .map_err(failed(format!(
-                "cannot lock the quarantine in {}",
-                dir.display()
-            )))?;
+        let cannot_lock = || format!("cannot lock the quarantine in {}", dir.display());
+        let lock = lock.open(dir.join("lock")).map_err(failed(cannot_lock()))?;
+        if keeps_to_itself {
+            // A program that keeps a quarantine for others is the only
+            // one that opens its folder, and holds it for as long as it
+            // runs. If another has it, waiting would be waiting for
+            // that program's end.
+            match lock.try_lock() {
+                Ok(()) => {}
+                Err(fs::TryLockError::WouldBlock) => {
+                    return Err(QuarantineError::HeldByAnother {
+                        dir: dir.display().to_string(),
+                    });
+                }
+                Err(fs::TryLockError::Error(error)) => {
+                    return Err(failed(cannot_lock())(error));
+                }
+            }
+        } else {
+            lock.lock().map_err(failed(cannot_lock()))?;
+        }
         // Once more with the lock held: whoever keeps the folder through
         // handles may have marked it while this program waited.
         if !keeps_to_itself && mark.exists() {
@@ -904,6 +922,47 @@ impl Quarantine {
             info,
             file: entry_file,
         })
+    }
+
+    /// The entry with the identifier `id`, which is one in full. No
+    /// other entry is read for it, so this is what a program asks that
+    /// knows its entries and may not show every one to whoever asks:
+    /// [`find`](Self::find) takes the beginning of an identifier, and
+    /// answers for all entries.
+    ///
+    /// # Errors
+    ///
+    /// Fails if there is no such entry, or if its file cannot be used.
+    pub fn entry(&self, id: &str) -> Result<Entry, QuarantineError> {
+        if !is_whole_id(id) {
+            return Err(QuarantineError::NotFound(id.to_owned()));
+        }
+        let file = self.entry_path(id);
+        let mut open = match File::open(&file) {
+            Ok(open) => open,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(QuarantineError::NotFound(id.to_owned()));
+            }
+            Err(error) => {
+                return Err(QuarantineError::Damaged {
+                    file: file.display().to_string(),
+                    problem: Problem::Io(error),
+                });
+            }
+        };
+        match format::read_info(&mut open) {
+            Ok(info) if info.id == id => Ok(Entry { info, file }),
+            Ok(_) => Err(QuarantineError::Damaged {
+                file: file.display().to_string(),
+                problem: Problem::Io(io::Error::other(
+                    "its name is not the identifier in its record",
+                )),
+            }),
+            Err(problem) => Err(QuarantineError::Damaged {
+                file: file.display().to_string(),
+                problem,
+            }),
+        }
     }
 
     /// Refuses, for a quarantine that keeps to itself: taking a file by

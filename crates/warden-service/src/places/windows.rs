@@ -158,6 +158,9 @@ use super::{
 use crate::win::{Local, is_well_known, known_folder, sid_text, wide};
 use warden_engine::tree::content_is_elsewhere;
 
+mod taking;
+pub(super) use taking::{Taking, room_of};
+
 /// What the name of a volume begins with, in the form that has no drive
 /// letter in it.
 const VOLUME: &str = r"\\?\Volume{";
@@ -1062,6 +1065,31 @@ fn in_the_layer_below(
     options: u32,
     how_the_name_is_read: u32,
 ) -> Result<(File, NTSTATUS), NTSTATUS> {
+    // Everybody may go on doing everything with what is opened: a
+    // question about a folder and a scan's reading keep nobody out.
+    in_the_layer_below_sharing(
+        from,
+        name,
+        access,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        options,
+        how_the_name_is_read,
+    )
+}
+
+/// [`in_the_layer_below`], with what other programs may go on doing
+/// with what is opened said by the caller: `share`. For the one
+/// opening that keeps others out, which is that of a file that is to
+/// be taken: see [`taking`]. `from` can also be a file that is open,
+/// and `name` the name of a stream of it, which begins with a colon.
+fn in_the_layer_below_sharing(
+    from: HANDLE,
+    name: &[u16],
+    access: u32,
+    share: u32,
+    options: u32,
+    how_the_name_is_read: u32,
+) -> Result<(File, NTSTATUS), NTSTATUS> {
     let Ok(bytes) = u16::try_from(name.len() * 2) else {
         // Longer than the layer takes a name: no such name is there.
         return Err(STATUS_OBJECT_NAME_NOT_FOUND);
@@ -1105,7 +1133,7 @@ fn in_the_layer_below(
             &raw mut how_it_went,
             ptr::null(),
             0,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            share,
             FILE_OPEN,
             options,
             ptr::null(),
@@ -1873,34 +1901,39 @@ impl System for Windows {
     }
 
     fn written(&self, place: &Place) -> String {
-        let names = place.names.join("\\");
-        let volume = wide(&place.volume);
-        let mut letters = [0_u16; 512];
-        let mut length = 0;
-        // SAFETY: `volume` ends in a zero and lives through the call.
-        // `letters` is writable for the length that is given with it,
-        // in units, and `length` is a place for one number.
-        let asked = unsafe {
-            GetVolumePathNamesForVolumeNameW(
-                volume.as_ptr(),
-                letters.as_mut_ptr(),
-                letters.len() as u32,
-                &raw mut length,
-            )
-        };
-        // The answer is one path after another, each ended by a zero:
-        // the first is the one that is shown.
-        let first = letters
-            .iter()
-            .position(|&unit| unit == 0)
-            .unwrap_or(letters.len());
-        if asked != 0 && first > 0 {
-            let root = String::from_utf16_lossy(&letters[..first]);
-            return format!("{root}{names}");
-        }
-        // A volume without a drive letter is written by its own name.
-        format!("{}{names}", place.volume)
+        written_of(place)
     }
+}
+
+/// `place` as it is written for a person: see [`System::written`].
+fn written_of(place: &Place) -> String {
+    let names = place.names.join("\\");
+    let volume = wide(&place.volume);
+    let mut letters = [0_u16; 512];
+    let mut length = 0;
+    // SAFETY: `volume` ends in a zero and lives through the call.
+    // `letters` is writable for the length that is given with it,
+    // in units, and `length` is a place for one number.
+    let asked = unsafe {
+        GetVolumePathNamesForVolumeNameW(
+            volume.as_ptr(),
+            letters.as_mut_ptr(),
+            letters.len() as u32,
+            &raw mut length,
+        )
+    };
+    // The answer is one path after another, each ended by a zero:
+    // the first is the one that is shown.
+    let first = letters
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(letters.len());
+    if asked != 0 && first > 0 {
+        let root = String::from_utf16_lossy(&letters[..first]);
+        return format!("{root}{names}");
+    }
+    // A volume without a drive letter is written by its own name.
+    format!("{}{names}", place.volume)
 }
 
 #[cfg(test)]

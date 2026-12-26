@@ -40,6 +40,11 @@ const EXIT_ERROR: u8 = 2;
 /// all that it came to is left out there: not a clean result, and not
 /// a finding.
 const EXIT_NOTHING_SCANNED: u8 = 3;
+/// Exit code for a file that the service took into its quarantine and
+/// that has more names than the one that was given: the name is gone,
+/// and the content is still on the disk under the others. Done as
+/// asked, and not what "quarantined" usually means.
+const EXIT_OTHER_NAMES: u8 = 4;
 
 #[derive(Debug, Parser)]
 #[command(

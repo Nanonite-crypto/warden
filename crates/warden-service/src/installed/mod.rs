@@ -293,9 +293,16 @@ fn as_the_manager_runs_it(running: &control::Running) -> Result<(), u32> {
     // what is read from it is what one of them put there. The service
     // keeps the look at a file: its notes on its schedules are read
     // again while it runs, if they could not be read now.
+    // The guards of the quarantine: a file that the computer may not
+    // start without stays where it is.
+    let guards = crate::quarantine::guards::of_this_computer().map_err(|error| {
+        say(&format!("cannot start: {error}"));
+        exit::SCANNER
+    })?;
     let server = Arc::new(
         Server::new(scanner, Config::installed(), Box::new(say.clone()))
             .counting_on(way)
+            .guarded_by(guards)
             .keeping_closed_state_in(&layout.state, Arc::new(closed)),
     );
     let listener = Listener::bind_for(&endpoint, Callers::Users).map_err(|error| {

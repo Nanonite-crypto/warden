@@ -17,8 +17,8 @@ use serde_json::Value;
 
 use crate::connection::{Connection, Error};
 use crate::message::{
-    ClientMessage, ErrorCode, Exclusions, History, PROTOCOL, Progress, Record, ReportList,
-    Schedules, ServerMessage, Setting, Settings, Status, ToScan,
+    ClientMessage, ErrorCode, Exclusions, History, PROTOCOL, Past, Progress, Quarantined, Record,
+    ReportList, Schedules, ServerMessage, Setting, Settings, Status, Taken, ToScan,
 };
 use crate::schedule::{Days, TimeOfDay};
 
@@ -459,6 +459,99 @@ impl<S: Read + Write> Client<S> {
         }
     }
 
+    /// Has the service take the file at `path`, which is a full path,
+    /// into the quarantine that it keeps for the whole computer. The
+    /// service opens the file with this caller's rights, so it has to
+    /// be one that the caller could delete. `past` names the guards
+    /// that the file is waved past, and `note` is what a person said
+    /// about why.
+    ///
+    /// # Errors
+    ///
+    /// If the connection fails, or the service refuses: each reason
+    /// has a code of its own, see [`ErrorCode`].
+    pub fn quarantine_add(
+        &mut self,
+        path: String,
+        past: Past,
+        note: Option<String>,
+    ) -> Result<Taken, ClientError> {
+        let id = self.next_id();
+        self.connection.send(&ClientMessage::QuarantineAdd {
+            id,
+            path,
+            past,
+            note,
+        })?;
+        match self.answer(id)? {
+            ServerMessage::Quarantined { taken, .. } => Ok(taken),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    /// The entries of the service's quarantine that are this caller's
+    /// to know of, the oldest first, and what is to be known about the
+    /// quarantine itself.
+    ///
+    /// # Errors
+    ///
+    /// If the connection fails, or the service refuses.
+    pub fn quarantine_list(&mut self) -> Result<(Vec<Quarantined>, Vec<String>), ClientError> {
+        let id = self.next_id();
+        self.connection
+            .send(&ClientMessage::QuarantineList { id })?;
+        let mut all = Vec::new();
+        loop {
+            let message = self.connection.receive::<ServerMessage>()?;
+            match message {
+                ServerMessage::QuarantinePart { id: about, entries } if about == id => {
+                    all.extend(entries);
+                }
+                ServerMessage::QuarantineList {
+                    id: about,
+                    entries,
+                    notes,
+                } if about == id => {
+                    // What was counted is what was sent: an answer
+                    // that lost a part is not shown as the whole list.
+                    if entries != all.len() as u64 {
+                        return Err(ClientError::Unexpected(format!(
+                            "a list of the quarantine that says it has {entries} entries and \
+                             brought {}",
+                            all.len()
+                        )));
+                    }
+                    return Ok((all, notes));
+                }
+                ServerMessage::Error {
+                    id: about,
+                    code,
+                    message,
+                } if about == id || about == 0 => {
+                    return Err(ClientError::Service { code, message });
+                }
+                other => return Err(unexpected(&other)),
+            }
+        }
+    }
+
+    /// One entry of the service's quarantine, by its identifier or the
+    /// beginning of it.
+    ///
+    /// # Errors
+    ///
+    /// If the connection fails, or the service refuses: no entry that
+    /// is this caller's to know of begins so, or more than one does.
+    pub fn quarantine_info(&mut self, entry: String) -> Result<Quarantined, ClientError> {
+        let id = self.next_id();
+        self.connection
+            .send(&ClientMessage::QuarantineInfo { id, entry })?;
+        match self.answer(id)? {
+            ServerMessage::QuarantineInfo { entry, .. } => Ok(entry),
+            other => Err(unexpected(&other)),
+        }
+    }
+
     /// The one answer to a request that has one. An `error` becomes an
     /// error, and an answer to another request too.
     fn answer(&mut self, id: u64) -> Result<ServerMessage, ClientError> {
@@ -479,6 +572,8 @@ impl<S: Read + Write> Client<S> {
             | ServerMessage::History { id: about, .. }
             | ServerMessage::Exclusions { id: about, .. }
             | ServerMessage::Schedules { id: about, .. }
+            | ServerMessage::Quarantined { id: about, .. }
+            | ServerMessage::QuarantineInfo { id: about, .. }
                 if *about == id =>
             {
                 Ok(message)
@@ -540,6 +635,10 @@ fn unexpected(message: &ServerMessage) -> ClientError {
         ServerMessage::History { .. } => "history",
         ServerMessage::Exclusions { .. } => "exclusions",
         ServerMessage::Schedules { .. } => "schedules",
+        ServerMessage::Quarantined { .. } => "quarantined",
+        ServerMessage::QuarantinePart { .. } => "quarantine_part",
+        ServerMessage::QuarantineList { .. } => "quarantine_list",
+        ServerMessage::QuarantineInfo { .. } => "quarantine_info",
         ServerMessage::Error { .. } => "error",
     };
     ClientError::Unexpected(format!("a message of the kind {kind:?}"))

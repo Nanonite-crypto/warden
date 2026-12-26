@@ -453,6 +453,63 @@ fn a_program_that_works_by_paths_does_not_get_into_a_quarantine_that_keeps_to_it
 }
 
 #[test]
+fn a_quarantine_that_keeps_to_itself_does_not_wait_for_another_program_that_has_its_folder() {
+    let scene = Scene::new();
+    let (first, _) = scene.open();
+    let second = Quarantine::open_keeping_to_itself(scene.store()).unwrap_err();
+    assert!(
+        matches!(second, QuarantineError::HeldByAnother { .. }),
+        "{second:?}"
+    );
+    assert!(
+        second
+            .to_string()
+            .ends_with("is held by another program at this moment"),
+        "{second}"
+    );
+    drop(first);
+    let (again, recovered) = scene.open();
+    assert!(recovered.is_empty());
+    assert!(again.keeps_to_itself());
+}
+
+#[test]
+fn an_entry_is_read_by_its_whole_identifier_and_by_nothing_less() {
+    let scene = Scene::new();
+    let (quarantine, _) = scene.open();
+    let path = scene.file("one.bin");
+    fs::write(&path, content(9, 333)).unwrap();
+    let mut open = fs::File::open(&path).unwrap();
+    let entry = quarantine
+        .add_handed(handed(&mut open, &path), &mut removing(&path))
+        .unwrap();
+    let id = entry.info.id.clone();
+    assert_eq!(quarantine.entry(&id).unwrap(), entry);
+    // The beginning of an identifier names nothing here, and neither
+    // does anything that is no identifier.
+    for none in [
+        &id[..8],
+        "",
+        "../../lock",
+        "0123456789abcdeg",
+        &id.to_uppercase(),
+    ] {
+        let missing = quarantine.entry(none).unwrap_err();
+        assert!(
+            matches!(missing, QuarantineError::NotFound(_)),
+            "{none:?}: {missing:?}"
+        );
+    }
+    // An entry file that cannot be used is said to be that.
+    fs::write(&entry.file, b"not an entry").unwrap();
+    let damaged = quarantine.entry(&id).unwrap_err();
+    assert!(
+        matches!(damaged, QuarantineError::Damaged { .. }),
+        "{damaged:?}"
+    );
+}
+
+#[test]
 fn a_note_of_an_operation_by_a_path_is_kept_and_nothing_at_its_place_is_touched() {
     // A folder that was a quarantine of the other kind, with an
     // operation that was cut off after its copy was safe: the program

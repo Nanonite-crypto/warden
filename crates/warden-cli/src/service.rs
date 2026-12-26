@@ -58,14 +58,14 @@ use clap::{Args, Subcommand};
 use warden_engine::{Progress, REPORT_SCHEMA, ScanObserver, ScanReport};
 use warden_ipc::transport::nobody_listens;
 use warden_ipc::{
-    Asked, By, Client, ClientError, Days, Ending, Endpoint, ErrorCode, Exclusion, PassedOver,
-    PastScan, RunEnd, Runs, ScanEvent, Scheduled, Setting, Settings, Stands, Stream, TimeOfDay,
-    ToScan,
+    Asked, By, Client, ClientError, Days, Ending, Endpoint, ErrorCode, Exclusion, PassedOver, Past,
+    PastScan, Quarantined, RunEnd, Runs, ScanEvent, Scheduled, Setting, Settings, Stands, Stream,
+    TimeOfDay, ToScan,
 };
 
-use crate::render::{self, ProgressLine, shown};
+use crate::render::{self, ProgressLine, group_digits, shown};
 use crate::scan::cancel_on_ctrl_c;
-use crate::{EXIT_FOUND, EXIT_NOTHING_SCANNED};
+use crate::{EXIT_ERROR, EXIT_FOUND, EXIT_NOTHING_SCANNED, EXIT_OTHER_NAMES};
 
 /// What this program calls itself when it says `hello`.
 const CALLER: &str = concat!("warden ", env!("CARGO_PKG_VERSION"));
@@ -136,6 +136,19 @@ pub enum ServiceCommand {
     /// taking one back take an administrator's rights. A schedule is
     /// not changed: take it back, and set another.
     Schedules(SchedulesArgs),
+
+    /// Have the service take a file into the quarantine that it keeps
+    /// for the whole computer (`add`), or show its entries (`list`,
+    /// `info`)
+    ///
+    /// The service opens the file with the rights of whoever asks, so
+    /// it takes a file that this user could delete, and no other. An
+    /// entry is shown to the user who asked for it, and to a terminal
+    /// with administrator rights, which is shown every entry. Putting
+    /// a file back is for an administrator and is not built yet. Your
+    /// own quarantine, which `warden quarantine` keeps in a folder of
+    /// yours, is another one and stays as it is.
+    Quarantine(QuarantineArgs),
 
     /// Install the service for all users of this computer (Windows,
     /// with an administrator's rights)
@@ -350,6 +363,62 @@ enum ExclusionsChange {
 }
 
 #[derive(Debug, Args)]
+pub struct QuarantineArgs {
+    #[command(subcommand)]
+    what: QuarantineCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum QuarantineCommand {
+    /// Take files into the service's quarantine
+    ///
+    /// Each file is gone from its place afterwards and lies in the
+    /// quarantine in a form that cannot be run. A file that has more
+    /// names than the one given keeps the others, and the command says
+    /// so and ends with the exit code 4.
+    Add {
+        /// The files
+        #[arg(value_name = "FILE", required = true)]
+        files: Vec<PathBuf>,
+
+        /// Anything about why, kept with the entries
+        #[arg(long, value_name = "TEXT")]
+        reason: Option<String>,
+
+        /// Take a file even if it is part of the operating system, by
+        /// its signature. Without such a file the system may not start
+        #[arg(long)]
+        even_if_signed_by_windows: bool,
+
+        /// Take a file even if Windows loads it as a driver while it
+        /// starts. Without such a file Windows may not start
+        #[arg(long)]
+        even_if_loaded_at_boot: bool,
+
+        #[command(flatten)]
+        to: ToTheList,
+    },
+
+    /// Show the entries of the service's quarantine that are yours to
+    /// see: those that you asked for, or all of them in a terminal
+    /// with administrator rights
+    List {
+        #[command(flatten)]
+        to: ToTheList,
+    },
+
+    /// Show one entry, by its identifier or the beginning of it
+    Info {
+        /// The entry
+        #[arg(value_name = "ENTRY")]
+        entry: String,
+
+        #[command(flatten)]
+        to: ToTheList,
+    },
+}
+
+#[derive(Debug, Args)]
 #[command(args_conflicts_with_subcommands = true)]
 pub struct SchedulesArgs {
     #[command(subcommand)]
@@ -411,6 +480,7 @@ pub fn run(command: &ServiceCommand) -> anyhow::Result<ExitCode> {
         ServiceCommand::History(args) => history(args),
         ServiceCommand::Exclusions(args) => exclusions(args),
         ServiceCommand::Schedules(args) => schedules(args),
+        ServiceCommand::Quarantine(args) => quarantine(args),
         ServiceCommand::Install(args) => install(args),
         ServiceCommand::Uninstall(args) => uninstall(args),
     }
@@ -1297,6 +1367,237 @@ fn exclusions(args: &ExclusionsArgs) -> anyhow::Result<ExitCode> {
     }
     notes(&list.notes)?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// A file's path as the service's quarantine takes it: a full path, as
+/// text, that still names the file itself.
+///
+/// A path with `..` in it is followed here, where it means what the
+/// user meant, as for a scan. But only as far as the folder: the last
+/// name is left as it was written, so that a link under it is what the
+/// service is asked about, and refuses, and not what the link leads
+/// to.
+fn for_the_quarantine(path: &Path) -> anyhow::Result<String> {
+    let mut full = std::path::absolute(path)
+        .with_context(|| format!("{} cannot be made a full path", path.display()))?;
+    if full.components().any(|part| part == Component::ParentDir) {
+        let (Some(folder), Some(name)) = (full.parent(), full.file_name()) else {
+            bail!("{} does not name a file", path.display());
+        };
+        full = std::fs::canonicalize(folder)
+            .with_context(|| format!("cannot find the folder of {}", path.display()))?
+            .join(name);
+    }
+    match full.to_str() {
+        Some(text) => Ok(text.to_owned()),
+        None => bail!(
+            "{} has a name that is not valid Unicode, and the service is asked in text. \
+             `warden quarantine add` can take it into your own quarantine",
+            path.display()
+        ),
+    }
+}
+
+/// The lines about one entry of the service's quarantine.
+fn quarantined_lines(entry: &Quarantined) -> Vec<String> {
+    let mut lines = vec![
+        format!("{}  {}", entry.entry, shown(&entry.path)),
+        format!("  taken      {}", shown(&entry.taken)),
+        format!(
+            "  sha256     {} ({} bytes)",
+            shown(&entry.sha256),
+            group_digits(entry.size)
+        ),
+    ];
+    if let Some(place) = &entry.place
+        && place != &entry.path
+    {
+        lines.push(format!("  was at     {}", shown(place)));
+    }
+    if let Some(asked) = &entry.asked_by {
+        lines.push(format!(
+            "  asked by   {}{}",
+            shown(&asked.user),
+            if asked.administrator {
+                ", with administrator rights"
+            } else {
+                ""
+            }
+        ));
+    }
+    if let Some(note) = &entry.note {
+        lines.push(format!("  reason     {}", shown(note)));
+    }
+    if entry.other_names > 0 {
+        lines.push(format!(
+            "  names      {} other {} to its content when it was taken",
+            entry.other_names,
+            if entry.other_names == 1 {
+                "name led"
+            } else {
+                "names led"
+            }
+        ));
+    }
+    for note in &entry.notes {
+        lines.push(format!("  note       {}", shown(note)));
+    }
+    lines
+}
+
+/// What to do about a refusal of the service's quarantine, by its
+/// code, if there is something to do.
+fn what_to_do_about(code: ErrorCode) -> Option<&'static str> {
+    match code {
+        ErrorCode::NotWithTheseRights => Some(
+            "The service takes a file with the rights of whoever asks. If an administrator \
+             may delete it, run the command in a terminal with administrator rights.",
+        ),
+        ErrorCode::InUse => Some(
+            "End the program that uses the file, and ask again. The service does not stop \
+             programs yet.",
+        ),
+        ErrorCode::OnAnotherComputer => Some("Run Warden on the computer that the file is on."),
+        ErrorCode::ReadOnlyMedium => {
+            Some("Nothing can be removed from such a medium: take the medium out.")
+        }
+        ErrorCode::NoRoom | ErrorCode::OverALimit => Some(
+            "An administrator can remove entries from the service's quarantine once that is \
+             built. Until then there is your own: warden quarantine add.",
+        ),
+        _ => None,
+    }
+}
+
+fn quarantine(args: &QuarantineArgs) -> anyhow::Result<ExitCode> {
+    let to = match &args.what {
+        QuarantineCommand::Add { to, .. }
+        | QuarantineCommand::List { to }
+        | QuarantineCommand::Info { to, .. } => to,
+    };
+    let reached = to.reach.reached()?;
+    let mut client = call(&reached)?;
+    match &args.what {
+        QuarantineCommand::Add {
+            files,
+            reason,
+            even_if_signed_by_windows,
+            even_if_loaded_at_boot,
+            ..
+        } => {
+            let past = Past {
+                system_files: *even_if_signed_by_windows,
+                boot_drivers: *even_if_loaded_at_boot,
+            };
+            let mut failed = false;
+            let mut with_other_names = false;
+            let mut taken_in_all = Vec::new();
+            let mut advice: Vec<&'static str> = Vec::new();
+            for file in files {
+                let taken = for_the_quarantine(file)
+                    .map_err(|error| (None, error))
+                    .and_then(|path| {
+                        client
+                            .quarantine_add(path, past, reason.clone())
+                            .map_err(|error| (error.code(), from_service(&error)))
+                    });
+                match taken {
+                    Ok(taken) => {
+                        if !to.json {
+                            outln!("Quarantined  {}", shown(&taken.entry.path))?;
+                            outln!("  entry      {}", shown(&taken.entry.entry))?;
+                            for line in quarantined_lines(&taken.entry).iter().skip(1) {
+                                outln!("{line}")?;
+                            }
+                            if taken.entry.other_names > 0 {
+                                outln!(
+                                    "  still      the content is on the disk under {} other {}: \
+                                     only the name that was given is gone",
+                                    taken.entry.other_names,
+                                    if taken.entry.other_names == 1 {
+                                        "name"
+                                    } else {
+                                        "names"
+                                    }
+                                )?;
+                                for name in &taken.names {
+                                    outln!("             {}", shown(name))?;
+                                }
+                            }
+                        }
+                        with_other_names |= taken.entry.other_names > 0;
+                        taken_in_all.push(taken);
+                    }
+                    Err((code, error)) => {
+                        failed = true;
+                        errln!("error: {error:#}");
+                        if let Some(what) = code.and_then(what_to_do_about)
+                            && !advice.contains(&what)
+                        {
+                            advice.push(what);
+                        }
+                    }
+                }
+            }
+            if to.json {
+                outln!("{}", serde_json::to_string_pretty(&taken_in_all)?)?;
+            }
+            for what in advice {
+                errln!("{what}");
+            }
+            Ok(if failed {
+                ExitCode::from(EXIT_ERROR)
+            } else if with_other_names {
+                ExitCode::from(EXIT_OTHER_NAMES)
+            } else {
+                ExitCode::SUCCESS
+            })
+        }
+        QuarantineCommand::List { .. } => {
+            let (entries, said) = client
+                .quarantine_list()
+                .map_err(|error| from_service(&error))?;
+            if to.json {
+                outln!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "entries": entries,
+                        "notes": said,
+                    }))?
+                )?;
+                return Ok(ExitCode::SUCCESS);
+            }
+            if entries.is_empty() {
+                outln!("The service's quarantine has no entry that is yours to see.")?;
+            }
+            for (number, entry) in entries.iter().enumerate() {
+                if number > 0 {
+                    outln!()?;
+                }
+                for line in quarantined_lines(entry) {
+                    outln!("{line}")?;
+                }
+            }
+            if !said.is_empty() {
+                outln!()?;
+            }
+            notes(&said)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        QuarantineCommand::Info { entry, .. } => {
+            let entry = client
+                .quarantine_info(entry.clone())
+                .map_err(|error| from_service(&error))?;
+            if to.json {
+                outln!("{}", serde_json::to_string_pretty(&entry)?)?;
+                return Ok(ExitCode::SUCCESS);
+            }
+            for line in quarantined_lines(&entry) {
+                outln!("{line}")?;
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+    }
 }
 
 /// When a schedule runs and how much it scans, in one line: "sunday at

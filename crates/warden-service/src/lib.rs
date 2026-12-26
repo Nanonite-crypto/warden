@@ -30,6 +30,9 @@
 //!   of day, as they are kept, and what the service remembers about
 //!   each, and [`clock`] is the clock that they go by. Nothing runs
 //!   them yet.
+//! - [`quarantine`] is the quarantine that the service keeps for the
+//!   whole computer: how a caller's file is taken into it with that
+//!   caller's rights, who may see which entry, and how much it holds.
 //! - [`packages`] is the way to a file's package for a scan that the
 //!   service makes with its own rights, which goes by no name. No such
 //!   scan is made yet, so nothing but the tests goes that way.
@@ -89,6 +92,7 @@ pub mod jobs;
 pub mod log;
 pub mod packages;
 pub mod places;
+pub mod quarantine;
 pub mod request;
 pub mod schedules;
 pub mod state;
@@ -103,6 +107,7 @@ pub use jobs::{Job, Jobs, Refusal};
 pub use listen::{Caller, Callers, Listener, Stopper, serve};
 pub use server::{
     Config, LEFT_BEHIND_AT_MOST, LIST_EVERY, LOOK_EVERY, Log, NO_LOOK_SAID_AFTER, Patience,
-    RECORD_FILE, SECOND_TRY, SERVICE_VERSION, ScansAs, Server, WATCH_LOOKS, kept_files,
+    QUARANTINE_USERS_FILE, RECORD_FILE, SECOND_TRY, SERVICE_VERSION, ScansAs, Server, WATCH_LOOKS,
+    kept_files,
 };
 pub use who::{BelowOrdinary, Identity, Known, Own, Withheld, this_process};

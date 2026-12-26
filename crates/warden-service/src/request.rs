@@ -89,6 +89,28 @@ pub fn folder(text: &str) -> Result<PathBuf, String> {
     path(text, "cannot be left out")
 }
 
+/// Most bytes of the path of a file that is to be taken into the
+/// quarantine. The path is kept with the entry, and shown to whoever
+/// may see it.
+pub const MAX_FILE_BYTES: usize = 2000;
+
+/// Checks the path of a file that is to be taken into the quarantine,
+/// by the rules for a path to scan, and returns it as a path.
+///
+/// # Errors
+///
+/// What is wrong with it, as a sentence for the caller.
+pub fn file(text: &str) -> Result<PathBuf, String> {
+    if text.len() > MAX_FILE_BYTES {
+        return Err(format!(
+            "the path is {} bytes long, and a file that is to be taken is named in at most \
+             {MAX_FILE_BYTES}",
+            text.len()
+        ));
+    }
+    path(text, "cannot be taken through the service")
+}
+
 /// Checks one path. `cannot` is what is said of one that is turned
 /// down, before why.
 fn path(text: &str, cannot: &str) -> Result<PathBuf, String> {

@@ -492,6 +492,32 @@ pub fn of_this_computer() -> Arc<dyn System> {
     }
 }
 
+/// The system that the program runs on, as the service asks it when it
+/// takes a file into its quarantine: see
+/// [`Takes`](crate::quarantine::Takes).
+pub(crate) fn takes() -> Arc<dyn crate::quarantine::Takes> {
+    #[cfg(windows)]
+    {
+        Arc::new(windows::Taking)
+    }
+    #[cfg(not(windows))]
+    {
+        Arc::new(unix::Unix)
+    }
+}
+
+/// How much room the disk of `folder` has, by the system's own means.
+pub(crate) fn room_of(folder: &Path) -> io::Result<crate::quarantine::Room> {
+    #[cfg(windows)]
+    {
+        windows::room_of(folder)
+    }
+    #[cfg(not(windows))]
+    {
+        unix::room_of(folder)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

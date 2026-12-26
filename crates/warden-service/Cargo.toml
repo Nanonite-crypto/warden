@@ -26,6 +26,11 @@ warden-layers = { workspace = true, features = ["clap"] }
 # answers it, since it is the service that can ask the system where an
 # open file is. Part of the build already, through `warden-layers`.
 warden-trust.workspace = true
+# The quarantine that the service keeps for the whole computer, and the
+# drivers that Windows loads while it starts, for the guard that leaves
+# such a file where it is.
+warden-quarantine.workspace = true
+warden-autostart.workspace = true
 
 anyhow.workspace = true
 clap = { workspace = true, features = ["env"] }

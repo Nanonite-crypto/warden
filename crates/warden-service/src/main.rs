@@ -175,7 +175,13 @@ fn run(args: &RunArgs) -> anyhow::Result<()> {
         max_scans: args.max_scans,
         ..Config::default()
     };
-    let server = Server::new(scanner, config, Box::new(say)).counting_on(way);
+    // The guards of the quarantine: a file that the computer may not
+    // start without stays where it is.
+    let guards =
+        warden_service::quarantine::guards::of_this_computer().map_err(anyhow::Error::msg)?;
+    let server = Server::new(scanner, config, Box::new(say))
+        .counting_on(way)
+        .guarded_by(guards);
     let server = Arc::new(match &args.state {
         Some(folder) => {
             folder_for_state(folder)?;
