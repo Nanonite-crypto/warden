@@ -3641,70 +3641,91 @@ fn as_the_stand_in(folder: &Path, said: &Said) {
     );
     let _ = fs::write(folder.join("listening"), b"");
 
-    // The first caller: one that lets the service act for it.
-    let mut caller = listener.accept().unwrap();
-    said.say(
-        "the first caller, as the pipe says who it is",
-        &match caller.who() {
-            Ok(who) => format!("user {}, an administrator: {}", who.user, who.administrator),
-            Err(error) => format!("not told: {error}"),
-        },
-    );
-    match caller.rights() {
-        Err(withheld) => said.say(
-            "the first caller's rights",
-            &format!("not handed over: {withheld:?}"),
-        ),
-        Ok(rights) => {
-            said.say(
-                "what describes the thread to Windows with that caller's rights on",
-                &warden_engine::rights::with(Some(&*rights), this_thread_described)
-                    .unwrap_or_else(|error| format!("they could not be taken on: {error}")),
-            );
-            for (what, name, task) in ASKED_OF_THE_STAND_IN {
-                let Some(entry) = find(name, task) else {
-                    said.say(what, "not seen among what starts programs");
-                    continue;
-                };
-                // What only the access rights of the thing can hold
-                // back from the system: asked of the system by itself
-                // first. If it goes then, the rest says nothing.
-                if name.ends_with("DeniesSystem") {
-                    said.say(
-                        &format!(
-                            "{what}, asked to go by the system itself, with nobody's rights on"
-                        ),
-                        &asked_to_go(&entry),
-                    );
-                    let after = there(&entry);
-                    said.say(&format!("{what} after that"), &after);
-                    if after != "still there" {
-                        said.say(
-                            &format!("{what}, with the caller's rights on"),
-                            "not asked: the system removed it by itself, so this says nothing",
-                        );
-                        continue;
-                    }
-                }
+    // The first caller: one that lets the service act for it. A caller
+    // of the service looks at the pipe before it speaks: it opens the
+    // pipe once so that it can only be looked at itself, sees whose
+    // pipe it is, lets go, and opens it again to be acted for. So what
+    // arrives first is that look, and it is taken as the service takes
+    // it: a caller that hands over nothing and is gone.
+    let named = |caller: &mut warden_service::Caller| match caller.who() {
+        Ok(who) => format!("user {}, an administrator: {}", who.user, who.administrator),
+        Err(error) => format!("not told: {error}"),
+    };
+    let mut looks = 0;
+    let (caller, rights) = loop {
+        let mut caller = listener.accept().unwrap();
+        let who = named(&mut caller);
+        match caller.rights() {
+            Ok(rights) => {
                 said.say(
-                    &format!("{what}, asked to go with the caller's rights on the thread"),
-                    &warden_engine::rights::with(Some(&*rights), || asked_to_go(&entry))
-                        .unwrap_or_else(|error| format!("they could not be taken on: {error}")),
+                    "the first caller, as the pipe says who it is",
+                    &format!(
+                        "{who}; its rights are handed over. Before it, {looks} came that only \
+                         let itself be looked at and was gone: the look that every caller of \
+                         the service takes at the pipe before it speaks"
+                    ),
                 );
-                said.say(&format!("{what} after that"), &there(&entry));
+                break (caller, rights);
+            }
+            Err(withheld) if looks < 4 => {
+                looks += 1;
+                said.say(
+                    "a caller before the first that speaks",
+                    &format!("{who}; its rights are not handed over: {withheld:?}"),
+                );
+            }
+            Err(withheld) => {
+                said.say(
+                    "the first caller's rights",
+                    &format!("NOT handed over, five times over: {withheld:?}"),
+                );
+                return;
             }
         }
+    };
+    said.say(
+        "what describes the thread to Windows with that caller's rights on",
+        &warden_engine::rights::with(Some(&*rights), this_thread_described)
+            .unwrap_or_else(|error| format!("they could not be taken on: {error}")),
+    );
+    for (what, name, task) in ASKED_OF_THE_STAND_IN {
+        let Some(entry) = find(name, task) else {
+            said.say(what, "not seen among what starts programs");
+            continue;
+        };
+        // What only the access rights of the thing can hold back from
+        // the system: asked of the system by itself first. If it goes
+        // then, the rest says nothing.
+        if name.ends_with("DeniesSystem") {
+            said.say(
+                &format!("{what}, asked to go by the system itself, with nobody's rights on"),
+                &asked_to_go(&entry),
+            );
+            let after = there(&entry);
+            said.say(&format!("{what} after that"), &after);
+            if after != "still there" {
+                said.say(
+                    &format!("{what}, with the caller's rights on"),
+                    "not asked: the system removed it by itself, so this says nothing",
+                );
+                continue;
+            }
+        }
+        said.say(
+            &format!("{what}, asked to go with the caller's rights on the thread"),
+            &warden_engine::rights::with(Some(&*rights), || asked_to_go(&entry))
+                .unwrap_or_else(|error| format!("they could not be taken on: {error}")),
+        );
+        said.say(&format!("{what} after that"), &there(&entry));
     }
+    drop(rights);
     drop(caller);
 
     // The second caller: one that only lets itself be looked at.
     let mut caller = listener.accept().unwrap();
     said.say(
         "the second caller, as the pipe says who it is",
-        &match caller.who() {
-            Ok(who) => format!("user {}, an administrator: {}", who.user, who.administrator),
-            Err(error) => format!("not told: {error}"),
-        },
+        &named(&mut caller),
     );
     said.say(
         "the second caller's rights, which it did not let the service use",
