@@ -509,6 +509,20 @@ pub enum ServerMessage {
         #[serde(flatten)]
         status: Status,
     },
+    /// The copy of a file is in the quarantine, and the file is removed
+    /// from its place now: sent once before the answer to
+    /// `quarantine_add`, right before the removal.
+    ///
+    /// It is how the service finds out whether its caller is still
+    /// there. A caller that has gone away does not take this message,
+    /// and then the file is not removed and the copy is taken out
+    /// again: whoever ends the program that asked, before this
+    /// message, has asked for nothing. Whoever ends it afterwards has
+    /// a file that is taken, and finds it in the list.
+    QuarantineRemoving {
+        /// The request this is about.
+        id: u64,
+    },
     /// A file was taken into the quarantine: the answer to
     /// `quarantine_add`.
     Quarantined {
@@ -2751,6 +2765,12 @@ mod tests {
             })
             .unwrap(),
             json!({"type": "quarantine_info", "id": 15, "entry": "0123abcd"})
+        );
+
+        // Right before a file is removed, its caller is told.
+        assert_eq!(
+            serde_json::to_value(ServerMessage::QuarantineRemoving { id: 13 }).unwrap(),
+            json!({"type": "quarantine_removing", "id": 13})
         );
 
         // What a user is told of an entry, and what an administrator is.

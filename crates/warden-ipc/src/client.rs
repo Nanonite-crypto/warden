@@ -483,9 +483,28 @@ impl<S: Read + Write> Client<S> {
             past,
             note,
         })?;
-        match self.answer(id)? {
-            ServerMessage::Quarantined { taken, .. } => Ok(taken),
-            other => Err(unexpected(&other)),
+        // Before the answer the service says once that the copy is
+        // made and the file goes now. Taking that message is what
+        // tells the service that its caller is still there.
+        let mut removing = false;
+        loop {
+            let message = self.connection.receive::<ServerMessage>()?;
+            match message {
+                ServerMessage::QuarantineRemoving { id: about } if about == id && !removing => {
+                    removing = true;
+                }
+                ServerMessage::Quarantined { id: about, taken } if about == id => {
+                    return Ok(taken);
+                }
+                ServerMessage::Error {
+                    id: about,
+                    code,
+                    message,
+                } if about == id || about == 0 => {
+                    return Err(ClientError::Service { code, message });
+                }
+                other => return Err(unexpected(&other)),
+            }
         }
     }
 
@@ -572,7 +591,6 @@ impl<S: Read + Write> Client<S> {
             | ServerMessage::History { id: about, .. }
             | ServerMessage::Exclusions { id: about, .. }
             | ServerMessage::Schedules { id: about, .. }
-            | ServerMessage::Quarantined { id: about, .. }
             | ServerMessage::QuarantineInfo { id: about, .. }
                 if *about == id =>
             {
@@ -635,6 +653,7 @@ fn unexpected(message: &ServerMessage) -> ClientError {
         ServerMessage::History { .. } => "history",
         ServerMessage::Exclusions { .. } => "exclusions",
         ServerMessage::Schedules { .. } => "schedules",
+        ServerMessage::QuarantineRemoving { .. } => "quarantine_removing",
         ServerMessage::Quarantined { .. } => "quarantined",
         ServerMessage::QuarantinePart { .. } => "quarantine_part",
         ServerMessage::QuarantineList { .. } => "quarantine_list",
@@ -1286,6 +1305,11 @@ mod tests {
                 }
             );
             assert_eq!(note.as_deref(), Some("found by a scan"));
+            // The service says once that the file goes now, and then
+            // that it is taken.
+            connection
+                .send(&ServerMessage::QuarantineRemoving { id })
+                .unwrap();
             connection
                 .send(&ServerMessage::Quarantined {
                     id,
@@ -1447,6 +1471,34 @@ mod tests {
                     entry: quarantined("first"),
                 })
                 .unwrap();
+
+            // Nor is the word of a removal twice, or of another
+            // request's, or a refusal after it anything but a refusal.
+            for wrong in [0, 1, 2] {
+                let ClientMessage::QuarantineAdd { id, .. } =
+                    connection.receive::<ClientMessage>().unwrap()
+                else {
+                    panic!("not a taking");
+                };
+                let removing = |id| ServerMessage::QuarantineRemoving { id };
+                match wrong {
+                    0 => {
+                        connection.send(&removing(id)).unwrap();
+                        connection.send(&removing(id)).unwrap();
+                    }
+                    1 => connection.send(&removing(id + 1)).unwrap(),
+                    _ => {
+                        connection.send(&removing(id)).unwrap();
+                        connection
+                            .send(&ServerMessage::Error {
+                                id,
+                                code: ErrorCode::InUse,
+                                message: "a program uses it".to_owned(),
+                            })
+                            .unwrap();
+                    }
+                }
+            }
         });
 
         let lost = client.quarantine_list().unwrap_err();
@@ -1467,6 +1519,22 @@ mod tests {
             client.quarantine_add("/home/me/first.bin".to_owned(), Past::default(), None),
             Err(ClientError::Unexpected(_))
         ));
+        for wrong in [0, 1] {
+            assert!(
+                matches!(
+                    client.quarantine_add("/home/me/first.bin".to_owned(), Past::default(), None),
+                    Err(ClientError::Unexpected(_))
+                ),
+                "{wrong}"
+            );
+        }
+        assert_eq!(
+            client
+                .quarantine_add("/home/me/first.bin".to_owned(), Past::default(), None)
+                .unwrap_err()
+                .code(),
+            Some(ErrorCode::InUse)
+        );
         service.join().unwrap();
     }
 }

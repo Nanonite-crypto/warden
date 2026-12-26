@@ -1091,6 +1091,246 @@ fn the_callers_rights_are_laid_down_when_the_opening_fails_in_the_middle() {
     scene.the_store_holds_nothing();
 }
 
+/// A guard that takes every file, after the test has had its turn: it
+/// says that the taking has got as far as the guards, and waits to be
+/// let on.
+#[derive(Debug)]
+struct WaitsForTheTest {
+    reached: Mutex<mpsc::Sender<()>>,
+    go_on: Mutex<mpsc::Receiver<()>>,
+}
+
+impl WaitsForTheTest {
+    /// The guard, what tells the test that a taking has reached it,
+    /// and what lets that taking go on.
+    fn new() -> (Arc<Self>, mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let (reached, was_reached) = mpsc::channel();
+        let (go_on, may_go_on) = mpsc::channel();
+        (
+            Arc::new(Self {
+                reached: Mutex::new(reached),
+                go_on: Mutex::new(may_go_on),
+            }),
+            was_reached,
+            go_on,
+        )
+    }
+}
+
+impl Guard for WaitsForTheTest {
+    fn which(&self) -> Which {
+        Which::SystemFiles
+    }
+
+    fn look_at(&self, _open: &File, _written: &Path) -> Verdict {
+        self.reached.lock().unwrap().send(()).unwrap();
+        self.go_on
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(60))
+            .unwrap();
+        Verdict::Take { sha256: None }
+    }
+}
+
+/// Says `hello` on a connection before the first request.
+fn greeted<S: Read + io::Write>(stream: S) -> Connection<S> {
+    let mut raw = Connection::new(stream);
+    raw.send(&ClientMessage::Hello {
+        protocol: PROTOCOL,
+        client: "test".to_owned(),
+    })
+    .unwrap();
+    assert!(matches!(
+        raw.receive::<ServerMessage>().unwrap(),
+        ServerMessage::Hello { .. }
+    ));
+    raw
+}
+
+#[test]
+fn a_caller_is_told_that_the_file_goes_right_before_it_does_and_of_nothing_that_stays() {
+    let scene = Scene::new();
+    let (server, _log) = service(&scene, config(), |server| server);
+    let path = scene.file("taken.bin", &fixture(1, 5_000));
+    let (stream, _at_the_service) = connection_from(&server, user("alice"));
+    let mut raw = greeted(stream);
+    let add = |id: u64, path: &Path| ClientMessage::QuarantineAdd {
+        id,
+        path: text(path),
+        past: Past::default(),
+        note: None,
+    };
+
+    // Taken: first that the file goes now, then that it is taken.
+    raw.send(&add(7, &path)).unwrap();
+    let first = raw.receive::<ServerMessage>().unwrap();
+    assert!(
+        matches!(first, ServerMessage::QuarantineRemoving { id: 7 }),
+        "{first:?}"
+    );
+    let second = raw.receive::<ServerMessage>().unwrap();
+    assert!(
+        matches!(&second, ServerMessage::Quarantined { id: 7, taken } if taken.entry.path == text(&path)),
+        "{second:?}"
+    );
+    assert!(!path.exists());
+
+    // Refused: the refusal, and no word of a removal before it.
+    raw.send(&add(8, &path)).unwrap();
+    let only = raw.receive::<ServerMessage>().unwrap();
+    assert!(
+        matches!(
+            only,
+            ServerMessage::Error {
+                id: 8,
+                code: ErrorCode::NotFound,
+                ..
+            }
+        ),
+        "{only:?}"
+    );
+}
+
+#[test]
+fn a_caller_that_goes_away_before_the_removal_has_asked_for_nothing() {
+    // The command that asked is ended while the service is at work, as
+    // Ctrl-C ends it. A user cannot get a file back without an
+    // administrator, so ending the command has to mean something: the
+    // service tells its caller right before the removal, and a caller
+    // that is not there to be told keeps its file.
+    let scene = Scene::new();
+    let (guard, was_reached, go_on) = WaitsForTheTest::new();
+    let (server, log) = service(&scene, config(), |server| server.guarded_by(vec![guard]));
+    let path = scene.file("large.bin", &fixture(1, 200_000));
+    let (stream, at_the_service) = connection_from(&server, user("alice"));
+    let mut raw = greeted(stream);
+    raw.send(&ClientMessage::QuarantineAdd {
+        id: 7,
+        path: text(&path),
+        past: Past::default(),
+        note: None,
+    })
+    .unwrap();
+    // The taking is under way: the file is held, and the guards look.
+    was_reached
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the taking got as far as the guards");
+    drop(raw);
+    go_on.send(()).unwrap();
+    at_the_service.join().unwrap();
+
+    // The copy was made and is out of the store again, and the file
+    // was not touched.
+    assert_eq!(fs::read(&path).unwrap(), fixture(1, 200_000));
+    scene.the_store_holds_nothing();
+    let log = log.lock().unwrap().clone();
+    assert!(
+        log.iter().any(|line| line.contains(
+            "went away before it was removed; it is where it was, and nothing of it is in the quarantine"
+        )),
+        "{log:?}"
+    );
+    assert!(!log.iter().any(|line| line.contains(" took ")), "{log:?}");
+    let (mut alice, _a) = caller_from(&server, user("alice"));
+    assert_eq!(alice.quarantine_list().unwrap().0, []);
+    // Her room is given back: the next taking of hers goes.
+    go_on.send(()).unwrap();
+    take(&mut alice, &path);
+}
+
+#[test]
+fn a_caller_that_goes_away_after_it_was_told_of_the_removal_has_a_file_that_is_taken() {
+    let scene = Scene::new();
+    let (server, log) = service(&scene, config(), |server| server);
+    let path = scene.file("taken.bin", &fixture(2, 5_000));
+    let (stream, at_the_service) = connection_from(&server, user("alice"));
+    let mut raw = greeted(stream);
+    raw.send(&ClientMessage::QuarantineAdd {
+        id: 7,
+        path: text(&path),
+        past: Past::default(),
+        note: None,
+    })
+    .unwrap();
+    let told = raw.receive::<ServerMessage>().unwrap();
+    assert!(
+        matches!(told, ServerMessage::QuarantineRemoving { id: 7 }),
+        "{told:?}"
+    );
+    // She does not wait for the answer.
+    drop(raw);
+    at_the_service.join().unwrap();
+
+    // The file is taken all the same, and she finds it in the list.
+    assert!(!path.exists());
+    let (mut alice, _a) = caller_from(&server, user("alice"));
+    let (entries, _) = alice.quarantine_list().unwrap();
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(entries[0].path, text(&path));
+    let log = log.lock().unwrap().clone();
+    assert!(log.iter().any(|line| line.contains(" took ")), "{log:?}");
+}
+
+#[test]
+fn the_message_before_the_removal_is_not_taken_by_a_real_endpoint_whose_caller_has_gone() {
+    // The same as in memory, where it is the system that says whether
+    // a message can still be sent: a named pipe on Windows, a socket
+    // elsewhere, with the other end closed.
+    let scene = Scene::new();
+    let (guard, was_reached, go_on) = WaitsForTheTest::new();
+    let (server, log) = service(&scene, config(), |server| server.guarded_by(vec![guard]));
+    let at = common::endpoint();
+    let listener = warden_service::Listener::bind(&at.endpoint).unwrap();
+    let stopper = warden_service::Stopper::new(&server, &at.endpoint);
+    let serving = {
+        let server = Arc::clone(&server);
+        std::thread::spawn(move || warden_service::serve(&server, &listener))
+    };
+
+    let path = scene.file("large.bin", &fixture(3, 200_000));
+    let mut raw = greeted(at.endpoint.connect().unwrap());
+    raw.send(&ClientMessage::QuarantineAdd {
+        id: 7,
+        path: text(&path),
+        past: Past::default(),
+        note: None,
+    })
+    .unwrap();
+    was_reached
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the taking got as far as the guards");
+    drop(raw);
+    go_on.send(()).unwrap();
+
+    // The service says in its log what became of the request.
+    let started = std::time::Instant::now();
+    let said = loop {
+        let lines = log.lock().unwrap().clone();
+        if lines
+            .iter()
+            .any(|line| line.contains("went away before it was removed") || line.contains(" took "))
+        {
+            break lines;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "the service said nothing about the taking: {lines:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(
+        said.iter()
+            .any(|line| line.contains("went away before it was removed")),
+        "{said:?}"
+    );
+    assert_eq!(fs::read(&path).unwrap(), fixture(3, 200_000));
+    scene.the_store_holds_nothing();
+
+    stopper.stop();
+    serving.join().unwrap().unwrap();
+}
+
 #[test]
 fn the_disk_of_the_machine_says_how_much_room_it_has() {
     // The services of these tests ask a stand-in, so that a machine

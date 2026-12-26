@@ -13,8 +13,12 @@
 //! 3. The guards look at what is open.
 //! 4. Room is held in the store, and the file is copied into it with
 //!    the record of who asked. The entry and its record are on the
-//!    disk before the next step.
-//! 5. The file is removed through what is held. If it does not go, the
+//!    disk, under their names, before the next step, and if the disk
+//!    does not take that, the file is not asked to go.
+//! 5. The caller is told that the file goes now. A caller that has
+//!    gone away does not take that message, and keeps its file: the
+//!    entry is taken out of the store again.
+//! 6. The file is removed through what is held. If it does not go, the
 //!    entry is taken out of the store again, and the file is where it
 //!    was.
 //!
@@ -307,6 +311,7 @@ impl Server {
         }
         let mut how_it_went = None;
         let mut a_program_keeps_it = false;
+        let mut the_caller_is_gone = false;
         let taken = store.take(
             reserved,
             Handed {
@@ -323,16 +328,33 @@ impl Server {
                 at_most: Some(store.limits().one_file_bytes),
                 records: vec![(quarantine::ASKED.to_owned(), record)],
             },
-            // 5. The removal, through what is held: the entry and its
-            //    record are on the disk when this is called.
-            &mut |_| match held.remove() {
-                Ok(how) => {
-                    how_it_went = Some(how);
-                    Ok(())
+            // 5. and 6. The caller is told, and the file is removed
+            //    through what is held: the entry and its record are on
+            //    the disk when this is called.
+            &mut |_| {
+                // First the caller is told that the file goes now. A
+                // caller that has gone away does not take that, and
+                // then the file stays: somebody who ended the command
+                // while a large file was copied has not asked for
+                // anything any more, and could not get the file back
+                // without an administrator. Whoever leaves after this
+                // message has a file that is taken.
+                if caller
+                    .say(&ServerMessage::QuarantineRemoving { id })
+                    .is_err()
+                {
+                    the_caller_is_gone = true;
+                    return Err("whoever asked for it has gone away".to_owned());
                 }
-                Err(not_gone) => {
-                    a_program_keeps_it = not_gone.in_use;
-                    Err(not_gone.why)
+                match held.remove() {
+                    Ok(how) => {
+                        how_it_went = Some(how);
+                        Ok(())
+                    }
+                    Err(not_gone) => {
+                        a_program_keeps_it = not_gone.in_use;
+                        Err(not_gone.why)
+                    }
                 }
             },
         );
@@ -341,6 +363,19 @@ impl Server {
         drop(held);
         let entry = match taken {
             Ok(entry) => entry,
+            // Nobody is there to be answered. The copy is out of the
+            // store again, and the file was not touched.
+            Err(QuarantineError::NotRemoved { .. }) if the_caller_is_gone => {
+                (self.log)(&printable(
+                    &format!(
+                        "quarantine: {} asked for \"{shown}\" and went away before it was \
+                         removed; it is where it was, and nothing of it is in the quarantine",
+                        who.user
+                    ),
+                    SAID_CHARS,
+                ));
+                return Err(Gone);
+            }
             Err(QuarantineError::NotRemoved { why, .. }) => {
                 let code = if a_program_keeps_it {
                     ErrorCode::InUse
