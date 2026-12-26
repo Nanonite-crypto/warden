@@ -22,14 +22,26 @@
 //!    through. If it is not what the entry's record says, or the disk
 //!    does not take it, the file is thrown away again: emptied, and
 //!    then removed. If it does not go, what is left has none of the
-//!    content, and whoever asked is told its name.
+//!    content, and whoever asked is told its name. That holds on
+//!    every way out. The quarantine's own words for a content that
+//!    was given up know nothing of the folder, so the hand keeps what
+//!    is to be said of such a file ([`IntoTheFolder::left`]), and
+//!    whoever answers adds it and writes it into the log: nothing in
+//!    the store remembers a file that was thrown away.
 //! 3. *Dressed*, through its handle: its times.
 //! 4. *Named*, within the folder that is held. Without the word to
 //!    replace, only if nothing has the name. With it, in the place of
 //!    a file, and never of a folder or of a link. Refused: the file is
 //!    thrown away again. A program that holds one of the two files so
 //!    that the system asks it first is waited for a few seconds and no
-//!    longer: that is a refusal too, of a file in use.
+//!    longer: that is a refusal too, of a file in use. And so is a
+//!    file at the name that a program simply has open: Windows puts
+//!    nothing in the place of one, and refuses with the word that it
+//!    has for missing rights. The system's side asks that file
+//!    whether it is open, and where it finds a program it says a file
+//!    in use ([`NotMade::InUse`]); where it finds none, the refusal
+//!    is said as both things that it can mean
+//!    ([`NotMade::NotAllowedOrInUse`]).
 //! 5. *Sealed*: on Windows the read-only mark, and its access rights
 //!    once more, which is where it is said what of them could not be
 //!    put back; and the file and its name written through to its
@@ -115,6 +127,9 @@ pub struct IntoTheFolder<'a> {
     nowhere: Nowhere,
     refusal: Option<ErrorCode>,
     replaced: bool,
+    /// What was left in the folder, if the file was thrown away and
+    /// did not go: a clause that names it.
+    left: Option<String>,
 }
 
 impl<'a> IntoTheFolder<'a> {
@@ -139,6 +154,7 @@ impl<'a> IntoTheFolder<'a> {
             nowhere: Nowhere,
             refusal: None,
             replaced: false,
+            left: None,
         }
     }
 
@@ -155,16 +171,31 @@ impl<'a> IntoTheFolder<'a> {
         self.replaced
     }
 
+    /// What was left in the folder, if the file was thrown away and
+    /// did not go: a clause that names it and says whether it was
+    /// emptied, to go after whatever is said of the putting back.
+    /// Whoever asked is told of such a file on every way out, the one
+    /// on which the quarantine gave the content up among them: nothing
+    /// in the store remembers it.
+    #[must_use]
+    pub fn left(&self) -> Option<&str> {
+        self.left.as_deref()
+    }
+
     /// Throws away the file that was made, and says in a clause what
     /// is left if it did not go. Whether what is left still has the
     /// content that was written is the system's side's to say: it
     /// empties the file before it removes it.
     fn thrown_away(&mut self) -> String {
         match self.made.take().map(|mut made| made.discard()) {
-            Some(Err(error)) => format!(
-                "; a file was left in \"{}\" under the name \"{}\": {error}",
-                self.shown, self.moment
-            ),
+            Some(Err(error)) => {
+                let clause = format!(
+                    "; a file was left in \"{}\" under the name \"{}\": {error}",
+                    self.shown, self.moment
+                );
+                self.left = Some(clause.clone());
+                clause
+            }
             _ => String::new(),
         }
     }
@@ -210,9 +241,10 @@ impl PutsBack for IntoTheFolder<'_> {
                      with the service's own instead"
                 ))
             }
-            // No making waits for a program: nothing has the name
-            // yet. Said as what it would be all the same.
-            Err(NotMade::Held) => {
+            // No making waits for a program, or finds one at the name:
+            // nothing has the name yet. Said as what it would be all
+            // the same.
+            Err(NotMade::Held | NotMade::InUse) => {
                 self.refusal = Some(ErrorCode::InUse);
                 Err(format!(
                     "a file could not be made in \"{}\": {}",
@@ -220,7 +252,7 @@ impl PutsBack for IntoTheFolder<'_> {
                     not_let_go()
                 ))
             }
-            Err(NotMade::Failed(error)) => Err(format!(
+            Err(NotMade::Failed(error) | NotMade::NotAllowedOrInUse(error)) => Err(format!(
                 "a file could not be made in \"{}\": {error}",
                 self.shown
             )),
@@ -272,6 +304,27 @@ impl PutsBack for IntoTheFolder<'_> {
                         self.name, self.shown
                     )
                 }
+                // One answer of the system's for two things, and which
+                // of them it is was not to be found out: both are
+                // said. The code is the one for rights, which is what
+                // the system said.
+                NotMade::NotAllowedOrInUse(error) => {
+                    self.refusal = Some(ErrorCode::NotWithTheseRights);
+                    format!(
+                        "the system does not let this caller put it in the place of the file \
+                         \"{}\" in \"{}\" ({error}): this caller's rights do not reach that \
+                         file, or a program uses it, and the system has one answer for both",
+                        self.name, self.shown
+                    )
+                }
+                NotMade::InUse => {
+                    self.refusal = Some(ErrorCode::InUse);
+                    format!(
+                        "a program has the file open that has the name \"{}\" in \"{}\", and \
+                         nothing is put in the place of a file that is open",
+                        self.name, self.shown
+                    )
+                }
                 NotMade::Rights(error) => {
                     self.refusal = Some(ErrorCode::NotAllowed);
                     format!("the caller's rights could not be taken on ({error})")
@@ -319,8 +372,10 @@ impl PutsBack for IntoTheFolder<'_> {
     }
 
     fn give_up(&mut self) {
-        // What is left, if anything, has the name of the moment, and
-        // whoever asked is told that the content could not be written.
+        // What is left, if anything, has the name of the moment. The
+        // quarantine says why the content was given up, and what is
+        // said of a file that did not go is kept for whoever answers:
+        // see `left`.
         let _ = self.thrown_away();
     }
 }

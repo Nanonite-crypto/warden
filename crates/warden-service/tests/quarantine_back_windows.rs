@@ -376,9 +376,22 @@ fn a_file_takes_the_place_of_a_file_and_of_nothing_else() {
         .unwrap()
         .entry;
 
+    // What is said, with the scene's own names taken out.
+    let shown = |why: &str| {
+        why.replace(&text(&scene.root), "<scene>")
+            .replace(&entry.entry, "<entry>")
+    };
+    let open_there = format!(
+        "was not put back: a program has the file open that has the name \"x.bin\" in \"{}\", \
+         and nothing is put in the place of a file that is open",
+        text(&folder)
+    );
+
     // A read-only file has the name, and a program holds it open so
     // that nobody may remove it: the putting back is refused, and the
-    // file keeps its mark.
+    // file keeps its mark. Windows refuses the naming with its word
+    // for missing rights, and the service asks the file itself: it is
+    // a file in use, and said to be one.
     fs::write(&path, b"another file").unwrap();
     let mut permissions = fs::metadata(&path).unwrap().permissions();
     permissions.set_readonly(true);
@@ -391,13 +404,10 @@ fn a_file_takes_the_place_of_a_file_and_of_nothing_else() {
     let (code, why) = refused(root.quarantine_restore(entry.entry.clone(), None, true));
     say(&format!(
         "in the place of a read-only file that a program holds open: {code:?}: {}",
-        why.replace(&text(&scene.root), "<scene>")
-            .replace(&entry.entry, "<entry>")
+        shown(&why)
     ));
-    assert!(
-        matches!(code, ErrorCode::NotPutBack | ErrorCode::NotWithTheseRights),
-        "{code:?}: {why}"
-    );
+    assert_eq!(code, ErrorCode::InUse, "{why}");
+    assert!(why.ends_with(&open_there), "{why}");
     drop(holder);
     assert_eq!(fs::read(&path).unwrap(), b"another file");
     assert!(
@@ -413,6 +423,29 @@ fn a_file_takes_the_place_of_a_file_and_of_nothing_else() {
     #[allow(clippy::permissions_set_readonly_false)]
     permissions.set_readonly(false);
     fs::set_permissions(&path, permissions).unwrap();
+    fs::remove_file(&path).unwrap();
+
+    // A program that has the file open to read it, and shares it with
+    // everybody for everything, stands in the way all the same:
+    // Windows puts nothing in the place of a file that is open.
+    fs::write(&path, b"another file").unwrap();
+    let holder = File::options()
+        .read(true)
+        .share_mode(7)
+        .open(&path)
+        .unwrap();
+    let (code, why) = refused(root.quarantine_restore(entry.entry.clone(), None, true));
+    say(&format!(
+        "in the place of a file that a program has open to read, sharing everything: \
+         {code:?}: {}",
+        shown(&why)
+    ));
+    assert_eq!(code, ErrorCode::InUse, "{why}");
+    assert!(why.ends_with(&open_there), "{why}");
+    drop(holder);
+    assert_eq!(fs::read(&path).unwrap(), b"another file");
+    assert_eq!(names_in(&folder), ["x.bin"]);
+    scene.the_store_holds_nothing_but(1);
     fs::remove_file(&path).unwrap();
 
     // A symbolic link has the name. It takes a right that not every
@@ -499,11 +532,53 @@ fn a_file_takes_the_place_of_a_file_and_of_nothing_else() {
         ["a-folder", "a-junction", "read-only.bin"]
     );
 
-    // And through the service, in the place of a plain file.
+    // And through the service, in the place of a plain file: first
+    // with a program that has that file open for nothing of its
+    // content. Such an opening takes no part in sharing, so the
+    // service's question does not find it. Whatever Windows makes of
+    // it is said here; if it refuses, the service says both things
+    // that the refusal can mean.
     fs::write(&path, b"another file").unwrap();
-    let back = root
-        .quarantine_restore(entry.entry.clone(), None, true)
+    let holder = File::options()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(7)
+        .open(&path)
         .unwrap();
+    let with_it_open = root.quarantine_restore(entry.entry.clone(), None, true);
+    drop(holder);
+    let back = match with_it_open {
+        Ok(back) => {
+            say(
+                "in the place of a file that a program has open for its attributes alone: \
+                 it goes",
+            );
+            back
+        }
+        refusal => {
+            let (code, why) = refused(refusal);
+            say(&format!(
+                "in the place of a file that a program has open for its attributes alone: \
+                 {code:?}: {}",
+                shown(&why)
+            ));
+            assert_eq!(code, ErrorCode::NotWithTheseRights, "{why}");
+            assert!(
+                why.ends_with(
+                    "this caller's rights do not reach that file, or a program uses it, and \
+                     the system has one answer for both"
+                ),
+                "{why}"
+            );
+            assert_eq!(fs::read(&path).unwrap(), b"another file");
+            assert_eq!(
+                names_in(&folder),
+                ["a-folder", "a-junction", "read-only.bin", "x.bin"]
+            );
+            scene.the_store_holds_nothing_but(1);
+            root.quarantine_restore(entry.entry.clone(), None, true)
+                .unwrap()
+        }
+    };
     assert!(back.replaced);
     assert_eq!(fs::read(&path).unwrap(), content);
     scene.the_store_holds_nothing();

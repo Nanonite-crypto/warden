@@ -20,7 +20,14 @@
 //!    entry's own record, which lies under the entry's digest as the
 //!    service's record does not.
 //! 3. What an earlier putting back that was cut off left behind is
-//!    removed, where the mark says it lies and nowhere else.
+//!    removed, where the mark says it lies and nowhere else. The mark
+//!    is read by itself, apart from everything else that the store
+//!    has about the entry, here and for a removal, which takes what
+//!    was left with it: an entry file that cannot be used is removed
+//!    too, and its mark is as good as any. The mark goes with the
+//!    entry. So one that cannot be read is said in a note at that
+//!    moment: what a cut left has its content, and nobody would be
+//!    told of it again.
 //! 4. The folder is opened from the top of its volume down, each
 //!    folder from the one above, no link gone through, every opening
 //!    with the caller's rights on. A link where a folder should be is
@@ -31,6 +38,12 @@
 //! 6. The file is made in the open folder under a name of the moment,
 //!    written, dressed, named and sealed: see
 //!    [`back`](crate::quarantine::back). Then the entry goes.
+//!
+//! A file that was made for a putting back and thrown away again can
+//! fail to go. It lies in the caller's folder then, under a name of
+//! the quarantine's making, emptied where that worked, and no record
+//! in the store names it. The answer names it, whatever else the
+//! answer is about, and the service's log has a line of it.
 //!
 //! The store is touched only while no caller's rights are on, as in a
 //! taking.
@@ -45,7 +58,7 @@ use super::{
     SAID_CHARS, Server, ServerMessage, Timeouts, Value, Write, json, now, printable,
 };
 use crate::quarantine::back::{BackAt, IntoTheFolder};
-use crate::quarantine::{ASKED_LAYOUT, About, At, Leaving, NoEntry, NoWay, Store};
+use crate::quarantine::{ASKED_LAYOUT, About, At, BackMark, Leaving, NoEntry, NoWay, Store};
 use crate::request;
 
 /// Most characters of one name of a folder or a file in an answer.
@@ -309,10 +322,16 @@ impl Server {
         let target_written = self.system.written(&target);
         let target_shown = printable(&target_written, LOGGED_CHARS);
 
-        // 3. What an earlier putting back left behind.
+        // 3. What an earlier putting back left behind. Its mark is
+        //    read by itself: it goes with the entry when the file is
+        //    back, and one that cannot be read is said then.
         let mut notes = Vec::new();
-        if let Some(mark) = &about.back_cut_off {
-            notes.extend(self.clear_what_was_left(mark, rights.clone()));
+        match store.back_mark(&entry) {
+            BackMark::None => {}
+            BackMark::Says(mark) => {
+                notes.extend(self.clear_what_was_left(&mark, rights.clone()));
+            }
+            BackMark::Unreadable(why) => notes.push(mark_not_read(&why)),
         }
 
         // 4. The way to the folder, as the caller.
@@ -423,13 +442,32 @@ impl Server {
             &mut put,
         );
         let (refusal, replaced) = (put.refusal(), put.replaced());
+        let left = put.left().map(str::to_owned);
         // What was made and the folders of the way are let go, before
         // anybody is answered: a caller that is told of a file opens
         // it.
         drop(put);
         drop(held);
+        // A file that was thrown away and did not go lies in somebody's
+        // folder under a name of the quarantine's making, and nothing
+        // in the store remembers it. Whoever asked is told on every
+        // way out, and the log has it, because an answer can be read
+        // by nobody.
+        if let Some(left) = &left {
+            (self.log)(&printable(
+                &format!(
+                    "quarantine: {} asked to have the file of entry {entry} put back, and it \
+                     was not{left}",
+                    who.user
+                ),
+                SAID_CHARS,
+            ));
+        }
+        let left = left.unwrap_or_default();
         let back = match back {
             Ok(back) => back,
+            // What the hand says of a file that it could not name has
+            // the clause in it already.
             Err(QuarantineError::NotPutBack { why, .. }) => {
                 return caller.refuse(id, refusal.unwrap_or(ErrorCode::NotPutBack), &cannot(&why));
             }
@@ -471,7 +509,7 @@ impl Server {
                     &cannot(&format!(
                         "its content is not what its record says ({problem}), and a file \
                          whose content cannot be checked is not put back; the entry can be \
-                         removed"
+                         removed{left}"
                     )),
                 );
             }
@@ -479,12 +517,12 @@ impl Server {
                 return caller.refuse(
                     id,
                     ErrorCode::NotPutBack,
-                    &cannot(&format!("{context}: {source}")),
+                    &cannot(&format!("{context}: {source}{left}")),
                 );
             }
             Err(error) => {
                 let said = printable(
-                    &format!("the quarantine could not put entry {entry} back: {error}"),
+                    &format!("the quarantine could not put entry {entry} back: {error}{left}"),
                     SAID_CHARS,
                 );
                 (self.log)(&said);
@@ -561,21 +599,25 @@ impl Server {
             return Ok(());
         };
         let entry = leaving.id().to_owned();
-        // What is known of it, for what is written down: an entry file
-        // that cannot be used says nothing, and goes all the same.
-        let about = store.about(&entry).ok();
 
         // What a putting back that was cut off left behind is the
         // quarantine's own, at a place: it goes with the entry, where
         // the caller's rights reach it. Nothing else outside the store
         // is touched for a removal, and the removal does not wait on
         // this.
+        //
+        // The mark is read by itself, and not with the rest of what
+        // the store has about the entry: an entry file that cannot be
+        // used is removed here too, and its mark is as good as any.
+        // And the mark goes with the entry, so one that cannot be read
+        // is said now or never: what a cut left has its content.
         let mut notes = Vec::new();
-        if let Some(mark) = about.as_ref().and_then(|about| about.back_cut_off.as_ref()) {
-            match reading {
-                Reading::AsItself => notes.extend(self.clear_what_was_left(mark, None)),
+        match store.back_mark(&entry) {
+            BackMark::None => {}
+            BackMark::Says(mark) => match reading {
+                Reading::AsItself => notes.extend(self.clear_what_was_left(&mark, None)),
                 Reading::As(rights) => {
-                    notes.extend(self.clear_what_was_left(mark, Some(Arc::clone(rights))));
+                    notes.extend(self.clear_what_was_left(&mark, Some(Arc::clone(rights))));
                 }
                 Reading::Refused(..) => notes.push(format!(
                     "a putting back to \"{}\" was cut off: what it may have left in that \
@@ -584,7 +626,8 @@ impl Server {
                     printable(&mark.path, LOGGED_CHARS),
                     printable(&mark.moment, NAME_CHARS)
                 )),
-            }
+            },
+            BackMark::Unreadable(why) => notes.push(mark_not_read(&why)),
         }
 
         let removed = match store.remove(leaving) {
@@ -788,6 +831,21 @@ impl Server {
             }
         }
     }
+}
+
+/// What is said where an entry has a mark of a putting back that was
+/// cut off, and the mark cannot be read: `why`. Nothing is looked for
+/// then, because nothing says where; and the mark goes with the entry,
+/// so this is the one time that anybody is told.
+fn mark_not_read(why: &str) -> String {
+    printable(
+        &format!(
+            "a putting back of this entry was cut off, and what it may have left where the \
+             file was going was not looked for: the mark that says where cannot be read \
+             ({why})"
+        ),
+        SAID_CHARS,
+    )
 }
 
 /// Why the folder that a file was to go into was not opened, as a

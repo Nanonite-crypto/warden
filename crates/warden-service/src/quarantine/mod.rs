@@ -308,6 +308,19 @@ pub enum NoWay {
     Failed(io::Error),
 }
 
+/// What an entry's mark of a putting back that was cut off says: see
+/// [`Store::back_mark`].
+#[derive(Debug)]
+pub enum BackMark {
+    /// The entry has none.
+    None,
+    /// Where the file was going, and under which name it was written.
+    Says(PutBackCutOff),
+    /// The entry has one, and it cannot be read: why. Something may
+    /// lie where the file was going, and nothing says where that is.
+    Unreadable(String),
+}
+
 /// What has a name in a folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum At {
@@ -336,6 +349,14 @@ pub enum NotMade {
     /// naming was given up after [`PATIENCE_WITH_A_HOLDER`], and
     /// nothing was changed by it.
     Held,
+    /// A program has the file open whose place it was to take, and the
+    /// system puts nothing in the place of a file that is open.
+    InUse,
+    /// The system refused to put it in the place of the file that has
+    /// the name, with the one answer that it has for a caller whose
+    /// rights do not reach that file and for a file that a program
+    /// uses, and nothing told the two apart.
+    NotAllowedOrInUse(io::Error),
     /// It failed otherwise.
     Failed(io::Error),
 }
@@ -459,7 +480,12 @@ pub trait Made: Send {
     /// With `replace` it takes the place of a file that has the name;
     /// without, nothing may have it. It never takes the place of
     /// anything but a file. A program that holds either file is not
-    /// waited for longer than [`PATIENCE_WITH_A_HOLDER`].
+    /// waited for longer than [`PATIENCE_WITH_A_HOLDER`]. And it
+    /// takes the place of no file that a program has open: where the
+    /// system refuses that with its word for missing rights, the file
+    /// is asked, and the answer is [`NotMade::InUse`] if a program
+    /// has it open and [`NotMade::NotAllowedOrInUse`] if nothing
+    /// tells the two apart.
     ///
     /// # Errors
     ///
@@ -1186,6 +1212,23 @@ impl Store {
             .and_then(|record| serde_json::from_slice::<Asked>(&record).ok());
         let marks = self.marks_of(id).map_err(|error| error.to_string())?;
         Ok(as_told(entry.info, asked.as_ref(), &marks, administers))
+    }
+
+    /// The mark of a putting back that was cut off, of the entry `id`,
+    /// read by itself: for a putting back and for a removal, after
+    /// which the mark is gone with the entry. Whatever else of the
+    /// entry can or cannot be read, an entry file that cannot be used
+    /// among it, this says whether something may lie at a place.
+    #[must_use]
+    pub fn back_mark(&self, id: &str) -> BackMark {
+        match self.quarantine.attached(id, PUT_BACK_CUT_OFF) {
+            Ok(None) => BackMark::None,
+            Ok(Some(record)) => match serde_json::from_slice(&record) {
+                Ok(mark) => BackMark::Says(mark),
+                Err(error) => BackMark::Unreadable(error.to_string()),
+            },
+            Err(error) => BackMark::Unreadable(error.to_string()),
+        }
     }
 
     /// The marks of the entry `id`. A mark of a putting back that

@@ -1563,9 +1563,15 @@ fn what_to_do_about_the_way_back(code: ErrorCode) -> Option<&'static str> {
         ErrorCode::NotFound => {
             Some("If it is the folder that is gone: --to puts the file in a folder that is there.")
         }
+        // The code is also what the service says where Windows refused
+        // to put the file in the place of another and nothing told
+        // missing rights from a program that uses that file: the
+        // service's own words say which it is, and this says what to
+        // do in either case.
         ErrorCode::NotWithTheseRights => Some(
-            "The service puts a file back with the rights of this terminal, and those do not \
-             reach into that folder. --to puts the file in a folder that they reach.",
+            "The service puts a file back with the rights of this terminal. If those do not \
+             reach the place, --to puts the file in a folder that they reach. If a program \
+             uses the file that is there, end it and ask again.",
         ),
         ErrorCode::InUse => {
             Some("End the program that holds the folder or the file, and ask again.")

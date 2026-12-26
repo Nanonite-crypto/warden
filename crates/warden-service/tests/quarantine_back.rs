@@ -67,6 +67,13 @@ struct Said {
     /// What was written is emptied, and does not go when it is thrown
     /// away.
     what_was_written_does_not_go: AtomicBool,
+    /// The disk takes none of the content.
+    the_content_is_refused: AtomicBool,
+    /// A program has the file open whose place is to be taken.
+    the_file_at_the_place_is_open: AtomicBool,
+    /// The system refuses to put a file in the place of another, with
+    /// its one answer for missing rights and for a file in use.
+    one_answer_for_two_things: AtomicBool,
 }
 
 impl Watching {
@@ -145,6 +152,7 @@ impl HeldFolder for WatchedFolder {
             made,
             watching: Arc::clone(&self.watching),
             nowhere: Vec::new(),
+            full: Full,
         }))
     }
 
@@ -157,6 +165,20 @@ struct WatchedFile {
     made: Box<dyn Made>,
     watching: Arc<Said>,
     nowhere: Vec<u8>,
+    full: Full,
+}
+
+/// A disk that takes nothing.
+struct Full;
+
+impl io::Write for Full {
+    fn write(&mut self, _bytes: &[u8]) -> io::Result<usize> {
+        Err(io::Error::other("the disk is full"))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 impl Made for WatchedFile {
@@ -169,6 +191,9 @@ impl Made for WatchedFile {
         {
             // Taken, and kept back: the disk refuses it at the end.
             return &mut self.nowhere;
+        }
+        if self.watching.the_content_is_refused.load(Ordering::SeqCst) {
+            return &mut self.full;
         }
         self.made.content()
     }
@@ -190,6 +215,24 @@ impl Made for WatchedFile {
         }
         if self.watching.a_program_holds_a_file.load(Ordering::SeqCst) {
             return Err(NotMade::Held);
+        }
+        if replace
+            && self
+                .watching
+                .the_file_at_the_place_is_open
+                .load(Ordering::SeqCst)
+        {
+            return Err(NotMade::InUse);
+        }
+        if replace
+            && self
+                .watching
+                .one_answer_for_two_things
+                .load(Ordering::SeqCst)
+        {
+            return Err(NotMade::NotAllowedOrInUse(io::Error::from(
+                io::ErrorKind::PermissionDenied,
+            )));
         }
         with_no_rights_on(|| self.made.name(name, replace))
     }
@@ -1189,6 +1232,283 @@ fn what_a_mark_names_is_removed_only_under_a_name_of_the_quarantines_own_making(
     // What the cut really left is still there: nothing names it now.
     assert_eq!(names_in(&folder), [moment, "precious.bin".to_owned()]);
     scene.the_store_holds_nothing();
+}
+
+/// Changes one byte of the content of the entry `entry` where it
+/// lies in the store, and changes it back when called again.
+fn change_a_byte(scene: &Scene, entry: &str) {
+    let file = scene.store().join("items").join(format!("{entry}.wq"));
+    let mut bytes = fs::read(&file).unwrap();
+    bytes[200] ^= 0x01;
+    fs::write(&file, bytes).unwrap();
+}
+
+#[test]
+fn a_file_that_does_not_go_is_named_on_every_way_out_and_in_the_log() {
+    // What was written is thrown away when the content turns out not
+    // to be what its record says, or when the disk does not take it.
+    // If it does not go then, a file lies in somebody's folder under
+    // a name of the moment, and nothing in the store remembers it:
+    // whoever asked is told, whatever else the answer is about, and
+    // the log has it.
+    let scene = Scene::new();
+    let content = fixture(24, 30_000);
+    let path = scene.file("x.bin", &content);
+    let folder = path.parent().unwrap().to_path_buf();
+    let entry = {
+        let (server, _log) = service(&scene, config(), |server| server);
+        take(&mut alice(&server), &path).entry
+    };
+    change_a_byte(&scene, &entry);
+
+    let (watches, watching) = Watching::new();
+    let (server, log) = service(&scene, config(), |server| server.returning_with(watches));
+    let mut root = root(&server);
+    let left = format!(
+        "; a file was left in \"{}\" under the name \".warden-restore-",
+        text(&folder)
+    );
+    let not_gone = "\": it was emptied, and it could not be removed (a program holds it)";
+    let logged = |log: &Arc<Mutex<Vec<String>>>| {
+        log.lock()
+            .unwrap()
+            .iter()
+            .filter(|line| {
+                line.starts_with(&format!(
+                    "quarantine: root asked to have the file of entry {entry} put back, and \
+                     it was not{left}"
+                )) && line.ends_with(not_gone)
+            })
+            .count()
+    };
+
+    // The content is not what the record says, and the file that was
+    // begun goes: nothing is said of one.
+    let (code, why) = refused(root.quarantine_restore(entry.clone(), None, false));
+    assert_eq!(code, ErrorCode::NotPutBack);
+    assert!(
+        why.ends_with("is not put back; the entry can be removed"),
+        "{why}"
+    );
+    assert_eq!(logged(&log), 0);
+
+    // It does not go.
+    watching
+        .what_was_written_does_not_go
+        .store(true, Ordering::SeqCst);
+    let (code, why) = refused(root.quarantine_restore(entry.clone(), None, false));
+    assert_eq!(code, ErrorCode::NotPutBack);
+    assert!(
+        why.starts_with(&format!(
+            "the quarantine entry {entry} was not put back: its content is not what its \
+             record says"
+        )),
+        "{why}"
+    );
+    assert!(
+        why.contains(&format!("is not put back; the entry can be removed{left}"))
+            && why.ends_with(not_gone),
+        "{why}"
+    );
+    assert_eq!(logged(&log), 1);
+    scene.the_store_holds_nothing_but(1);
+
+    // The content is what the record says again, and the disk takes
+    // none of it.
+    change_a_byte(&scene, &entry);
+    watching
+        .the_content_is_refused
+        .store(true, Ordering::SeqCst);
+    let (code, why) = refused(root.quarantine_restore(entry.clone(), None, false));
+    assert_eq!(code, ErrorCode::NotPutBack);
+    assert!(
+        why.starts_with(&format!(
+            "the quarantine entry {entry} was not put back: cannot write {}: the disk is \
+             full{left}",
+            text(&path)
+        )) && why.ends_with(not_gone),
+        "{why}"
+    );
+    assert_eq!(logged(&log), 2);
+    // And where the file goes, nothing is said of one here either.
+    watching
+        .what_was_written_does_not_go
+        .store(false, Ordering::SeqCst);
+    let (code, why) = refused(root.quarantine_restore(entry.clone(), None, false));
+    assert_eq!(code, ErrorCode::NotPutBack);
+    assert!(why.ends_with(": the disk is full"), "{why}");
+    assert_eq!(logged(&log), 2);
+    assert_eq!(names_in(&folder), Vec::<String>::new());
+    scene.the_store_holds_nothing_but(1);
+
+    // The entry took no harm from any of it.
+    watching
+        .the_content_is_refused
+        .store(false, Ordering::SeqCst);
+    root.quarantine_restore(entry.clone(), None, false).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), content);
+    assert_eq!(names_in(&folder), ["x.bin"]);
+    scene.the_store_holds_nothing();
+}
+
+#[test]
+fn a_file_that_is_open_at_the_place_is_a_file_in_use_and_windows_one_answer_says_both() {
+    let scene = Scene::new();
+    let (watches, watching) = Watching::new();
+    let (server, _log) = service(&scene, config(), |server| server.returning_with(watches));
+    let content = fixture(27, 4_000);
+    let path = scene.file("x.bin", &content);
+    let folder = path.parent().unwrap().to_path_buf();
+    let mut root = root(&server);
+    let entry = take(&mut alice(&server), &path).entry;
+    fs::write(&path, b"another file").unwrap();
+
+    // The system's side found a program that has the file open.
+    watching
+        .the_file_at_the_place_is_open
+        .store(true, Ordering::SeqCst);
+    let (code, why) = refused(root.quarantine_restore(entry.clone(), None, true));
+    assert_eq!(code, ErrorCode::InUse);
+    assert_eq!(
+        why,
+        format!(
+            "the quarantine entry {entry} was not put back: a program has the file open that \
+             has the name \"x.bin\" in \"{}\", and nothing is put in the place of a file that \
+             is open",
+            text(&folder)
+        )
+    );
+    watching
+        .the_file_at_the_place_is_open
+        .store(false, Ordering::SeqCst);
+
+    // It found none, and Windows' answer is the one that it has for
+    // two things: both are said, under the code for what Windows
+    // said.
+    watching
+        .one_answer_for_two_things
+        .store(true, Ordering::SeqCst);
+    let (code, why) = refused(root.quarantine_restore(entry.clone(), None, true));
+    assert_eq!(code, ErrorCode::NotWithTheseRights);
+    assert!(
+        why.starts_with(&format!(
+            "the quarantine entry {entry} was not put back: the system does not let this \
+             caller put it in the place of the file \"x.bin\" in \"{}\" (",
+            text(&folder)
+        )) && why.ends_with(
+            "): this caller's rights do not reach that file, or a program uses it, and the \
+             system has one answer for both"
+        ),
+        "{why}"
+    );
+    // Neither is asked of a file that takes nobody's place.
+    assert_eq!(fs::read(&path).unwrap(), b"another file");
+    assert_eq!(names_in(&folder), ["x.bin"]);
+    scene.the_store_holds_nothing_but(1);
+    fs::remove_file(&path).unwrap();
+    root.quarantine_restore(entry.clone(), None, false).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), content);
+    scene.the_store_holds_nothing();
+}
+
+#[test]
+fn a_cut_putting_back_is_cleared_up_with_an_entry_file_that_cannot_be_used() {
+    // The mark of a putting back that was cut off is read by itself:
+    // what the cut left goes with the entry, whatever has become of
+    // the entry file since.
+    let scene = Scene::new();
+    let path = scene.file("x.bin", &fixture(25, 12_000));
+    let folder = path.parent().unwrap().to_path_buf();
+    let (id, moment) = cut_off_after(&scene, &path, Step::RestoreWritten);
+    {
+        // The start of a service makes the mark.
+        let (_server, _log) = service(&scene, config(), |server| server);
+    }
+    assert_eq!(names_in(&folder), std::slice::from_ref(&moment));
+    // The beginning of the entry file is not that of one any more.
+    let file = scene.store().join("items").join(format!("{id}.wq"));
+    let mut bytes = fs::read(&file).unwrap();
+    bytes[..8].copy_from_slice(b"not this");
+    fs::write(&file, bytes).unwrap();
+
+    let (server, _log) = service(&scene, config(), |server| server);
+    let mut root = root(&server);
+    let (_, notes) = root.quarantine_list().unwrap();
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.ends_with(&format!("it can be removed as entry {id}"))),
+        "{notes:?}"
+    );
+    let (removed, notes) = root.quarantine_delete(id.clone()).unwrap();
+    assert_eq!(removed, id);
+    assert_eq!(
+        notes,
+        [format!(
+            "a putting back into \"{}\" was cut off: what it had left there under the name \
+             \"{moment}\" was removed",
+            text(&folder)
+        )]
+    );
+    assert_eq!(names_in(&folder), Vec::<String>::new());
+    scene.the_store_holds_nothing();
+}
+
+#[test]
+fn a_mark_of_a_cut_putting_back_that_cannot_be_read_is_said_when_it_goes() {
+    // A mark goes with its entry, when the entry is removed and when
+    // its file is back. One that cannot be read says nothing of where
+    // a file may lie, and what a cut left has its content: that
+    // something may lie somewhere is said then, or never.
+    let not_read = "a putting back of this entry was cut off, and what it may have left where \
+                    the file was going was not looked for: the mark that says where cannot be \
+                    read (";
+    for put_back in [false, true] {
+        let scene = Scene::new();
+        let content = fixture(26, 2_000);
+        let path = scene.file("x.bin", &content);
+        let folder = path.parent().unwrap().to_path_buf();
+        let (id, moment) = cut_off_after(&scene, &path, Step::RestoreWritten);
+        {
+            let (_server, _log) = service(&scene, config(), |server| server);
+        }
+        let mark = scene
+            .store()
+            .join("attached")
+            .join(format!("{id}.{}", warden_quarantine::PUT_BACK_CUT_OFF));
+        assert!(mark.is_file());
+        fs::write(&mark, b"{ this is no mark").unwrap();
+
+        let (server, _log) = service(&scene, config(), |server| server);
+        let mut root = root(&server);
+        // It is a mark still, to the list and to the count.
+        let (entries, _) = root.quarantine_list().unwrap();
+        assert!(entries[0].back_cut_off);
+        assert_eq!(root.status().unwrap().quarantine_marked, Some(1));
+
+        let notes = if put_back {
+            root.quarantine_restore(id.clone(), None, false)
+                .unwrap()
+                .notes
+        } else {
+            root.quarantine_delete(id.clone()).unwrap().1
+        };
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(
+            notes[0].starts_with(not_read) && notes[0].ends_with(')'),
+            "{notes:?}"
+        );
+        // What the cut left is where it was, whole: nothing said
+        // where to look.
+        let mut there = vec![moment.clone()];
+        if put_back {
+            there.push("x.bin".to_owned());
+            assert_eq!(fs::read(&path).unwrap(), content);
+        }
+        assert_eq!(names_in(&folder), there);
+        assert_eq!(fs::read(folder.join(&moment)).unwrap(), content);
+        scene.the_store_holds_nothing();
+    }
 }
 
 #[test]

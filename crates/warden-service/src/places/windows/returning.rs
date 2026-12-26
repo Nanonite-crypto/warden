@@ -60,6 +60,23 @@
 //! that the service waits: see the module beside this one. Nothing was
 //! done by a call that was given up.
 //!
+//! # A file that is open at the name
+//!
+//! Windows puts nothing in the place of a file that a program has
+//! open, whatever that program shares, and says so with the word that
+//! it has for missing rights. The two call for different things of
+//! whoever asked, so after such a refusal the file that has the name
+//! is asked: by one opening for deleting that shares the file with
+//! nobody, with the caller's rights on, which is closed again at once
+//! and waits for nobody. Windows refuses that opening with its word
+//! for a file in use if anybody has the file open for its content or
+//! for deleting, and then the naming is refused as a file in use.
+//!
+//! An opening for nothing of the content takes no part in sharing,
+//! so the question does not find one. Whether it finds a program that
+//! runs from the file has not been tried. Where the question finds
+//! nobody, the refusal is passed on as both things that it can mean.
+//!
 //! # Who can read what is being written
 //!
 //! A file is made with the access rights that its folder hands down,
@@ -616,6 +633,33 @@ fn mark_read_only(
     read_only(&it, attributes, on)
 }
 
+/// Whether a program has the file `name` open, in the folder that
+/// `from` is open on: asked by an opening of that file for deleting
+/// which shares it with nobody, with `rights` on, and which is closed
+/// again at once. Windows refuses such an opening with its word for a
+/// file in use when somebody has the file open to read it, to write it
+/// or to delete it; an opening that is still being asked about says
+/// the same. Nothing is changed by the question. A "no" is no proof
+/// that nothing uses the file: an opening for nothing of the content
+/// does not stand in the way of this one, and a program that runs
+/// from the file may not.
+fn is_open_elsewhere(from: HANDLE, name: &[u16], rights: Option<&dyn Rights>) -> bool {
+    let opened = rights::with(rights, || {
+        in_the_layer_below_sharing(
+            from,
+            name,
+            DELETE | SYNCHRONIZE,
+            0,
+            AS_IT_IS | FILE_NON_DIRECTORY_FILE,
+            OBJ_CASE_INSENSITIVE,
+        )
+    });
+    matches!(
+        opened,
+        Ok(Err(STATUS_SHARING_VIOLATION) | Ok((_, STATUS_OPLOCK_BREAK_IN_PROGRESS)))
+    )
+}
+
 /// Gives the open `file` the name `name` in the folder that `folder`
 /// is open on: in the place of a file that has the name with
 /// `replace`, and otherwise only if nothing has it.
@@ -851,15 +895,34 @@ impl Made for MadeFile {
             // link that was put there since the look is replaced as
             // the link and goes through nothing; a folder, or a link
             // to one, is what is found here.
-            STATUS_ACCESS_DENIED if replace => match seen(folder, &wide, rights) {
-                Ok(Some((attributes, mark, _)))
-                    if is_a_link(attributes, mark)
-                        || attributes & FILE_ATTRIBUTE_DIRECTORY != 0 =>
-                {
-                    NotMade::Taken
+            //
+            // And Windows has the same word for a file that a program
+            // has open, whatever that program shares: the tests have
+            // it. So the file that is there is asked, by an opening
+            // that nobody could share.
+            //
+            // An opening that takes no part in sharing is not found
+            // by that, and a program that runs from the file may not
+            // be: where the question finds nothing, both things are
+            // said.
+            STATUS_ACCESS_DENIED if replace => {
+                // The look is closed again before the question.
+                let there = seen(folder, &wide, rights)
+                    .ok()
+                    .flatten()
+                    .map(|(attributes, mark, _)| (attributes, mark));
+                match there {
+                    Some((attributes, mark))
+                        if is_a_link(attributes, mark)
+                            || attributes & FILE_ATTRIBUTE_DIRECTORY != 0 =>
+                    {
+                        NotMade::Taken
+                    }
+                    Some(_) if is_open_elsewhere(folder, &wide, rights) => NotMade::InUse,
+                    Some(_) => NotMade::NotAllowedOrInUse(in_words(status)),
+                    None => NotMade::NotAllowed(in_words(status)),
                 }
-                _ => NotMade::NotAllowed(in_words(status)),
-            },
+            }
             status => not_made(status),
         })
     }
