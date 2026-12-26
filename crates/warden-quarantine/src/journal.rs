@@ -46,6 +46,12 @@ impl NotedPath {
 pub(crate) enum Note {
     /// A file was being moved into the quarantine.
     Add { id: String, original: NotedPath },
+    /// A file that was handed over open was being moved into the
+    /// quarantine. What is cut off here is never settled by going to
+    /// where the file was: whoever handed it over had rights that the
+    /// program which opens the quarantine next may not have, or has
+    /// rights itself that the file's place must not be touched with.
+    AddHanded { id: String, original: NotedPath },
     /// An entry was being put back.
     Restore {
         id: String,
@@ -53,12 +59,33 @@ pub(crate) enum Note {
         /// The temporary name the file has until it is complete.
         partial: NotedPath,
     },
+    /// An entry was being put back by somebody who holds the folder
+    /// that the file goes into, open. What is cut off here is not
+    /// settled by going to that folder, for the reasons of
+    /// [`AddHanded`](Self::AddHanded).
+    RestoreHanded {
+        id: String,
+        /// Where the file was being put, as whoever put it back said
+        /// it.
+        target: String,
+        /// The name that the file has in the folder of that place
+        /// until it is complete: one that nobody could know
+        /// beforehand.
+        moment: String,
+        /// What whoever put it back keeps about the place in a form
+        /// of its own.
+        #[serde(default)]
+        place: String,
+    },
 }
 
 impl Note {
     pub(crate) fn id(&self) -> &str {
         match self {
-            Self::Add { id, .. } | Self::Restore { id, .. } => id,
+            Self::Add { id, .. }
+            | Self::AddHanded { id, .. }
+            | Self::Restore { id, .. }
+            | Self::RestoreHanded { id, .. } => id,
         }
     }
 }
@@ -125,8 +152,12 @@ pub(crate) fn read_all(journal: &Path) -> io::Result<Vec<(PathBuf, Option<Note>)
 
 /// Makes a change to a folder's list of names durable: a new name, a
 /// rename, a removal. Without it a file can be on disk in full and still
-/// have no name after a power cut. Windows has no call for this and keeps
-/// a journal of its own.
+/// have no name after a power cut.
+///
+/// Windows has no call for a folder. Its file systems keep a log of
+/// their own, which puts what was done on one disk in an order, and
+/// that is enough wherever one disk is all that is in play. Where two
+/// are, it is not: see [`name_written_through`].
 pub(crate) fn sync_dir(dir: &Path) {
     #[cfg(unix)]
     if let Ok(dir) = File::open(dir) {
@@ -135,6 +166,65 @@ pub(crate) fn sync_dir(dir: &Path) {
     }
     #[cfg(not(unix))]
     let _ = dir;
+}
+
+/// Has the system write through the name that the file at `named` has
+/// just been given, with what was done before it on the same disk.
+/// After this a power cut leaves the file under that name.
+///
+/// It is for the one moment at which two disks have to be put in an
+/// order. A copy in the quarantine has to be on its disk, under its
+/// name, before the file that it is a copy of goes from another disk;
+/// and a file that is put back has to be on its disk, under its name,
+/// before the entry goes from the quarantine's. On one disk the file
+/// system keeps the order of what was done. Between two disks there is
+/// none: each writes its own log when it sees fit, and after a power
+/// cut the later step can be on its disk and the earlier one not.
+///
+/// On Unix the folder that holds the name is written through. On
+/// Windows there is no call for a folder: the file is flushed, through
+/// `open` if whoever asks still holds it open for writing and through
+/// an opening of its own if not, which has the file system write its
+/// log up to this moment, and the rename is in the log. A review read
+/// the image of an NTFS disk right after each call: after the rename
+/// alone the copy was under its old name, and after a flush of the
+/// file behind the rename under its new one.
+///
+/// # Errors
+///
+/// If the system could not write it through. Then the name can be lost
+/// at a power cut, and whoever asked must not go on to what depends on
+/// it. A file system on Unix that has no such call for a folder is not
+/// an error: there is nothing more that it could be asked.
+pub(crate) fn name_written_through(named: &Path, open: Option<&File>) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        let _ = open;
+        let folder = named
+            .parent()
+            .filter(|folder| !folder.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        match File::open(folder)?.sync_all() {
+            // The file system has no call for writing a folder through.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+                ) =>
+            {
+                Ok(())
+            }
+            other => other,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        match open {
+            Some(open) => open.sync_all(),
+            // Flushing takes the right to write.
+            None => fs::OpenOptions::new().write(true).open(named)?.sync_all(),
+        }
+    }
 }
 
 #[cfg(test)]

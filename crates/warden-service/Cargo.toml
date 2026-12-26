@@ -26,6 +26,11 @@ warden-layers = { workspace = true, features = ["clap"] }
 # answers it, since it is the service that can ask the system where an
 # open file is. Part of the build already, through `warden-layers`.
 warden-trust.workspace = true
+# The quarantine that the service keeps for the whole computer, and the
+# drivers that Windows loads while it starts, for the guard that leaves
+# such a file where it is.
+warden-quarantine.workspace = true
+warden-autostart.workspace = true
 
 anyhow.workspace = true
 clap = { workspace = true, features = ["env"] }
@@ -95,6 +100,12 @@ zip.workspace = true
 # it. They run only where a variable says in as many words that the
 # machine may be changed.
 [target.'cfg(windows)'.dev-dependencies]
+# The trial for the quarantine in the service asks the code of phase 5
+# to remove a task and a service with a second user's rights on the
+# thread, and shows once what the quarantine of phase 4 does where a
+# folder has become a link. Neither crate is part of the service yet.
+warden-autostart.workspace = true
+warden-quarantine.workspace = true
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_NetManagement",

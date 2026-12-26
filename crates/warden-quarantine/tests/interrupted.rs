@@ -182,6 +182,170 @@ fn quarantining_that_dies_once_the_copy_is_safe_is_finished() {
     }
 }
 
+/// The identifier of the one operation that a note is left of.
+fn noted(scene: &Scene) -> String {
+    let notes = scene.names(&scene.store().join("journal"));
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    notes[0].strip_suffix(".json").unwrap().to_owned()
+}
+
+#[test]
+fn half_a_copy_is_nothing_to_keep() {
+    // A power cut in the middle of the copy: the note, and a copy that
+    // has no end.
+    let scene = Scene::new();
+    let bytes = content(8, 3000);
+    let path = scene.file("victim.bin");
+    fs::write(&path, &bytes).unwrap();
+    let quarantine = scene.open_to_die_after(Step::EntryWritten);
+    died(quarantine.add(&path, Reason::default()), Step::EntryWritten);
+    drop(quarantine);
+    let partial = scene
+        .store()
+        .join("tmp")
+        .join(format!("{}.partial", noted(&scene)));
+    let whole = fs::read(&partial).unwrap();
+    fs::write(&partial, &whole[..whole.len() / 2]).unwrap();
+    // And the file is gone as well, which no order of the steps allows:
+    // even then half a copy is nothing to keep.
+    fs::remove_file(&path).unwrap();
+
+    let (quarantine, recovered) = scene.open();
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].outcome, Outcome::Undone);
+    assert!(quarantine.list().unwrap().entries.is_empty());
+    drop(quarantine);
+    scene.assert_settled();
+}
+
+#[test]
+fn a_whole_copy_without_its_name_is_what_there_is_of_a_file_that_is_gone() {
+    // What a power cut could leave when the file lay on another disk
+    // than the quarantine, were the copy's name not written through
+    // before the file goes: the copy whole and without its name, and
+    // the file gone. A whole copy is not removed on the belief that the
+    // file must still be at its place.
+    let scene = Scene::new();
+    let bytes = content(9, 3000);
+    let path = scene.file("victim.bin");
+    fs::write(&path, &bytes).unwrap();
+    let quarantine = scene.open_to_die_after(Step::EntryWritten);
+    died(
+        quarantine.add(&path, Reason::note("found by a scan")),
+        Step::EntryWritten,
+    );
+    drop(quarantine);
+    fs::remove_file(&path).unwrap();
+
+    let (quarantine, recovered) = scene.open();
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].outcome, Outcome::Finished);
+    let listing = quarantine.list().unwrap();
+    assert_eq!(listing.entries.len(), 1);
+    assert_eq!(listing.entries[0].info.id, recovered[0].id);
+    assert_eq!(
+        listing.entries[0].info.reason.note.as_deref(),
+        Some("found by a scan")
+    );
+    quarantine
+        .restore(&recovered[0].id, &RestoreOptions::default())
+        .unwrap();
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    drop(quarantine);
+    scene.assert_settled();
+}
+
+#[test]
+fn a_whole_copy_without_its_name_is_kept_when_another_file_has_the_place() {
+    let scene = Scene::new();
+    let path = scene.file("victim.bin");
+    fs::write(&path, content(10, 3000)).unwrap();
+    let quarantine = scene.open_to_die_after(Step::EntryWritten);
+    died(quarantine.add(&path, Reason::default()), Step::EntryWritten);
+    drop(quarantine);
+    fs::write(&path, b"a different file under the same name").unwrap();
+
+    let (quarantine, recovered) = scene.open();
+    assert_eq!(recovered.len(), 1);
+    let Outcome::LeftAlone(why) = &recovered[0].outcome else {
+        panic!("{:?}", recovered[0].outcome);
+    };
+    assert!(why.contains("another file has its place now"), "{why}");
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        b"a different file under the same name"
+    );
+    let listing = quarantine.list().unwrap();
+    assert_eq!(listing.entries.len(), 1);
+    assert_eq!(listing.entries[0].info.size, 3000);
+    drop(quarantine);
+    scene.assert_settled();
+}
+
+#[test]
+fn a_copy_whose_name_the_disk_does_not_take_leaves_the_file_untouched() {
+    // The copy's name has to be on the quarantine's disk before the
+    // file goes from its own. A disk that does not take it is a reason
+    // to stop there.
+    let scene = Scene::new();
+    let bytes = content(11, 3000);
+    let path = scene.file("victim.bin");
+    fs::write(&path, &bytes).unwrap();
+    let (mut quarantine, _) = scene.open();
+    quarantine.fail_to_write_names_through();
+    let refused = quarantine.add(&path, Reason::default());
+    assert!(
+        matches!(
+            &refused,
+            Err(QuarantineError::Io { context, .. })
+                if context.contains("through to the quarantine's disk, so it was not quarantined")
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert!(quarantine.list().unwrap().entries.is_empty());
+    drop(quarantine);
+    scene.assert_settled();
+}
+
+#[test]
+fn a_file_whose_name_the_disk_does_not_take_keeps_its_entry() {
+    // The mirror of it: a file that is put back has to be on its disk,
+    // under its name, before its entry goes from the quarantine's.
+    let scene = Scene::new();
+    let bytes = content(12, 3000);
+    let path = scene.file("victim.bin");
+    fs::write(&path, &bytes).unwrap();
+    let id = {
+        let (quarantine, _) = scene.open();
+        quarantine.add(&path, Reason::default()).unwrap().info.id
+    };
+    let (mut quarantine, _) = scene.open();
+    quarantine.fail_to_write_names_through();
+    let refused = quarantine.restore(&id, &RestoreOptions::default());
+    assert!(
+        matches!(
+            &refused,
+            Err(QuarantineError::Io { context, .. })
+                if context.contains("is back, but that could not be written through to its disk")
+        ),
+        "{refused:?}"
+    );
+    // The file is back, whole, and the entry is still there: one too
+    // many, and nothing lost.
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    let listing = quarantine.list().unwrap();
+    assert_eq!(listing.entries.len(), 1);
+    assert_eq!(listing.entries[0].info.id, id);
+    drop(quarantine);
+    scene.assert_settled();
+    // Whoever sees that the file is back removes the entry.
+    let (quarantine, _) = scene.open();
+    quarantine.delete(&id).unwrap();
+    assert!(quarantine.list().unwrap().entries.is_empty());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+}
+
 #[test]
 fn a_file_that_changed_after_the_crash_is_not_removed() {
     let scene = Scene::new();

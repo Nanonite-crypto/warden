@@ -89,6 +89,55 @@ pub fn folder(text: &str) -> Result<PathBuf, String> {
     path(text, "cannot be left out")
 }
 
+/// Most bytes of the path of a file that is to be taken into the
+/// quarantine. The path is kept with the entry, and shown to whoever
+/// may see it.
+pub const MAX_FILE_BYTES: usize = 2000;
+
+/// Checks the path of a file that is to be taken into the quarantine,
+/// by the rules for a path to scan, and returns it as a path.
+///
+/// # Errors
+///
+/// What is wrong with it, as a sentence for the caller.
+pub fn file(text: &str) -> Result<PathBuf, String> {
+    if text.len() > MAX_FILE_BYTES {
+        return Err(format!(
+            "the path is {} bytes long, and a file that is to be taken is named in at most \
+             {MAX_FILE_BYTES}",
+            text.len()
+        ));
+    }
+    path(text, "cannot be taken through the service")
+}
+
+/// Checks the path that a file is to be put back to from the
+/// quarantine, by the rules for a path to scan, and returns it as a
+/// path. It is the path of the file itself, the folder and the name
+/// that it is to have there.
+///
+/// # Errors
+///
+/// What is wrong with it, as a sentence for the caller.
+pub fn back(text: &str) -> Result<PathBuf, String> {
+    if text.len() > MAX_FILE_BYTES {
+        return Err(format!(
+            "the path is {} bytes long, and the place that a file is put back to is named in \
+             at most {MAX_FILE_BYTES}",
+            text.len()
+        ));
+    }
+    let path = path(text, "cannot be put back to through the service")?;
+    // A folder and a name in it: the top of a drive is no file.
+    if path.parent().is_none() || path.file_name().is_none() {
+        return Err(format!(
+            "{} cannot be put back to through the service: it names no file in a folder",
+            shown(text)
+        ));
+    }
+    Ok(path)
+}
+
 /// Checks one path. `cannot` is what is said of one that is turned
 /// down, before why.
 fn path(text: &str, cannot: &str) -> Result<PathBuf, String> {
@@ -131,7 +180,8 @@ fn read_as_something_else(path: &Path) -> Option<&'static str> {
         let name = name.to_string_lossy();
         if name.contains(':') {
             return Some(
-                "a ':' after the drive names a stream of a file, and those are not scanned by name",
+                "a ':' after the drive names a stream of a file, and the service is asked for \
+                 files and folders, not for a stream of one",
             );
         }
         if name.ends_with('.') || name.ends_with(' ') {

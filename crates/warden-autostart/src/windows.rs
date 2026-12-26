@@ -1116,6 +1116,11 @@ fn services(machine: &Variables, survey: &mut Survey) {
         }
     };
     let mut unreadable = 0usize;
+    // The first of them by its name, with why: whoever is told that
+    // something could not be read has to be able to go and look. A
+    // guard of the service's quarantine leaves every file for as long
+    // as one is so.
+    let mut first = None;
     for name in names {
         match read_service(&name, false) {
             Ok(Some(entry)) => {
@@ -1123,14 +1128,27 @@ fn services(machine: &Variables, survey: &mut Survey) {
                 survey.seen.push(Seen { entry, lines });
             }
             Ok(None) => {}
-            Err(_) => unreadable += 1,
+            Err(failure) => {
+                unreadable += 1;
+                first.get_or_insert((name, failure.reason));
+            }
         }
     }
-    if unreadable > 0 {
-        survey
-            .problems
-            .push(format!("{unreadable} services could not be read"));
+    if let Some((name, why)) = first {
+        survey.problems.push(match unreadable {
+            1 => format!("the service {name} could not be read ({why})"),
+            more => format!("{more} services could not be read, the first of them {name} ({why})"),
+        });
     }
+}
+
+/// The drivers that Windows loads while it starts, and what could not be
+/// read of the services: see [`crate::boot_drivers_here`].
+pub(crate) fn boot_drivers() -> (Vec<crate::BootDriver>, Vec<String>) {
+    let mut survey = Survey::default();
+    let machine = process_variables().of_the_machine();
+    services(&machine, &mut survey);
+    (survey.boot_drivers(), survey.problems)
 }
 
 /// Reads a service from its key in the registry. In full, with the whole

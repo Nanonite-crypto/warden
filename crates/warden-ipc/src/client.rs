@@ -17,8 +17,8 @@ use serde_json::Value;
 
 use crate::connection::{Connection, Error};
 use crate::message::{
-    ClientMessage, ErrorCode, Exclusions, History, PROTOCOL, Progress, Record, ReportList,
-    Schedules, ServerMessage, Setting, Settings, Status, ToScan,
+    ClientMessage, ErrorCode, Exclusions, History, PROTOCOL, Past, Progress, Quarantined, Record,
+    ReportList, Returned, Schedules, ServerMessage, Setting, Settings, Status, Taken, ToScan,
 };
 use crate::schedule::{Days, TimeOfDay};
 
@@ -459,6 +459,173 @@ impl<S: Read + Write> Client<S> {
         }
     }
 
+    /// Has the service take the file at `path`, which is a full path,
+    /// into the quarantine that it keeps for the whole computer. The
+    /// service opens the file with this caller's rights, so it has to
+    /// be one that the caller could delete. `past` names the guards
+    /// that the file is waved past, and `note` is what a person said
+    /// about why.
+    ///
+    /// # Errors
+    ///
+    /// If the connection fails, or the service refuses: each reason
+    /// has a code of its own, see [`ErrorCode`].
+    pub fn quarantine_add(
+        &mut self,
+        path: String,
+        past: Past,
+        note: Option<String>,
+    ) -> Result<Taken, ClientError> {
+        let id = self.next_id();
+        self.connection.send(&ClientMessage::QuarantineAdd {
+            id,
+            path,
+            past,
+            note,
+        })?;
+        // Before the answer the service says once that the copy is
+        // made and the file goes now. Taking that message is what
+        // tells the service that its caller is still there.
+        let mut removing = false;
+        loop {
+            let message = self.connection.receive::<ServerMessage>()?;
+            match message {
+                ServerMessage::QuarantineRemoving { id: about } if about == id && !removing => {
+                    removing = true;
+                }
+                ServerMessage::Quarantined { id: about, taken } if about == id => {
+                    return Ok(taken);
+                }
+                ServerMessage::Error {
+                    id: about,
+                    code,
+                    message,
+                } if about == id || about == 0 => {
+                    return Err(ClientError::Service { code, message });
+                }
+                other => return Err(unexpected(&other)),
+            }
+        }
+    }
+
+    /// The entries of the service's quarantine that are this caller's
+    /// to know of, the oldest first, and what is to be known about the
+    /// quarantine itself.
+    ///
+    /// # Errors
+    ///
+    /// If the connection fails, or the service refuses.
+    pub fn quarantine_list(&mut self) -> Result<(Vec<Quarantined>, Vec<String>), ClientError> {
+        let id = self.next_id();
+        self.connection
+            .send(&ClientMessage::QuarantineList { id })?;
+        let mut all = Vec::new();
+        loop {
+            let message = self.connection.receive::<ServerMessage>()?;
+            match message {
+                ServerMessage::QuarantinePart { id: about, entries } if about == id => {
+                    all.extend(entries);
+                }
+                ServerMessage::QuarantineList {
+                    id: about,
+                    entries,
+                    notes,
+                } if about == id => {
+                    // What was counted is what was sent: an answer
+                    // that lost a part is not shown as the whole list.
+                    if entries != all.len() as u64 {
+                        return Err(ClientError::Unexpected(format!(
+                            "a list of the quarantine that says it has {entries} entries and \
+                             brought {}",
+                            all.len()
+                        )));
+                    }
+                    return Ok((all, notes));
+                }
+                ServerMessage::Error {
+                    id: about,
+                    code,
+                    message,
+                } if about == id || about == 0 => {
+                    return Err(ClientError::Service { code, message });
+                }
+                other => return Err(unexpected(&other)),
+            }
+        }
+    }
+
+    /// One entry of the service's quarantine, by its identifier or the
+    /// beginning of it.
+    ///
+    /// # Errors
+    ///
+    /// If the connection fails, or the service refuses: no entry that
+    /// is this caller's to know of begins so, or more than one does.
+    pub fn quarantine_info(&mut self, entry: String) -> Result<Quarantined, ClientError> {
+        let id = self.next_id();
+        self.connection
+            .send(&ClientMessage::QuarantineInfo { id, entry })?;
+        match self.answer(id)? {
+            ServerMessage::QuarantineInfo { entry, .. } => Ok(entry),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    /// Has the service put the file of an entry back and remove the
+    /// entry: by its identifier or the beginning of it, to where the
+    /// file really was, or to the full path `to`. With `overwrite` the
+    /// file may take the place of a file that is there.
+    ///
+    /// For a caller with an administrator's rights. The folder that
+    /// the file goes into is opened with this caller's rights.
+    ///
+    /// # Errors
+    ///
+    /// If the connection fails, or the service refuses: each reason
+    /// has a code of its own, see [`ErrorCode`]. The entry is still in
+    /// the quarantine then.
+    pub fn quarantine_restore(
+        &mut self,
+        entry: String,
+        to: Option<String>,
+        overwrite: bool,
+    ) -> Result<Returned, ClientError> {
+        let id = self.next_id();
+        self.connection.send(&ClientMessage::QuarantineRestore {
+            id,
+            entry,
+            to,
+            overwrite,
+        })?;
+        match self.answer(id)? {
+            ServerMessage::QuarantineRestored { back, .. } => Ok(back),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    /// Has the service remove an entry for good, by its identifier or
+    /// the beginning of it: the file that it holds cannot be brought
+    /// back. Returns the identifier in full, and what else is to be
+    /// known.
+    ///
+    /// For a caller with an administrator's rights.
+    ///
+    /// # Errors
+    ///
+    /// If the connection fails, or the service refuses.
+    pub fn quarantine_delete(
+        &mut self,
+        entry: String,
+    ) -> Result<(String, Vec<String>), ClientError> {
+        let id = self.next_id();
+        self.connection
+            .send(&ClientMessage::QuarantineDelete { id, entry })?;
+        match self.answer(id)? {
+            ServerMessage::QuarantineDeleted { entry, notes, .. } => Ok((entry, notes)),
+            other => Err(unexpected(&other)),
+        }
+    }
+
     /// The one answer to a request that has one. An `error` becomes an
     /// error, and an answer to another request too.
     fn answer(&mut self, id: u64) -> Result<ServerMessage, ClientError> {
@@ -479,6 +646,9 @@ impl<S: Read + Write> Client<S> {
             | ServerMessage::History { id: about, .. }
             | ServerMessage::Exclusions { id: about, .. }
             | ServerMessage::Schedules { id: about, .. }
+            | ServerMessage::QuarantineInfo { id: about, .. }
+            | ServerMessage::QuarantineRestored { id: about, .. }
+            | ServerMessage::QuarantineDeleted { id: about, .. }
                 if *about == id =>
             {
                 Ok(message)
@@ -540,6 +710,13 @@ fn unexpected(message: &ServerMessage) -> ClientError {
         ServerMessage::History { .. } => "history",
         ServerMessage::Exclusions { .. } => "exclusions",
         ServerMessage::Schedules { .. } => "schedules",
+        ServerMessage::QuarantineRemoving { .. } => "quarantine_removing",
+        ServerMessage::Quarantined { .. } => "quarantined",
+        ServerMessage::QuarantinePart { .. } => "quarantine_part",
+        ServerMessage::QuarantineList { .. } => "quarantine_list",
+        ServerMessage::QuarantineInfo { .. } => "quarantine_info",
+        ServerMessage::QuarantineRestored { .. } => "quarantine_restored",
+        ServerMessage::QuarantineDeleted { .. } => "quarantine_deleted",
         ServerMessage::Error { .. } => "error",
     };
     ClientError::Unexpected(format!("a message of the kind {kind:?}"))
@@ -874,6 +1051,8 @@ mod tests {
                         exclusions_resting: None,
                         exclusions_open: None,
                         schedules: None,
+                        quarantine_entries: None,
+                        quarantine_marked: None,
                         scheduled: Vec::new(),
                         notes: Vec::new(),
                         caller: None,
@@ -1145,6 +1324,372 @@ mod tests {
             client.scan(vec!["/a".to_owned()], &mut |_| {}),
             Err(ClientError::Unexpected(_))
         ));
+        service.join().unwrap();
+    }
+
+    /// An entry of the quarantine, as a service tells of one.
+    fn quarantined(entry: &str) -> crate::Quarantined {
+        crate::Quarantined {
+            entry: entry.to_owned(),
+            path: format!("/home/me/{entry}.bin"),
+            taken: "2026-12-26T09:00:00Z".to_owned(),
+            size: 7,
+            sha256: "ab".repeat(32),
+            note: None,
+            cut_off: false,
+            back_cut_off: false,
+            other_names: 0,
+            asked_by: None,
+            place: None,
+            notes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_requests_about_the_quarantine_get_their_answers() {
+        let (mut client, service) = against(|mut connection| {
+            // A file is taken: what was asked travels as it was said.
+            let ClientMessage::QuarantineAdd {
+                id,
+                path,
+                past,
+                note,
+            } = connection.receive::<ClientMessage>().unwrap()
+            else {
+                panic!("not a taking");
+            };
+            assert_eq!(path, "/home/me/first.bin");
+            assert_eq!(
+                past,
+                Past {
+                    system_files: false,
+                    boot_drivers: true
+                }
+            );
+            assert_eq!(note.as_deref(), Some("found by a scan"));
+            // The service says once that the file goes now, and then
+            // that it is taken.
+            connection
+                .send(&ServerMessage::QuarantineRemoving { id })
+                .unwrap();
+            connection
+                .send(&ServerMessage::Quarantined {
+                    id,
+                    taken: crate::Taken {
+                        entry: quarantined("first"),
+                        names: vec!["/home/me/another-name.bin".to_owned()],
+                    },
+                })
+                .unwrap();
+
+            // The list, in two parts and its end, which says how many
+            // there were.
+            let ClientMessage::QuarantineList { id } =
+                connection.receive::<ClientMessage>().unwrap()
+            else {
+                panic!("not the list");
+            };
+            for entries in [
+                vec![quarantined("first"), quarantined("second")],
+                vec![quarantined("third")],
+            ] {
+                connection
+                    .send(&ServerMessage::QuarantinePart { id, entries })
+                    .unwrap();
+            }
+            connection
+                .send(&ServerMessage::QuarantineList {
+                    id,
+                    entries: 3,
+                    notes: vec!["an entry cannot be shown".to_owned()],
+                })
+                .unwrap();
+
+            // One entry, and one that is not there.
+            let ClientMessage::QuarantineInfo { id, entry } =
+                connection.receive::<ClientMessage>().unwrap()
+            else {
+                panic!("not a question about an entry");
+            };
+            assert_eq!(entry, "sec");
+            connection
+                .send(&ServerMessage::QuarantineInfo {
+                    id,
+                    entry: quarantined("second"),
+                })
+                .unwrap();
+            let ClientMessage::QuarantineInfo { id, .. } =
+                connection.receive::<ClientMessage>().unwrap()
+            else {
+                panic!("not a question about an entry");
+            };
+            connection
+                .send(&ServerMessage::Error {
+                    id,
+                    code: ErrorCode::NotFound,
+                    message: "there is no quarantine entry xyz".to_owned(),
+                })
+                .unwrap();
+
+            // A file is put back: what was asked travels as it was
+            // said.
+            let ClientMessage::QuarantineRestore {
+                id,
+                entry,
+                to,
+                overwrite,
+            } = connection.receive::<ClientMessage>().unwrap()
+            else {
+                panic!("not a putting back");
+            };
+            assert_eq!(
+                (entry.as_str(), to.as_deref(), overwrite),
+                ("first", Some("/home/me/elsewhere.bin"), true)
+            );
+            connection
+                .send(&ServerMessage::QuarantineRestored {
+                    id,
+                    back: Returned {
+                        entry: "first".to_owned(),
+                        path: "/home/me/elsewhere.bin".to_owned(),
+                        replaced: true,
+                        notes: vec!["its owner could not be set back".to_owned()],
+                    },
+                })
+                .unwrap();
+            // And one that is refused, with its code.
+            let ClientMessage::QuarantineRestore { id, to, .. } =
+                connection.receive::<ClientMessage>().unwrap()
+            else {
+                panic!("not a putting back");
+            };
+            assert_eq!(to, None);
+            connection
+                .send(&ServerMessage::Error {
+                    id,
+                    code: ErrorCode::SomethingThere,
+                    message: "a file is there already".to_owned(),
+                })
+                .unwrap();
+
+            // An entry is removed.
+            let ClientMessage::QuarantineDelete { id, entry } =
+                connection.receive::<ClientMessage>().unwrap()
+            else {
+                panic!("not a removal");
+            };
+            assert_eq!(entry, "thi");
+            connection
+                .send(&ServerMessage::QuarantineDeleted {
+                    id,
+                    entry: "third".to_owned(),
+                    notes: Vec::new(),
+                })
+                .unwrap();
+            // An answer of another kind is no answer to that.
+            let ClientMessage::QuarantineDelete { id, .. } =
+                connection.receive::<ClientMessage>().unwrap()
+            else {
+                panic!("not a removal");
+            };
+            connection
+                .send(&ServerMessage::QuarantineInfo {
+                    id,
+                    entry: quarantined("second"),
+                })
+                .unwrap();
+        });
+
+        let taken = client
+            .quarantine_add(
+                "/home/me/first.bin".to_owned(),
+                Past {
+                    system_files: false,
+                    boot_drivers: true,
+                },
+                Some("found by a scan".to_owned()),
+            )
+            .unwrap();
+        assert_eq!(taken.entry, quarantined("first"));
+        assert_eq!(taken.names, ["/home/me/another-name.bin"]);
+
+        let (entries, notes) = client.quarantine_list().unwrap();
+        assert_eq!(
+            entries,
+            [
+                quarantined("first"),
+                quarantined("second"),
+                quarantined("third")
+            ]
+        );
+        assert_eq!(notes, ["an entry cannot be shown"]);
+
+        assert_eq!(
+            client.quarantine_info("sec".to_owned()).unwrap(),
+            quarantined("second")
+        );
+        let refused = client.quarantine_info("xyz".to_owned()).unwrap_err();
+        assert_eq!(refused.code(), Some(ErrorCode::NotFound));
+
+        let back = client
+            .quarantine_restore(
+                "first".to_owned(),
+                Some("/home/me/elsewhere.bin".to_owned()),
+                true,
+            )
+            .unwrap();
+        assert_eq!(back.entry, "first");
+        assert_eq!(back.path, "/home/me/elsewhere.bin");
+        assert!(back.replaced);
+        assert_eq!(back.notes, ["its owner could not be set back"]);
+        let refused = client
+            .quarantine_restore("second".to_owned(), None, false)
+            .unwrap_err();
+        assert_eq!(refused.code(), Some(ErrorCode::SomethingThere));
+
+        assert_eq!(
+            client.quarantine_delete("thi".to_owned()).unwrap(),
+            ("third".to_owned(), Vec::new())
+        );
+        assert!(matches!(
+            client.quarantine_delete("sec".to_owned()),
+            Err(ClientError::Unexpected(_))
+        ));
+        service.join().unwrap();
+    }
+
+    #[test]
+    fn a_list_of_the_quarantine_that_lost_a_part_is_not_shown_as_the_whole() {
+        let (mut client, service) = against(|mut connection| {
+            // It says three and brings two.
+            let ClientMessage::QuarantineList { id } =
+                connection.receive::<ClientMessage>().unwrap()
+            else {
+                panic!("not the list");
+            };
+            connection
+                .send(&ServerMessage::QuarantinePart {
+                    id,
+                    entries: vec![quarantined("first"), quarantined("second")],
+                })
+                .unwrap();
+            connection
+                .send(&ServerMessage::QuarantineList {
+                    id,
+                    entries: 3,
+                    notes: Vec::new(),
+                })
+                .unwrap();
+
+            // A part of another request's list is no part of this one.
+            let ClientMessage::QuarantineList { id } =
+                connection.receive::<ClientMessage>().unwrap()
+            else {
+                panic!("not the list");
+            };
+            connection
+                .send(&ServerMessage::QuarantinePart {
+                    id: id + 1,
+                    entries: vec![quarantined("somebody elses")],
+                })
+                .unwrap();
+
+            // A refusal in the middle ends the list with its code.
+            let ClientMessage::QuarantineList { id } =
+                connection.receive::<ClientMessage>().unwrap()
+            else {
+                panic!("not the list");
+            };
+            connection
+                .send(&ServerMessage::QuarantinePart {
+                    id,
+                    entries: vec![quarantined("first")],
+                })
+                .unwrap();
+            connection
+                .send(&ServerMessage::Error {
+                    id,
+                    code: ErrorCode::Unavailable,
+                    message: "the service is stopping".to_owned(),
+                })
+                .unwrap();
+
+            // And an answer of another kind is none to a taking.
+            let ClientMessage::QuarantineAdd { id, .. } =
+                connection.receive::<ClientMessage>().unwrap()
+            else {
+                panic!("not a taking");
+            };
+            connection
+                .send(&ServerMessage::QuarantineInfo {
+                    id,
+                    entry: quarantined("first"),
+                })
+                .unwrap();
+
+            // Nor is the word of a removal twice, or of another
+            // request's, or a refusal after it anything but a refusal.
+            for wrong in [0, 1, 2] {
+                let ClientMessage::QuarantineAdd { id, .. } =
+                    connection.receive::<ClientMessage>().unwrap()
+                else {
+                    panic!("not a taking");
+                };
+                let removing = |id| ServerMessage::QuarantineRemoving { id };
+                match wrong {
+                    0 => {
+                        connection.send(&removing(id)).unwrap();
+                        connection.send(&removing(id)).unwrap();
+                    }
+                    1 => connection.send(&removing(id + 1)).unwrap(),
+                    _ => {
+                        connection.send(&removing(id)).unwrap();
+                        connection
+                            .send(&ServerMessage::Error {
+                                id,
+                                code: ErrorCode::InUse,
+                                message: "a program uses it".to_owned(),
+                            })
+                            .unwrap();
+                    }
+                }
+            }
+        });
+
+        let lost = client.quarantine_list().unwrap_err();
+        assert!(
+            matches!(&lost, ClientError::Unexpected(what)
+                if what == "a list of the quarantine that says it has 3 entries and brought 2"),
+            "{lost:?}"
+        );
+        assert!(matches!(
+            client.quarantine_list(),
+            Err(ClientError::Unexpected(_))
+        ));
+        assert_eq!(
+            client.quarantine_list().unwrap_err().code(),
+            Some(ErrorCode::Unavailable)
+        );
+        assert!(matches!(
+            client.quarantine_add("/home/me/first.bin".to_owned(), Past::default(), None),
+            Err(ClientError::Unexpected(_))
+        ));
+        for wrong in [0, 1] {
+            assert!(
+                matches!(
+                    client.quarantine_add("/home/me/first.bin".to_owned(), Past::default(), None),
+                    Err(ClientError::Unexpected(_))
+                ),
+                "{wrong}"
+            );
+        }
+        assert_eq!(
+            client
+                .quarantine_add("/home/me/first.bin".to_owned(), Past::default(), None)
+                .unwrap_err()
+                .code(),
+            Some(ErrorCode::InUse)
+        );
         service.join().unwrap();
     }
 }

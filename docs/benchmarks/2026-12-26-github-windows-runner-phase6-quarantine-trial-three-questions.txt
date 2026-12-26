@@ -1,0 +1,98 @@
+What a trial printed on a GitHub-hosted Windows runner on 2026-12-26: three
+things that had to be asked of Windows before anything is taken away from a
+real place that starts programs. The trial holds Windows to nothing. It
+asks, and prints what happened.
+
+The trial is what_windows_does_where_the_layout_of_the_quarantine_says_
+windows_lets in crates/warden-service/tests/quarantine_trial.rs, at commit
+55ebc30, in the workflow "Quarantine trial". These are its lines about the
+three things, in the order in which it printed them. Its other lines ask
+what the run of 2026-12-25 asked, whose lines are kept beside this file.
+Each line says who asked, what was asked, and how it went.
+
+  1. A Startup folder that is a link. The Startup folder of the user that
+     the runner works as is moved aside and a junction put where it was,
+     and moved back. This part is done on a hosted runner and nowhere
+     else: the runner is made for one run and thrown away.
+  2. With the second user's rights on a thread of the trial's own program,
+     which has an administrator's rights: an administrator's task and
+     service, and a task that the user made, asked to go by the code of
+     phase 5.
+  3. The same from a program that is the system as the installed service
+     is: a copy of the trial's program, registered as a service with the
+     two privileges that the installed service keeps and started by the
+     service manager. It listens with the service's own listener, and a
+     program that the second user runs calls it.
+
+In the lines, <Programs> is the folder "Start Menu\Programs" of the
+runner's user, <trial> the trial's own folder at the top of the system's
+drive, and <the second user> the user that the trial made, as Windows
+writes one. The second user's password was made up by the test and shown
+nowhere.
+
+TRIAL [administrator, the Startup folder of the runner's own user] two shortcuts made in it, which start nothing but a command that ends at once: made: true and true; the folder was there before: true; as the code of phase 5 sees them: ["<Programs>\\Startup\\WardenTrialA.lnk", "<Programs>\\Startup\\WardenTrialB.lnk"]
+TRIAL [administrator, the Startup folder of the runner's own user] the first shortcut taken by the service's quarantine, for an administrator: taken; where it really was: <Programs>\Startup\WardenTrialA.lnk
+TRIAL [administrator, the Startup folder of the runner's own user] the second shortcut taken by the quarantine of phase 4, by its path: taken
+TRIAL [administrator, the Startup folder of the runner's own user] the folder moved aside and a link put where it was: done: the link leads into a folder of the trial's own, which is empty
+TRIAL [administrator, the Startup folder of the runner's own user] the service's way back of the first shortcut, to where it really was: refused: ALinkOnTheWay: the quarantine entry 19f50d762e0330d7 was not put back: a link has the name "Startup" on the way to "<Programs>\Startup", where a folder was, and the service goes through no link to put a file back; --to names another place
+TRIAL [administrator, the Startup folder of the runner's own user] what lies behind the link after that: nothing
+TRIAL [administrator, the Startup folder of the runner's own user] the same with the word to replace what is there: refused: ALinkOnTheWay: the quarantine entry 19f50d762e0330d7 was not put back: a link has the name "Startup" on the way to "<Programs>\Startup", where a folder was, and the service goes through no link to put a file back; --to names another place
+TRIAL [administrator, the Startup folder of the runner's own user] what lies behind the link after that: nothing
+TRIAL [administrator, the Startup folder of the runner's own user] the way back of the second shortcut by the quarantine of phase 4, by its path: goes; what lies behind the link after that: WardenTrialB.lnk
+TRIAL [administrator, the Startup folder of the runner's own user] a shortcut made behind the link, by its real place: whether the code of phase 5 sees it among what starts programs: made: true; seen: ["<Programs>\\Startup\\WardenTrialC.lnk"]
+TRIAL [administrator, the Startup folder of the runner's own user] that shortcut taken by the service's quarantine, by the path through the link: taken; what it was called: <Programs>\Startup\WardenTrialC.lnk; where it really was, as the entry says to an administrator: <trial>\behind-the-startup-link\WardenTrialC.lnk; what lies behind the link after that: WardenTrialB.lnk
+TRIAL [administrator] the folder "Startup" put back where it was: the link removed: goes; the folder moved back: goes; it is a folder again: true
+TRIAL [administrator, the Startup folder of the runner's own user] the folder above it moved aside and a link put where it was: done: behind the link is a folder with the Startup folder's name, empty
+TRIAL [administrator, the Startup folder of the runner's own user] the service's way back of the first shortcut, to where it really was: refused: ALinkOnTheWay: the quarantine entry 19f50d762e0330d7 was not put back: a link has the name "Programs" on the way to "<Programs>\Startup", where a folder was, and the service goes through no link to put a file back; --to names another place
+TRIAL [administrator, the Startup folder of the runner's own user] what lies behind that link, in the folder with the Startup folder's name: nothing
+TRIAL [administrator] the folder "Programs" put back where it was: the link removed: goes; the folder moved back: goes; it is a folder again: true
+TRIAL [administrator, the Startup folder of the runner's own user] what the service's log has about a link: 3 lines
+TRIAL [administrator, the Startup folder of the runner's own user] the service's way back of the first shortcut once the folder is a folder again: put back at <Programs>\Startup\WardenTrialA.lnk
+TRIAL [administrator, the Startup folder of the runner's own user] the Startup folder at the end: holds what it held before the trial: true
+TRIAL [administrator] a task that only administrators may delete, made with Windows' own tool: made
+TRIAL [administrator] a service, made with Windows' own tool: made
+TRIAL [administrator] what starts programs, as the code of phase 5 sees it: 903 entries, 0 things that could not be looked at
+TRIAL [second user's rights on the thread] what starts programs, as the same code sees it then: 848 entries, 0 things that could not be looked at
+TRIAL [second user's rights on the thread] the task of an administrator, asked to go by the code of phase 5: refused (for want of rights: true): the task cannot be removed (Windows error 0x80070005: Access is denied.); it takes an administrator's rights
+TRIAL [administrator] the task after that: still there
+TRIAL [second user's rights on the thread] the service of an administrator, asked to go by the code of phase 5: refused (for want of rights: true): the service cannot be opened (Windows error 0x80070005: Access is denied.); it takes an administrator's rights
+TRIAL [administrator] the service after that: still there
+TRIAL [second user] a task of the user's own, made with Windows' own tool by a program that the user runs: made
+TRIAL [second user's rights on the thread] the user's own task, asked to go by the code of phase 5: goes
+TRIAL [administrator] the user's task after that: gone
+TRIAL [administrator] an administrator's task for the stand-in: made
+TRIAL [administrator] an administrator's service for the stand-in: made
+TRIAL [second user] a task of the user's own for the stand-in: made
+TRIAL [administrator] a task whose access rights deny the system its removal and allow the second user everything: made; the rights set: true, and the task says of them: D:(D;;SD;;;SY)(A;;FA;;;BA)(A;;FA;;;<the second user>)(A;;0x1200a9;;;SY)(A;ID;0x1f019f;;;BA)(A;ID;0x1f019f;;;SY)(A;ID;FA;;;BA)(A;;FR;;;SY)
+TRIAL [administrator] a service whose access rights deny the system its removal and allow the second user everything: made; the rights set: true ([SC] SetServiceObjectSecurity SUCCESS)
+TRIAL [administrator] the stand-in registered as a service that runs as the system, with the privileges that the installed service keeps: made; the privileges set: true ([SC] ChangeServiceConfig2 SUCCESS)
+TRIAL [administrator] the stand-in started by the service manager: started
+TRIAL [second user] a program of the user's that calls the stand-in, as every caller of the service connects: connected
+TRIAL [second user] a program of the user's that calls the stand-in, so that the service may see who it is and not act for it: connected, to be looked at only
+TRIAL [the stand-in for the service] what describes the stand-in to Windows: user S-1-5-18; level system; a program's own; privileges 2: SeChangeNotifyPrivilege (on), SeImpersonatePrivilege (on)
+TRIAL [the stand-in for the service] what starts programs, as the code of phase 5 sees it from here: 907 entries, 0 things that could not be looked at
+TRIAL [the stand-in for the service] listening as the installed service does, for the users of the computer: goes
+TRIAL [the stand-in for the service] a caller before the first that speaks: user <the second user>, an administrator: false; its rights are not handed over: ByTheCaller
+TRIAL [the stand-in for the service] the first caller, as the pipe says who it is: user <the second user>, an administrator: false; its rights are handed over. Before it, 1 came that only let itself be looked at and was gone: the look that every caller of the service takes at the pipe before it speaks
+TRIAL [the stand-in for the service] what describes the thread to Windows with that caller's rights on: user <the second user>; level medium; taken on by a thread, to act with on this computer; privileges 2: SeChangeNotifyPrivilege (on), SeIncreaseWorkingSetPrivilege (off)
+TRIAL [the stand-in for the service] an administrator's task, asked to go with the caller's rights on the thread: refused (for want of rights: true): the task cannot be removed (Windows error 0x80070005: Access is denied.); it takes an administrator's rights
+TRIAL [the stand-in for the service] an administrator's task after that: still there
+TRIAL [the stand-in for the service] an administrator's service, asked to go with the caller's rights on the thread: refused (for want of rights: true): the service cannot be opened (Windows error 0x80070005: Access is denied.); it takes an administrator's rights
+TRIAL [the stand-in for the service] an administrator's service after that: still there
+TRIAL [the stand-in for the service] the second user's own task, asked to go with the caller's rights on the thread: goes
+TRIAL [the stand-in for the service] the second user's own task after that: gone
+TRIAL [the stand-in for the service] a task that the user may remove and the system may not, asked to go by the system itself, with nobody's rights on: goes
+TRIAL [the stand-in for the service] a task that the user may remove and the system may not after that: gone
+TRIAL [the stand-in for the service] a task that the user may remove and the system may not, with the caller's rights on: not asked: the system removed it by itself, so this says nothing
+TRIAL [the stand-in for the service] a service that the user may remove and the system may not, asked to go by the system itself, with nobody's rights on: refused (for want of rights: true): the service cannot be opened (Windows error 0x80070005: Access is denied.); it takes an administrator's rights
+TRIAL [the stand-in for the service] a service that the user may remove and the system may not after that: still there
+TRIAL [the stand-in for the service] a service that the user may remove and the system may not, asked to go with the caller's rights on the thread: goes
+TRIAL [the stand-in for the service] a service that the user may remove and the system may not after that: gone
+TRIAL [the stand-in for the service] the second caller, as the pipe says who it is: user <the second user>, an administrator: false
+TRIAL [the stand-in for the service] the second caller's rights, which it did not let the service use: not handed over: the caller only let itself be looked at. Nothing is asked to go for it
+TRIAL [the stand-in for the service] an administrator's task after that caller: still there
+TRIAL [the stand-in for the service] an administrator's service after that caller: still there
+TRIAL [the stand-in for the service] an administrator's task, asked to go by the system itself at the end, with nobody's rights on: goes
+TRIAL [the stand-in for the service] an administrator's task after that: gone
+TRIAL [the stand-in for the service] an administrator's service, asked to go by the system itself at the end, with nobody's rights on: goes
+TRIAL [the stand-in for the service] an administrator's service after that: gone

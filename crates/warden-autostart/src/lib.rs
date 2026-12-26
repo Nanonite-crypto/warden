@@ -86,6 +86,27 @@ pub use system::{BootDriver, Failure, Nowhere, Seen, Survey, System};
 /// Windows is; nothing else.
 pub const ON_THIS_SYSTEM: bool = cfg!(windows);
 
+/// The drivers that Windows loads while it starts, on the system that the
+/// program runs on, read at this moment, and what could not be read, a
+/// sentence each.
+///
+/// It is the part of a [`Survey`] that a guard of the quarantine needs,
+/// without the rest: the services' keys in the registry are read, which
+/// every user can read, and nothing else is looked at. Nothing is asked
+/// by a file's name, and nothing is changed. On a system that is not
+/// Windows there are no such drivers.
+#[must_use]
+pub fn boot_drivers_here() -> (Vec<BootDriver>, Vec<String>) {
+    #[cfg(windows)]
+    {
+        windows::boot_drivers()
+    }
+    #[cfg(not(windows))]
+    {
+        (Vec::new(), Vec::new())
+    }
+}
+
 /// The other ways this system writes the path of a file that exists, such
 /// as with short names: what [`System::spellings`] gives for the system
 /// the program runs on. It needs nothing that belongs to one thread, so

@@ -50,9 +50,10 @@ pub use connection::{Connection, Error, Timeouts};
 pub use frame::{FrameError, MAX_FRAME};
 pub use message::{
     Asked, By, Change, ClientMessage, Ending, ErrorCode, Exclusion, Exclusions, Found, History,
-    Identity, LastRun, MAX_ENTRY, NotScanned, PART_BYTES, PROTOCOL, PassedOver, PastScan, Progress,
-    ReadAs, Record, ReportList, RunEnd, Runs, ScanEnd, ScanStart, ScheduleRuns, Scheduled,
-    ScheduledFolder, Schedules, ServerMessage, Setting, Settings, Stands, Status, ToScan,
+    Identity, LastRun, MAX_ENTRY, NotScanned, PART_BYTES, PROTOCOL, PassedOver, Past, PastScan,
+    Progress, Quarantined, ReadAs, Record, ReportList, Returned, RunEnd, Runs, ScanEnd, ScanStart,
+    ScheduleRuns, Scheduled, ScheduledFolder, Schedules, ServerMessage, Setting, Settings, Stands,
+    Status, Taken, ToScan,
 };
 pub use schedule::{Days, NotATimeOfDay, NotDays, TimeOfDay};
 #[cfg(windows)]

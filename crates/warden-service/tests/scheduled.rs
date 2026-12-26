@@ -64,11 +64,22 @@ fn on_disk(state: &Path, file: &str) -> Value {
 }
 
 /// Every file in `folder` and below it, with what it holds.
+///
+/// Without the folder of the quarantine. The service holds a lock on a
+/// file there for as long as it runs, and Windows lets nobody read a
+/// file that is locked so. No test here takes a file, so nothing in
+/// that folder changes between two looks.
 fn files_of(folder: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut files = Vec::new();
     for entry in fs::read_dir(folder).unwrap() {
         let path = entry.unwrap().path();
         if path.is_dir() {
+            if path
+                .file_name()
+                .is_some_and(|name| name == warden_service::quarantine::FOLDER)
+            {
+                continue;
+            }
             files.extend(files_of(&path));
         } else {
             let bytes = fs::read(&path).unwrap();

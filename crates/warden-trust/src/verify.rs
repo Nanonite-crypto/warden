@@ -425,6 +425,57 @@ impl Verifier {
         (examination, origin)
     }
 
+    /// [`origin`](Self::origin) for a file that is open, as
+    /// [`examine_open`](Self::examine_open) checks one: the answer is
+    /// about the file that `open` is, and nothing is opened by a path
+    /// unless `by_name` says that the check may go by one.
+    ///
+    /// This is the question of a program that takes a file away for
+    /// somebody else, with the file held open: whether what it holds
+    /// is part of the operating system.
+    #[must_use]
+    pub fn origin_open(&self, open: &File, by_name: ByName<'_>) -> (Examination, Origin) {
+        let examination = self.examine_open(open, None, true, by_name);
+        let origin = self.origin_in(&examination);
+        (examination, origin)
+    }
+
+    /// [`origin`](Self::origin) for a file that whoever asks holds open
+    /// in a way that keeps it from changing, and that is not to be
+    /// opened a second time: a program that is about to remove the
+    /// file holds it with the right to delete it, and a second opening
+    /// that keeps the file from changing would have to forbid exactly
+    /// that. So the check reads through what is held. It is handed
+    /// `held` and reads through a second handle to the same opening,
+    /// which has the same place in the file: whoever asks finds that
+    /// place wherever the check's reading ended, and sets it anew
+    /// before reading on.
+    ///
+    /// Nothing is opened by a path unless `by_name` says that the
+    /// check may go by one. Whether the file can change during the
+    /// check is whoever holds it's to see to; this does not look.
+    #[must_use]
+    pub fn origin_held(&self, held: &File, by_name: ByName<'_>) -> (Examination, Origin) {
+        if !self.os.available() {
+            let examination = refused(
+                None,
+                Reason::Unavailable,
+                "signatures can only be checked on Windows".to_owned(),
+            );
+            return (examination, Origin::Unavailable);
+        }
+        let examination = match held.try_clone() {
+            Ok(file) => self.examine_held(file, None, true, by_name, Some(held)),
+            Err(error) => refused(
+                None,
+                Reason::NotChecked,
+                format!("the file that is held could not be read through a second handle: {error}"),
+            ),
+        };
+        let origin = self.origin_in(&examination);
+        (examination, origin)
+    }
+
     /// Reads the answer to [`origin`](Self::origin) off an examination
     /// that tried every route.
     fn origin_in(&self, examination: &Examination) -> Origin {

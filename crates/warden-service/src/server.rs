@@ -76,13 +76,17 @@ use crate::jobs::{Jobs, Refusal};
 use crate::log::{CUT, Entered, FileLog, MAX_DATA_LINE, MAX_LINE};
 use crate::packages;
 use crate::places::{self, DEEPEST, Place, Places, Started, System, Tree};
+use crate::quarantine;
 use crate::request;
 use crate::schedules::{self, Moment, NotSet};
 use crate::state::{self, Cleared, Done, NotChanged, Part, Standing, Stored, Vetting};
 use crate::who::{BelowOrdinary, Identity, Known, Withheld};
 
+mod quarantined;
+mod returned;
 mod scheduled;
 
+pub use quarantined::QUARANTINE_USERS_FILE;
 pub use scheduled::{
     LEFT_BEHIND_AT_MOST, LIST_EVERY, LOOK_EVERY, NO_LOOK_SAID_AFTER, SECOND_TRY, WATCH_LOOKS,
 };
@@ -205,6 +209,8 @@ pub struct Config {
     /// folder or a file in one. [`SECOND_TRY`] unless a test says
     /// otherwise.
     pub scheduled_second_try: Duration,
+    /// How much the quarantine may hold, at a service that keeps one.
+    pub quarantine: quarantine::Limits,
 }
 
 impl Default for Config {
@@ -221,6 +227,7 @@ impl Default for Config {
             history_bytes: history::HISTORY_BYTES,
             look_below: exclusions::LOOK_BELOW,
             scheduled_second_try: SECOND_TRY,
+            quarantine: quarantine::Limits::default(),
         }
     }
 }
@@ -251,6 +258,7 @@ impl Config {
             history_bytes: history::HISTORY_BYTES,
             look_below: exclusions::LOOK_BELOW,
             scheduled_second_try: SECOND_TRY,
+            quarantine: quarantine::Limits::default(),
         }
     }
 }
@@ -395,6 +403,28 @@ pub struct Server {
     /// folder that the users of the computer are kept out of: for the
     /// part that the service reads again while it runs.
     vet: Option<state::KeptVetting>,
+    /// The quarantine that the service keeps for the whole computer.
+    /// None at a service that keeps nothing, if the store could not be
+    /// opened, and from the moment the service is told to stop: a
+    /// request that is on its way then keeps the store for as long as
+    /// it takes, and when the last has ended, the folder is let go.
+    /// The store has locks of its own, which are never held together
+    /// with the one on the state.
+    store: Mutex<Option<Arc<quarantine::Store>>>,
+    /// Why there is no store, if there should be one.
+    store_closed: Option<String>,
+    /// What the system is asked for when a file is taken.
+    takes: Arc<dyn quarantine::Takes>,
+    /// What the service asks the system for when it puts a file back
+    /// from its quarantine.
+    returns: Arc<dyn quarantine::Returns>,
+    /// The guards that look at a file before it is taken. None unless
+    /// the program that runs the service hands it some.
+    guards: Vec<Arc<dyn quarantine::guards::Guard>>,
+    /// The record of what users' requests changed in the quarantine.
+    /// None at a service that keeps nothing, and if the file could not
+    /// be opened.
+    users_record: Option<FileLog>,
     started: Instant,
     log: Box<Log>,
 }
@@ -689,6 +719,11 @@ pub fn kept_files(folder: &Path) -> Vec<std::path::PathBuf> {
         &format!("{RECORD_FILE}.1"),
     ));
     files.extend(history::files(folder));
+    files.extend(state::with_those_put_aside(folder, QUARANTINE_USERS_FILE));
+    files.extend(state::with_those_put_aside(
+        folder,
+        &format!("{QUARANTINE_USERS_FILE}.1"),
+    ));
     files
 }
 
@@ -859,9 +894,64 @@ impl Server {
             last_look: Mutex::new(None),
             way: None,
             vet: None,
+            store: Mutex::new(None),
+            store_closed: None,
+            takes: quarantine::of_this_computer(),
+            returns: quarantine::returns_of_this_computer(),
+            guards: Vec::new(),
+            users_record: None,
             started: Instant::now(),
             log,
         }
+    }
+
+    /// The same service, taking files into its quarantine by `takes`
+    /// in place of the computer's own means: for a test that has to
+    /// say what no real file says on demand.
+    #[must_use]
+    pub fn taking_with(mut self, takes: Arc<dyn quarantine::Takes>) -> Self {
+        self.takes = takes;
+        self
+    }
+
+    /// The same service, putting files back from its quarantine by
+    /// `returns` in place of the computer's own means: for a test that
+    /// has to say what no real folder says on demand.
+    #[must_use]
+    pub fn returning_with(mut self, returns: Arc<dyn quarantine::Returns>) -> Self {
+        self.returns = returns;
+        self
+    }
+
+    /// The same service, with `guards` looking at every file before it
+    /// is taken into the quarantine, in that order. Without this
+    /// nothing looks: the program that runs the service hands over the
+    /// guards of the computer that it runs on, and a test its own.
+    #[must_use]
+    pub fn guarded_by(mut self, guards: Vec<Arc<dyn quarantine::guards::Guard>>) -> Self {
+        self.guards = guards;
+        self
+    }
+
+    /// The same service, asking `measures` how much room the disk of
+    /// its quarantine has, in place of the disk itself: for a test of
+    /// the limits. To be said after the folder of the state, because
+    /// a service without one keeps no quarantine.
+    #[must_use]
+    pub fn measuring_room_with(self, measures: Arc<dyn quarantine::Measures>) -> Self {
+        if let Some(store) = self.the_store() {
+            store.measure_with(measures);
+        }
+        self
+    }
+
+    /// The quarantine, if the service keeps one and has not been told
+    /// to stop.
+    fn the_store(&self) -> Option<Arc<quarantine::Store>> {
+        self.store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// The same service, which takes the count of `way` when a scan on
@@ -1160,6 +1250,63 @@ impl Server {
             (self.log)(&printable(&format!("history: {line}"), SAID_CHARS));
         }
         self.history = history;
+
+        // The quarantine: its folder is in the folder of the state, and
+        // what an earlier run left unfinished there is settled inside
+        // it. Nothing outside is looked at.
+        match quarantine::Store::open(
+            &folder.join(quarantine::FOLDER),
+            self.config.quarantine,
+            Arc::new(quarantine::OfTheDisk),
+        ) {
+            Ok((store, said)) => {
+                for line in said {
+                    (self.log)(&printable(&format!("quarantine: {line}"), SAID_CHARS));
+                }
+                self.store = Mutex::new(Some(Arc::new(store)));
+            }
+            Err(why) => {
+                (self.log)(&printable(
+                    &format!(
+                        "quarantine: it could not be opened, and nothing is taken until the \
+                         service has started with one that can: {why}"
+                    ),
+                    SAID_CHARS,
+                ));
+                self.store_closed = Some(why);
+            }
+        }
+        // And the record of what users changed in it, which is looked
+        // at like every file of the state before it is added to.
+        match state::open_lines(
+            &folder.join(QUARANTINE_USERS_FILE),
+            RECORD_BYTES,
+            true,
+            vet,
+            state::PAUSE,
+        ) {
+            Ok((record, cleared)) => {
+                for cleared in &cleared {
+                    if let Cleared::PutAside { name, why } = cleared {
+                        (self.log)(&printable(
+                            &format!(
+                                "the record of what users changed in the quarantine was put \
+                                 aside as {name}: {why}"
+                            ),
+                            SAID_CHARS,
+                        ));
+                    }
+                }
+                self.users_record = Some(record);
+            }
+            Err(error) => (self.log)(&printable(
+                &format!(
+                    "the record of what users changed in the quarantine is not kept for this \
+                     run: {error}"
+                ),
+                SAID_CHARS,
+            )),
+        }
         self
     }
 
@@ -1214,9 +1361,17 @@ impl Server {
     /// Begins the end: no scan starts from here on, and every scan that
     /// runs is asked to stop. Each still sends its report, which says that
     /// it was cut short.
+    ///
+    /// And no file is taken into the quarantine from here on. A taking
+    /// that is on its way goes to its end, and when the last has, the
+    /// service lets go of the quarantine's folder.
     pub fn stop(&self) {
         self.stopping.store(true, Ordering::SeqCst);
         self.jobs.close();
+        self.store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
     }
 
     /// [`stop`](Self::stop), and how long whoever serves is to wait for
@@ -1537,6 +1692,27 @@ impl Server {
                 self.unschedule(caller, id, schedule, who)
             }
             Ok(ClientMessage::Schedules { id }) => self.schedules(caller, id, who),
+            Ok(ClientMessage::QuarantineAdd {
+                id,
+                path,
+                past,
+                note,
+            }) => self.quarantine_add(caller, id, &path, past, note, who, reading),
+            Ok(ClientMessage::QuarantineList { id }) => self.quarantine_list(caller, id, who),
+            Ok(ClientMessage::QuarantineInfo { id, entry }) => {
+                self.quarantine_info(caller, id, &entry, who, reading)
+            }
+            Ok(ClientMessage::QuarantineRestore {
+                id,
+                entry,
+                to,
+                overwrite,
+            }) => {
+                self.quarantine_restore(caller, id, &entry, to.as_deref(), overwrite, who, reading)
+            }
+            Ok(ClientMessage::QuarantineDelete { id, entry }) => {
+                self.quarantine_delete(caller, id, &entry, who, reading)
+            }
             Ok(ClientMessage::Status { id }) => {
                 let reads_the_list = self.may_read_exclusions(who);
                 let (settings, in_the_list, folders, set, scheduled, mut notes) = {
@@ -1551,6 +1727,16 @@ impl Server {
                     notes.extend(self.schedule_notes(&kept, who));
                     if self.may_change(who) {
                         notes.extend(kept.record_notes());
+                    }
+                    // That nothing can be taken is everybody's to know.
+                    if let Some(why) = &self.store_closed {
+                        notes.push(printable(
+                            &format!(
+                                "the quarantine could not be opened when the service started, \
+                                 and takes nothing until a start at which it can: {why}"
+                            ),
+                            SAID_CHARS,
+                        ));
                     }
                     let folders = kept.exclusions.get().folders();
                     (
@@ -1570,6 +1756,11 @@ impl Server {
                 // After the lock above is let go: the history has its
                 // own.
                 notes.extend(self.history.notes(who));
+                // How many entries of the quarantine are this caller's
+                // to know of, and how many of them have a mark.
+                let quarantined = self
+                    .the_store()
+                    .map(|store| store.counts(who, self.may_change(who)));
                 caller.say(&ServerMessage::Status {
                     id,
                     status: Status {
@@ -1586,6 +1777,8 @@ impl Server {
                         exclusions: Some(in_the_list),
                         exclusions_resting: stands.as_ref().map(|held| held.resting as u64),
                         exclusions_open: stands.as_ref().map(|held| held.open as u64),
+                        quarantine_entries: quarantined.map(|(entries, _)| entries),
+                        quarantine_marked: quarantined.map(|(_, marked)| marked),
                         schedules: Some(set),
                         scheduled,
                         notes,

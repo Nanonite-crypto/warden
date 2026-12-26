@@ -27,7 +27,9 @@ use warden_ipc::{
     Asked, Client, ClientError, Ending, ErrorCode, History, PastScan, ReadAs, ScanEvent, Setting,
     memory,
 };
+use warden_service::QUARANTINE_USERS_FILE;
 use warden_service::history::{ADMINISTRATORS_FILE, NAMED, USERS_FILE};
+use warden_service::quarantine::FOLDER as QUARANTINE_FOLDER;
 use warden_service::{Config, RECORD_FILE, ScansAs, kept_files};
 
 use common::{
@@ -60,6 +62,10 @@ fn names(state: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(state)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        // Every service that keeps its state has these two as well:
+        // the folder of its quarantine, and the record of what users
+        // changed in it. `quarantine.rs` looks at them.
+        .filter(|name| name != QUARANTINE_FOLDER && name != QUARANTINE_USERS_FILE)
         .collect();
     names.sort();
     names

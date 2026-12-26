@@ -49,6 +49,71 @@ pub(crate) struct Captured {
     pub windows: Option<WindowsMeta>,
 }
 
+/// What a file has besides its content, as an entry keeps it: for
+/// whoever hands the quarantine a file that is open, see
+/// [`Quarantine::add_handed`](crate::Quarantine::add_handed).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeptWith {
+    /// The file's timestamps.
+    pub times: Times,
+    /// Owner and permission bits, on a Unix system.
+    pub unix: Option<UnixMeta>,
+    /// Attributes, access rights and origin mark, on Windows.
+    pub windows: Option<WindowsMeta>,
+}
+
+impl KeptWith {
+    /// Reads it from the open file. Each thing is asked of what is open,
+    /// and nothing by a name: it belongs to the file whose content is
+    /// read through `file`, whatever its name leads to by now.
+    ///
+    /// `zone` is the content of the stream in which Windows keeps the
+    /// mark of a file from the internet, if the file has one. A stream
+    /// is opened by a name, so the quarantine cannot read it from an
+    /// open file by itself: whoever holds the file opens the stream
+    /// from the file's own handle, and hands over what it holds.
+    /// Nothing is made of it on other systems.
+    ///
+    /// # Errors
+    ///
+    /// If the system does not say what the open file is.
+    pub fn of_open(file: &File, zone: Option<&[u8]>) -> io::Result<Self> {
+        let metadata = file.metadata()?;
+        let captured = capture_open(file, &metadata, zone);
+        Ok(Self {
+            times: captured.times,
+            unix: captured.unix,
+            windows: captured.windows,
+        })
+    }
+}
+
+#[cfg(unix)]
+fn capture_open(file: &File, metadata: &Metadata, _zone: Option<&[u8]>) -> Captured {
+    capture(file, metadata, Path::new(""))
+}
+
+#[cfg(windows)]
+fn capture_open(file: &File, metadata: &Metadata, zone: Option<&[u8]>) -> Captured {
+    use std::os::windows::fs::MetadataExt;
+    Captured {
+        times: times_of(metadata),
+        unix: None,
+        windows: Some(WindowsMeta {
+            attributes: metadata.file_attributes(),
+            security_descriptor: crate::windows::read_security_descriptor(file)
+                .ok()
+                .map(|bytes| crate::hex::encode(&bytes)),
+            zone_identifier: zone.map(crate::hex::encode),
+        }),
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn capture_open(file: &File, metadata: &Metadata, _zone: Option<&[u8]>) -> Captured {
+    capture(file, metadata, Path::new(""))
+}
+
 fn times_of(metadata: &Metadata) -> Times {
     Times {
         modified: metadata.modified().ok().and_then(Stamp::of),
@@ -288,6 +353,115 @@ pub(crate) fn apply_after_commit_at(path: &Path, info: &EntryInfo) {
     }
     #[cfg(not(windows))]
     let _ = (path, info);
+}
+
+/// What a file that is put back gets through its handle before it has
+/// its name, for whoever puts it back without the quarantine going to
+/// its place: see [`Quarantine::restore_handed`](crate::Quarantine::restore_handed).
+/// `file` is open for writing and holds the whole content.
+///
+/// On a Unix system that is the owner, the permission bits and the
+/// timestamps. On Windows it is the timestamps: the mark of a file
+/// from the internet lies in a stream of its own, which whoever holds
+/// the file writes from [`zone_of`], and the attribute bits that a
+/// file can be made with are in [`attributes_to_make_with`].
+///
+/// Returns what could not be put back, a sentence each. None of it
+/// stops a file from coming back: the content is what matters most.
+#[must_use]
+pub fn give_back_before_name(file: &File, info: &EntryInfo) -> Vec<String> {
+    let mut notes = Vec::new();
+    #[cfg(unix)]
+    apply_system(file, Path::new(""), info, &mut notes);
+    #[cfg(windows)]
+    if info.windows.is_none() && info.unix.is_some() {
+        notes.push(
+            "The entry comes from a Unix system; its owner and permission bits mean nothing on Windows"
+                .to_owned(),
+        );
+    }
+    // Last, because what comes before can touch the timestamps.
+    if let Err(error) = file.set_times(file_times(&info.times)) {
+        notes.push(format!("Its timestamps could not be set: {error}"));
+    }
+    notes
+}
+
+/// What a file that is put back gets through its handle once it has
+/// its name: on Windows the read-only bit and its access rights, which
+/// can forbid what the steps before them need, and the timestamps once
+/// more. Nothing on systems where the permission bits travel with the
+/// file. Returns what could not be put back, a sentence each.
+///
+/// On Windows the handle has to carry the rights to change attributes
+/// and, for the access rights and the owner, the rights to change
+/// those: what the handle lacks is reported as not put back.
+#[must_use]
+pub fn give_back_after_name(file: &File, info: &EntryInfo) -> Vec<String> {
+    apply_after_commit(file, info)
+}
+
+/// Gives `file` the access rights and the owner that the entry holds
+/// for its file, through its handle: the part of
+/// [`give_back_after_name`] that whoever holds the file open can also
+/// do first, before any content is written into it. A handle keeps
+/// what it was opened with, whatever the access rights say afterwards,
+/// so what is done through the handle later is not forbidden by them.
+/// A file that is written that way has the rights of the original
+/// from its first byte on, and what a power cut leaves of it has them
+/// too.
+///
+/// Returns a sentence if the entry holds access rights and they could
+/// not be put on in full. Nothing if they are on, if the entry holds
+/// none, and on systems where the permission bits travel with the
+/// file: [`give_back_before_name`] sets those.
+#[must_use]
+pub fn give_back_access_rights(file: &File, info: &EntryInfo) -> Option<String> {
+    #[cfg(windows)]
+    {
+        info.windows
+            .as_ref()
+            .and_then(|windows| windows.security_descriptor.as_ref())
+            .and_then(|descriptor| crate::windows::restore_security_descriptor(file, descriptor))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (file, info);
+        None
+    }
+}
+
+/// The mark that Windows keeps with a file from the internet, as the
+/// bytes of its stream, if the entry holds one.
+///
+/// # Errors
+///
+/// If the record does not hold the mark in a form that can be read.
+pub fn zone_of(info: &EntryInfo) -> io::Result<Option<Vec<u8>>> {
+    let Some(zone) = info
+        .windows
+        .as_ref()
+        .and_then(|windows| windows.zone_identifier.as_ref())
+    else {
+        return Ok(None);
+    };
+    crate::hex::decode(zone)
+        .map(Some)
+        .ok_or_else(|| io::Error::other("the record does not hold it in a readable form"))
+}
+
+/// The attribute bits of an entry's file that a file can simply be
+/// made with on Windows: hidden, system, archive and the one that
+/// keeps a file out of the index. Zero for an entry from another
+/// system.
+#[must_use]
+pub fn attributes_to_make_with(info: &EntryInfo) -> u32 {
+    // Hidden, system, archive, not indexed: by the numbers that Windows
+    // gives them.
+    const TO_MAKE_WITH: u32 = 0x0002 | 0x0004 | 0x0020 | 0x2000;
+    info.windows
+        .as_ref()
+        .map_or(0, |windows| windows.attributes & TO_MAKE_WITH)
 }
 
 /// Makes a file deletable where being read-only would prevent it.

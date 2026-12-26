@@ -1,0 +1,627 @@
+What a trial printed on a GitHub-hosted Windows runner on 2026-12-25: what
+Windows does at the places where the layout of the quarantine in the
+service says "Windows lets". The trial holds Windows to nothing. It asks,
+and prints what happened, so that the layout can be set right before any
+of it is built.
+
+The trial is what_windows_does_where_the_layout_of_the_quarantine_says_
+windows_lets in crates/warden-service/tests/quarantine_trial.rs. It ran
+with --nocapture, as an administrator, and made a second user of the
+computer for the lines that say so, with a password that the test made
+up and showed nowhere. Each line says who asked, what was asked, and how
+it went. In order:
+
+  1. On the disk of Windows, as the administrator: the file of a program
+     that runs, a program that holds its own file, a read-only file and
+     the mark of the internet, a file with a second name, a file made
+     and named from an open folder, and the quarantine of phase 4 where
+     a folder has become a link. Then what the review of the trial asked
+     for: whether a program runs from a file, asked of Windows with a
+     handle to the file and without a name, also after the folder above
+     was given a new name; a file with two names and a program running
+     from each; a read-only mark taken off through a second opening of
+     the open file; a file that another program only reads, removed in
+     three ways; and the removal for a file system without the newer
+     way, with the mark off first and the question who uses the file
+     asked while the removal is set. Then scans through the service and
+     the list of folders that scans leave out.
+  2. The same openings with the second user's rights on the thread; who
+     can open a file for deleting by which rights on the folder and on
+     the file; a file made by name from a folder that the program holds
+     open; and an administrator's task and service, asked to go by the
+     code of phase 5 with the user's rights on. The programs of these
+     lines were started by the administrator, so with the user's rights
+     on they cannot be opened to be asked anything.
+  3. What Windows calls the file system of its own disk, and what it
+     says of it.
+  4. The same as 1, as far as it applies, on three disks in files that
+     diskpart made: FAT32, exFAT and ReFS. Then a schedule for a folder
+     on a second disk with FAT32 and one with exFAT: its scan, and its
+     scan after the disk was taken away.
+  5. On two images of a disc that Windows laid out from a folder and
+     showed in a drive, UDF and the file system of a CD: scans through
+     the service, the list, and what the opening of the layout's first
+     step is told on a medium that can only be read.
+
+The scans of this run are those of a service with the mend for the file
+systems that do not answer its first question. Without it, in the run of
+4261aaa, a scan through the service on FAT32 and on exFAT was refused:
+"what was opened does not say whether it is a folder or a file: The
+parameter is incorrect. (os error 87)".
+
+Where a line names a way of removal: "the usual way" is the older
+question to Windows, which has no flags. "The newer way" alone is the
+newer question with the flag for the way of other systems, in which a
+name goes when the handle is closed. "With the flag for read-only alone"
+passes over a read-only mark and has no other flag. "With the flags for
+read-only and for a look at running programs" adds the flag that has
+Windows look for programs which use the file as a program or a library.
+"With all three flags" is that and the flag for the way of other
+systems.
+
+The lines are as the job log has them, without the time stamps and
+without the name of the test that the first line began with. The numbers
+of programs, the folder's name and the volumes' names are of that run.
+Run 51820581696 of the `Quarantine trial` workflow, commit 5ec56ea,
+started 2026-12-25T17:17:07Z, Microsoft Windows Server 2025, image
+windows-2025-vs2026 20261213.340.1.
+
+TRIAL [trial] its folder: C:\warden-trial-5848
+TRIAL [administrator, the disk of Windows] a program started from the file: runs as number 9040
+TRIAL [administrator, the disk of Windows] while it runs: the opening for reading and deleting, shared for reading: goes
+TRIAL [administrator, the disk of Windows] the file's identity: volume 7e7092377091f5dd, file 400000014650b
+TRIAL [administrator, the disk of Windows] the file's number the older way: volume 7091f5dd, file 400000014650b
+TRIAL [administrator, the disk of Windows] how many names the file has: Ok(1)
+TRIAL [administrator, the disk of Windows] while it runs: the removal through the handle, the usual way: refused, error 5
+TRIAL [administrator, the disk of Windows] while it runs: the removal through the handle, the newer way with the flag for read-only alone: refused, error 5
+TRIAL [administrator, the disk of Windows] while it runs: the removal through the handle, the newer way with the flags for read-only and for a look at running programs: refused, error 5
+TRIAL [administrator, the disk of Windows] while it runs: the removal through the handle, the newer way with all three flags: refused, error 5
+TRIAL [administrator, the disk of Windows] while it runs: the removal through the handle, the newer way: refused, error 5
+TRIAL [administrator, the disk of Windows] which programs use the file, asked of its handle: 1 named; the one that runs from it: named; this program, which only has it open: not named
+TRIAL [administrator, the disk of Windows] which programs use the file, with a second program that only reads it: 2 named; the one that runs from it: named; the one that only reads it: named
+TRIAL [administrator, the disk of Windows] a second start from the file while it is held, shared for reading: goes
+TRIAL [administrator, the disk of Windows] while it runs: another name through the handle: goes
+TRIAL [administrator, the disk of Windows] the file's identity under the other name: volume 7e7092377091f5dd, file 400000014650b
+TRIAL [administrator, the disk of Windows] the file's number the older way, under the other name: volume 7091f5dd, file 400000014650b
+TRIAL [administrator, the disk of Windows] a start by the file's old path, while it has the other name: refused, error 2
+TRIAL [administrator, the disk of Windows] its old name back through the handle: goes
+TRIAL [administrator, the disk of Windows] while it runs: an opening that shares nothing: goes
+TRIAL [administrator, the disk of Windows] a start from the file while it is held with nothing shared: refused, error 32
+TRIAL [administrator, the disk of Windows] after its end: the removal through the handle: goes at try 1, 0.2 ms after Windows said that the program had ended
+TRIAL [administrator, the disk of Windows] the file after the handle is closed: gone
+TRIAL [administrator] a program holds its own file and shares nothing: the opening for reading and deleting: refused, error 32
+TRIAL [administrator] the same: an opening for deleting alone: refused, error 32
+TRIAL [administrator] the same: an opening for the file's attributes alone: goes
+TRIAL [administrator] the same: the file's identity through that opening: said
+TRIAL [administrator] the same: which programs use the file, through that opening: 1 named; the one that holds it: named
+TRIAL [administrator] after that program's end: the opening for reading and deleting: goes
+TRIAL [administrator] after that program's end: the removal through the handle: goes
+TRIAL [administrator] a mark of the internet written by the file's name: goes
+TRIAL [administrator] a read-only file: the opening for reading and deleting: goes
+TRIAL [administrator] the mark of the internet opened from the file's own handle, shared for reading: refused, error 32
+TRIAL [administrator] the mark of the internet opened from the file's own handle, shared for reading and deleting: goes; read Ok(26); it is what was written: true
+TRIAL [administrator] a read-only file: the removal through the handle, the usual way: refused, error 5
+TRIAL [administrator] a read-only file: the removal through the handle, the newer way without the flag for read-only: refused, error 5
+TRIAL [administrator] a read-only file: the removal through the handle, the newer way with the flag for read-only: goes
+TRIAL [administrator] the read-only file after the handle is closed: gone
+TRIAL [administrator] a mark of the internet made from a new file's own handle: goes; written: goes; read back by the name: true
+TRIAL [administrator] a second name for a file: goes
+TRIAL [administrator] how many names the file has then: Ok(2)
+TRIAL [administrator] one name removed through the handle: goes
+TRIAL [administrator] after that: the name that was opened is gone, the other name is still there
+TRIAL [administrator] where that folder is, as the service asks: volume \\?\Volume{6dac14b4-03cf-40bc-a178-4e89b2c5c4a0}\ and 5 names
+TRIAL [administrator] every folder on the way opened from the top of the volume, one from the other: goes, 6 folders
+TRIAL [administrator] a file made by its name from the folder at the end of that way, which is open only to be told about: goes
+TRIAL [administrator] the same folder opened for adding a file: goes
+TRIAL [administrator] a file made by its name from that handle: goes
+TRIAL [administrator] its final name given through its handle, in the open folder: goes
+TRIAL [administrator] the file under its final name: there
+TRIAL [administrator] a final name that something has already, without replacing: refused, error 183
+TRIAL [administrator] a folder above renamed while every folder on the way is held open: refused, error 5
+TRIAL [administrator] the same once nothing on the way is held: goes
+TRIAL [administrator] the quarantine of phase 4 puts a file back where its folder has become a link: goes, and the file lies where the link leads
+TRIAL [administrator, the disk of Windows] whether the program runs from the file, asked with the first opening as it is: not yes: 0xc0000022
+TRIAL [administrator, the disk of Windows] a second opening from the first, for the right to run the file, shared for reading: refused, error 32
+TRIAL [administrator, the disk of Windows] the same, shared for reading and deleting: goes
+TRIAL [administrator, the disk of Windows] the second opening is of the same file, by the older number: true
+TRIAL [administrator, the disk of Windows] whether the program runs from the file, asked with the second opening: yes
+TRIAL [administrator, the disk of Windows] the same, with the program opened for the lesser right to ask: not yes: 0xc0000022
+TRIAL [administrator, the disk of Windows] whether this program, which runs from another file, runs from it: not yes: 0xc0000001
+TRIAL [administrator, the disk of Windows] whether the program runs from another file with the same content: not yes: 0xc0000001
+TRIAL [administrator, the disk of Windows] the path that Windows gives for the program's file: C:\warden-trial-5848\administrator\told\told.exe
+TRIAL [administrator, the disk of Windows] the folder above the file given a new name while the program runs: goes
+TRIAL [administrator, the disk of Windows] the path that Windows gives for the program's file after that: C:\warden-trial-5848\administrator\told\told.exe
+TRIAL [administrator, the disk of Windows] the same, in the form of the layer below: \Device\HarddiskVolume3\warden-trial-5848\administrator\told\told.exe
+TRIAL [administrator, the disk of Windows] whether that path leads to a file: false
+TRIAL [administrator, the disk of Windows] whether the program runs from the file where it is now, asked with a handle: yes
+TRIAL [administrator, the disk of Windows] a file with two names and a program running from each: the opening of the first name for reading and deleting: goes
+TRIAL [administrator, the disk of Windows] which programs use that file, asked of its handle: 2 named; the one from the first name: true; the one from the second: true
+TRIAL [administrator, the disk of Windows] the first name removed through the handle while both run, the usual way: refused, error 5
+TRIAL [administrator, the disk of Windows] the same, the newer way with the flag for read-only alone: goes
+TRIAL [administrator, the disk of Windows] the same, the newer way with the flags for read-only and for a look at running programs: refused, error 5
+TRIAL [administrator, the disk of Windows] the same, the newer way with all three flags: refused, error 5
+TRIAL [administrator, the disk of Windows] the same, the newer way with the flag for the way of other systems: goes
+TRIAL [administrator, the disk of Windows] the first name, while the handle is still open: still there
+TRIAL [administrator, the disk of Windows] whether the program from the first name runs from the file, asked with a handle: yes
+TRIAL [administrator, the disk of Windows] whether the program from the second name does: yes
+TRIAL [administrator, the disk of Windows] after the handle is closed: the first name, the second name: gone, still there
+TRIAL [administrator, the disk of Windows] the two programs after that: the one from the first name runs: true; the one from the second: true
+TRIAL [administrator, the disk of Windows] the path that Windows gives for the file of the program whose name went: C:\warden-trial-5848\administrator\twice-a.exe
+TRIAL [administrator, the disk of Windows] a read-only file: a second opening from the first, to change its attributes, shared for reading: goes
+TRIAL [administrator, the disk of Windows] its read-only mark taken off through the second opening: goes
+TRIAL [administrator, the disk of Windows] the removal through the first opening after that, the usual way: goes
+TRIAL [administrator, the disk of Windows] that file after both are closed: gone
+TRIAL [administrator, the disk of Windows] a file that a program only reads: the removal through the handle, the usual way: goes
+TRIAL [administrator, the disk of Windows] after that and the handle closed, while the reader still reads: the name in a listing of the folder: still there
+TRIAL [administrator, the disk of Windows] an opening of the name then: refused, error 5
+TRIAL [administrator, the disk of Windows] a new file made under the name then: refused, error 5
+TRIAL [administrator, the disk of Windows] after the reader's end: the name: gone
+TRIAL [administrator, the disk of Windows] a file that a program only reads: the removal through the handle, the newer way with the flags for read-only and for a look at running programs: goes
+TRIAL [administrator, the disk of Windows] after that and the handle closed, while the reader still reads: the name in a listing of the folder: still there
+TRIAL [administrator, the disk of Windows] an opening of the name then: refused, error 5
+TRIAL [administrator, the disk of Windows] a new file made under the name then: refused, error 5
+TRIAL [administrator, the disk of Windows] after the reader's end: the name: gone
+TRIAL [administrator, the disk of Windows] a file that a program only reads: the removal through the handle, the newer way with all three flags: goes
+TRIAL [administrator, the disk of Windows] after that and the handle closed, while the reader still reads: the name in a listing of the folder: gone
+TRIAL [administrator, the disk of Windows] an opening of the name then: refused, error 2
+TRIAL [administrator, the disk of Windows] a new file made under the name then: goes
+TRIAL [administrator, the disk of Windows] after the reader's end: the name: gone
+TRIAL [administrator, the disk of Windows] a read-only file that a program reads: the mark taken off through a second opening, which is closed again: goes
+TRIAL [administrator, the disk of Windows] a read-only file that a program reads: the removal set through the first opening, the usual way: goes
+TRIAL [administrator, the disk of Windows] a read-only file that a program reads: which programs use it, asked while the removal is set: 1 named; the one that reads it: true
+TRIAL [administrator, the disk of Windows] a read-only file that a program reads: an opening by its name while the removal is set: refused, error 5
+TRIAL [administrator, the disk of Windows] a read-only file that a program reads: the removal taken back: goes
+TRIAL [administrator, the disk of Windows] a read-only file that a program reads: the mark put back through a second opening: goes
+TRIAL [administrator, the disk of Windows] a read-only file that a program reads: the file after that: there; read-only: Some(true); an opening to read it: goes
+TRIAL [administrator, the disk of Windows] a read-only file that nobody else has open: the mark taken off through a second opening, which is closed again: goes
+TRIAL [administrator, the disk of Windows] a read-only file that nobody else has open: the removal set through the first opening, the usual way: goes
+TRIAL [administrator, the disk of Windows] a read-only file that nobody else has open: which programs use it, asked while the removal is set: 0 named
+TRIAL [administrator, the disk of Windows] a read-only file that nobody else has open: an opening by its name while the removal is set: refused, error 5
+TRIAL [administrator, the disk of Windows] a read-only file that nobody else has open: the file after the handle is closed: gone
+TRIAL [administrator, the disk of Windows] the service's first question, what it is, asked of an open file: answered: attributes 0x20, mark 0x0
+TRIAL [administrator, the disk of Windows] the service's first question, what it is, asked of an open folder: answered: attributes 0x10, mark 0x0
+TRIAL [administrator, the disk of Windows] the walk by paths, of the same folder: 7 files scanned, 2 detected, 0 files and 0 folders skipped
+TRIAL [administrator, the disk of Windows] a scan through the service of a folder with 5 clean files and 2 that the signatures name: 7 files scanned, 2 detected, 0 files and 0 folders skipped
+TRIAL [administrator, the disk of Windows] a folder named to the list of what scans leave out: taken; what the service says of it: Some(["every user of this computer can put files into it", "runnervm8z2it\\warden-test-user (S-1-5-21-1326781838-1725453237-3268527573-1003) can put files into it", "when it was named, there was no folder below it"])
+TRIAL [administrator, the disk of Windows] a scan through the service of one file that the signatures name: 1 scanned, 1 detected
+TRIAL [administrator, the disk of Windows] a scan through the service that starts at a link to the disk as a whole: refused: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\warden-trial-5848-to-C: what was opened does not say whether it is a folder or a file: The parameter is incorrect. (os error 87)
+TRIAL [second user's rights on the thread, the disk of Windows] a program started from the file: runs as number 9836
+TRIAL [second user's rights on the thread, the disk of Windows] while it runs: the opening for reading and deleting, shared for reading: goes
+TRIAL [second user's rights on the thread, the disk of Windows] the file's identity: volume 7e7092377091f5dd, file 200000015a64d
+TRIAL [second user's rights on the thread, the disk of Windows] the file's number the older way: volume 7091f5dd, file 200000015a64d
+TRIAL [second user's rights on the thread, the disk of Windows] how many names the file has: Ok(1)
+TRIAL [second user's rights on the thread, the disk of Windows] while it runs: the removal through the handle, the usual way: refused, error 5
+TRIAL [second user's rights on the thread, the disk of Windows] while it runs: the removal through the handle, the newer way with the flag for read-only alone: refused, error 5
+TRIAL [second user's rights on the thread, the disk of Windows] while it runs: the removal through the handle, the newer way with the flags for read-only and for a look at running programs: refused, error 5
+TRIAL [second user's rights on the thread, the disk of Windows] while it runs: the removal through the handle, the newer way with all three flags: refused, error 5
+TRIAL [second user's rights on the thread, the disk of Windows] while it runs: the removal through the handle, the newer way: refused, error 5
+TRIAL [second user's rights on the thread, the disk of Windows] which programs use the file, asked of its handle: 1 named; the one that runs from it: named; this program, which only has it open: not named
+TRIAL [second user's rights on the thread, the disk of Windows] which programs use the file, with a second program that only reads it: 2 named; the one that runs from it: named; the one that only reads it: named
+TRIAL [second user's rights on the thread, the disk of Windows] a second start from the file while it is held, shared for reading: goes
+TRIAL [second user's rights on the thread, the disk of Windows] while it runs: another name through the handle: goes
+TRIAL [second user's rights on the thread, the disk of Windows] the file's identity under the other name: volume 7e7092377091f5dd, file 200000015a64d
+TRIAL [second user's rights on the thread, the disk of Windows] the file's number the older way, under the other name: volume 7091f5dd, file 200000015a64d
+TRIAL [second user's rights on the thread, the disk of Windows] a start by the file's old path, while it has the other name: refused, error 2
+TRIAL [second user's rights on the thread, the disk of Windows] its old name back through the handle: goes
+TRIAL [second user's rights on the thread, the disk of Windows] while it runs: an opening that shares nothing: goes
+TRIAL [second user's rights on the thread, the disk of Windows] a start from the file while it is held with nothing shared: refused, error 32
+TRIAL [second user's rights on the thread, the disk of Windows] after its end: the removal through the handle: goes at try 1, 0.2 ms after Windows said that the program had ended
+TRIAL [second user's rights on the thread, the disk of Windows] the file after the handle is closed: gone
+TRIAL [second user's rights on the thread] a program holds its own file and shares nothing: the opening for reading and deleting: refused, error 32
+TRIAL [second user's rights on the thread] the same: an opening for deleting alone: refused, error 32
+TRIAL [second user's rights on the thread] the same: an opening for the file's attributes alone: goes
+TRIAL [second user's rights on the thread] the same: the file's identity through that opening: said
+TRIAL [second user's rights on the thread] the same: which programs use the file, through that opening: 1 named; the one that holds it: named
+TRIAL [second user's rights on the thread] after that program's end: the opening for reading and deleting: goes
+TRIAL [second user's rights on the thread] after that program's end: the removal through the handle: goes
+TRIAL [second user's rights on the thread] a mark of the internet written by the file's name: goes
+TRIAL [second user's rights on the thread] a read-only file: the opening for reading and deleting: goes
+TRIAL [second user's rights on the thread] the mark of the internet opened from the file's own handle, shared for reading: refused, error 32
+TRIAL [second user's rights on the thread] the mark of the internet opened from the file's own handle, shared for reading and deleting: goes; read Ok(26); it is what was written: true
+TRIAL [second user's rights on the thread] a read-only file: the removal through the handle, the usual way: refused, error 5
+TRIAL [second user's rights on the thread] a read-only file: the removal through the handle, the newer way without the flag for read-only: refused, error 5
+TRIAL [second user's rights on the thread] a read-only file: the removal through the handle, the newer way with the flag for read-only: goes
+TRIAL [second user's rights on the thread] the read-only file after the handle is closed: gone
+TRIAL [second user's rights on the thread] a mark of the internet made from a new file's own handle: goes; written: goes; read back by the name: true
+TRIAL [second user's rights on the thread, the disk of Windows] whether the program runs from the file, asked with the first opening as it is: the program could not be opened to be asked, error 5
+TRIAL [second user's rights on the thread, the disk of Windows] a second opening from the first, for the right to run the file, shared for reading: refused, error 32
+TRIAL [second user's rights on the thread, the disk of Windows] the same, shared for reading and deleting: goes
+TRIAL [second user's rights on the thread, the disk of Windows] the second opening is of the same file, by the older number: true
+TRIAL [second user's rights on the thread, the disk of Windows] whether the program runs from the file, asked with the second opening: the program could not be opened to be asked, error 5
+TRIAL [second user's rights on the thread, the disk of Windows] the same, with the program opened for the lesser right to ask: the program could not be opened to be asked, error 5
+TRIAL [second user's rights on the thread, the disk of Windows] whether this program, which runs from another file, runs from it: the program could not be opened to be asked, error 5
+TRIAL [second user's rights on the thread, the disk of Windows] whether the program runs from another file with the same content: the program could not be opened to be asked, error 5
+TRIAL [second user's rights on the thread, the disk of Windows] the path that Windows gives for the program's file: C:\warden-trial-5848\second-user\told\told.exe
+TRIAL [second user's rights on the thread, the disk of Windows] the folder above the file given a new name while the program runs: goes
+TRIAL [second user's rights on the thread, the disk of Windows] the path that Windows gives for the program's file after that: C:\warden-trial-5848\second-user\told\told.exe
+TRIAL [second user's rights on the thread, the disk of Windows] the same, in the form of the layer below: \Device\HarddiskVolume3\warden-trial-5848\second-user\told\told.exe
+TRIAL [second user's rights on the thread, the disk of Windows] whether that path leads to a file: false
+TRIAL [second user's rights on the thread, the disk of Windows] whether the program runs from the file where it is now, asked with a handle: the program could not be opened to be asked, error 5
+TRIAL [second user's rights on the thread, the disk of Windows] a read-only file: a second opening from the first, to change its attributes, shared for reading: goes
+TRIAL [second user's rights on the thread, the disk of Windows] its read-only mark taken off through the second opening: goes
+TRIAL [second user's rights on the thread, the disk of Windows] the removal through the first opening after that, the usual way: goes
+TRIAL [second user's rights on the thread, the disk of Windows] that file after both are closed: gone
+TRIAL [second user's rights on the thread, the disk of Windows] a file that a program only reads: the removal through the handle, the usual way: goes
+TRIAL [second user's rights on the thread, the disk of Windows] after that and the handle closed, while the reader still reads: the name in a listing of the folder: still there
+TRIAL [second user's rights on the thread, the disk of Windows] an opening of the name then: refused, error 5
+TRIAL [second user's rights on the thread, the disk of Windows] a new file made under the name then: refused, error 5
+TRIAL [second user's rights on the thread, the disk of Windows] after the reader's end: the name: gone
+TRIAL [second user's rights on the thread, the disk of Windows] a file that a program only reads: the removal through the handle, the newer way with the flags for read-only and for a look at running programs: goes
+TRIAL [second user's rights on the thread, the disk of Windows] after that and the handle closed, while the reader still reads: the name in a listing of the folder: still there
+TRIAL [second user's rights on the thread, the disk of Windows] an opening of the name then: refused, error 5
+TRIAL [second user's rights on the thread, the disk of Windows] a new file made under the name then: refused, error 5
+TRIAL [second user's rights on the thread, the disk of Windows] after the reader's end: the name: gone
+TRIAL [second user's rights on the thread, the disk of Windows] a file that a program only reads: the removal through the handle, the newer way with all three flags: goes
+TRIAL [second user's rights on the thread, the disk of Windows] after that and the handle closed, while the reader still reads: the name in a listing of the folder: gone
+TRIAL [second user's rights on the thread, the disk of Windows] an opening of the name then: refused, error 2
+TRIAL [second user's rights on the thread, the disk of Windows] a new file made under the name then: goes
+TRIAL [second user's rights on the thread, the disk of Windows] after the reader's end: the name: gone
+TRIAL [second user's rights on the thread, the disk of Windows] a read-only file that a program reads: the mark taken off through a second opening, which is closed again: goes
+TRIAL [second user's rights on the thread, the disk of Windows] a read-only file that a program reads: the removal set through the first opening, the usual way: goes
+TRIAL [second user's rights on the thread, the disk of Windows] a read-only file that a program reads: which programs use it, asked while the removal is set: 1 named; the one that reads it: true
+TRIAL [second user's rights on the thread, the disk of Windows] a read-only file that a program reads: an opening by its name while the removal is set: refused, error 5
+TRIAL [second user's rights on the thread, the disk of Windows] a read-only file that a program reads: the removal taken back: goes
+TRIAL [second user's rights on the thread, the disk of Windows] a read-only file that a program reads: the mark put back through a second opening: goes
+TRIAL [second user's rights on the thread, the disk of Windows] a read-only file that a program reads: the file after that: there; read-only: Some(true); an opening to read it: goes
+TRIAL [second user's rights on the thread, the disk of Windows] a read-only file that nobody else has open: the mark taken off through a second opening, which is closed again: goes
+TRIAL [second user's rights on the thread, the disk of Windows] a read-only file that nobody else has open: the removal set through the first opening, the usual way: goes
+TRIAL [second user's rights on the thread, the disk of Windows] a read-only file that nobody else has open: which programs use it, asked while the removal is set: 0 named
+TRIAL [second user's rights on the thread, the disk of Windows] a read-only file that nobody else has open: an opening by its name while the removal is set: refused, error 5
+TRIAL [second user's rights on the thread, the disk of Windows] a read-only file that nobody else has open: the file after the handle is closed: gone
+TRIAL [second user] a user who may delete in the folder, may read the file and not delete it: the opening for reading and deleting: goes
+TRIAL [second user] a user who may delete in the folder, may read the file and not delete it: an opening for deleting alone: goes
+TRIAL [second user] a user who may delete in the folder, may read the file and not delete it: the removal through that handle: goes
+TRIAL [second user] a user who may read the folder, may read and delete the file: the opening for reading and deleting: goes
+TRIAL [second user] a user who may read the folder, may read and delete the file: an opening for deleting alone: goes
+TRIAL [second user] a user who may read the folder, may read and delete the file: the removal through that handle: goes
+TRIAL [second user] a user who may read the folder and the file: the opening for reading and deleting: refused, error 5
+TRIAL [second user] a user who may read the folder and the file: an opening for deleting alone: refused, error 5
+TRIAL [second user] a user who may delete in the folder, may not read the file: the opening for reading and deleting: refused, error 5
+TRIAL [second user] a user who may delete in the folder, may not read the file: an opening for deleting alone: refused, error 5
+TRIAL [second user's rights on the thread] a file made by its name from a folder that this program holds open, where the user may add files: goes
+TRIAL [second user's rights on the thread] a file made by its name from a folder that this program holds open, where the user may only read: refused, error 5
+TRIAL [administrator] a task that only administrators may delete, made with Windows' own tool: made
+TRIAL [administrator] a service, made with Windows' own tool: made
+TRIAL [administrator] what starts programs, as the code of phase 5 sees it: 901 entries, 0 things that could not be looked at
+TRIAL [second user's rights on the thread] what starts programs, as the same code sees it then: 846 entries, 0 things that could not be looked at
+TRIAL [second user's rights on the thread] the task of an administrator, asked to go by the code of phase 5: refused (for want of rights: true): the task cannot be removed (Windows error 0x80070005: Access is denied.); it takes an administrator's rights
+TRIAL [administrator] the task after that: still there
+TRIAL [second user's rights on the thread] the service of an administrator, asked to go by the code of phase 5: refused (for want of rights: true): the service cannot be opened (Windows error 0x80070005: Access is denied.); it takes an administrator's rights
+TRIAL [administrator] the service after that: still there
+TRIAL [administrator] what Windows calls the file system of its own disk: NTFS; things that stand for another place: yes; files found by a number: yes; a mark kept for a folder: yes; second names: yes; streams beside the content: yes; the newer way to remove and rename: yes; only to be read: no
+TRIAL [administrator] a disk with fat32: made, as Z:\, and Windows calls its file system FAT32; things that stand for another place: no; files found by a number: no; a mark kept for a folder: no; second names: no; streams beside the content: no; the newer way to remove and rename: no; only to be read: no
+TRIAL [administrator, fat32] a program started from the file: runs as number 5816
+TRIAL [administrator, fat32] while it runs: the opening for reading and deleting, shared for reading: goes
+TRIAL [administrator, fat32] the file's identity: not said, error 87
+TRIAL [administrator, fat32] the file's number the older way: volume 640943dd, file 403040
+TRIAL [administrator, fat32] how many names the file has: Ok(1)
+TRIAL [administrator, fat32] while it runs: the removal through the handle, the usual way: refused, error 5
+TRIAL [administrator, fat32] while it runs: the removal through the handle, the newer way with the flag for read-only alone: refused, error 87
+TRIAL [administrator, fat32] while it runs: the removal through the handle, the newer way with the flags for read-only and for a look at running programs: refused, error 87
+TRIAL [administrator, fat32] while it runs: the removal through the handle, the newer way with all three flags: refused, error 87
+TRIAL [administrator, fat32] while it runs: the removal through the handle, the newer way: refused, error 87
+TRIAL [administrator, fat32] which programs use the file, asked of its handle: 1 named; the one that runs from it: named; this program, which only has it open: not named
+TRIAL [administrator, fat32] which programs use the file, with a second program that only reads it: 2 named; the one that runs from it: named; the one that only reads it: named
+TRIAL [administrator, fat32] a second start from the file while it is held, shared for reading: goes
+TRIAL [administrator, fat32] while it runs: another name through the handle: goes
+TRIAL [administrator, fat32] the file's identity under the other name: not said, error 87
+TRIAL [administrator, fat32] the file's number the older way, under the other name: volume 640943dd, file 403120
+TRIAL [administrator, fat32] a start by the file's old path, while it has the other name: refused, error 2
+TRIAL [administrator, fat32] its old name back through the handle: goes
+TRIAL [administrator, fat32] while it runs: an opening that shares nothing: goes
+TRIAL [administrator, fat32] a start from the file while it is held with nothing shared: refused, error 32
+TRIAL [administrator, fat32] after its end: the removal through the handle: goes at try 1, 0.2 ms after Windows said that the program had ended
+TRIAL [administrator, fat32] the file after the handle is closed: gone
+TRIAL [administrator, fat32] a mark of the internet written by the file's name: refused, error 123
+TRIAL [administrator, fat32] a read-only file: the opening for reading and deleting: goes
+TRIAL [administrator, fat32] the mark of the internet opened from the file's own handle, shared for reading: refused, error 3
+TRIAL [administrator, fat32] the mark of the internet opened from the file's own handle, shared for reading and deleting: refused, error 3
+TRIAL [administrator, fat32] a read-only file: the removal through the handle, the usual way: refused, error 5
+TRIAL [administrator, fat32] a read-only file: the removal through the handle, the newer way without the flag for read-only: refused, error 87
+TRIAL [administrator, fat32] a read-only file: the removal through the handle, the newer way with the flag for read-only: refused, error 87
+TRIAL [administrator, fat32] the read-only file after the handle is closed: still there
+TRIAL [administrator, fat32] the read-only file opened for changing its attributes too: goes
+TRIAL [administrator, fat32] its read-only mark taken off through the handle: goes
+TRIAL [administrator, fat32] the removal through the handle after that, the usual way: goes
+TRIAL [administrator, fat32] the file after that handle is closed: gone
+TRIAL [administrator, fat32] a mark of the internet made from a new file's own handle: refused, error 3
+TRIAL [administrator, fat32] a second name for a file: refused, error 1
+TRIAL [administrator, fat32] where that folder is, as the service asks: volume \\?\Volume{c5acbf0a-0000-0000-0000-010000000000}\ and 4 names
+TRIAL [administrator, fat32] every folder on the way opened from the top of the volume, one from the other: goes, 5 folders
+TRIAL [administrator, fat32] a file made by its name from the folder at the end of that way, which is open only to be told about: goes
+TRIAL [administrator, fat32] the same folder opened for adding a file: goes
+TRIAL [administrator, fat32] a file made by its name from that handle: goes
+TRIAL [administrator, fat32] its final name given through its handle, in the open folder: goes
+TRIAL [administrator, fat32] the file under its final name: there
+TRIAL [administrator, fat32] a final name that something has already, without replacing: refused, error 183
+TRIAL [administrator, fat32] a folder above renamed while every folder on the way is held open: refused, error 5
+TRIAL [administrator, fat32] the same once nothing on the way is held: goes
+TRIAL [administrator, fat32] whether the program runs from the file, asked with the first opening as it is: not yes: 0xc0000022
+TRIAL [administrator, fat32] a second opening from the first, for the right to run the file, shared for reading: refused, error 32
+TRIAL [administrator, fat32] the same, shared for reading and deleting: goes
+TRIAL [administrator, fat32] the second opening is of the same file, by the older number: true
+TRIAL [administrator, fat32] whether the program runs from the file, asked with the second opening: yes
+TRIAL [administrator, fat32] the same, with the program opened for the lesser right to ask: not yes: 0xc0000022
+TRIAL [administrator, fat32] whether this program, which runs from another file, runs from it: not yes: 0xc0000001
+TRIAL [administrator, fat32] whether the program runs from another file with the same content: not yes: 0xc0000001
+TRIAL [administrator, fat32] the path that Windows gives for the program's file: Z:\trial\told\told.exe
+TRIAL [administrator, fat32] the folder above the file given a new name while the program runs: goes
+TRIAL [administrator, fat32] the path that Windows gives for the program's file after that: Z:\trial\told-moved\told.exe
+TRIAL [administrator, fat32] the same, in the form of the layer below: \Device\HarddiskVolume5\trial\told\told.exe
+TRIAL [administrator, fat32] whether that path leads to a file: true
+TRIAL [administrator, fat32] whether the program runs from the file where it is now, asked with a handle: yes
+TRIAL [administrator, fat32] a second name for the program's file: refused, error 1
+TRIAL [administrator, fat32] a read-only file: a second opening from the first, to change its attributes, shared for reading: goes
+TRIAL [administrator, fat32] its read-only mark taken off through the second opening: goes
+TRIAL [administrator, fat32] the removal through the first opening after that, the usual way: goes
+TRIAL [administrator, fat32] that file after both are closed: gone
+TRIAL [administrator, fat32] a file that a program only reads: the removal through the handle, the usual way: goes
+TRIAL [administrator, fat32] after that and the handle closed, while the reader still reads: the name in a listing of the folder: still there
+TRIAL [administrator, fat32] an opening of the name then: refused, error 5
+TRIAL [administrator, fat32] a new file made under the name then: refused, error 5
+TRIAL [administrator, fat32] after the reader's end: the name: gone
+TRIAL [administrator, fat32] a file that a program only reads: the removal through the handle, the newer way with the flags for read-only and for a look at running programs: refused, error 87
+TRIAL [administrator, fat32] after the reader's end: the name: still there
+TRIAL [administrator, fat32] a file that a program only reads: the removal through the handle, the newer way with all three flags: refused, error 87
+TRIAL [administrator, fat32] after the reader's end: the name: still there
+TRIAL [administrator, fat32] a read-only file that a program reads: the mark taken off through a second opening, which is closed again: goes
+TRIAL [administrator, fat32] a read-only file that a program reads: the removal set through the first opening, the usual way: goes
+TRIAL [administrator, fat32] a read-only file that a program reads: which programs use it, asked while the removal is set: 1 named; the one that reads it: true
+TRIAL [administrator, fat32] a read-only file that a program reads: an opening by its name while the removal is set: refused, error 5
+TRIAL [administrator, fat32] a read-only file that a program reads: the removal taken back: goes
+TRIAL [administrator, fat32] a read-only file that a program reads: the mark put back through a second opening: goes
+TRIAL [administrator, fat32] a read-only file that a program reads: the file after that: there; read-only: Some(true); an opening to read it: goes
+TRIAL [administrator, fat32] a read-only file that nobody else has open: the mark taken off through a second opening, which is closed again: goes
+TRIAL [administrator, fat32] a read-only file that nobody else has open: the removal set through the first opening, the usual way: goes
+TRIAL [administrator, fat32] a read-only file that nobody else has open: which programs use it, asked while the removal is set: 0 named
+TRIAL [administrator, fat32] a read-only file that nobody else has open: an opening by its name while the removal is set: refused, error 5
+TRIAL [administrator, fat32] a read-only file that nobody else has open: the file after the handle is closed: gone
+TRIAL [administrator, fat32] the service's first question, what it is, asked of an open file: not answered, error 87
+TRIAL [administrator, fat32] the service's first question, what it is, asked of an open folder: not answered, error 87
+TRIAL [administrator, fat32] the walk by paths, of the same folder: 7 files scanned, 2 detected, 0 files and 0 folders skipped
+TRIAL [administrator, fat32] a scan through the service of a folder with 5 clean files and 2 that the signatures name: 7 files scanned, 2 detected, 0 files and 0 folders skipped
+TRIAL [administrator, fat32] a folder named to the list of what scans leave out: refused: "Z:\trial\scanned\found" cannot be left out: its file system (FAT32) gives a folder no number that stays with it, so another folder that is put in its place could not be told from it
+TRIAL [administrator, fat32] a scan through the service of one file that the signatures name: 1 scanned, 1 detected
+TRIAL [administrator, fat32] a scan through the service that starts at the top of the disk: 14 files scanned, 2 detected, 0 files and 0 folders skipped
+TRIAL [administrator, fat32] a scan through the service that starts at a link to the disk as a whole: refused: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\warden-trial-5848-to-Z: what was opened does not say whether it is a folder or a file: The parameter is incorrect. (os error 87)
+TRIAL [administrator] a disk with exfat: made, as Z:\, and Windows calls its file system exFAT; things that stand for another place: no; files found by a number: no; a mark kept for a folder: no; second names: no; streams beside the content: no; the newer way to remove and rename: no; only to be read: no
+TRIAL [administrator, exfat] a program started from the file: runs as number 1628
+TRIAL [administrator, exfat] while it runs: the opening for reading and deleting, shared for reading: goes
+TRIAL [administrator, exfat] the file's identity: not said, error 87
+TRIAL [administrator, exfat] the file's number the older way: volume fa0d494e, file 40000
+TRIAL [administrator, exfat] how many names the file has: Ok(1)
+TRIAL [administrator, exfat] while it runs: the removal through the handle, the usual way: refused, error 5
+TRIAL [administrator, exfat] while it runs: the removal through the handle, the newer way with the flag for read-only alone: refused, error 87
+TRIAL [administrator, exfat] while it runs: the removal through the handle, the newer way with the flags for read-only and for a look at running programs: refused, error 87
+TRIAL [administrator, exfat] while it runs: the removal through the handle, the newer way with all three flags: refused, error 87
+TRIAL [administrator, exfat] while it runs: the removal through the handle, the newer way: refused, error 87
+TRIAL [administrator, exfat] which programs use the file, asked of its handle: 1 named; the one that runs from it: named; this program, which only has it open: not named
+TRIAL [administrator, exfat] which programs use the file, with a second program that only reads it: 2 named; the one that runs from it: named; the one that only reads it: named
+TRIAL [administrator, exfat] a second start from the file while it is held, shared for reading: goes
+TRIAL [administrator, exfat] while it runs: another name through the handle: goes
+TRIAL [administrator, exfat] the file's identity under the other name: not said, error 87
+TRIAL [administrator, exfat] the file's number the older way, under the other name: volume fa0d494e, file 401e0
+TRIAL [administrator, exfat] a start by the file's old path, while it has the other name: refused, error 2
+TRIAL [administrator, exfat] its old name back through the handle: goes
+TRIAL [administrator, exfat] while it runs: an opening that shares nothing: goes
+TRIAL [administrator, exfat] a start from the file while it is held with nothing shared: refused, error 32
+TRIAL [administrator, exfat] after its end: the removal through the handle: goes at try 1, 0.2 ms after Windows said that the program had ended
+TRIAL [administrator, exfat] the file after the handle is closed: gone
+TRIAL [administrator, exfat] a mark of the internet written by the file's name: refused, error 123
+TRIAL [administrator, exfat] a read-only file: the opening for reading and deleting: goes
+TRIAL [administrator, exfat] the mark of the internet opened from the file's own handle, shared for reading: refused, error 3
+TRIAL [administrator, exfat] the mark of the internet opened from the file's own handle, shared for reading and deleting: refused, error 3
+TRIAL [administrator, exfat] a read-only file: the removal through the handle, the usual way: refused, error 5
+TRIAL [administrator, exfat] a read-only file: the removal through the handle, the newer way without the flag for read-only: refused, error 87
+TRIAL [administrator, exfat] a read-only file: the removal through the handle, the newer way with the flag for read-only: refused, error 87
+TRIAL [administrator, exfat] the read-only file after the handle is closed: still there
+TRIAL [administrator, exfat] the read-only file opened for changing its attributes too: goes
+TRIAL [administrator, exfat] its read-only mark taken off through the handle: goes
+TRIAL [administrator, exfat] the removal through the handle after that, the usual way: goes
+TRIAL [administrator, exfat] the file after that handle is closed: gone
+TRIAL [administrator, exfat] a mark of the internet made from a new file's own handle: refused, error 3
+TRIAL [administrator, exfat] a second name for a file: refused, error 1
+TRIAL [administrator, exfat] where that folder is, as the service asks: volume \\?\Volume{c5acbf1e-0000-0000-0000-010000000000}\ and 4 names
+TRIAL [administrator, exfat] every folder on the way opened from the top of the volume, one from the other: goes, 5 folders
+TRIAL [administrator, exfat] a file made by its name from the folder at the end of that way, which is open only to be told about: goes
+TRIAL [administrator, exfat] the same folder opened for adding a file: goes
+TRIAL [administrator, exfat] a file made by its name from that handle: goes
+TRIAL [administrator, exfat] its final name given through its handle, in the open folder: goes
+TRIAL [administrator, exfat] the file under its final name: there
+TRIAL [administrator, exfat] a final name that something has already, without replacing: refused, error 183
+TRIAL [administrator, exfat] a folder above renamed while every folder on the way is held open: refused, error 5
+TRIAL [administrator, exfat] the same once nothing on the way is held: goes
+TRIAL [administrator, exfat] whether the program runs from the file, asked with the first opening as it is: not yes: 0xc0000022
+TRIAL [administrator, exfat] a second opening from the first, for the right to run the file, shared for reading: refused, error 32
+TRIAL [administrator, exfat] the same, shared for reading and deleting: goes
+TRIAL [administrator, exfat] the second opening is of the same file, by the older number: true
+TRIAL [administrator, exfat] whether the program runs from the file, asked with the second opening: yes
+TRIAL [administrator, exfat] the same, with the program opened for the lesser right to ask: not yes: 0xc0000022
+TRIAL [administrator, exfat] whether this program, which runs from another file, runs from it: not yes: 0xc0000001
+TRIAL [administrator, exfat] whether the program runs from another file with the same content: not yes: 0xc0000001
+TRIAL [administrator, exfat] the path that Windows gives for the program's file: Z:\trial\told\told.exe
+TRIAL [administrator, exfat] the folder above the file given a new name while the program runs: goes
+TRIAL [administrator, exfat] the path that Windows gives for the program's file after that: Z:\trial\told-moved\told.exe
+TRIAL [administrator, exfat] the same, in the form of the layer below: \Device\HarddiskVolume6\trial\told\told.exe
+TRIAL [administrator, exfat] whether that path leads to a file: true
+TRIAL [administrator, exfat] whether the program runs from the file where it is now, asked with a handle: yes
+TRIAL [administrator, exfat] a second name for the program's file: refused, error 1
+TRIAL [administrator, exfat] a read-only file: a second opening from the first, to change its attributes, shared for reading: goes
+TRIAL [administrator, exfat] its read-only mark taken off through the second opening: goes
+TRIAL [administrator, exfat] the removal through the first opening after that, the usual way: goes
+TRIAL [administrator, exfat] that file after both are closed: gone
+TRIAL [administrator, exfat] a file that a program only reads: the removal through the handle, the usual way: goes
+TRIAL [administrator, exfat] after that and the handle closed, while the reader still reads: the name in a listing of the folder: still there
+TRIAL [administrator, exfat] an opening of the name then: refused, error 5
+TRIAL [administrator, exfat] a new file made under the name then: refused, error 5
+TRIAL [administrator, exfat] after the reader's end: the name: gone
+TRIAL [administrator, exfat] a file that a program only reads: the removal through the handle, the newer way with the flags for read-only and for a look at running programs: refused, error 87
+TRIAL [administrator, exfat] after the reader's end: the name: still there
+TRIAL [administrator, exfat] a file that a program only reads: the removal through the handle, the newer way with all three flags: refused, error 87
+TRIAL [administrator, exfat] after the reader's end: the name: still there
+TRIAL [administrator, exfat] a read-only file that a program reads: the mark taken off through a second opening, which is closed again: goes
+TRIAL [administrator, exfat] a read-only file that a program reads: the removal set through the first opening, the usual way: goes
+TRIAL [administrator, exfat] a read-only file that a program reads: which programs use it, asked while the removal is set: 1 named; the one that reads it: true
+TRIAL [administrator, exfat] a read-only file that a program reads: an opening by its name while the removal is set: refused, error 5
+TRIAL [administrator, exfat] a read-only file that a program reads: the removal taken back: goes
+TRIAL [administrator, exfat] a read-only file that a program reads: the mark put back through a second opening: goes
+TRIAL [administrator, exfat] a read-only file that a program reads: the file after that: there; read-only: Some(true); an opening to read it: goes
+TRIAL [administrator, exfat] a read-only file that nobody else has open: the mark taken off through a second opening, which is closed again: goes
+TRIAL [administrator, exfat] a read-only file that nobody else has open: the removal set through the first opening, the usual way: goes
+TRIAL [administrator, exfat] a read-only file that nobody else has open: which programs use it, asked while the removal is set: 0 named
+TRIAL [administrator, exfat] a read-only file that nobody else has open: an opening by its name while the removal is set: refused, error 5
+TRIAL [administrator, exfat] a read-only file that nobody else has open: the file after the handle is closed: gone
+TRIAL [administrator, exfat] the service's first question, what it is, asked of an open file: not answered, error 87
+TRIAL [administrator, exfat] the service's first question, what it is, asked of an open folder: not answered, error 87
+TRIAL [administrator, exfat] the walk by paths, of the same folder: 7 files scanned, 2 detected, 0 files and 0 folders skipped
+TRIAL [administrator, exfat] a scan through the service of a folder with 5 clean files and 2 that the signatures name: 7 files scanned, 2 detected, 0 files and 0 folders skipped
+TRIAL [administrator, exfat] a folder named to the list of what scans leave out: refused: "Z:\trial\scanned\found" cannot be left out: its file system (exFAT) gives a folder no number that stays with it, so another folder that is put in its place could not be told from it
+TRIAL [administrator, exfat] a scan through the service of one file that the signatures name: 1 scanned, 1 detected
+TRIAL [administrator, exfat] a scan through the service that starts at the top of the disk: 14 files scanned, 2 detected, 0 files and 0 folders skipped
+TRIAL [administrator, exfat] a scan through the service that starts at a link to the disk as a whole: refused: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\warden-trial-5848-to-Z: what was opened does not say whether it is a folder or a file: The parameter is incorrect. (os error 87)
+TRIAL [administrator] a disk with refs: made, as Z:\, and Windows calls its file system ReFS; things that stand for another place: yes; files found by a number: yes; a mark kept for a folder: no; second names: yes; streams beside the content: yes; the newer way to remove and rename: yes; only to be read: no
+TRIAL [administrator, refs] a program started from the file: runs as number 7800
+TRIAL [administrator, refs] while it runs: the opening for reading and deleting, shared for reading: goes
+TRIAL [administrator, refs] the file's identity: volume 7624117724113b95, file 7020000000000000002
+TRIAL [administrator, refs] the file's number the older way: volume 24113b95, file 3000000000002702
+TRIAL [administrator, refs] how many names the file has: Ok(1)
+TRIAL [administrator, refs] while it runs: the removal through the handle, the usual way: refused, error 5
+TRIAL [administrator, refs] while it runs: the removal through the handle, the newer way with the flag for read-only alone: refused, error 5
+TRIAL [administrator, refs] while it runs: the removal through the handle, the newer way with the flags for read-only and for a look at running programs: refused, error 5
+TRIAL [administrator, refs] while it runs: the removal through the handle, the newer way with all three flags: refused, error 5
+TRIAL [administrator, refs] while it runs: the removal through the handle, the newer way: refused, error 5
+TRIAL [administrator, refs] which programs use the file, asked of its handle: 1 named; the one that runs from it: named; this program, which only has it open: not named
+TRIAL [administrator, refs] which programs use the file, with a second program that only reads it: 2 named; the one that runs from it: named; the one that only reads it: named
+TRIAL [administrator, refs] a second start from the file while it is held, shared for reading: goes
+TRIAL [administrator, refs] while it runs: another name through the handle: goes
+TRIAL [administrator, refs] the file's identity under the other name: volume 7624117724113b95, file 7020000000000000002
+TRIAL [administrator, refs] the file's number the older way, under the other name: volume 24113b95, file 3000000000002702
+TRIAL [administrator, refs] a start by the file's old path, while it has the other name: refused, error 2
+TRIAL [administrator, refs] its old name back through the handle: goes
+TRIAL [administrator, refs] while it runs: an opening that shares nothing: goes
+TRIAL [administrator, refs] a start from the file while it is held with nothing shared: refused, error 32
+TRIAL [administrator, refs] after its end: the removal through the handle: goes at try 1, 0.2 ms after Windows said that the program had ended
+TRIAL [administrator, refs] the file after the handle is closed: gone
+TRIAL [administrator, refs] a mark of the internet written by the file's name: goes
+TRIAL [administrator, refs] a read-only file: the opening for reading and deleting: goes
+TRIAL [administrator, refs] the mark of the internet opened from the file's own handle, shared for reading: refused, error 32
+TRIAL [administrator, refs] the mark of the internet opened from the file's own handle, shared for reading and deleting: goes; read Ok(26); it is what was written: true
+TRIAL [administrator, refs] a read-only file: the removal through the handle, the usual way: refused, error 5
+TRIAL [administrator, refs] a read-only file: the removal through the handle, the newer way without the flag for read-only: refused, error 5
+TRIAL [administrator, refs] a read-only file: the removal through the handle, the newer way with the flag for read-only: goes
+TRIAL [administrator, refs] the read-only file after the handle is closed: gone
+TRIAL [administrator, refs] a mark of the internet made from a new file's own handle: goes; written: goes; read back by the name: true
+TRIAL [administrator, refs] a second name for a file: goes
+TRIAL [administrator, refs] how many names the file has then: Ok(2)
+TRIAL [administrator, refs] one name removed through the handle: goes
+TRIAL [administrator, refs] after that: the name that was opened is gone, the other name is still there
+TRIAL [administrator, refs] where that folder is, as the service asks: volume \\?\Volume{c5acbf60-0000-0000-0000-100000000000}\ and 4 names
+TRIAL [administrator, refs] every folder on the way opened from the top of the volume, one from the other: goes, 5 folders
+TRIAL [administrator, refs] a file made by its name from the folder at the end of that way, which is open only to be told about: goes
+TRIAL [administrator, refs] the same folder opened for adding a file: goes
+TRIAL [administrator, refs] a file made by its name from that handle: goes
+TRIAL [administrator, refs] its final name given through its handle, in the open folder: goes
+TRIAL [administrator, refs] the file under its final name: there
+TRIAL [administrator, refs] a final name that something has already, without replacing: refused, error 183
+TRIAL [administrator, refs] a folder above renamed while every folder on the way is held open: refused, error 5
+TRIAL [administrator, refs] the same once nothing on the way is held: goes
+TRIAL [administrator, refs] whether the program runs from the file, asked with the first opening as it is: not yes: 0xc0000022
+TRIAL [administrator, refs] a second opening from the first, for the right to run the file, shared for reading: refused, error 32
+TRIAL [administrator, refs] the same, shared for reading and deleting: goes
+TRIAL [administrator, refs] the second opening is of the same file, by the older number: true
+TRIAL [administrator, refs] whether the program runs from the file, asked with the second opening: yes
+TRIAL [administrator, refs] the same, with the program opened for the lesser right to ask: not yes: 0xc0000022
+TRIAL [administrator, refs] whether this program, which runs from another file, runs from it: not yes: 0xc0000001
+TRIAL [administrator, refs] whether the program runs from another file with the same content: not yes: 0xc0000001
+TRIAL [administrator, refs] the path that Windows gives for the program's file: Z:\trial\told\told.exe
+TRIAL [administrator, refs] the folder above the file given a new name while the program runs: goes
+TRIAL [administrator, refs] the path that Windows gives for the program's file after that: Z:\trial\told\told.exe
+TRIAL [administrator, refs] the same, in the form of the layer below: \Device\HarddiskVolume7\trial\told\told.exe
+TRIAL [administrator, refs] whether that path leads to a file: false
+TRIAL [administrator, refs] whether the program runs from the file where it is now, asked with a handle: yes
+TRIAL [administrator, refs] a file with two names and a program running from each: the opening of the first name for reading and deleting: goes
+TRIAL [administrator, refs] which programs use that file, asked of its handle: 2 named; the one from the first name: true; the one from the second: true
+TRIAL [administrator, refs] the first name removed through the handle while both run, the usual way: refused, error 5
+TRIAL [administrator, refs] the same, the newer way with the flag for read-only alone: goes
+TRIAL [administrator, refs] the same, the newer way with the flags for read-only and for a look at running programs: refused, error 5
+TRIAL [administrator, refs] the same, the newer way with all three flags: refused, error 5
+TRIAL [administrator, refs] the same, the newer way with the flag for the way of other systems: goes
+TRIAL [administrator, refs] the first name, while the handle is still open: still there
+TRIAL [administrator, refs] after the handle is closed: the first name, the second name: gone, still there
+TRIAL [administrator, refs] the two programs after that: the one from the first name runs: true; the one from the second: true
+TRIAL [administrator, refs] the path that Windows gives for the file of the program whose name went: Z:\trial\twice-a.exe
+TRIAL [administrator, refs] a read-only file: a second opening from the first, to change its attributes, shared for reading: goes
+TRIAL [administrator, refs] its read-only mark taken off through the second opening: goes
+TRIAL [administrator, refs] the removal through the first opening after that, the usual way: goes
+TRIAL [administrator, refs] that file after both are closed: gone
+TRIAL [administrator, refs] a file that a program only reads: the removal through the handle, the usual way: goes
+TRIAL [administrator, refs] after that and the handle closed, while the reader still reads: the name in a listing of the folder: still there
+TRIAL [administrator, refs] an opening of the name then: refused, error 5
+TRIAL [administrator, refs] a new file made under the name then: refused, error 5
+TRIAL [administrator, refs] after the reader's end: the name: gone
+TRIAL [administrator, refs] a file that a program only reads: the removal through the handle, the newer way with the flags for read-only and for a look at running programs: goes
+TRIAL [administrator, refs] after that and the handle closed, while the reader still reads: the name in a listing of the folder: still there
+TRIAL [administrator, refs] an opening of the name then: refused, error 5
+TRIAL [administrator, refs] a new file made under the name then: refused, error 5
+TRIAL [administrator, refs] after the reader's end: the name: gone
+TRIAL [administrator, refs] a file that a program only reads: the removal through the handle, the newer way with all three flags: goes
+TRIAL [administrator, refs] after that and the handle closed, while the reader still reads: the name in a listing of the folder: gone
+TRIAL [administrator, refs] an opening of the name then: refused, error 2
+TRIAL [administrator, refs] a new file made under the name then: goes
+TRIAL [administrator, refs] after the reader's end: the name: gone
+TRIAL [administrator, refs] a read-only file that a program reads: the mark taken off through a second opening, which is closed again: goes
+TRIAL [administrator, refs] a read-only file that a program reads: the removal set through the first opening, the usual way: goes
+TRIAL [administrator, refs] a read-only file that a program reads: which programs use it, asked while the removal is set: 1 named; the one that reads it: true
+TRIAL [administrator, refs] a read-only file that a program reads: an opening by its name while the removal is set: refused, error 5
+TRIAL [administrator, refs] a read-only file that a program reads: the removal taken back: goes
+TRIAL [administrator, refs] a read-only file that a program reads: the mark put back through a second opening: goes
+TRIAL [administrator, refs] a read-only file that a program reads: the file after that: there; read-only: Some(true); an opening to read it: goes
+TRIAL [administrator, refs] a read-only file that nobody else has open: the mark taken off through a second opening, which is closed again: goes
+TRIAL [administrator, refs] a read-only file that nobody else has open: the removal set through the first opening, the usual way: goes
+TRIAL [administrator, refs] a read-only file that nobody else has open: which programs use it, asked while the removal is set: 0 named
+TRIAL [administrator, refs] a read-only file that nobody else has open: an opening by its name while the removal is set: refused, error 5
+TRIAL [administrator, refs] a read-only file that nobody else has open: the file after the handle is closed: gone
+TRIAL [administrator, refs] the service's first question, what it is, asked of an open file: answered: attributes 0x20, mark 0x0
+TRIAL [administrator, refs] the service's first question, what it is, asked of an open folder: answered: attributes 0x10, mark 0x0
+TRIAL [administrator, refs] the walk by paths, of the same folder: 7 files scanned, 2 detected, 0 files and 0 folders skipped
+TRIAL [administrator, refs] a scan through the service of a folder with 5 clean files and 2 that the signatures name: 7 files scanned, 2 detected, 0 files and 0 folders skipped
+TRIAL [administrator, refs] a folder named to the list of what scans leave out: refused: "Z:\trial\scanned\found" cannot be left out: its file system (ReFS) keeps no mark for a folder, and without a mark, a folder that is made to look like it could not be told from it
+TRIAL [administrator, refs] a scan through the service of one file that the signatures name: 1 scanned, 1 detected
+TRIAL [administrator, refs] a scan through the service that starts at the top of the disk: 13 files scanned, 2 detected, 0 files and 1 folders skipped (the first: Skipped { path: "Z:\\System Volume Information", folder: true, reason: AccessDenied, detail: "IO error for operation on Z:\\System Volume Information: Access is denied. (os error 5)" })
+TRIAL [administrator, refs] a scan through the service that starts at a link to the disk as a whole: refused: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\warden-trial-5848-to-Z: what was opened does not say whether it is a folder or a file: The parameter is incorrect. (os error 87)
+TRIAL [administrator, fat32] a schedule for a folder on the disk: taken
+TRIAL [administrator, fat32] its scan that night: Finished; ended in time: true; Some((7, 2, 0))
+TRIAL [administrator, fat32] its scan the night after the disk was taken away: Finished; ended in time: true; Some((0, 0, 1))
+TRIAL [administrator, fat32] what the log says of it: ["scan 2: a place of schedule 1 was not scanned: \\\\?\\Volume{c5acbf4b-0000-0000-0000-010000000000}\\scanned: the drive that it is on is not there", "scan 2: nothing was scanned; 1 of the 1 place of schedule 1 was not scanned"]
+TRIAL [administrator, exfat] a schedule for a folder on the disk: taken
+TRIAL [administrator, exfat] its scan that night: Finished; ended in time: true; Some((7, 2, 0))
+TRIAL [administrator, exfat] its scan the night after the disk was taken away: Finished; ended in time: true; Some((0, 0, 1))
+TRIAL [administrator, exfat] what the log says of it: ["scan 2: a place of schedule 1 was not scanned: \\\\?\\Volume{c5acbf43-0000-0000-0000-010000000000}\\scanned: the drive that it is on is not there", "scan 2: nothing was scanned; 1 of the 1 place of schedule 1 was not scanned"]
+TRIAL [administrator] the image of a disc with udf, asked from the script: Windows calls its file system UDF
+TRIAL [administrator] the image of a disc with udf: shown as E:\, and Windows calls its file system UDF; things that stand for another place: no; files found by a number: yes; a mark kept for a folder: no; second names: yes; streams beside the content: no; the newer way to remove and rename: no; only to be read: yes
+TRIAL [administrator, a disc with udf] the service's first question, what it is, asked of an open file: not answered, error 87
+TRIAL [administrator, a disc with udf] the service's first question, what it is, asked of an open folder: not answered, error 87
+TRIAL [administrator, a disc with udf] the walk by paths, of the same folder: 7 files scanned, 2 detected, 0 files and 0 folders skipped
+TRIAL [administrator, a disc with udf] a scan through the service of a folder with 5 clean files and 2 that the signatures name: 7 files scanned, 2 detected, 0 files and 0 folders skipped
+TRIAL [administrator, a disc with udf] a folder named to the list of what scans leave out: refused: "E:\scanned\found" cannot be left out: its file system (UDF) does not say which number a folder has, so another folder that is put in its place could not be told from it
+TRIAL [administrator, a disc with udf] a scan through the service of one file that the signatures name: 1 scanned, 1 detected
+TRIAL [administrator, a disc with udf] a scan through the service that starts at the top of the disk: 7 files scanned, 2 detected, 0 files and 0 folders skipped
+TRIAL [administrator, a disc with udf] a scan through the service that starts at a link to the disk as a whole: refused: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\warden-trial-5848-to-E: what was opened does not say whether it is a folder or a file: The parameter is incorrect. (os error 87)
+TRIAL [administrator, a disc with udf] a file on it, opened to be read: goes
+TRIAL [administrator, a disc with udf] the same file, opened for reading and deleting as the layout opens: refused, error 5
+TRIAL [administrator, a disc with udf] the same file, opened for deleting alone: refused, error 5
+TRIAL [administrator, a disc with udf] the same file, opened to change its attributes: refused, error 5
+TRIAL [administrator] the image of a disc with iso9660-and-joliet, asked from the script: Windows calls its file system CDFS
+TRIAL [administrator] the image of a disc with iso9660-and-joliet: shown as E:\, and Windows calls its file system CDFS; things that stand for another place: no; files found by a number: yes; a mark kept for a folder: no; second names: no; streams beside the content: no; the newer way to remove and rename: no; only to be read: yes
+TRIAL [administrator, a disc with iso9660-and-joliet] the service's first question, what it is, asked of an open file: not answered, error 87
+TRIAL [administrator, a disc with iso9660-and-joliet] the service's first question, what it is, asked of an open folder: not answered, error 87
+TRIAL [administrator, a disc with iso9660-and-joliet] the walk by paths, of the same folder: 7 files scanned, 2 detected, 0 files and 0 folders skipped
+TRIAL [administrator, a disc with iso9660-and-joliet] a scan through the service of a folder with 5 clean files and 2 that the signatures name: 7 files scanned, 2 detected, 0 files and 0 folders skipped
+TRIAL [administrator, a disc with iso9660-and-joliet] a folder named to the list of what scans leave out: refused: "E:\scanned\found" cannot be left out: its file system (CDFS) does not say which number a folder has, so another folder that is put in its place could not be told from it
+TRIAL [administrator, a disc with iso9660-and-joliet] a scan through the service of one file that the signatures name: 1 scanned, 1 detected
+TRIAL [administrator, a disc with iso9660-and-joliet] a scan through the service that starts at the top of the disk: 7 files scanned, 2 detected, 0 files and 0 folders skipped
+TRIAL [administrator, a disc with iso9660-and-joliet] a scan through the service that starts at a link to the disk as a whole: refused: cannot scan C:\Users\RUNNER~1\AppData\Local\Temp\warden-trial-5848-to-E: what was opened does not say whether it is a folder or a file: The parameter is incorrect. (os error 87)
+TRIAL [administrator, a disc with iso9660-and-joliet] a file on it, opened to be read: goes
+TRIAL [administrator, a disc with iso9660-and-joliet] the same file, opened for reading and deleting as the layout opens: refused, error 5
+TRIAL [administrator, a disc with iso9660-and-joliet] the same file, opened for deleting alone: refused, error 5
+TRIAL [administrator, a disc with iso9660-and-joliet] the same file, opened to change its attributes: refused, error 5

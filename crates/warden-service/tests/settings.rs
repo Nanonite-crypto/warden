@@ -26,6 +26,8 @@ use warden_ipc::{
     By, Change, Client, ClientError, ClientMessage, ErrorCode, PROTOCOL, ScanEvent, ServerMessage,
     Setting, Settings, memory,
 };
+use warden_service::QUARANTINE_USERS_FILE;
+use warden_service::quarantine::FOLDER as QUARANTINE_FOLDER;
 use warden_service::state::KeptVetting;
 use warden_service::{Config, RECORD_FILE, kept_files};
 
@@ -71,6 +73,10 @@ fn names(state: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(state)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        // Every service that keeps its state has these two as well:
+        // the folder of its quarantine, and the record of what users
+        // changed in it. `quarantine.rs` looks at them.
+        .filter(|name| name != QUARANTINE_FOLDER && name != QUARANTINE_USERS_FILE)
         .collect();
     names.sort();
     names
@@ -462,6 +468,8 @@ fn a_file_of_settings_that_cannot_be_understood_is_put_aside_and_that_is_said_un
     );
     drop(admin);
     service.join().unwrap();
+    // The service has ended, and with it what it held of its folder.
+    drop(server);
 
     // And the next start has nothing to say.
     let (server, log) = server_keeping(scanner(), Config::installed(), &state);
@@ -1846,4 +1854,8 @@ fn the_files_of_the_state_are_all_named_for_whoever_removes_it() {
         }
     }
     assert_eq!(names(&state), Vec::<String>::new());
+    // And the quarantine goes with them, since it holds nothing: one
+    // that held an entry would stay, and the folder with it.
+    assert!(warden_service::quarantine::remove_if_empty(&state.join(QUARANTINE_FOLDER)).unwrap());
+    assert_eq!(fs::read_dir(&state).unwrap().count(), 0);
 }
